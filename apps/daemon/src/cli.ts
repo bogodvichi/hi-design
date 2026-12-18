@@ -265,7 +265,7 @@ const PROJECT_STRING_FLAGS = new Set([
   'client-request-id', 'description',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
-  'source',
+  'source', 'reason', 'timeout',
 ]);
 const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   ...PROJECT_STRING_FLAGS,
@@ -276,6 +276,7 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
 ]);
 const PROJECT_BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json', 'follow', 'no-skip-discovery', 'all', 'refresh-context',
+  'writable', 'read-only', 'wait',
 ]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
@@ -7382,6 +7383,15 @@ async function runProject(args) {
                     Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
   od project import-folder <path> [--name "<title>"] [--skill <id>] [--json]
+  od project linked-dir-access <id> <dir> --writable [--reason "<why>"] [--wait]
+                                       [--timeout <seconds>] [--json]
+                    Ask the user to authorize the agent to write in one linked
+                    directory. Linked dirs are read-only reference code until
+                    the user presses the confirmation button in the chat; the
+                    CLI can only ask. --wait blocks until they answer
+                    (default timeout 120s).
+  od project linked-dir-access <id> <dir> --read-only [--json]
+                    Revoke that authorization.
   od project list                         List projects.
   od project info <id>                    Print one project.
   od project set-skill <id> <skill-id> [--skill-workspace <id> --skill-member <id>]
@@ -7774,6 +7784,135 @@ Common options:
       );
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       console.log(`[project] imported ${data.project?.id ?? '-'} from ${folderPath} (conversation ${data.conversationId ?? '-'})`);
+      return;
+    }
+    case 'linked-dir-access': {
+      const [projectId, dirArg] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      const grant = flags.writable === true;
+      const revoke = flags['read-only'] === true;
+      if (!projectId || !dirArg || grant === revoke) {
+        console.error('Usage: od project linked-dir-access <id> <dir> (--writable | --read-only) [--reason "<why>"] [--wait] [--timeout <seconds>] [--json]');
+        process.exit(2);
+      }
+      const dir = await resolveFolderPathForCli(dirArg);
+      // A run presents its run token so the daemon can tell an agent apart
+      // from the user at a terminal. It authorizes nothing: `--writable` only
+      // ASKS, and the user answers with the button in the chat.
+      const headers = {
+        'content-type': 'application/json',
+        ...workspaceHeaders,
+        ...(process.env.OD_TOOL_TOKEN
+          ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` }
+          : {}),
+      };
+
+      if (!grant) {
+        // Revoking only removes authority, so it needs no confirmation.
+        let resp;
+        try {
+          resp = await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/linked-dir-access`, {
+            method:  'POST',
+            headers,
+            body:    JSON.stringify({ dir, writable: false }),
+          });
+        } catch (err) {
+          surfaceFetchError(err, base);
+          process.exit(3);
+        }
+        if (!resp.ok) return structuredHttpFailure(resp, 'project-not-found');
+        const data = await resp.json();
+        if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+        const writable = Array.isArray(data?.project?.metadata?.linkedWritableDirs)
+          ? data.project.metadata.linkedWritableDirs
+          : [];
+        console.log(
+          `[project] revoked agent write access to ${dir} `
+          + `(writable linked dirs: ${writable.length > 0 ? writable.join(', ') : 'none'})`,
+        );
+        return;
+      }
+
+      const reason = typeof flags.reason === 'string' && flags.reason.trim().length > 0
+        ? flags.reason.trim()
+        : null;
+      let created;
+      try {
+        created = await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/linked-dir-access-requests`, {
+          method:  'POST',
+          headers,
+          body:    JSON.stringify({ dir, ...(reason ? { reason } : {}) }),
+        });
+      } catch (err) {
+        surfaceFetchError(err, base);
+        process.exit(3);
+      }
+      if (!created.ok) return structuredHttpFailure(created, 'project-not-found');
+      const data = await created.json();
+      if (data?.alreadyGranted === true) {
+        if (flags.json) {
+          return process.stdout.write(
+            JSON.stringify({ request: null, outcome: 'already-granted' }, null, 2) + '\n',
+          );
+        }
+        console.log(`[project] ${dir} is already authorized for agent writes`);
+        return;
+      }
+      let request = data?.request;
+      const requestId = request?.requestId;
+      if (typeof requestId !== 'string' || requestId.length === 0) {
+        return exitWithStructuredError({
+          code:    'missing-input',
+          message: 'daemon did not return a linked-dir access request',
+        });
+      }
+
+      if (flags.wait !== true) {
+        if (flags.json) {
+          return process.stdout.write(JSON.stringify({ request, outcome: 'pending' }, null, 2) + '\n');
+        }
+        console.log(
+          `[project] asked the user to authorize agent writes in ${dir}; `
+          + 'they must press the confirmation button in the chat — write nothing there until they do',
+        );
+        return;
+      }
+
+      const timeoutSeconds = Number(flags.timeout);
+      const timeoutMs = Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
+        ? timeoutSeconds * 1000
+        : 120_000;
+      const deadline = Date.now() + timeoutMs;
+      const statusUrl = `${base}/api/projects/${encodeURIComponent(projectId)}`
+        + `/linked-dir-access-requests/${encodeURIComponent(requestId)}`;
+      let outcome = 'timeout';
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        let polled;
+        try {
+          polled = await fetch(statusUrl, { headers });
+        } catch (err) {
+          surfaceFetchError(err, base);
+          process.exit(3);
+        }
+        if (!polled.ok) return structuredHttpFailure(polled, 'project-not-found');
+        const body = await polled.json();
+        if (body?.request) request = body.request;
+        if (request?.status && request.status !== 'pending') {
+          outcome = request.status;
+          break;
+        }
+      }
+      const approved = outcome === 'approved';
+      if (flags.json) {
+        process.stdout.write(JSON.stringify({ request, outcome }, null, 2) + '\n');
+      } else if (approved) {
+        console.log(`[project] the user authorized agent writes in ${dir}`);
+      } else {
+        console.error(`[project] write access to ${dir} was not granted (${outcome})`);
+      }
+      // Set the code instead of calling process.exit so the JSON above is
+      // flushed; the top-level dispatcher exits with it.
+      if (!approved) process.exitCode = 1;
       return;
     }
     case 'delete': {
@@ -9134,6 +9273,15 @@ async function readStdinUtf8() {
 }
 
 async function mintCliImportToken(baseDir) {
+  // A run token belongs to an agent run. Minting a desktop import token would
+  // let that agent authorize its own access to an outside folder, which is
+  // exactly what the user-facing confirmation exists to prevent.
+  if (process.env.OD_TOOL_TOKEN) {
+    exitWithStructuredError({
+      code:    'agent-token-not-allowed',
+      message: 'A run token cannot mint a desktop import token; ask the user to import the folder in the desktop app',
+    });
+  }
   const socketPath = process.env[SIDECAR_ENV.IPC_PATH];
   if (typeof socketPath !== 'string' || socketPath.length === 0) return null;
   let result;

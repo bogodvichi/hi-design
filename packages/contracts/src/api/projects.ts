@@ -271,6 +271,28 @@ export interface ProjectGitCommitMessageDraftResponse {
   content: string;
 }
 
+/**
+ * Daemon-recorded answer to "can the currently selected branch preview or
+ * compile?". Detection walks a task tree plus its Git runtime checkout, so it
+ * is far too expensive to repeat on every task entry — and the answer is a
+ * property of the repository/branch, not of a conversation or a daemon
+ * process. The record therefore lives in project metadata, where it survives
+ * restarts and copies.
+ */
+export interface ProjectFrontendCapabilities {
+  /** Bumped when the record shape changes; an unknown version is ignored. */
+  schemaVersion: 1;
+  preview: boolean;
+  build: boolean;
+  /** The branch can start its own local service, which also allows compiling. */
+  service: boolean;
+  /** Repository the scan described. Absent for a task without a Git selection. */
+  repositoryUrl?: string;
+  /** Branch the scan described. A different selection invalidates the record. */
+  branch?: string;
+  detectedAt: number;
+}
+
 export interface ProjectMetadata {
   /** Daemon-owned project framework classification, refreshed by project inspection. */
   framework?: 'vue' | 'other';
@@ -377,8 +399,28 @@ export interface ProjectMetadata {
   promptTemplate?: PromptTemplateMetadata;
   // Absolute paths to local code folders the agent can read via --add-dir.
   linkedDirs?: string[];
+  /**
+   * Subset of `linkedDirs` the user explicitly authorized the agent to write
+   * to. Linked directories are read-only reference code by default; an entry
+   * appears here only after the user granted write access through
+   * `POST /api/projects/:id/linked-dir-access`. Privileged: rejected by
+   * `POST /api/projects` and `PATCH /api/projects/:id`.
+   */
+  linkedWritableDirs?: string[];
   /** Default git branch selected for new sessions in this project. */
   defaultGitBranch?: ProjectDefaultGitBranch | null;
+  /**
+   * Daemon-owned record of the frontend capability scan for the selected
+   * repository/branch. Entering a task reads this first and only scans again
+   * while it does not confirm a capability, so a task that already proved
+   * preview or compile never pays for detection again — including on the
+   * first entry after a daemon restart, which the in-memory confirmation
+   * cache cannot survive. A scan that confirms nothing is never recorded, so
+   * a task without capability keeps re-detecting until it gains one.
+   * Privileged: rejected by `POST /api/projects` and `PATCH
+   * /api/projects/:id`.
+   */
+  frontendCapabilities?: ProjectFrontendCapabilities;
   // Batch/API-created projects can opt out of the initial discovery form so
   // the first agent turn builds immediately from the submitted brief.
   skipDiscoveryBrief?: boolean;
@@ -951,6 +993,87 @@ export interface ReplaceProjectWorkingDirResponse {
   project: Project;
   baseDir: string;
   entryFile: string | null;
+}
+
+export interface SetProjectLinkedDirAccessRequest {
+  /** Directory the user selected. Must be an existing absolute path. */
+  dir: string;
+  /** `true` grants the agent write access; `false` returns it to read-only. */
+  writable: boolean;
+}
+
+export interface SetProjectLinkedDirAccessResponse {
+  project: Project;
+}
+
+/** Who asked for write access to a linked directory. */
+export type LinkedDirAccessRequestSource = 'agent' | 'cli';
+
+/**
+ * Lifecycle of one write-access request. `pending` waits for the user to
+ * press the confirmation button in the web chat; everything else is terminal.
+ */
+export type LinkedDirAccessRequestStatus =
+  | 'pending'
+  | 'approved'
+  | 'denied'
+  | 'expired'
+  | 'failed';
+
+export interface LinkedDirAccessRequest {
+  requestId: string;
+  projectId: string;
+  /** Directory exactly as the requester named it. */
+  dir: string;
+  /** Daemon-resolved real path a grant would be recorded against. */
+  canonicalDir: string;
+  /** Why the requester wants write access, shown next to the confirm button. */
+  reason: string | null;
+  source: LinkedDirAccessRequestSource;
+  status: LinkedDirAccessRequestStatus;
+  requestedAt: number;
+  expiresAt: number;
+  resolvedAt?: number;
+}
+
+export interface CreateLinkedDirAccessRequest {
+  dir: string;
+  reason?: string;
+}
+
+export interface CreateLinkedDirAccessRequestResponse {
+  /** `null` when the directory is already whitelisted and nothing needs confirming. */
+  request: LinkedDirAccessRequest | null;
+  alreadyGranted: boolean;
+}
+
+export interface LinkedDirAccessRequestsResponse {
+  requests: LinkedDirAccessRequest[];
+}
+
+export interface LinkedDirAccessRequestResponse {
+  request: LinkedDirAccessRequest;
+}
+
+export interface ResolveLinkedDirAccessRequest {
+  approve: boolean;
+}
+
+export interface ResolveLinkedDirAccessRequestResponse {
+  request: LinkedDirAccessRequest;
+  project: Project;
+}
+
+export function linkedDirAccessRequestsApiPath(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/linked-dir-access-requests`;
+}
+
+export function linkedDirAccessRequestApiPath(projectId: string, requestId: string): string {
+  return `${linkedDirAccessRequestsApiPath(projectId)}/${encodeURIComponent(requestId)}`;
+}
+
+export function linkedDirAccessRequestResolveApiPath(projectId: string, requestId: string): string {
+  return `${linkedDirAccessRequestApiPath(projectId, requestId)}/resolve`;
 }
 
 export interface ConversationsResponse {

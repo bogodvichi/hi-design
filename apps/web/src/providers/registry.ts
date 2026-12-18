@@ -1,5 +1,8 @@
 import type { CloudSkillUploadResponse } from '@open-design/contracts';
 import {
+  linkedDirAccessRequestApiPath,
+  linkedDirAccessRequestResolveApiPath,
+  linkedDirAccessRequestsApiPath,
   PUBLIC_FILE_MANUAL_REVOKE_REQUIRED,
   workspaceContextHasTeamIdentity,
   type PublicFileManualRevokeRequiredData,
@@ -14,6 +17,8 @@ import type {
   ConnectorDetailResponse,
   ConnectorListResponse,
   ConnectorStatusResponse,
+  CreateLinkedDirAccessRequest,
+  CreateLinkedDirAccessRequestResponse,
   ImportGitHubDesignSystemRequest,
   ImportGitHubDesignSystemResponse,
   ImportShadcnDesignSystemRequest,
@@ -21,6 +26,8 @@ import type {
   OpenDesignGithubLatestReleaseResponse,
   ImportLocalDesignSystemRequest,
   ImportLocalDesignSystemResponse,
+  LinkedDirAccessRequestResponse,
+  LinkedDirAccessRequestsResponse,
   ReplaceProjectWorkingDirResponse,
   ProjectFilePreview,
   ProjectFileTextPreviewResponse,
@@ -32,9 +39,12 @@ import type {
   ProjectFileVersionSource,
   ProjectFileVersionResponse,
   ProjectFileVersionsResponse,
+  ResolveLinkedDirAccessRequestResponse,
   RestoreProjectFileVersionResponse,
   SocialShareRequest,
   SocialShareResponse,
+  SetProjectLinkedDirAccessRequest,
+  SetProjectLinkedDirAccessResponse,
   SkillCategory,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
@@ -3296,6 +3306,119 @@ export async function replaceProjectWorkingDir(
     throw new Error(body.message);
   }
   return (await resp.json()) as ReplaceProjectWorkingDirResponse;
+}
+
+// Grant or revoke the agent's write access to one linked directory. Linked
+// directories are read-only reference code by default. This route is the
+// user's own decision, made from the web UI: a browser request authorizes,
+// while an agent run is refused and has to ask through
+// `createLinkedDirAccessRequest` below. Revoking only removes authority.
+export async function setProjectLinkedDirAccess(
+  projectId: string,
+  request: SetProjectLinkedDirAccessRequest,
+  workspaceContext?: WorkspaceCollabContext | null,
+): Promise<SetProjectLinkedDirAccessResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (workspaceContext) {
+    Object.assign(headers, workspaceProjectHeaders(workspaceContext));
+  }
+  const resp = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/linked-dir-access`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(request),
+    },
+  );
+  if (!resp.ok) {
+    const body = await readApiErrorBody(resp);
+    throw new Error(body.message);
+  }
+  return (await resp.json()) as SetProjectLinkedDirAccessResponse;
+}
+
+// Ask for write access to one linked directory. Nothing is granted here: the
+// request waits in the chat until the user presses the confirmation button.
+// `alreadyGranted` means the directory is already whitelisted, so there is
+// nothing to decide and the requester may write.
+export async function createLinkedDirAccessRequest(
+  projectId: string,
+  request: CreateLinkedDirAccessRequest,
+  workspaceContext?: WorkspaceCollabContext | null,
+): Promise<CreateLinkedDirAccessRequestResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (workspaceContext) {
+    Object.assign(headers, workspaceProjectHeaders(workspaceContext));
+  }
+  const resp = await fetch(linkedDirAccessRequestsApiPath(projectId), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(request),
+  });
+  if (!resp.ok) {
+    const body = await readApiErrorBody(resp);
+    throw new Error(body.message);
+  }
+  return (await resp.json()) as CreateLinkedDirAccessRequestResponse;
+}
+
+export async function fetchLinkedDirAccessRequests(
+  projectId: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+  signal?: AbortSignal,
+): Promise<LinkedDirAccessRequestsResponse> {
+  const resp = await fetch(linkedDirAccessRequestsApiPath(projectId), {
+    headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : {},
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+  });
+  if (!resp.ok) {
+    const body = await readApiErrorBody(resp);
+    throw new Error(body.message);
+  }
+  return (await resp.json()) as LinkedDirAccessRequestsResponse;
+}
+
+// The user's answer to one pending request. Approving is what writes the
+// whitelist entry, and the daemon refuses this route for an agent run token.
+export async function resolveLinkedDirAccessRequest(
+  projectId: string,
+  requestId: string,
+  approve: boolean,
+  workspaceContext?: WorkspaceCollabContext | null,
+): Promise<ResolveLinkedDirAccessRequestResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (workspaceContext) {
+    Object.assign(headers, workspaceProjectHeaders(workspaceContext));
+  }
+  const resp = await fetch(linkedDirAccessRequestResolveApiPath(projectId, requestId), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ approve }),
+  });
+  if (!resp.ok) {
+    const body = await readApiErrorBody(resp);
+    throw new Error(body.message);
+  }
+  return (await resp.json()) as ResolveLinkedDirAccessRequestResponse;
+}
+
+// Single-request status read. Exposed for callers that want to follow one
+// request (the CLI does this while waiting); the web only needs the list.
+export async function fetchLinkedDirAccessRequest(
+  projectId: string,
+  requestId: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+): Promise<LinkedDirAccessRequestResponse> {
+  const resp = await fetch(linkedDirAccessRequestApiPath(projectId, requestId), {
+    headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : {},
+    cache: 'no-store',
+  });
+  if (!resp.ok) {
+    const body = await readApiErrorBody(resp);
+    throw new Error(body.message);
+  }
+  return (await resp.json()) as LinkedDirAccessRequestResponse;
 }
 
 // Hand-off (open project in local app). The daemon enumerates installed

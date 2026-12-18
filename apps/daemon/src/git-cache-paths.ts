@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { toHttpsGitRemoteUrl } from './services/git-remote-url.js';
+
 export const GIT_OBJECT_CACHE_DIR_NAME = 'git-object-cache';
 export const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
 export const GIT_CONTEXT_RUNNERS_DIR_NAME = 'runners';
@@ -36,7 +38,15 @@ export function normalizedRepositoryUrlForCache(repositoryUrl: string): string {
 }
 
 export function sameRepositoryUrlForCache(left: string, right: string): boolean {
-  return normalizedRepositoryUrlForCache(left) === normalizedRepositoryUrlForCache(right);
+  if (normalizedRepositoryUrlForCache(left) === normalizedRepositoryUrlForCache(right)) {
+    return true;
+  }
+  // An HTTPS fallback can leave `origin` on the HTTPS form of a configured
+  // SSH address, so that cache must still match the configured address. The
+  // cache key itself stays on the configured address: moving it would orphan
+  // existing caches and the task worktrees that record their absolute path.
+  return normalizedRepositoryUrlForCache(toHttpsGitRemoteUrl(left))
+    === normalizedRepositoryUrlForCache(toHttpsGitRemoteUrl(right));
 }
 
 export function repositoryCacheKey(repositoryUrl: string): string {

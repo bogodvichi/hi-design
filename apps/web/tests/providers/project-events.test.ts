@@ -289,6 +289,32 @@ describe('createProjectEventsConnection', () => {
     conn.close();
   });
 
+  // Linked-branch preview fallback: a thin signal that tells the open project
+  // view to reopen or reload the preview tab after a source change.
+  it('forwards linked-branch preview refresh signals scoped to the project', () => {
+    const seen: ProjectEvent[] = [];
+    const conn = createProjectEventsConnection(
+      'p1',
+      (evt) => seen.push(evt),
+      { EventSourceCtor: MockEventSource as unknown as typeof EventSource },
+    );
+    const es = MockEventSource.instances[0]!;
+    const payload = {
+      type: 'development-preview-refresh',
+      projectId: 'p1',
+      conversationId: 'c1',
+      url: 'http://127.0.0.1:5173/',
+      at: 7,
+    };
+    es.dispatch('development-preview-refresh', { data: JSON.stringify(payload) });
+    // Another project, a missing URL or a missing conversation cannot be acted on.
+    es.dispatch('development-preview-refresh', { data: JSON.stringify({ ...payload, projectId: 'p2' }) });
+    es.dispatch('development-preview-refresh', { data: JSON.stringify({ ...payload, url: '' }) });
+    es.dispatch('development-preview-refresh', { data: JSON.stringify({ ...payload, conversationId: 3 }) });
+    expect(seen).toEqual([payload]);
+    conn.close();
+  });
+
   it('reports connection status for poll-as-floor (ready → true, error → false)', () => {
     const statuses: boolean[] = [];
     const conn = createProjectEventsConnection(

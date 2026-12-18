@@ -32,7 +32,7 @@ import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
-  renderProjectGitWorktreeHint,
+  renderProjectGitWorktreeHintForRun,
 } from '../../git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
@@ -341,7 +341,7 @@ export function createOdNextInitialPromptBundleService(
       }
     }
     const projectGitWorktreeHint = project && projectId
-      ? renderProjectGitWorktreeHint(
+      ? await renderProjectGitWorktreeHintForRun(
         project.metadata,
         projectId,
         projectGitContextCheckoutPath ?? undefined,

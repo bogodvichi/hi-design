@@ -1,9 +1,9 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateLinkedDirs } from '../src/linked-dirs.js';
+import { isBlockedWriteGrantDir, validateLinkedDirs } from '../src/linked-dirs.js';
 
 /** Resolve macOS /var -> /private/var etc. so assertions match realpathSync. */
 function real(p: string): string {
@@ -122,4 +122,26 @@ test('resolves symlinks to real paths', () => {
   } finally {
     rmSync(tmp, { recursive: true });
   }
+});
+
+// Write access to a linked directory follows the user's explicit intent, but
+// the home root itself and the well-known credential stores inside it are
+// never a working directory: a grant there would hand the agent every
+// private key and cloud credential the user owns.
+test('blocks write grants for the home directory and credential stores', () => {
+  const home = real(homedir());
+  assert.equal(isBlockedWriteGrantDir(home), true);
+  for (const name of ['.ssh', '.aws', '.gnupg', '.kube', '.docker']) {
+    assert.equal(isBlockedWriteGrantDir(join(home, name)), true, name);
+    assert.equal(isBlockedWriteGrantDir(join(home, name, 'keys')), true, name);
+  }
+});
+
+test('allows write grants for ordinary directories under the home directory', () => {
+  const home = real(homedir());
+  assert.equal(isBlockedWriteGrantDir(join(home, 'projects', 'app')), false);
+  // A sibling whose name merely starts with a credential directory name is
+  // still an ordinary folder.
+  assert.equal(isBlockedWriteGrantDir(join(home, '.ssh-keys')), false);
+  assert.equal(isBlockedWriteGrantDir(real(tmpdir())), false);
 });

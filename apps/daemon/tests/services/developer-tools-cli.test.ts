@@ -28,6 +28,32 @@ it('sends task browser operations with the Run token and writes screenshots to t
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it('converts the running preview page into an offline document', async () => {
+  vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation', runId: 'run' }));
+  vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');
+  const capture = { file: 'preview-dist/orders.html', url: 'http://127.0.0.1:5173/orders', bytes: 12, inlined: 2, skipped: [] };
+  const status = { preview: { state: 'running' } };
+  const request = vi.fn(async () => new Response(JSON.stringify({ status, capture })));
+  vi.stubGlobal('fetch', request);
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const resolveBase = async () => 'http://127.0.0.1:1234';
+  await runDeveloperToolsCli(['capture-offline-page', '--file', 'preview-dist/orders.html', '--path', '/orders', '--json'], resolveBase);
+  expect(request).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:1234/api/projects/task/conversations/conversation/developer-tools', expect.objectContaining({
+    headers: expect.objectContaining({ authorization: 'Bearer odtt_test' }),
+    body: JSON.stringify({ action: 'capture-offline-page', file: 'preview-dist/orders.html', path: '/orders', runId: 'run' }),
+  }));
+  expect(JSON.parse(output.mock.calls[0]![0]).capture).toEqual(capture);
+  // Plain output reports the captured file next to the refreshed status.
+  await runDeveloperToolsCli(['capture-offline-page', '--file', 'preview-dist/orders.html'], resolveBase);
+  expect(request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+    body: JSON.stringify({ action: 'capture-offline-page', file: 'preview-dist/orders.html', runId: 'run' }),
+  }));
+  expect(JSON.parse(output.mock.calls[1]![0])).toEqual({ capture, status });
+  await expect(runDeveloperToolsCli(['capture-offline-page', '--path', '/orders'], resolveBase))
+    .rejects.toThrow('capture-offline-page requires --file');
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it('returns the structured browser failure and a nonzero exit code in JSON mode', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'task-browser-cli-'));
   const file = path.join(root, 'wait.json');

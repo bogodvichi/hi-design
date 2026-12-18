@@ -1006,6 +1006,85 @@ test('codex buildArgs omits model_reasoning_effort when reasoning is "default"',
   );
 });
 
+// ---- authorized writable roots across create and resume turns ---------------
+// A directory the user authorized for writing reaches Codex through
+// `--add-dir` on a create turn. `codex exec resume` rejects `--add-dir`, so a
+// resume turn has to restate the same directories as the sandbox config
+// override the sandbox is rebuilt from; otherwise the grant silently lapses
+// on the second turn. The sandbox policy itself depends on the host platform
+// (Windows keeps danger-full-access), so pin both branches explicitly instead
+// of inheriting whatever machine runs the suite.
+function withCodexSandboxPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
+  const originalPlatform = process.platform;
+  const originalSandbox = process.env.OD_CODEX_SANDBOX;
+  const originalWsl = process.env.WSL_DISTRO_NAME;
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  delete process.env.OD_CODEX_SANDBOX;
+  delete process.env.WSL_DISTRO_NAME;
+  try {
+    return run();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    if (originalSandbox === undefined) delete process.env.OD_CODEX_SANDBOX;
+    else process.env.OD_CODEX_SANDBOX = originalSandbox;
+    if (originalWsl === undefined) delete process.env.WSL_DISTRO_NAME;
+    else process.env.WSL_DISTRO_NAME = originalWsl;
+  }
+}
+
+test('codex buildArgs restates authorized writable dirs on a resume turn', () => {
+  const args = withCodexSandboxPlatform('darwin', () => codex.buildArgs(
+    '',
+    [],
+    ['/linked/writable'],
+    {},
+    { cwd: '/tmp/od-project', resumeSessionId: 'thread-1' },
+  ));
+
+  assert.equal(args.includes('--add-dir'), false);
+  assert.ok(
+    args.includes('sandbox_workspace_write.writable_roots=["/linked/writable"]'),
+    `expected a writable_roots override; args=${JSON.stringify(args)}`,
+  );
+  // The resume thread id stays the final argv entry.
+  assert.equal(args[args.length - 1], 'thread-1');
+});
+
+test('codex buildArgs keeps --add-dir on a fresh turn', () => {
+  const args = withCodexSandboxPlatform('darwin', () => codex.buildArgs(
+    '',
+    [],
+    ['/linked/writable'],
+    {},
+    { cwd: '/tmp/od-project' },
+  ));
+
+  assert.deepEqual(
+    args.slice(args.indexOf('--add-dir')),
+    ['--add-dir', '/linked/writable'],
+  );
+  assert.equal(
+    args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')),
+    false,
+  );
+});
+
+test('codex buildArgs omits writable roots on a danger-full-access resume turn', () => {
+  const args = withCodexSandboxPlatform('win32', () => codex.buildArgs(
+    '',
+    [],
+    ['/linked/writable'],
+    {},
+    { cwd: '/tmp/od-project', resumeSessionId: 'thread-1' },
+  ));
+
+  assert.ok(args.includes('sandbox_mode="danger-full-access"'));
+  assert.equal(
+    args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')),
+    false,
+  );
+});
+
 test('grok-build uses --prompt-file and never embeds the prompt in argv or stdin', () => {
   const prompt = 'summarize the current page layout';
   const promptFilePath = '/tmp/od-grok-prompt/prompt.md';

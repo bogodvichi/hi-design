@@ -328,22 +328,31 @@ export function resolveChatExtraAllowedDirs({
   skillsDir,
   designSystemsDir,
   linkedDirs = [],
+  linkedWritableDirs = [],
   existsSync = fs.existsSync,
 }: {
   agentId?: string | null;
   skillsDir?: string | null;
   designSystemsDir?: string | null;
   linkedDirs?: Array<string | null | undefined>;
+  /**
+   * Subset of `linkedDirs` the user explicitly authorized the agent to write
+   * to. Codex runs inside a real sandbox where every extra directory becomes a
+   * writable root, so it only ever receives these; read-only linked code stays
+   * outside its writable set.
+   */
+  linkedWritableDirs?: Array<string | null | undefined>;
   existsSync?: (path: string) => boolean;
 }): string[] {
   const isCodex =
     typeof agentId === 'string' && agentId.trim().toLowerCase() === 'codex';
   const candidates = isCodex
-    ? []
+    ? [...(Array.isArray(linkedWritableDirs) ? linkedWritableDirs : [])]
     : [
         skillsDir,
         designSystemsDir,
         ...(Array.isArray(linkedDirs) ? linkedDirs : []),
+        ...(Array.isArray(linkedWritableDirs) ? linkedWritableDirs : []),
       ];
   return Array.from(
     new Set(

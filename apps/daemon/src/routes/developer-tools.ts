@@ -1,13 +1,18 @@
 import type { Express } from 'express';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { pathContains } from '@open-design/platform';
 import {
+  DEVELOPMENT_PREVIEW_REFRESH_EVENT,
   RUN_STOPPED_BUILD_ERROR,
   type CompiledArtifactBuild,
   type DeveloperToolsAction,
   type DeveloperToolsStatus,
+  type DevelopmentPreviewRefreshSsePayload,
+  type ProjectFrontendCapabilities,
   type ProjectMetadata,
   type TaskCommandLogScope,
 } from '@open-design/contracts';
@@ -21,7 +26,7 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import {
   developerToolsGitContext,
   getSharedProjectGitContextCheckout,
@@ -30,13 +35,15 @@ import {
   projectWorktreePreparations,
 } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
-import { frontendCapabilities } from '../services/frontend-capabilities.js';
+import { frontendCapabilities, localServiceCapability } from '../services/frontend-capabilities.js';
+import type { OfflinePageCapture } from '../browser/offline-page.js';
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
 import { TaskBrowserError } from '../browser/task-browser-error.js';
 import type { RepresentativePageObservation } from '@open-design/contracts';
 import { makeIgnored } from '../project-watchers.js';
+import { isArtifactOutputPath } from '../artifact-output-dirs.js';
 import { isLikelyBlankCover, normalizeProjectCover } from '../artifacts/project-cover.js';
-import { updateProject } from '../db.js';
+import { SYNC_KEEPS_UPDATED_AT, updateProject } from '../db.js';
 
 const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
 /** Keep the Run watchdog fed while a daemon-owned compile command owns the turn. */
@@ -44,6 +51,16 @@ const BUILD_COMMAND_KEEPALIVE_INTERVAL_MS = 60_000;
 const sharedCapabilityCheckouts = new Map<string, Promise<void>>();
 const failedCapabilityCheckouts = new Set<string>();
 const completedCapabilityCheckouts = new Set<string>();
+/** Debounce before a burst of runtime file events becomes one refresh signal. */
+const PREVIEW_REFRESH_DEBOUNCE_MS = 750;
+
+interface PreviewWatcherEntry {
+  watcher: FSWatcher;
+  runtimeRoot: string;
+  /** Only a linked Git branch's runtime checkout may ask the client to refresh. */
+  gitLinked: boolean;
+  timer?: NodeJS.Timeout;
+}
 
 function selectedCapabilityBranch(metadata: ProjectMetadata | null | undefined) {
   const selection = metadata?.defaultGitBranch;
@@ -54,6 +71,62 @@ function selectedCapabilityBranch(metadata: ProjectMetadata | null | undefined) 
     ? selection.branch.trim()
     : '';
   return repositoryUrl && branch ? { repositoryUrl, branch } : null;
+}
+
+/**
+ * Capability detection answers "can this branch preview or compile?", which is
+ * a property of the selected repository/branch, not of a conversation or of a
+ * daemon process. A confirmed answer is therefore recorded in project
+ * metadata, so entering the task reads it instead of walking the tree again —
+ * including the first entry after a restart, which the in-memory confirmation
+ * cache cannot survive.
+ */
+function confirmedMetadataCapabilities(
+  metadata: ProjectMetadata | null | undefined,
+): ProjectFrontendCapabilities | null {
+  const selection = selectedCapabilityBranch(metadata);
+  const record = metadata?.frontendCapabilities;
+  if (!record || record.schemaVersion !== 1) return null;
+  // The answer belongs to the repository/branch that was scanned: a branch
+  // switch invalidates it instead of silently reusing it.
+  if ((record.repositoryUrl ?? '') !== (selection?.repositoryUrl ?? '')
+    || (record.branch ?? '') !== (selection?.branch ?? '')) return null;
+  // A scan that confirmed nothing is never recorded, so an older record can
+  // only be a positive one — but treat a negative record as "detect again".
+  return record.preview || record.build || record.service ? record : null;
+}
+
+/** Record a confirmed scan without reordering the task list. */
+function persistFrontendCapabilities(
+  ctx: RegisterDeveloperToolsRoutesDeps,
+  projectId: string,
+  record: ProjectFrontendCapabilities,
+): void {
+  try {
+    ctx.db.transaction(() => {
+      // Re-read inside the transaction: a concurrent metadata write (worktree
+      // activation, runtime dependencies, folder moves) must survive this one.
+      const current = ctx.projectStore.getProject(ctx.db, projectId);
+      const metadata = current?.metadata;
+      if (!current || !metadata) return;
+      const existing = metadata.frontendCapabilities;
+      if (existing
+        && existing.schemaVersion === record.schemaVersion
+        && existing.preview === record.preview
+        && existing.build === record.build
+        && existing.service === record.service
+        && (existing.repositoryUrl ?? '') === (record.repositoryUrl ?? '')
+        && (existing.branch ?? '') === (record.branch ?? '')) return;
+      updateProject(ctx.db, projectId, {
+        metadata: { ...metadata, frontendCapabilities: record },
+        // A capability read is not a task edit: it must not move the card.
+        updatedAt: SYNC_KEEPS_UPDATED_AT,
+      });
+    })();
+  } catch (error) {
+    console.warn('[developer-tools] capability record failed:',
+      error instanceof Error ? error.message : error);
+  }
 }
 
 /** Warm a read-only branch checkout without blocking a capability status read. */
@@ -128,6 +201,8 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   /** Isolated-browser checks and URL screenshots are injected by the server. */
   observePreviewPage: (url: string) => Promise<RepresentativePageObservation>;
   capturePreviewPage: (url: string) => Promise<string | null>;
+  /** Convert a page the running preview already rendered into an offline document. */
+  captureOfflinePage: (url: string) => Promise<OfflinePageCapture>;
   gitRuntimeSync?: GitRuntimeSync;
   taskBrowser: TaskBrowserService;
   authorizeProjectRequest: AuthorizeProjectRequest;
@@ -145,6 +220,12 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   syncPreviewCoverToHdw?: (projectId: string, coverBuffer: Buffer, projectDir: string) => Promise<void>;
   /** Notify mounted task lists after a local preview cover digest changes. */
   notifyPreviewCoverChanged?: (projectId: string, coverDigest: string) => void;
+  /**
+   * Files in a linked branch's runtime checkout changed while its preview
+   * service is running. The client reopens or reloads the preview tab so the
+   * latest source is visible without depending on hot reload.
+   */
+  notifyPreviewRefresh?: (projectId: string, payload: DevelopmentPreviewRefreshSsePayload) => void;
   /** The ready build receipt lets callers regenerate derived views, such as covers. */
   onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
 }
@@ -153,7 +234,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   const coverJobs = new Map<string, Promise<void>>();
   const coverForceRequested = new Map<string, boolean>();
-  const previewWatchers = new Map<string, { watcher: FSWatcher; runtimeRoot: string }>();
+  const previewWatchers = new Map<string, PreviewWatcherEntry>();
   /** Best-effort preview cover: only replaces a blank or missing cover so a
    * good static-file cover is not overwritten by an unverified screenshot. */
   async function storePreviewCover(projectId: string, projectDir: string, screenshotBase64: string,
@@ -236,25 +317,77 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const existing = previewWatchers.get(key);
     if (existing?.runtimeRoot === watchRoot) return;
     void closePreviewWatcher(key);
+    /** Compiled deliverables are build results, never a source edit to follow. */
+    const isCompiledOutput = (absPath: string): boolean => {
+      const relative = path.relative(watchRoot, absPath);
+      return Boolean(relative) && !relative.startsWith('..') && isArtifactOutputPath(relative);
+    };
+    const ignoreProjectPath = makeIgnored(watchRoot);
     const watcher = chokidar.watch(watchRoot, {
-      ignored: makeIgnored(watchRoot),
+      // A compile writes its outputs into these directories; neither the cover
+      // nor the preview tab is meant to follow that churn.
+      ignored: (absPath: string, stats?: Stats) => ignoreProjectPath(absPath, stats) || isCompiledOutput(absPath),
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
       followSymlinks: false,
     });
-    previewWatchers.set(key, { watcher, runtimeRoot: watchRoot });
-    let timer: NodeJS.Timeout | undefined;
-    watcher.on('all', () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => schedulePreviewCover(projectId, key, projectDir, { force: true }), 750);
+    const entry: PreviewWatcherEntry = { watcher, runtimeRoot: watchRoot, gitLinked: typeof runtimeRoot === 'string' };
+    previewWatchers.set(key, entry);
+    const flush = async (): Promise<void> => {
+      // A stopped preview (or a re-pointed watcher) already replaced this
+      // entry; the service it was watching is no longer the current one.
+      if (previewWatchers.get(key) !== entry) return;
+      schedulePreviewCover(projectId, key, projectDir, { force: true });
+      // Refresh is a linked-branch fallback only: a project without a Git
+      // branch, or one whose preview is not running, never signals. This
+      // path never starts or restarts a service the user stopped.
+      if (!entry.gitLinked) return;
+      if (ctx.developerTools.previewStatus(key, projectDir).state !== 'running') return;
+      // A compile owns the checkout while it runs, so the preview stays as the
+      // user left it until the build reports a result. An unreadable receipt
+      // fails open: the fallback must keep working.
+      if (await isCompiledArtifactBuilding(projectDir, key).catch(() => false)) return;
+      if (previewWatchers.get(key) !== entry) return;
+      const preview = ctx.developerTools.previewStatus(key, projectDir);
+      if (preview.state !== 'running' || !preview.url) return;
+      ctx.notifyPreviewRefresh?.(projectId, {
+        type: DEVELOPMENT_PREVIEW_REFRESH_EVENT,
+        projectId,
+        conversationId: key,
+        url: preview.url,
+        at: Date.now(),
+      });
+    };
+    watcher.on('all', (_event, changed) => {
+      // `ignored` already drops compiled outputs; this keeps a late event for a
+      // directory that was watched before it became one harmless.
+      if (isCompiledOutput(changed)) return;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        delete entry.timer;
+        void flush().catch(() => {});
+      }, PREVIEW_REFRESH_DEBOUNCE_MS);
     });
     watcher.on('error', () => {});
   }
   async function closePreviewWatcher(key: string): Promise<void> {
-    const watcher = previewWatchers.get(key);
-    if (!watcher) return;
+    const entry = previewWatchers.get(key);
+    if (!entry) return;
     previewWatchers.delete(key);
-    await watcher.watcher.close().catch(() => {});
+    if (entry.timer) clearTimeout(entry.timer);
+    await entry.watcher.close().catch(() => {});
+  }
+  /**
+   * A running linked-branch preview must also mirror the task directory into
+   * its runtime checkout, so an edit made in the session editor reaches the
+   * service before the refresh signal above is emitted. Idempotent: an
+   * already-mirrored pair returns immediately, and a missing checkout is
+   * ignored. Never armed without a runtime checkout, i.e. without a linked
+   * Git branch.
+   */
+  function mirrorTaskRootIntoRuntime(projectDir: string, runtimeRoot: string | null): void {
+    if (!runtimeRoot) return;
+    void (ctx.gitRuntimeSync?.ensure(projectDir, runtimeRoot) ?? Promise.resolve()).catch(() => {});
   }
   function latestUserDevelopmentAction(conversationId: string): 'preview' | 'build' | null {
     const row = ctx.db.prepare(`SELECT development_action AS developmentAction
@@ -309,7 +442,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const key = conversation.id;
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
   const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
-    || action === 'restart' || action === 'build-complete';
+    || action === 'restart' || action === 'build-complete' || action === 'capture-offline-page';
     const gitContext = developerToolsGitContext({
       projectsRoot: ctx.paths.PROJECTS_DIR,
       dataDir: ctx.paths.RUNTIME_DATA_DIR,
@@ -359,26 +492,48 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         } else {
           const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id, metadata: project.metadata });
+          const checkoutPending = projectWorktreePreparationState(projectWorktreePreparations, {
+            projectsRoot: ctx.paths.PROJECTS_DIR,
+            dataDir: ctx.paths.RUNTIME_DATA_DIR,
+            projectId: project.id,
+            metadata: project.metadata,
+          });
+          const confirmed = confirmedMetadataCapabilities(project.metadata);
           if (project.metadata?.framework === 'vue') {
             status.capabilities = {
               preview: true,
               build: true,
-              checkoutPending: projectWorktreePreparationState(projectWorktreePreparations, {
-                projectsRoot: ctx.paths.PROJECTS_DIR,
-                dataDir: ctx.paths.RUNTIME_DATA_DIR,
-                projectId: project.id,
-                metadata: project.metadata,
-              }),
+              service: false,
+              checkoutPending,
+            };
+          } else if (confirmed) {
+            // Metadata already answers this repository/branch, so entering the
+            // task must not scan the tree (or warm a shared checkout) again.
+            status.capabilities = {
+              preview: confirmed.preview,
+              build: confirmed.build,
+              service: git ? confirmed.service : false,
+              checkoutPending,
             };
           } else {
             // Existing artifact records remain openable, but capability buttons
             // describe the code on the currently selected branch, not history.
             status.capabilities = await frontendCapabilities(root, git, runtimeRoot ?? undefined);
             if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
+            const selection = selectedCapabilityBranch(project.metadata);
+            if (status.capabilities.preview || status.capabilities.build || status.capabilities.service) {
+              persistFrontendCapabilities(ctx, project.id, {
+                schemaVersion: 1,
+                preview: status.capabilities.preview,
+                build: status.capabilities.build,
+                service: status.capabilities.service,
+                ...(selection ? { repositoryUrl: selection.repositoryUrl, branch: selection.branch } : {}),
+                detectedAt: Date.now(),
+              });
+            }
             // The first capability read has no runner yet. Kick off a read-only
             // shared checkout in the background; the next poll can inspect it.
             if (!runtimeRoot && git && !(status.capabilities.preview && status.capabilities.build)) {
-              const selection = selectedCapabilityBranch(project.metadata);
               if (selection) {
                 const warming = warmSharedCapabilityCheckout({
                   ...selection,
@@ -394,6 +549,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           }
           // Entering a conversation is cheap: keep a healthy existing cover.
           if (status.preview.state === 'running' && status.preview.url) {
+            mirrorTaskRootIntoRuntime(root, runtimeRoot);
             schedulePreviewCover(project.id, key, root);
             watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
           } else {
@@ -429,6 +585,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
         }
         if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
+          mirrorTaskRootIntoRuntime(root, runtimeRoot);
           schedulePreviewCover(project.id, key, root, { force: true });
           watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
         }
@@ -444,6 +601,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const existingBuildFile = artifactPresent ? status.artifactFile ?? previousBuild?.outputFile : undefined;
           let previewConfig;
           let lastRecipe;
+          let service = false;
           if (body.action === 'prompt-preview') {
             const prepared = await ctx.developerTools.preparePreview(key, root, runtimeRoot ?? undefined);
             status = prepared.status;
@@ -455,6 +613,14 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             if (previousBuild?.status !== 'building') {
               status = await ctx.developerTools.beginBuild(key, root, undefined, runtimeRoot ?? undefined);
             }
+            // A branch that can only start a local service still compiles: its
+            // static templates are built by hand, otherwise the running
+            // preview page is captured. Never offered without a linked Git
+            // branch, and never when a real build pipeline exists.
+            const serviceRoot = gitContext ? runtimeRoot : null;
+            service = serviceRoot !== null && project.metadata?.framework !== 'vue'
+              && !(await frontendCapabilities(root, gitContext, serviceRoot)).build
+              && await localServiceCapability(serviceRoot);
           }
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
@@ -466,6 +632,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
             existingBuildFile,
+            service,
           }) });
         }
         case 'stop-build': {
@@ -540,6 +707,69 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           await captureCover(project.id, key, root, { force: true }).catch(() => {});
           return res.json({
             status: await ctx.developerTools.status(key, root, runtimeRoot ?? undefined),
+          });
+        }
+        case 'capture-offline-page': {
+          if (!toolGrant) return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'Offline capture requires an active Run token');
+          if (typeof body.file !== 'string') throw new Error('file is required');
+          const outputFile = assertCompiledOutputFile(body.file);
+          if (!/\.html?$/i.test(outputFile)) throw new Error('Offline capture must be written to an HTML file inside preview-dist');
+          const route = body.path ?? '/';
+          if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//')) {
+            throw new Error('path must be a preview route that starts with /');
+          }
+          // Hard gate: never without a linked Git branch that can start its own
+          // local service. An imported folder or a branch that lost its service
+          // entry must be refused, whatever the agent asks for.
+          if (!runtimeRoot || !gitContext || !await localServiceCapability(runtimeRoot)) {
+            return ctx.http.sendApiError(res, 403, 'FORBIDDEN',
+              'Offline capture requires a linked Git branch that can start its own local service');
+          }
+          let preview = ctx.developerTools.previewStatus(key, root);
+          if (preview.state !== 'running') {
+            preview = (await ctx.developerTools.preparePreview(key, root, runtimeRoot)).status.preview;
+          }
+          if (preview.state !== 'running' && preview.canRestart) {
+            try {
+              preview = (await ctx.developerTools.restart(key, root, undefined, runtimeRoot)).preview;
+            } catch { /* The refusal below tells the agent how to start the service. */ }
+          }
+          if (preview.state !== 'running' || !preview.url) {
+            return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED',
+              `Preview service is not running and could not be started automatically. Write ${JSON.stringify(path.join(runtimeRoot, 'preview.config.json'))} and run prompt-preview, then retry capture-offline-page.`);
+          }
+          const url = new URL(route, preview.url);
+          if (url.origin !== new URL(preview.url).origin) throw new Error('Capture path must stay on the preview origin');
+          const captured = await ctx.captureOfflinePage(url.href);
+          const after = ctx.developerTools.previewStatus(key, root);
+          if (after.state !== 'running' || after.url !== preview.url || after.instanceId !== preview.instanceId
+            || after.generation !== preview.generation) {
+            throw new Error('Preview changed while the page was captured; retry capture-offline-page');
+          }
+          // The runner is the build authority: build-complete mirrors its
+          // preview-dist into the task directory, so write there.
+          const segments = outputFile.split('/');
+          const runtimeCanonical = await realpath(runtimeRoot);
+          const directory = path.join(runtimeCanonical, ...segments.slice(0, -1));
+          await mkdir(directory, { recursive: true });
+          const canonicalDirectory = await realpath(directory);
+          if (!pathContains(runtimeCanonical, canonicalDirectory)) {
+            throw new Error('Compiled output must stay inside the branch runtime directory');
+          }
+          const target = path.join(canonicalDirectory, segments.at(-1)!);
+          if ((await lstat(target).catch(() => null))?.isSymbolicLink()) {
+            throw new Error('Compiled output must not be written through a symlink');
+          }
+          await writeFile(target, captured.html);
+          if (!pathContains(runtimeCanonical, await realpath(target))) {
+            throw new Error('Compiled output must stay inside the branch runtime directory');
+          }
+          return res.json({
+            status: await ctx.developerTools.status(key, root, runtimeRoot),
+            capture: {
+              file: outputFile, url: url.href, bytes: captured.html.byteLength,
+              inlined: captured.inlined, skipped: captured.skipped,
+            },
           });
         }
         case 'build-complete': {

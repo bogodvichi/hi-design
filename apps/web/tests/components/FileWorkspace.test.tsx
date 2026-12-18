@@ -105,7 +105,7 @@ vi.mock('../../src/components/DesignBrowserPanel', () => ({
     initialTitle?: string;
     initialUrl?: string;
     previewServiceUrl?: string | null;
-    navigateRequest?: { url: string; nonce: number };
+    navigateRequest?: { url: string; nonce: number; reload?: boolean };
     onPageSnapshotToast?: (event: {
       actionFileName?: string;
       actionLabel?: string;
@@ -125,6 +125,7 @@ vi.mock('../../src/components/DesignBrowserPanel', () => ({
       data-preview-service-url={previewServiceUrl ?? ''}
       data-navigate-url={navigateRequest?.url ?? ''}
       data-navigate-nonce={navigateRequest?.nonce ?? ''}
+      data-navigate-reload={navigateRequest?.reload ? 'true' : 'false'}
     >
       <button
         type="button"
@@ -2945,6 +2946,102 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(panel).toHaveAttribute('data-navigate-url', 'https://economist.com/');
       expect(panel).toHaveAttribute('data-preview-service-url', '');
     });
+  });
+
+  // Linked-branch refresh fallback: files behind a running preview changed, so
+  // the tab must show the latest source without the user having to click.
+  it('reloads and foregrounds an open preview tab for a refresh request', async () => {
+    const onTabsStateChange = vi.fn();
+    const previewServiceUrl = 'http://127.0.0.1:5173/';
+    const browserTabs = [{ id: '__browser__:dev-preview', label: 'Browser', url: previewServiceUrl }];
+
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        previewServiceUrl={previewServiceUrl}
+        isDeck={false}
+        tabsState={{ tabs: ['cover.html'], active: 'cover.html', browserTabs }}
+        browserOpenRequest={{ tabId: '__browser__:dev-preview', url: previewServiceUrl, nonce: 9, refreshIfOpen: true }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onTabsStateChange).toHaveBeenCalledWith({
+        tabs: ['cover.html'],
+        active: '__browser__:dev-preview',
+        browserTabs,
+      });
+    });
+    const panel = await screen.findByTestId('design-browser-panel');
+    expect(panel).toHaveAttribute('data-navigate-reload', 'true');
+    expect(panel).toHaveAttribute('data-navigate-url', previewServiceUrl);
+  });
+
+  it('leaves an open tab on another origin untouched for a refresh request', async () => {
+    const onTabsStateChange = vi.fn();
+    const browserTabs = [{ id: '__browser__:dev-preview', label: 'Browser', url: 'https://dribbble.com/' }];
+
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        isDeck={false}
+        tabsState={{ tabs: ['cover.html'], active: '__browser__:dev-preview', browserTabs }}
+        browserOpenRequest={{ tabId: '__browser__:dev-preview', url: 'http://127.0.0.1:5173/', nonce: 9, refreshIfOpen: true }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    const panel = await screen.findByTestId('design-browser-panel');
+    expect(panel).toHaveAttribute('data-navigate-reload', 'false');
+    expect(panel).toHaveAttribute('data-navigate-url', '');
+    expect(onTabsStateChange).not.toHaveBeenCalled();
+  });
+
+  it('opens a closed preview tab for a refresh request', async () => {
+    const onTabsStateChange = vi.fn();
+
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        previewServiceUrl="http://127.0.0.1:5173/"
+        isDeck={false}
+        tabsState={{ tabs: ['cover.html'], active: 'cover.html' }}
+        browserOpenRequest={{ tabId: '__browser__:dev-preview', url: 'http://127.0.0.1:5173/', nonce: 9, refreshIfOpen: true }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onTabsStateChange).toHaveBeenCalledWith({
+        tabs: ['cover.html'],
+        active: '__browser__:dev-preview',
+        browserTabs: [
+          {
+            id: '__browser__:dev-preview',
+            insertAfter: 'cover.html',
+            label: 'Browser',
+            title: '127.0.0.1',
+            url: 'http://127.0.0.1:5173/',
+          },
+        ],
+      });
+    });
+    const panel = await screen.findByTestId('design-browser-panel');
+    expect(panel).toHaveAttribute('data-navigate-reload', 'false');
+    expect(panel).toHaveAttribute('data-navigate-url', 'http://127.0.0.1:5173/');
   });
 
   it('opens a share request without dropping existing browser tabs', async () => {

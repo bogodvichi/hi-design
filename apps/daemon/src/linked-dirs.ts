@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 
 const BLOCKED_CANONICAL = (() => {
   const raw =
@@ -14,6 +15,7 @@ const BLOCKED_CANONICAL = (() => {
 })();
 
 const WIN_ROOT_RE = /^[A-Za-z]:\\?$/;
+const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'];
 
 function isFilesystemRoot(p: string): boolean {
   if (process.platform === 'win32') return WIN_ROOT_RE.test(p);
@@ -60,4 +62,19 @@ export function validateLinkedDirs(
     validated.push(realPath);
   }
   return { dirs: [...new Set(validated)] };
+}
+
+/**
+ * Home directory itself or a well-known credential store inside it. Reading
+ * reference code under the home directory is fine, but an explicit write
+ * grant must never hand the agent the home root or a private-key directory.
+ */
+export function isBlockedWriteGrantDir(realPath: string): boolean {
+  let home = os.homedir();
+  try { home = fs.realpathSync.native(home); } catch { /* not resolvable, keep as-is */ }
+  if (realPath === home) return true;
+  return CREDENTIAL_DIR_NAMES.some((name) => {
+    const dir = path.join(home, name);
+    return realPath === dir || realPath.startsWith(dir + path.sep);
+  });
 }

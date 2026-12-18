@@ -12,7 +12,27 @@ import {
   repositoryCacheKey,
   repositoryObjectCachePath,
   resolveRepositoryObjectCachePath,
+  sameRepositoryUrlForCache,
 } from '../src/git-cache-paths.js';
+
+it('treats an SSH address and its HTTPS form as the same repository', () => {
+  expect(sameRepositoryUrlForCache(
+    'git@iris.hikvision.com.cn:yebo/hi-design.git',
+    'https://iris.hikvision.com.cn/yebo/hi-design.git',
+  )).toBe(true);
+  expect(sameRepositoryUrlForCache(
+    'ssh://git@iris.hikvision.com.cn:2222/yebo/hi-design.git',
+    'git@iris.hikvision.com.cn:yebo/hi-design.git',
+  )).toBe(true);
+  expect(sameRepositoryUrlForCache(
+    'git@iris.hikvision.com.cn:yebo/hi-design.git',
+    'https://iris.hikvision.com.cn:yebo/other.git',
+  )).toBe(false);
+  // The cache key stays on the configured address so existing caches and the
+  // task worktrees pointing at them keep working.
+  expect(repositoryCacheKey('git@iris.hikvision.com.cn:yebo/hi-design.git'))
+    .not.toBe(repositoryCacheKey('https://iris.hikvision.com.cn/yebo/hi-design.git'));
+});
 
 it('derives short case-insensitive cache keys from normalized repository URLs and branches', () => {
   const repositoryUrl = 'https://example.com/team/repo.git';

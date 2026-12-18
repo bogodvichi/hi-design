@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { frontendCapabilities } from '../../src/services/frontend-capabilities.js';
+import { frontendCapabilities, localServiceCapability } from '../../src/services/frontend-capabilities.js';
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-')); });
@@ -32,7 +32,7 @@ it.each([
   const dependencies = Object.fromEntries(packages.split(' ').map(name => [name, '*']));
   await file('source/apps/client/package.json', JSON.stringify({ dependencies, scripts: { dev: 'custom dev', build: 'custom build' } }));
   await file('source/apps/client/' + entry);
-  expect(await frontendCapabilities(root, null)).toEqual({ preview, build, checkoutPending: false });
+  expect(await frontendCapabilities(root, null)).toEqual({ preview, build, service: false, checkoutPending: false });
 });
 
 it('detects explicit static export and a changed framework configuration without launching the project', async () => {
@@ -49,10 +49,10 @@ it('keeps confirmed frontend capabilities across later checks', async () => {
     scripts: { dev: 'custom dev', build: 'custom build' },
   }));
   await file('source/apps/client/index.html');
-  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, checkoutPending: false });
+  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, service: false, checkoutPending: false });
 
   await rm(path.join(root, 'source'), { recursive: true });
-  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, checkoutPending: false });
+  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, service: false, checkoutPending: false });
 });
 
 it.each([
@@ -98,7 +98,7 @@ it('treats standalone HTML and generated output as preview-only evidence', async
   await file('reference/source/package.json', JSON.stringify({ dependencies: { 'react-dom': '*' }, scripts: { build: 'company-export' } }));
   await file('reference/source/src/main.tsx');
   expect(await frontendCapabilities(task, { directory: path.join(root, 'reference'), preparing: true }))
-    .toEqual({ preview: true, build: true, checkoutPending: true });
+    .toEqual({ preview: true, build: true, service: false, checkoutPending: true });
   await file('task/preview.config.json', '{}');
   expect(await frontendCapabilities(task, null)).toMatchObject({ preview: true, build: true });
 });
@@ -115,7 +115,7 @@ it('reports an artifact-only branch as previewable but not buildable', async () 
     expect(await frontendCapabilities(root, {
       directory: path.join(runtime, 'missing-reference'),
       preparing: false,
-    }, runtime)).toEqual({ preview: true, build: false, checkoutPending: false });
+    }, runtime)).toEqual({ preview: true, build: false, service: false, checkoutPending: false });
   } finally {
     await rm(runtime, { recursive: true, force: true });
   }
@@ -133,7 +133,59 @@ it('discovers build capability from the selected branch runtime', async () => {
     expect(await frontendCapabilities(root, {
       directory: path.join(runtime, 'missing-reference'),
       preparing: false,
-    }, runtime)).toEqual({ preview: true, build: true, checkoutPending: false });
+    }, runtime)).toEqual({ preview: true, build: true, service: true, checkoutPending: false });
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+it('offers service compilation only for a linked branch that can start a local service', async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-service-'));
+  try {
+    await writeFile(path.join(runtime, 'package.json'), JSON.stringify({
+      dependencies: { express: '*' },
+      scripts: { start: 'node server.js' },
+    }));
+    await writeFile(path.join(runtime, 'server.js'), 'require("express");');
+    const git = { directory: path.join(runtime, 'missing-reference'), preparing: false };
+    expect(await frontendCapabilities(root, git, runtime))
+      .toEqual({ preview: false, build: false, service: true, checkoutPending: false });
+    // The Git reference checkout alone is enough evidence when no runner exists yet.
+    expect((await frontendCapabilities(root, { directory: runtime, preparing: false })).service).toBe(true);
+    expect(await localServiceCapability(runtime)).toBe(true);
+    // The same tree without a linked repository never offers service compilation.
+    expect((await frontendCapabilities(root, null, runtime)).service).toBe(false);
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+it('never treats a preview config or a bundler dependency alone as local-service evidence', async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-no-service-'));
+  try {
+    await writeFile(path.join(runtime, 'preview.config.json'), '{"static":true,"cwd":".","path":"/"}');
+    await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+    const git = { directory: path.join(runtime, 'missing-reference'), preparing: false };
+    expect((await frontendCapabilities(root, git, runtime)).service).toBe(false);
+    expect(await localServiceCapability(runtime)).toBe(false);
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+it('re-reads the branch before authorizing service compilation', async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-service-lost-'));
+  try {
+    await writeFile(path.join(runtime, 'package.json'), JSON.stringify({
+      dependencies: { express: '*' },
+      scripts: { start: 'node server.js' },
+    }));
+    const git = { directory: path.join(runtime, 'missing-reference'), preparing: false };
+    expect((await frontendCapabilities(root, git, runtime)).service).toBe(true);
+    await rm(path.join(runtime, 'package.json'));
+    expect(await localServiceCapability(runtime)).toBe(false);
+    // Status stays sticky for the panel; only the fresh gate refuses.
+    expect((await frontendCapabilities(root, git, runtime)).service).toBe(true);
   } finally {
     await rm(runtime, { recursive: true, force: true });
   }

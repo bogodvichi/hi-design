@@ -107,6 +107,13 @@ export interface DeveloperToolsStatus {
   capabilities?: {
     preview: boolean;
     build: boolean;
+    /**
+     * A linked Git branch can start a local service on its own (express and
+     * friends). Such branches support compilation even without a build
+     * pipeline: static templates are compiled directly, otherwise the running
+     * preview page is captured into an offline document.
+     */
+    service: boolean;
     checkoutPending: boolean;
   };
   preview: {
@@ -143,6 +150,11 @@ export type DeveloperToolsAction = (
   | { action: 'start'; config: PreviewLaunchConfig }
   | { action: 'stop' | 'restart'; instanceId?: string }
   | { action: 'capture-cover' }
+  /**
+   * Convert the running preview page into a standalone offline document. Only
+   * available to a linked Git branch that can start its own local service.
+   */
+  | { action: 'capture-offline-page'; file: string; path?: string }
   | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string; recipe?: BuildRecipe }
   | { action: 'build-failed'; buildId: string; error: string }
 ) & { runId?: string };
@@ -153,6 +165,16 @@ export interface DeveloperToolsResponse {
   prompt?: string;
   /** Result of a daemon-owned logged command. */
   run?: TaskCommandRunResult;
+  /** Result of converting a running preview page into an offline document. */
+  capture?: {
+    file: string;
+    url: string;
+    bytes: number;
+    /** Assets rewritten into the document as data: URLs. */
+    inlined: number;
+    /** Resources that could not be inlined; each entry names a skipped reference. */
+    skipped: string[];
+  };
 }
 
 /** Marks a build retired because its owning Run stopped. */

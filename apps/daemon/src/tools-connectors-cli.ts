@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 
+import { gitRemoteUrlAttempts } from './services/git-remote-url.js';
+
 type JsonObject = Record<string, unknown>;
 
 interface CliError {
@@ -1028,21 +1030,25 @@ async function cloneGithubRepository(
   cloneDir: string,
   ref: string | undefined,
 ): Promise<LocalGitHubCloneResult> {
-  const repoUrl = /^https?:\/\//iu.test(repo.source) || repo.source.startsWith('git@')
+  const configuredUrl = /^https?:\/\//iu.test(repo.source) || repo.source.startsWith('git@')
     ? repo.source
     : `https://github.com/${repo.owner}/${repo.repo}.git`;
   const gitArgs = ['clone', '--depth=1', '--single-branch'];
   if (ref) gitArgs.push('--branch', ref);
-  gitArgs.push(repoUrl, cloneDir);
 
-  const gitResult = await runProcessBuffered('git', gitArgs, {
-    timeoutMs: GITHUB_CLONE_TIMEOUT_MS,
-    env: { GIT_TERMINAL_PROMPT: '0' },
-  });
-  if (gitResult.ok) return { method: 'git', warnings: [] };
+  // The configured address is cloned first; an SSH address that cannot reach
+  // GitHub falls back to its HTTPS form before the authenticated CLI clone.
+  let gitFailure = '';
+  for (const remoteUrl of gitRemoteUrlAttempts(configuredUrl)) {
+    const gitResult = await runProcessBuffered('git', [...gitArgs, remoteUrl, cloneDir], {
+      timeoutMs: GITHUB_CLONE_TIMEOUT_MS,
+      env: { GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (gitResult.ok) return { method: 'git', warnings: [] };
 
-  await rm(cloneDir, { recursive: true, force: true });
-  const gitFailure = summarizeProcessFailure('git clone', gitResult);
+    await rm(cloneDir, { recursive: true, force: true });
+    gitFailure = summarizeProcessFailure('git clone', gitResult);
+  }
   const gh = await checkGitHubCliAuthentication();
   if (!gh.installed) {
     throw new Error(

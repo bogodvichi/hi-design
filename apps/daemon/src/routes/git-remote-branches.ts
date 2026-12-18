@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode } from '@open-design/contracts';
 import type { Express, RequestHandler } from 'express';
 
+import { gitRemoteUrlAttempts } from '../services/git-remote-url.js';
+
 const execFileAsync = promisify(execFile);
 
 export function isSupportedGitRemoteUrl(value: string): boolean {
@@ -86,36 +88,43 @@ export function registerGitRemoteBranchRoutes(
       if (!res.writableEnded) controller.abort();
     });
 
-    try {
-      const { stdout } = await execFileAsync(
-        'git',
-        ['ls-remote', '--heads', '--', url],
-        {
-          env: {
-            ...process.env,
-            LC_ALL: 'C',
-            // Git itself has no TTY here; GCM can still show its desktop prompt when opted in.
-            GIT_ASKPASS: '',
-            GIT_TERMINAL_PROMPT: '0',
-            GCM_INTERACTIVE: credentialPrompt ? 'auto' : 'never',
-            SSH_ASKPASS_REQUIRE: 'never',
+    // The configured address is queried as typed. An SSH address that cannot
+    // list branches is retried over its HTTPS form; the last attempt decides
+    // the reported error.
+    let lastError: unknown;
+    for (const remoteUrl of gitRemoteUrlAttempts(url)) {
+      try {
+        const { stdout } = await execFileAsync(
+          'git',
+          ['ls-remote', '--heads', '--', remoteUrl],
+          {
+            env: {
+              ...process.env,
+              LC_ALL: 'C',
+              // Git itself has no TTY here; GCM can still show its desktop prompt when opted in.
+              GIT_ASKPASS: '',
+              GIT_TERMINAL_PROMPT: '0',
+              GCM_INTERACTIVE: credentialPrompt ? 'auto' : 'never',
+              SSH_ASKPASS_REQUIRE: 'never',
+            },
+            signal: controller.signal,
+            timeout: 120_000,
+            maxBuffer: 4 * 1024 * 1024,
           },
-          signal: controller.signal,
-          timeout: 120_000,
-          maxBuffer: 4 * 1024 * 1024,
-        },
-      );
-      return res.json({
-        ok: true,
-        url,
-        branches: parseGitLsRemoteBranches(stdout),
-      });
-    } catch (error) {
-      if (controller.signal.aborted) return;
-
-      const code = classifyGitError(error as ExecFileException & { stderr?: string });
-      const status = code === 'GIT_NOT_FOUND' ? 400 : code === 'GIT_REMOTE_TIMEOUT' ? 504 : 502;
-      return res.status(status).json(branchError(code));
+        );
+        return res.json({
+          ok: true,
+          url,
+          branches: parseGitLsRemoteBranches(stdout),
+        });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        lastError = error;
+      }
     }
+
+    const code = classifyGitError(lastError as ExecFileException & { stderr?: string });
+    const status = code === 'GIT_NOT_FOUND' ? 400 : code === 'GIT_REMOTE_TIMEOUT' ? 504 : 502;
+    return res.status(status).json(branchError(code));
   });
 }
