@@ -3042,7 +3042,6 @@ export const en: Dict = {
   'chat.activeFileViewingLabel': 'Viewing',
   'chat.activeFileDismiss': 'Stop referencing current file',
   'chat.activeFilePlaceholder': 'Ask HiDesign about {file}...',
-  'chat.designArtifactsShowMore': 'Show {count} more design files',
   'chat.mode.chat.label': 'Ask',
   'chat.mode.chat.title': 'Ask mode',
   'chat.mode.chat.summary': 'For quick answers, edits, planning, and discussion without assuming a design artifact must be created.',

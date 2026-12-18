@@ -36,7 +36,7 @@ import {
 } from './comment-send-result';
 import {
   commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
-  installCommentCardTooltips, pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  commentTargetRecovery, installCommentCardTooltips, pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
@@ -9556,7 +9556,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setStrokePoints([]);
   }, [commentPreview]);
   const previewStateKey = `${projectId}:${file.name}`;
-  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey]);
+
   const [slideState, setSlideState] = useState<SlideState | null>(
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
@@ -11282,6 +11282,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
   const srcDocTransportGeneration = srcDocTransport.generation;
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, srcDocTransport.sourceFingerprint]);
   const srcDoc = srcDocTransport.srcDoc;
   const expectedSrcDocTransportGenerationRef = useRef(srcDocTransportGeneration);
   expectedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
@@ -12918,6 +12919,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       target?.postMessage({
         type: 'od:comment-focus',
         homeOnly: commentFocus.homeOnly,
+        staged: commentReplay === id,
+        mountedOnly: commentFocus.mountedOnly,
         requestId: id,
         commentId: comment.id,
         elementId: comment.elementId,
@@ -12929,12 +12932,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }, '*');
     };
     if (nativeReplay) window.addEventListener('message', onReplayReady);
+    const pendingFrame = !nativeReplay && commentReplay === id ? commentReplayFrame : null;
+    pendingFrame?.addEventListener('load', sendFocus);
     sendFocus();
     // The srcDoc transport can still be writing the artboard when the user
     // opens a card. The bridge deduplicates requests within each document.
     const timer = window.setInterval(sendFocus, 240);
     return () => {
       if (nativeReplay) window.removeEventListener('message', onReplayReady);
+      pendingFrame?.removeEventListener('load', sendFocus);
       window.clearInterval(timer);
     };
   }, [applicationPreview, boardMode, commentCanvasPanEnabled, commentFocus, commentPreview, commentPreviewCanvasNode,
@@ -13101,6 +13107,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setHoveredCommentTarget(null);
           setUnlocatedCommentId(focus.comment.id);
           return;
+        }
+        const saved = focus.comment;
+        if (data.locationKind === 'exact' && onRecoverPreviewComment && !saved.position.anchorId
+          && isPreviewCommentAuthor(saved, myMemberId, sharedComments)) {
+          const recovery = commentTargetRecovery(saved, target.position);
+          if (recovery) {
+            const key = JSON.stringify([previewStateKey, saved.id, recovery]);
+            if (!recoveryWrites.current.has(key)) {
+              recoveryWrites.current.add(key);
+              void onRecoverPreviewComment(saved.id, recovery).then(ok => {
+                if (!ok) recoveryWrites.current.delete(key);
+              }, () => recoveryWrites.current.delete(key));
+            }
+          }
         }
         if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
         // The focus result can arrive before the visibility update for the revealed target.
@@ -13291,7 +13311,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, myMemberId, onRecoverPreviewComment, previewComments, previewStateKey, projectId, commentPreview, scheduleHoverCardDismiss, sharedComments, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -16740,7 +16760,7 @@ async function openReviewListModal() {
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
   const coveredPreviewStyle = showCommentReplay ? { opacity: 0, pointerEvents: 'none' } as const : undefined;
-  const commentReplayPreview = boardMode && [previewFrames.visible, previewFrames.pending].map(id => id && (
+  const commentReplayPreview = boardMode && previewFrames.frames?.map(id => (
     <iframe
       key={id}
       ref={id === commentReplay ? setCommentReplayFrame : undefined}
@@ -16748,6 +16768,7 @@ async function openReviewListModal() {
       data-replay-id={id}
       data-testid={id === commentReplay ? 'artifact-comment-replay-frame' : 'artifact-comment-retained-frame'}
       aria-hidden={id !== previewFrames.visible || undefined}
+      inert={id !== previewFrames.visible && id !== previewFrames.pending || undefined}
       tabIndex={-1}
       sandbox={applicationPreview ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
       src={applicationPreview?.url}

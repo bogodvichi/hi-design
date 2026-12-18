@@ -16,6 +16,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as host from '@open-design/host';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
+import { WorkspaceTabsBar } from '../../src/components/WorkspaceTabsBar';
+import { OPEN_WORKSPACE_TAB_EVENT } from '../../src/components/workspaceTabEvents';
 import * as registry from '../../src/providers/registry';
 import type { ChatMessage } from '../../src/types';
 
@@ -41,6 +43,61 @@ function messageWithText(text: string): ChatMessage {
 }
 
 describe('AssistantMessage — chat file-link routing (#1239)', () => {
+  it.each([
+    ['/projects/linked-task', null, null],
+    ['http://127.0.0.1:56321/projects/linked-task/conversations/linked-thread', 'linked-thread', null],
+    ['http://localhost:56321/projects/linked-task/conversations/linked-thread/files/drafts/Mock%20Page.html', 'linked-thread', 'drafts/Mock Page.html'],
+  ])('opens the linked task in a workspace tab for %s', (href, conversationId, fileName) => {
+    const onOpenTab = vi.fn();
+    window.addEventListener(OPEN_WORKSPACE_TAB_EVENT, onOpenTab);
+    try {
+      render(
+        <AssistantMessage
+          message={messageWithText(`[打开「任务」](${href})`)}
+          streaming={false}
+          projectId="current-task"
+        />,
+      );
+
+      expect(fireEvent.click(screen.getByRole('link', { name: '打开「任务」' }))).toBe(false);
+      expect(onOpenTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        detail: { route: { kind: 'project', projectId: 'linked-task', conversationId, fileName } },
+      }));
+    } finally {
+      window.removeEventListener(OPEN_WORKSPACE_TAB_EVENT, onOpenTab);
+    }
+  });
+
+  it('retains the source task tab and reuses the linked task tab', () => {
+    window.history.replaceState(null, '', '/projects/current-task/conversations/source-thread');
+    const { container } = render(
+      <>
+        <WorkspaceTabsBar
+          route={{ kind: 'project', projectId: 'current-task', conversationId: 'source-thread', fileName: null }}
+          projects={[]}
+        />
+        <AssistantMessage
+          message={messageWithText('[打开「任务」](http://localhost:56321/projects/linked-task/conversations/linked-thread)')}
+          streaming={false}
+          projectId="current-task"
+        />
+      </>,
+    );
+    const sourceTab = container.querySelector('[data-workspace-tab-id^="project:current-task:"]');
+    expect(sourceTab).toHaveAttribute('aria-selected', 'true');
+
+    const link = screen.getByRole('link', { name: '打开「任务」' });
+    expect(fireEvent.click(link)).toBe(false);
+    expect(fireEvent.click(link)).toBe(false);
+
+    const destinationTabs = container.querySelectorAll('[data-workspace-tab-id^="project:linked-task:"]');
+    expect(destinationTabs).toHaveLength(1);
+    expect(destinationTabs[0]).toHaveAttribute('aria-selected', 'true');
+    expect(sourceTab).toHaveAttribute('aria-selected', 'false');
+    expect(sourceTab).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/projects/linked-task/conversations/linked-thread');
+  });
+
   it('refreshes a saved loopback preview in the system browser and keeps the file link in the workspace', async () => {
     const oldPreview = 'http://127.0.0.1:56683/api/projects/project-1/preview/expired-scope/drafts/Mock%20Page.html#details';
     const freshPaths = [
@@ -476,11 +533,14 @@ describe('AssistantMessage — chat file-link routing (#1239)', () => {
     expect(clickEvent.defaultPrevented).toBe(false);
   });
 
-  it('does not intercept external https:// URLs — preserves default target="_blank" behavior', () => {
+  it.each([
+    'https://example.com/docs',
+    'https://example.com/projects/linked-task/conversations/linked-thread',
+  ])('leaves the external URL %s for the browser', (href) => {
     const onRequestOpenFile = vi.fn();
     const { container } = render(
       <AssistantMessage
-        message={messageWithText('See [docs](https://example.com/docs) for context.')}
+        message={messageWithText(`See [docs](${href}) for context.`)}
         streaming={false}
         projectId="project-1"
         onRequestOpenFile={onRequestOpenFile}
@@ -489,7 +549,7 @@ describe('AssistantMessage — chat file-link routing (#1239)', () => {
 
     const anchor = container.querySelector('a.md-link');
     expect(anchor).not.toBeNull();
-    expect(anchor?.getAttribute('href')).toBe('https://example.com/docs');
+    expect(anchor?.getAttribute('href')).toBe(href);
     const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
     anchor!.dispatchEvent(clickEvent);
     expect(onRequestOpenFile).not.toHaveBeenCalled();

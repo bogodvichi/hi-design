@@ -3129,7 +3129,6 @@ export const zhCN: Dict = {
   "chat.activeFileViewingLabel": "当前查看",
   "chat.activeFileDismiss": "取消引用当前文件",
   "chat.activeFilePlaceholder": "向 HiDesign 询问 {file}...",
-  "chat.designArtifactsShowMore": "再显示 {count} 个设计文件",
   "chat.mode.chat.label": "提问",
   "chat.mode.chat.title": "Ask 模式",
   "chat.mode.chat.summary":

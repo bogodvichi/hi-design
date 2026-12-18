@@ -3,8 +3,9 @@ type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } };
 type Position = {
+  anchorId?: string;
   homePoint?: unknown;
-  artifactAnchor?: WithDisplay & { target?: { tag: string; selector?: string }; imageRevision?: string };
+  artifactAnchor?: WithDisplay & { sourceRevision?: string; target?: { tag: string; selector?: string }; imageRevision?: string };
   reference?: { unresolved?: WithDisplay };
 };
 type FocusResult = {
@@ -18,7 +19,8 @@ type FocusResult = {
 export type CommentPreviewState<T> = {
   visible: string | null;
   pending: string | null;
-  focus: { id: string; comment: T; homeOnly: boolean } | null;
+  frames?: string[];
+  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean } | null;
 };
 
 // Serialized into the standalone preview too. A null visible id means the
@@ -33,7 +35,19 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   let state: CommentPreviewState<T> = { visible: null, pending: null, focus: null };
   let timer: ReturnType<typeof setTimeout>;
 
+  // Keep at most three recently verified replays alongside the visible one.
+  // Never reorder mounted iframes: moving a frame reloads its document.
+  const recent = new Map<string, string[]>();
+  let native = false;
+  function identity(comment: T) {
+    const { anchorId, artifactAnchor } = comment.position;
+    return anchorId && artifactAnchor?.sourceRevision
+      ? JSON.stringify([comment.id, anchorId, artifactAnchor.sourceRevision]) : undefined;
+  }
   function publish(next: CommentPreviewState<T>) {
+    const frames = (state.frames ?? []).filter(id => recent.has(id) || id === next.visible || id === next.pending);
+    if (next.pending && !frames.includes(next.pending)) frames.push(next.pending);
+    if (frames.length) next.frames = frames;
     state = next;
     host.render(next);
   }
@@ -43,7 +57,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     if (state.focus) host.abort(state.focus.id);
   }
 
-  function request(comment: T, stage?: 'locate' | 'home') {
+  function request(comment: T, stage?: 'locate' | 'home', mounted?: string) {
     stop();
     const id = host.requestId();
     const { position } = comment;
@@ -51,11 +65,16 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
+      if (mounted) {
+        recent.delete(mounted);
+        return request(comment);
+      }
       if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
       cancel();
       host.timedOut(comment);
-    }, timeout);
-    publish({ visible: state.visible, pending: stage ? id : null, focus: { id, comment, homeOnly: stage === 'home' } });
+    }, mounted ? 750 : timeout);
+    publish({ visible: state.visible, pending: mounted ?? (stage ? id : null),
+      focus: { id, comment, homeOnly: stage === 'home', ...(mounted ? { mountedOnly: true } : {}) } });
   }
 
   function cancel() {
@@ -67,6 +86,14 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   return {
     get focus() { return state.focus; },
     start(comment: T, options: { recovered: boolean; native?: boolean }) {
+      native = Boolean(options.native);
+      if (native) recent.clear();
+      const key = identity(comment);
+      if (key && host.canReplay(comment) && !(state.visible && recent.get(state.visible)?.includes(key))) {
+        for (const [frame, keys] of recent) {
+          if (frame !== state.visible && keys.includes(key)) return request(comment, undefined, frame);
+        }
+      }
       const anchor = comment.position.artifactAnchor;
       const steps = anchor?.display?.steps;
       const entry = steps?.length === 1 ? steps[0] : undefined;
@@ -85,6 +112,11 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       if (!focus || focus.id !== id || focus.comment.id !== commentId) return false;
       const { comment, homeOnly } = focus;
       const { position } = comment;
+      if (focus.mountedOnly && pending && (!valid || data.hidden || data.locationKind !== 'exact')) {
+        recent.delete(pending);
+        request(comment);
+        return false;
+      }
       if (!homeOnly && host.canReplay(comment) && (position.homePoint || position.artifactAnchor)) {
         if (!pending && data.locationReason === 'blockedByOverlay') {
           request(comment, 'locate');
@@ -96,12 +128,23 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         }
       }
       clearTimeout(timer);
-      publish({ visible: pending && valid && !data.hidden ? pending : visible, pending: null, focus: null });
+      const confirmed = pending && valid && !data.hidden ? pending : visible;
+      const key = identity(comment);
+      if (!native && confirmed && key && valid && !data.hidden && data.locationKind === 'exact') {
+        // Opening a modal changes the usable branch even if the original DOM survives behind it.
+        const popup = position.artifactAnchor?.display?.steps.some(step => step.kind !== 'view');
+        const keys = popup ? [] : recent.get(confirmed) ?? [];
+        recent.delete(confirmed);
+        recent.set(confirmed, [key, ...keys.filter(value => value !== key)].slice(0, 8));
+        if (recent.size > 4) recent.delete(recent.keys().next().value!);
+      }
+      publish({ visible: confirmed, pending: null, focus: null });
       return true;
     },
     cancel,
     reset(keepFocus = false) {
       if (!state.visible && !state.focus) return;
+      recent.clear();
       if (!keepFocus) stop();
       publish({ visible: null, pending: null, focus: keepFocus ? state.focus : null });
     },
@@ -189,6 +232,34 @@ export function installCommentCardTooltips(panel: HTMLElement) {
 export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
   const { anchorId, reference } = comment.position;
   return `od-comment-display:${JSON.stringify([previewKey, comment.id, anchorId ?? reference?.fingerprint])}`;
+}
+
+// Shared by the task viewer and the standalone share document. The host
+// checks authorship and the active focus request before proposing a repair.
+export function commentTargetRecovery<Region>(
+  comment: { parentId?: string; elementId: string; position: {
+    anchorId?: string; pageId?: string; contentPoint?: { region?: unknown; containerSelector?: string };
+    reference?: { unresolved?: { reason?: string; sourceRevision: string } };
+  } },
+  located: { anchorId?: string; contentPoint?: { region?: Region };
+    artifactAnchor?: { sourceRevision: string; target: { tag?: string; childTags?: string; resourceHash?: string } } },
+) {
+  const saved = comment.position;
+  if (comment.parentId || saved.anchorId) return;
+  const { anchorId, artifactAnchor, contentPoint } = located;
+  if (comment.elementId.startsWith('pin-') && saved.pageId && !saved.reference
+    && saved.contentPoint && !saved.contentPoint.containerSelector && !saved.contentPoint.region && contentPoint?.region) {
+    return { pageId: saved.pageId, region: contentPoint.region };
+  }
+  const pending = saved.reference?.unresolved;
+  if (anchorId && artifactAnchor?.target?.tag === 'img' && artifactAnchor.target.resourceHash
+    && pending?.reason === 'targetInsufficient' && pending.sourceRevision === artifactAnchor.sourceRevision) {
+    return { anchorId, sourceRevision: artifactAnchor.sourceRevision, resourceHash: artifactAnchor.target.resourceHash };
+  }
+  if (anchorId && artifactAnchor?.target?.childTags && pending && !pending.reason
+    && pending.sourceRevision === artifactAnchor.sourceRevision) {
+    return { anchorId, sourceRevision: artifactAnchor.sourceRevision, childTags: artifactAnchor.target.childTags };
+  }
 }
 
 export function recoveredCommentEvidence(comment: { position: SavedPosition; selector: string }, recovery: {

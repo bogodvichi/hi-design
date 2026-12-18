@@ -2062,6 +2062,7 @@ function MembersTable({
 // ---------------------------------------------------------------------------
 
 interface FolderViewProps {
+  active?: boolean;
   onCreateTask?: (
     workspaceId: string,
     folderId: string | null,
@@ -2085,7 +2086,7 @@ interface FolderViewProps {
   ) => Promise<void> | void;
 }
 
-export function FolderView({ teamId, folderId, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
+export function FolderView({ teamId, folderId, active = true, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
   const t = useT();
   const [breadcrumb, setBreadcrumb] = useState<BreadcrumbItem[]>([]);
   const [teamName, setTeamName] = useState<string | null>(null);
@@ -2284,6 +2285,7 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
         <FoldersPanel
           teamId={teamId}
           folderId={folderId}
+          active={active}
           workspaceName={teamName?.trim() || t('teamSpace.defaultTitle')}
           ancestorFolderNames={breadcrumb.map((item) => item.folderName)}
           workspaceContext={teamWorkspaceContext}
@@ -2305,6 +2307,7 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
 function FoldersPanel({
   teamId,
   folderId,
+  active,
   workspaceName,
   ancestorFolderNames,
   workspaceContext,
@@ -2320,6 +2323,7 @@ function FoldersPanel({
 }: {
   teamId?: string;
   folderId?: string;
+  active: boolean;
   workspaceName: string;
   ancestorFolderNames: string[];
   workspaceContext: WorkspaceCollabContext | null;
@@ -2451,11 +2455,11 @@ function FoldersPanel({
     };
   }, [teamId, folderId]);
 
-  // Fetch projects directly inside this folder (folderId matches) from
-  // the team-projects catalog. Refreshes alongside subfolders on the
-  // `hdw:subfolders-updated` event.
+  // The entry view stays mounted behind task details. Reload the folder's
+  // task list when returning to it so moves made there are visible.
   useEffect(() => {
     if (!teamId || !folderId) { setProjects([]); return; }
+    if (!active) return;
     let cancelled = false;
     const loadProjects = async () => {
       setProjectsLoading(true);
@@ -2482,7 +2486,7 @@ function FoldersPanel({
       cancelled = true;
       window.removeEventListener('hdw:subfolders-updated', onFoldersUpdated);
     };
-  }, [teamId, folderId]);
+  }, [active, teamId, folderId]);
 
   async function handleCreateFolder() {
     const name = newFolderName.trim();

@@ -819,8 +819,9 @@ async function unstageProjectGitPrivatePaths(worktreeRoot: string): Promise<void
     .filter(Boolean);
   const privatePaths = staged.filter(isProjectGitPrivatePath);
   if (!privatePaths.length) return;
+  // A removed temporary resource can still be staged with skip-worktree set.
   await runGitWithInput(
-    ['restore', '--staged', '--pathspec-from-file=-', '--pathspec-file-nul'],
+    ['restore', '--staged', '--ignore-skip-worktree-bits', '--pathspec-from-file=-', '--pathspec-file-nul'],
     privatePaths.map((relative) => `${relative}\0`).join(''),
     worktreeRoot,
   );

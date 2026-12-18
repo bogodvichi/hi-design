@@ -1,5 +1,5 @@
 import {
-  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, formatCommentTime,
+  commentCapabilities, commentFocusLabel, commentTargetRecovery, createCommentPreviewLifecycle, formatCommentTime,
   installCommentCardTooltips, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
@@ -613,7 +613,7 @@ export function buildPreviewCommentDocument(
     .app { position:relative; display:flex; flex:1; width:100%; min-height:0; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    #pending-preview { position:absolute; inset:0; mask-image:${pendingCommentPreviewMask}; pointer-events:none; }
+    iframe[data-replay-id][aria-hidden="true"] { position:absolute; inset:0; mask-image:${pendingCommentPreviewMask}; pointer-events:none; }
     .toolbar { z-index:45; }
     #comments-toggle { font-size:12px; line-height:1; }
     .toolbar #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; cursor:pointer; }
@@ -904,6 +904,7 @@ export function buildPreviewCommentDocument(
     var focusLabel = ${commentFocusLabel.toString()};
     var recoveryKey = ${recoveredCommentDisplayKey.toString()};
     var recoverEvidence = ${recoveredCommentEvidence.toString()};
+    var targetRecovery = ${commentTargetRecovery.toString()};
     var recoveryScope = null;
     var sourceRevision = null;
     var recoveredMarkers = new Map();
@@ -1033,6 +1034,12 @@ export function buildPreviewCommentDocument(
           && finite(flowAnchor.height) && flowAnchor.height > 0 && flowAnchor.height <= 1000000) {
           contentPoint.flowAnchor = { selector:flowSelector, y:flowAnchor.y, height:flowAnchor.height };
         }
+        var region = value.contentPoint.region;
+        if (region && ["section","article","div"].includes(region.tag) && cleanString(region.heading, 160).trim()
+          && [region.x, region.y].every(function(n){ return finite(n) && n >= 0 && n <= 1; })) {
+          contentPoint.region = { tag:region.tag, heading:region.heading, x:region.x, y:region.y };
+        }
+        if (!contentPoint.region && (region || value.contentPoint.unverified === true)) contentPoint.unverified = true;
         position.contentPoint = contentPoint;
       }
       if (typeof value.anchorId === "string" && /^[a-zA-Z0-9_:.~-]{1,180}$/.test(value.anchorId)) {
@@ -1316,50 +1323,52 @@ export function buildPreviewCommentDocument(
           text:comment.text, position:position, contentPoint:comment.position.contentPoint };
       }) });
     }
+    var replayFrames = new Map();
     function renderPreview(next) {
       focusRequest = next.focus?.id || null;
-      if (frame !== visibleFrame) {
-        if (next.visible === frame.dataset.replayId) {
-          if (visibleFrame === originalFrame) {
-            originalFrame.style.display = "none";
-            originalFrame.id = "original-preview";
-          } else visibleFrame.remove();
-          visibleFrame = frame;
-          frame.id = "preview";
-          frame.removeAttribute("tabindex");
-          frame.removeAttribute("aria-hidden");
-        } else {
-          frame.remove();
-          frame = visibleFrame;
-          resetFrameTargets();
-          watchCommentAnchors();
+      var previous = frame;
+      for (var [id, replay] of replayFrames) {
+        if (!next.frames?.includes(id)) {
+          replay.remove();
+          replayFrames.delete(id);
         }
-        replayLoading = false;
       }
-      if (!next.visible && visibleFrame !== originalFrame) {
-        visibleFrame.remove();
-        frame = visibleFrame = originalFrame;
-        frame.id = "preview";
-        frame.style.display = "";
-        resetFrameTargets();
+      visibleFrame = replayFrames.get(next.visible) || originalFrame;
+      originalFrame.id = next.visible ? "original-preview" : "preview";
+      originalFrame.style.display = next.visible ? "none" : "";
+      replayLoading = Boolean(next.pending && !replayFrames.has(next.pending));
+      if (replayLoading) {
+        var pending = originalFrame.cloneNode(false);
+        pending.dataset.replayId = next.pending;
+        pending.addEventListener("load", onFrameLoad);
+        replayFrames.set(next.pending, pending);
       }
-      if (next.pending) {
-        frame = originalFrame.cloneNode(false);
-        frame.dataset.replayId = next.pending;
-        frame.id = "pending-preview";
-        frame.tabIndex = -1;
-        frame.setAttribute("aria-hidden", "true");
-        frame.style.display = "";
-        replayLoading = true;
-        resetFrameTargets();
-        frame.addEventListener("load", onFrameLoad);
-        visibleFrame.after(frame);
+      for (var [id, replay] of replayFrames) {
+        var visible = id === next.visible;
+        replay.id = visible ? "preview" : id === next.pending ? "pending-preview" : "";
+        replay.style.display = "";
+        replay.inert = !visible && id !== next.pending;
+        if (visible) {
+          replay.removeAttribute("tabindex");
+          replay.removeAttribute("aria-hidden");
+        } else {
+          replay.tabIndex = -1;
+          replay.setAttribute("aria-hidden", "true");
+        }
+      }
+      frame = replayFrames.get(next.pending) || visibleFrame;
+      if (frame !== previous) resetFrameTargets();
+      if (replayLoading) visibleFrame.after(frame);
+      else if (frame !== previous) {
+        watchCommentAnchors();
+        // A stale retained target falls back to the mounted view without a load event.
+        if (next.focus && !next.pending) sendCommentFocus(next.focus.comment);
       }
     }
     function sendCommentFocus(comment) {
       if (replayLoading) return;
       sendFrame("od:comment-focus", {
-        homeOnly:preview.focus.homeOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
+        homeOnly:preview.focus.homeOnly, staged:frame !== visibleFrame, mountedOnly:preview.focus.mountedOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
         position:recoveredPosition(comment),
       });
     }
@@ -2535,6 +2544,14 @@ export function buildPreviewCommentDocument(
         showLocationNotice(focusLabel(focused ? data : Object.assign({}, data, {locationKind:"text"})));
         if (focused) {
           if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
+          if (CONFIG.sharePreview && sourceRevision && activeComment.canEdit && focused.locationKind === "exact"
+            && activeComment.filePath === CONFIG.filePath) {
+            var repair = targetRecovery(activeComment, focused.position);
+            if (repair && (!repair.sourceRevision || repair.sourceRevision === sourceRevision)) {
+              postHost("recover-comment", { commentId:activeComment.id, filePath:activeComment.filePath,
+                recovery:Object.assign({ sourceRevision:sourceRevision }, repair) });
+            }
+          }
           liveTargets[focused.elementId] = focused;
           verifiedCommentTargets[activeComment.id] = focused;
           // The bridge may deliver its next pin projection after the focus result.

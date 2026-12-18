@@ -52,7 +52,6 @@ import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { MessageCopyButton } from './MessageCopyButton';
 import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
-import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
@@ -117,13 +116,11 @@ import {
   type ChatSendMeta,
 } from './ChatComposer';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
-import { listDesignArtifactCandidates } from './design-files/designArtifacts';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { Icon, type IconName } from './Icon';
 import { UserActionCard, type UserActionCardTone } from './UserActionCard';
 import { ActionRequest, chatActionTitleKey, chatMessageActionKind } from './ActionRequest';
 import { repoConnectCopy } from './design-system-github-evidence';
-import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import type { SettingsSection } from './SettingsDialog';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
@@ -183,8 +180,6 @@ const DEFAULT_STARTER_KEYS: Array<{
   },
 ];
 
-const IMPORTED_ARTIFACTS_INITIAL_VISIBLE_COUNT = 5;
-const IMPORTED_ARTIFACTS_REVEAL_COUNT = 5;
 const CHAT_RAIL_MIN_USER_MESSAGES = 2;
 // Above this the rail becomes a compact rolling wheel with faded extremes;
 // at or below it the full column shows with no mask occlusion.
@@ -334,198 +329,6 @@ function pickStarters(
     tag: t(entry.tagKey),
     prompt: t(entry.promptKey),
   }));
-}
-
-function sortArtifactsByModified(files: ProjectFile[]): ProjectFile[] {
-  return [...files].sort(
-    (a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name),
-  );
-}
-
-function ImportedFolderArtifacts({
-  projectId,
-  files,
-  onOpenFile,
-  t,
-}: {
-  projectId: string | null;
-  files: ProjectFile[];
-  onOpenFile?: (name: string) => void;
-  t: TranslateFn;
-}) {
-  const [visibleCount, setVisibleCount] = useState(IMPORTED_ARTIFACTS_INITIAL_VISIBLE_COUNT);
-
-  useEffect(() => {
-    setVisibleCount(IMPORTED_ARTIFACTS_INITIAL_VISIBLE_COUNT);
-  }, [files]);
-
-  if (files.length === 0) {
-    return (
-      <div className="chat-design-artifacts-empty" data-testid="chat-design-artifacts-empty">
-        {t('designFiles.empty')}
-      </div>
-    );
-  }
-
-  const visibleFiles = files.slice(0, visibleCount);
-  const hiddenCount = Math.max(0, files.length - visibleFiles.length);
-  const revealCount = Math.min(IMPORTED_ARTIFACTS_REVEAL_COUNT, hiddenCount);
-  const revealLabel = t('chat.designArtifactsShowMore', { count: revealCount });
-
-  return (
-    <div className="chat-design-artifacts" data-testid="chat-design-artifacts">
-      {visibleFiles.map((file, index) => {
-        const openable = Boolean(onOpenFile);
-        const openLabel = `${t('designFiles.previewOpen')} ${file.name}`;
-        const openFile = () => {
-          onOpenFile?.(file.name);
-        };
-        return (
-          <div
-            key={file.name}
-            className="chat-design-artifact"
-            data-kind={file.kind}
-            data-file-name={file.name}
-            data-testid={`chat-design-artifact-${index}`}
-            role={openable ? 'button' : 'listitem'}
-            tabIndex={openable ? 0 : undefined}
-            title={openLabel}
-            aria-label={openLabel}
-            onDoubleClick={openable ? openFile : undefined}
-            onKeyDown={
-              openable
-                ? (event) => {
-                    if (event.key !== 'Enter' && event.key !== ' ') return;
-                    event.preventDefault();
-                    openFile();
-                  }
-                : undefined
-            }
-          >
-            <div className="chat-design-artifact-preview" aria-hidden>
-              <ChatArtifactPreview projectId={projectId} file={file} />
-            </div>
-            <div className="chat-design-artifact-meta">
-              <span className="chat-design-artifact-name" title={file.name}>
-                {file.name}
-              </span>
-              <span className="chat-design-artifact-kind">
-                {chatArtifactKindLabel(file.kind, t)}
-              </span>
-            </div>
-          </div>
-        );
-      })}
-      {hiddenCount > 0 ? (
-        <button
-          type="button"
-          className="chat-design-artifact chat-design-artifact-more"
-          data-testid="chat-design-artifacts-more"
-          aria-label={revealLabel}
-          title={revealLabel}
-          onClick={() => {
-            setVisibleCount((current) =>
-              Math.min(files.length, current + IMPORTED_ARTIFACTS_REVEAL_COUNT),
-            );
-          }}
-        >
-          <span className="chat-design-artifact-more-icon" aria-hidden>
-            +
-          </span>
-          <span className="chat-design-artifact-more-count">
-            {revealLabel}
-          </span>
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function ChatArtifactPreview({
-  projectId,
-  file,
-}: {
-  projectId: string | null;
-  file: ProjectFile;
-}) {
-  const { workspaceContext } = useProjectCollabContext();
-  if (!projectId) {
-    return <ChatArtifactFallback kind={file.kind} />;
-  }
-
-  const url = appendResourceQuery(
-    projectRawUrl(projectId, file.name, workspaceContext),
-    `v=${Math.round(file.mtime)}`,
-  );
-  if (isRenderableSketchJson(file)) {
-    return (
-      <SketchPreview
-        projectId={projectId}
-        file={file}
-        workspaceContext={workspaceContext}
-      />
-    );
-  }
-  if (file.kind === 'image' || file.kind === 'sketch') {
-    return <img src={url} alt="" loading="lazy" />;
-  }
-  if (file.kind === 'html') {
-    return (
-      <iframe
-        title={file.name}
-        src={url}
-        sandbox="allow-scripts allow-downloads"
-        loading="lazy"
-      />
-    );
-  }
-  if (file.kind === 'video') {
-    return <video src={url} muted playsInline preload="metadata" />;
-  }
-  return <ChatArtifactFallback kind={file.kind} />;
-}
-
-function ChatArtifactFallback({ kind }: { kind: ProjectFile['kind'] }) {
-  return (
-    <span className="chat-design-artifact-fallback">
-      <Icon name={chatArtifactIcon(kind)} size={28} />
-      <span>{chatArtifactShortKind(kind)}</span>
-    </span>
-  );
-}
-
-function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
-  if (kind === 'html' || kind === 'code' || kind === 'vue') return 'file-code';
-  if (kind === 'image' || kind === 'sketch') return 'image';
-  if (kind === 'video' || kind === 'audio') return 'play';
-  if (kind === 'presentation') return 'present';
-  return 'file';
-}
-
-function chatArtifactShortKind(kind: ProjectFile['kind']): string {
-  if (kind === 'html') return 'HTML';
-  if (kind === 'vue') return 'VUE';
-  if (kind === 'image') return 'IMG';
-  if (kind === 'sketch') return 'SKETCH';
-  if (kind === 'video') return 'VIDEO';
-  if (kind === 'pdf') return 'PDF';
-  if (kind === 'presentation') return 'PPT';
-  if (kind === 'document') return 'DOC';
-  return 'FILE';
-}
-
-function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): string {
-  if (kind === 'html') return t('designFiles.kindHtml');
-  if (kind === 'vue') return t('designFiles.kindVue');
-  if (kind === 'image') return t('designFiles.kindImage');
-  if (kind === 'sketch') return t('designFiles.kindSketch');
-  if (kind === 'video') return 'Video';
-  if (kind === 'audio') return 'Audio';
-  if (kind === 'pdf') return t('designFiles.kindPdf');
-  if (kind === 'document') return t('designFiles.kindDocument');
-  if (kind === 'presentation') return t('designFiles.kindPresentation');
-  if (kind === 'spreadsheet') return t('designFiles.kindSpreadsheet');
-  return t('designFiles.kindBinary');
 }
 
 interface Props {
@@ -1692,17 +1495,7 @@ export function ChatPane({
     projectKindForTracking,
     retryAssistant,
   ]);
-  const importedFolderArtifacts = useMemo(
-    () =>
-      projectMetadata?.importedFrom === 'folder'
-        ? sortArtifactsByModified(
-            listDesignArtifactCandidates(projectFiles, projectMetadata.entryFile),
-          )
-        : [],
-    [projectFiles, projectMetadata?.entryFile, projectMetadata?.importedFrom],
-  );
-  const showImportedFolderArtifacts = projectMetadata?.importedFrom === 'folder';
-  const showEmptyWelcome = Boolean(workspaceName) && !viewerOnly && !streaming && !showImportedFolderArtifacts;
+  const showEmptyWelcome = Boolean(workspaceName) && !viewerOnly && !streaming;
   const [workspaceWelcomeBefore, workspaceWelcomeAfter] = t('chat.workspaceWelcome').split('{name}');
   const composerDraftStorageKey = projectId && activeConversationId
     ? `od:chat-composer:draft:${projectId}:${activeConversationId}`
@@ -2699,58 +2492,47 @@ export function ChatPane({
               {loading ? <CenteredLoader label={t('common.loading')} /> : null}
               {displayMessages.length === 0 && !loading ? (
                 <div className={`chat-empty-wrap${showEmptyWelcome ? ` ${styles.emptyWelcome}` : ''}`}>
-                  {showImportedFolderArtifacts ? (
-                    <ImportedFolderArtifacts
-                      projectId={projectId}
-                      files={importedFolderArtifacts}
-                      onOpenFile={onRequestOpenFile}
-                      t={t}
-                    />
-                  ) : (
-                    <>
-                      {showEmptyWelcome ? (
-                        <div className={styles.emptyWelcomeContent}>
-                          <img
-                            className={styles.emptyWelcomeMark}
-                            src="/hidesign-task-welcome.svg"
-                            width={56}
-                            height={56}
-                            alt="HiDesign"
-                            draggable={false}
-                          />
-                          <p className={styles.emptyWelcomeText}>
-                            {workspaceWelcomeBefore}
-                            <span className={styles.emptyWelcomeProjectName}>{workspaceName}</span>
-                            {workspaceWelcomeAfter}
-                          </p>
-                        </div>
-                      ) : null}
-                      {connectRepoNeeded ? (
-                        <div className="chat-connect-repo" role="note">
-                          <span className="chat-connect-repo-icon" aria-hidden>
-                            <Icon name="github" size={18} />
-                          </span>
-                          <span className="chat-connect-repo-body">
-                            <span className="chat-connect-repo-title">
-                              {repoConnectCopy(t, githubConnected).cardTitle}
-                            </span>
-                            <span className="chat-connect-repo-text">
-                              {repoConnectCopy(t, githubConnected).cardBody}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            className="primary-ghost"
-                            disabled={githubConnected === undefined}
-                            onClick={() => onConnectRepo?.()}
-                          >
-                            <Icon name="github" size={14} />
-                            {repoConnectCopy(t, githubConnected).buttonLabel}
-                          </button>
-                        </div>
-                      ) : null}
-                    </>
-                  )}
+                  {showEmptyWelcome ? (
+                    <div className={styles.emptyWelcomeContent}>
+                      <img
+                        className={styles.emptyWelcomeMark}
+                        src="/hidesign-task-welcome.svg"
+                        width={56}
+                        height={56}
+                        alt="HiDesign"
+                        draggable={false}
+                      />
+                      <p className={styles.emptyWelcomeText}>
+                        {workspaceWelcomeBefore}
+                        <span className={styles.emptyWelcomeProjectName}>{workspaceName}</span>
+                        {workspaceWelcomeAfter}
+                      </p>
+                    </div>
+                  ) : null}
+                  {connectRepoNeeded ? (
+                    <div className="chat-connect-repo" role="note">
+                      <span className="chat-connect-repo-icon" aria-hidden>
+                        <Icon name="github" size={18} />
+                      </span>
+                      <span className="chat-connect-repo-body">
+                        <span className="chat-connect-repo-title">
+                          {repoConnectCopy(t, githubConnected).cardTitle}
+                        </span>
+                        <span className="chat-connect-repo-text">
+                          {repoConnectCopy(t, githubConnected).cardBody}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="primary-ghost"
+                        disabled={githubConnected === undefined}
+                        onClick={() => onConnectRepo?.()}
+                      >
+                        <Icon name="github" size={14} />
+                        {repoConnectCopy(t, githubConnected).buttonLabel}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <ChatRows

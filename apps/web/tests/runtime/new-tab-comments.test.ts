@@ -606,6 +606,37 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it.each(['author', 'viewer', 'reference'])('only shares a verified pin recovery for its author (%s)', mode => {
+    const config = { token: 'pin', channelName: 'share-preview-comments', filePath: FILE_PATH, labels: LABELS, sharePreview: true };
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Reports</main>', 'Review', config);
+    const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
+    try {
+      const { document } = window;
+      const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const host = (type: string, payload: object) => window.dispatchEvent(new window.MessageEvent('message', {
+        source: window.parent, origin: ORIGIN, data: { type, token: config.token, channel: config.channelName, origin: ORIGIN, ...payload },
+      }));
+      const sourceRevision = '412:abc';
+      host('share-preview', { filePath: FILE_PATH, anchorBridge: true, open: true, sourceRevision });
+      const position = { ...makeTarget().position, pageId: 'reports', pagePoint: { x: 0.5, y: 0.4 },
+        homePoint: { x: 30, y: 32, view: { hash: '', pageId: 'reports' } }, contentPoint: { x: 30, y: 32 } };
+      const comment = makeComment('old', { position, elementId: 'pin-1', selector: '[data-od-pin="pin-1"]' });
+      host('comments-snapshot', { capabilities: { canEdit: true }, comments: [{ ...comment, canEdit: mode !== 'viewer' }] });
+      document.querySelector<HTMLElement>('[data-comment-card]')!.click();
+      const focus = post.mock.calls.map(([data]) => data).find(data => data.command === 'od:comment-focus');
+      const region = { tag: 'section', heading: 'Plans', x: 0.2, y: 0.4 };
+      window.dispatchEvent(new window.MessageEvent('message', { origin: 'null',
+        source: document.querySelector<HTMLIFrameElement>('#preview')!.contentWindow, data: {
+          ...makeTarget(), type: 'od:comment-focus-result', requestId: focus.payload.requestId,
+          locationKind: mode === 'reference' ? 'reference' : 'exact', position: { ...position, contentPoint: { ...position.contentPoint, region } },
+        } }));
+      const writes = post.mock.calls.map(([data]) => data).filter(data => data.type === 'recover-comment');
+      expect(writes).toHaveLength(mode === 'author' ? 1 : 0);
+      if (mode === 'author') expect(writes[0].recovery).toEqual({ sourceRevision, pageId: 'reports', region });
+    } finally { window.close(); }
+  });
+
   it.each([true, false])('keeps the visible share preview until its replacement locates the active comment (bridge ready: %s)', ready => {
     const config = { token: 'handoff', channelName: 'share-preview-comments', filePath: FILE_PATH, labels: LABELS, sharePreview: true };
     const html = buildNewTabCommentsPreviewDocumentV2('<main>Gallery</main>', 'Review', config);
