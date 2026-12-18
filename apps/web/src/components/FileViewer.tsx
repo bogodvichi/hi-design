@@ -36,7 +36,7 @@ import {
 } from './comment-send-result';
 import {
   commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
-  commentTargetRecovery, installCommentCardTooltips, pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  installCommentCardTooltips, pendingCommentPreviewMask, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
@@ -96,7 +96,7 @@ import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirm
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
 import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
-import type { PreviewCommentRecovery, PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
+import type { PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
 import {
@@ -1568,7 +1568,6 @@ interface Props {
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
-  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -1662,7 +1661,6 @@ function FileViewerContent({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
-  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -1767,7 +1765,6 @@ function FileViewerContent({
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
         commentPagePaths={commentPagePaths}
-        onRecoverPreviewComment={onRecoverPreviewComment}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -4286,11 +4283,6 @@ function readCommentPageScope(): CommentPageScope {
   } catch {
     return 'current';
   }
-}
-
-function recoveredCommentMarker(comment: PreviewComment, recovery: Parameters<typeof recoveredCommentEvidence>[1]) {
-  const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(comment, recovery));
-  if (marker.artifactAnchor?.display) return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
 }
 
 export function CommentSidePanel({
@@ -7500,7 +7492,6 @@ function HtmlViewer({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
-  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7551,7 +7542,6 @@ function HtmlViewer({
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
-  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -8465,10 +8455,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const commentReplay = previewFrames.pending ?? previewFrames.visible;
   const [commentReplayFrame, setCommentReplayFrame] = useState<HTMLIFrameElement | null>(null);
   const readyCommentReplay = useRef(new WeakMap<HTMLIFrameElement, string>());
-  const showCommentReplay = Boolean(boardMode && previewFrames.visible);
-  const [recoveredCommentAnchors, setRecoveredCommentAnchors] = useState(
-    () => new Map<string, NonNullable<ReturnType<typeof recoveredCommentMarker>>>(),
-  );
+  const showCommentReplay = Boolean(previewFrames.visible);
   const commentFocusWindow = useRef<Window | null>(null);
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
@@ -9060,6 +9047,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
       return;
     }
     const apply = () => {
+      if (previewScrollRestoreRef.current !== snapshot) return;
       const previewBody = previewBodyRef.current;
       if (typeof previewBody?.scrollTo === 'function') {
         previewBody.scrollTo(snapshot.hostLeft, snapshot.hostTop);
@@ -9544,7 +9532,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const clearBoardComposer = useCallback(() => {
     resumedCommentDraftRef.current = null;
     revealCommentInFrameRef.current = null;
-    commentPreview.reset();
+    commentPreview.cancel();
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setHoveredPodMemberId(null);
@@ -9979,8 +9967,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         height: previewCanvasSize.height,
       }
     : null;
-  const savedLayoutPoint = activePreviewCommentId
-    && previewComments.find((comment) => comment.id === activePreviewCommentId)?.position.contentPoint;
+  const savedLayout = activePreviewCommentId
+    ? previewComments.find((comment) => comment.id === activePreviewCommentId)?.position : undefined;
+  const savedLayoutPoint = savedLayout?.contentPoint;
+  // Free points depend on the captured layout. Element offsets can follow
+  // a wider canvas, but keep the recorded layout when fitting a narrow one.
+  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay
+    && savedLayoutPoint?.viewportWidth && savedLayoutPoint.viewportHeight
+    && savedLayoutPoint.viewportWidth <= 8192 && savedLayoutPoint.viewportHeight <= 8192
+    && (savedLayout.replay.kind === 'point' || savedLayoutPoint.viewportWidth >= desktopCommentCanvasSize.width)
+    ? { width: savedLayoutPoint.viewportWidth, height: savedLayoutPoint.viewportHeight } : null;
   const coordinateComment = Boolean(activeCommentTarget && !savedLayoutPoint && (
     isFreePreviewCommentId(activeCommentTarget.elementId)
     || (activeCommentTarget.position.contentPoint && isHtmlCommentLayoutElement(activeCommentTarget.label))
@@ -10005,9 +10001,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [coordinateComment, fileViewportKey, holdCommentViewport, layoutHeight, layoutWidth]);
   // A fixed HTML point is only meaningful in the layout being reviewed.
   // Resize the painted preview while an open coordinate comment holds that layout.
-  const heldCommentCanvasSize = holdCommentViewport && commentReviewViewport?.fileKey === fileViewportKey
+  const heldCommentCanvasSize = recordedCanvas ?? (holdCommentViewport && commentReviewViewport?.fileKey === fileViewportKey
     ? commentReviewViewport.size
-    : null;
+    : null);
   const previewZoomPercent = resolveDesktopPreviewZoomPercent({
     zoomMode,
     viewport: previewViewport,
@@ -11282,7 +11278,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
   const srcDocTransportGeneration = srcDocTransport.generation;
-  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, srcDocTransport.sourceFingerprint]);
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, srcDocTransport.sourceFingerprint, reloadKey]);
   const srcDoc = srcDocTransport.srcDoc;
   const expectedSrcDocTransportGenerationRef = useRef(srcDocTransportGeneration);
   expectedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
@@ -12396,7 +12392,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (!isOurPreviewIframeSource(ev.source)) return;
       if (!isActivePreviewIframeSource(ev.source)) return;
       const data = ev.data as { type?: string } | null;
-      if (!data || data.type !== 'od:preview-scroll-request') return;
+      if (!data || data.type !== 'od:preview-scroll-request' || activePreviewCommentIdRef.current) return;
       previewScrollRequestAtRef.current = Date.now();
       const snapshot = previewScrollRestoreRef.current;
       const scroll = snapshot ?? {
@@ -12586,7 +12582,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!workspaceActive) return;
-    const frames = [iframeRef.current, presentIframeRef.current].filter(
+    const frames = (commentReplayFrame && boardMode ? [commentReplayFrame] : [iframeRef.current, presentIframeRef.current]).filter(
       (frame, index, all): frame is HTMLIFrameElement =>
         Boolean(frame) && all.indexOf(frame) === index,
     );
@@ -12598,13 +12594,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         altHint: commentAltHint,
       }, '*');
     }
-  }, [boardMode, boardTool, commentAltHint, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, boardTool, commentAltHint, commentReplayFrame, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || boardTool === 'pod' || inspectMode || mode !== 'preview') return;
     // The toolbar or comment composer can keep keyboard focus while the pointer is over the iframe.
     const send = (altKey: boolean) => {
-      const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+      const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current : iframeRef.current);
       frame?.contentWindow?.postMessage({ type: 'od:comment-modifiers', altKey }, '*');
     };
     const onKey = (event: KeyboardEvent) => {
@@ -12620,7 +12616,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       window.removeEventListener('blur', reset);
       reset();
     };
-  }, [boardMode, boardTool, inTabPresent, inspectMode, mode, workspaceActive]);
+  }, [boardMode, boardTool, commentReplayFrame, inTabPresent, inspectMode, mode, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -12803,52 +12799,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   const draftContentContainer = activeCommentTarget?.position.contentPoint?.containerSelector;
   const commentsUseUrlFrame = Boolean(publishedSrcDoc);
-  const recoveredPositions = useMemo(() => {
-    const positions = new Map<string, PreviewComment['position']>();
-    if (commentArtifactSource === undefined) return positions;
-    let revision: string | undefined;
-    for (const comment of previewComments) {
-      if (comment.filePath !== file.name || comment.parentId) continue;
-      const { anchorId, artifactAnchor, homePoint, reference } = comment.position;
-      if (anchorId ? !artifactAnchor || artifactAnchor.display : !homePoint || !reference) continue;
-      const key = recoveredCommentDisplayKey(previewStateKey, comment);
-      let recovered = recoveredCommentAnchors.get(key);
-      if (!recovered) {
-        try {
-          const stored = window.localStorage.getItem(key);
-          if (stored) recovered = recoveredCommentMarker(comment, JSON.parse(stored));
-        } catch {
-          continue;
-        }
-      }
-      if (!recovered?.artifactAnchor) continue;
-      revision ??= previewCommentSourceRevision(splitPreviewCommentEvidence(commentArtifactSource).source);
-      if (recovered.artifactAnchor.sourceRevision === revision) {
-        positions.set(comment.id, { ...comment.position, ...recovered });
-      }
-    }
-    return positions;
-  }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
   const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
   const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
-  const recoveryWrites = useRef(new Set<string>());
-  useEffect(() => {
-    if (!onRecoverPreviewComment || !recoveredPositions.size) return;
-    for (const comment of previewComments) {
-      const position = recoveredPositions.get(comment.id);
-      const evidence = position?.artifactAnchor;
-      if (!position?.anchorId || !evidence?.display || !isPreviewCommentAuthor(comment, myMemberId, sharedComments)) continue;
-      const key = JSON.stringify([previewStateKey, comment.id, evidence.sourceRevision, position.anchorId]);
-      if (recoveryWrites.current.has(key)) continue;
-      recoveryWrites.current.add(key);
-      void onRecoverPreviewComment(comment.id, {
-        anchorId: position.anchorId, sourceRevision: evidence.sourceRevision,
-        imageRevision: evidence.imageRevision, display: evidence.display,
-      }).then(saved => {
-        if (!saved) recoveryWrites.current.delete(key);
-      }, () => recoveryWrites.current.delete(key));
-    }
-  }, [myMemberId, onRecoverPreviewComment, previewComments, previewStateKey, recoveredPositions, sharedComments]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
     targetScope: 'watched',
@@ -12856,17 +12808,31 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
       .map(({ id, elementId, selector, position, label, htmlHint, text }) => ({
-        id, elementId, selector, position: recoveredPositions.get(id) ?? position, label, htmlHint, text, contentPoint: position.contentPoint,
+        id, elementId, selector, position, label, htmlHint, text, contentPoint: position.contentPoint,
       })),
-  }), [draftContentContainer, file.name, previewComments, recoveredPositions]);
+  }), [draftContentContainer, file.name, previewComments]);
+
+  const replayCoversPreview = Boolean(commentReplay);
+  useLayoutEffect(() => {
+    if (!workspaceActive || !boardMode || !replayCoversPreview) return;
+    const frame = inTabPresent ? presentIframeRef.current
+      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    // Fitting the replay viewport resizes the original document too. Keep
+    // its last pins until it is visible again, without discarding user state.
+    const original = frame?.contentWindow;
+    original?.postMessage({ type: 'od:comment-projection', paused: true }, '*');
+    return () => original?.postMessage({ type: 'od:comment-projection', paused: false }, '*');
+  }, [boardMode, commentsUseUrlFrame, inTabPresent, replayCoversPreview, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
-    const frame = inTabPresent ? presentIframeRef.current
-      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    // The pending document receives just the requested thread from sendFocus.
+    // Re-projecting all threads in the covered document delays that first focus.
+    if (previewFrames.pending) return;
+    const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current
+      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current);
     frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-    commentReplayFrame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-  }, [boardMode, commentReplayFrame, commentsUseUrlFrame, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+  }, [boardMode, commentReplayFrame, commentsUseUrlFrame, inTabPresent, previewFrames.pending, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!commentFocus || !workspaceActive || !boardMode) return;
@@ -12908,10 +12874,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (commentReplay) {
         target?.postMessage({ type: 'od:comment-mode', enabled: true, mode: 'picker' }, '*');
       }
-      // A cold document may have missed the initial watch message. Legacy
-      // recovery needs sibling evidence before the bridge deduplicates focus.
+      // A cold document may have missed the initial watch message. Send
+      // saved identities before the bridge receives the focus request.
       if (commentReplay || (!comment.position.anchorId && comment.position.homePoint)) {
-        target?.postMessage(watchedCommentAnchors, '*');
+        // Project other threads only after the staged view has settled.
+        target?.postMessage(commentReplay === id ? {
+          ...watchedCommentAnchors, comments: watchedCommentAnchors.comments.filter(item => item.id === comment.id),
+        } : watchedCommentAnchors, '*');
       }
       const sentTo = commentFocusWindow.current;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
@@ -12950,7 +12919,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
-      commentPreview.reset();
+      commentPreview.cancel();
       setCommentCreateMode(false);
       setHoveredCommentId(null);
       setHiddenCommentIds(null);
@@ -13033,26 +13002,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (!data?.type) return;
       const frame = fromReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
         : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
-      if (data.type === 'od:comment-display-recovered') {
-        if (ev.source !== frame?.contentWindow || typeof data.anchorId !== 'string') return;
-        const saved = previewComments.find(comment => comment.filePath === file.name && !comment.parentId
-          && (data.commentId ? !comment.position.anchorId && comment.id === data.commentId : comment.position.anchorId === data.anchorId));
-        if (!saved) return;
-        const marker = recoveredCommentMarker(saved, data);
-        if (marker?.artifactAnchor) {
-          const key = recoveredCommentDisplayKey(previewStateKey, saved);
-          setRecoveredCommentAnchors(current => new Map(current).set(key, marker));
-          try {
-            window.localStorage.setItem(key, JSON.stringify({
-              anchorId: marker.anchorId, sourceRevision: marker.artifactAnchor.sourceRevision,
-              imageRevision: marker.artifactAnchor.imageRevision, display: marker.artifactAnchor.display,
-            }));
-          } catch {
-            // The current viewer can still use the in-memory evidence.
-          }
-        }
-        return;
-      }
       function updateContentOrigins(values: CommentContentOrigin[]) {
         const origins = values.filter((origin) => origin && typeof origin.selector === 'string'
           && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
@@ -13074,6 +13023,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-visibility' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-visibility' || data.type === 'od:comment-targets') {
+        // A pending frame is still reconstructing the view. Its intermediate
+        // visibility must not clear the pins on the currently visible frame.
+        if (fromReplay && commentPreview.focus) return;
         if (data.type === 'od:comment-visibility' && data.closedDisplayCommentId
           && data.closedDisplayCommentId === activePreviewCommentIdRef.current && !commentPreview.focus) {
           activePreviewCommentIdRef.current = null;
@@ -13107,20 +13059,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setHoveredCommentTarget(null);
           setUnlocatedCommentId(focus.comment.id);
           return;
-        }
-        const saved = focus.comment;
-        if (data.locationKind === 'exact' && onRecoverPreviewComment && !saved.position.anchorId
-          && isPreviewCommentAuthor(saved, myMemberId, sharedComments)) {
-          const recovery = commentTargetRecovery(saved, target.position);
-          if (recovery) {
-            const key = JSON.stringify([previewStateKey, saved.id, recovery]);
-            if (!recoveryWrites.current.has(key)) {
-              recoveryWrites.current.add(key);
-              void onRecoverPreviewComment(saved.id, recovery).then(ok => {
-                if (!ok) recoveryWrites.current.delete(key);
-              }, () => recoveryWrites.current.delete(key));
-            }
-          }
         }
         if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
         // The focus result can arrive before the visibility update for the revealed target.
@@ -13311,7 +13249,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, myMemberId, onRecoverPreviewComment, previewComments, previewStateKey, projectId, commentPreview, scheduleHoverCardDismiss, sharedComments, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, previewStateKey, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -15132,20 +15070,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activatePreviewComment(comment: PreviewComment) {
-    const recovered = recoveredPositions.get(comment.id);
-    if (recovered) comment = { ...comment, position: recovered };
+    // A late scroll snapshot from opening the panel must not undo the reveal.
+    previewScrollRestoreRef.current = null;
     setCommentSavedToast(null);
     setLocationNotice(null);
     setUnlocatedCommentId(null);
     resumedCommentDraftRef.current = null;
-    revealCommentInFrameRef.current = comment.position.anchorId ? comment.id : null;
+    revealCommentInFrameRef.current = comment.position.anchorId || comment.position.contentPoint ? comment.id : null;
     if (comment.position.anchorId && typeof comment.slideIndex === 'number' && effectiveDeck && comment.slideIndex !== activeDeckSlideIndex) {
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
     if (previewFrames.visible || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
       || comment.position.homePoint || comment.position.artifactAnchor) {
-      commentPreview.start(comment, { recovered: Boolean(recovered), native: Boolean(applicationPreview) });
+      commentPreview.start(comment, { native: Boolean(applicationPreview) });
     } else {
       commentPreview.cancel();
       setUnlocatedCommentId(comment.id);
@@ -16262,6 +16200,12 @@ async function openReviewListModal() {
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !pendingPreviewCommentActivation) return;
+    // On the first visit the empty transport is replaced when the file
+    // arrives. Starting focus on that transport cancels it during reset.
+    if (applicationPending || previewSource === null && !applicationFailed) {
+      setBoardMode(true);
+      return;
+    }
     const comment = allSideComments.find(
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
@@ -16272,7 +16216,8 @@ async function openReviewListModal() {
     }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, inTabPresent, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
+  }, [allSideComments, applicationFailed, applicationPending, inTabPresent, pendingPreviewCommentActivation,
+    previewSource, projectResourceReadBlocked, workspaceActive]);
   const activeNestedComment = isNestedPreviewCommentId(activeCommentTarget?.elementId);
   const activeCommentTargetOnPage = (activeNestedComment || !activeCommentTarget?.position.pageId
     || activeCommentTarget.position.pageId === activeCommentPageId)
@@ -16716,7 +16661,8 @@ async function openReviewListModal() {
           onOpenFile?.(comment.filePath, comment.id, inTabPresent);
           return;
         }
-        activatePreviewComment(comment);
+        // Same-file clicks also need to wait for the initial preview transport.
+        setPendingPreviewCommentActivation({ commentId: comment.id, nonce: Date.now() });
       }}
       onSendComment={sendSingleCommentToChat}
       onSendSelected={async (commentIds) => {
@@ -16760,7 +16706,7 @@ async function openReviewListModal() {
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
   const coveredPreviewStyle = showCommentReplay ? { opacity: 0, pointerEvents: 'none' } as const : undefined;
-  const commentReplayPreview = boardMode && previewFrames.frames?.map(id => (
+  const commentReplayPreview = previewFrames.frames?.map(id => (
     <iframe
       key={id}
       ref={id === commentReplay ? setCommentReplayFrame : undefined}
@@ -16769,7 +16715,7 @@ async function openReviewListModal() {
       data-testid={id === commentReplay ? 'artifact-comment-replay-frame' : 'artifact-comment-retained-frame'}
       aria-hidden={id !== previewFrames.visible || undefined}
       inert={id !== previewFrames.visible && id !== previewFrames.pending || undefined}
-      tabIndex={-1}
+      tabIndex={id === previewFrames.visible ? 0 : -1}
       sandbox={applicationPreview ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
       src={applicationPreview?.url}
       srcDoc={applicationPreview ? undefined : publishedSrcDoc ?? srcDocActivationContent}

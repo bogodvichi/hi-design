@@ -73,7 +73,7 @@ import {
   type ProjectFile,
   type ProjectFolder,
 } from '../types';
-import { type PreviewCommentRecovery, type DevelopmentAction, type WorkspaceCollabContext, type WorkspaceContextItem } from '@open-design/contracts';
+import { type DevelopmentAction, type WorkspaceCollabContext, type WorkspaceContextItem } from '@open-design/contracts';
 import {
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
@@ -225,7 +225,6 @@ interface Props {
   tabsState: OpenTabsState;
   onTabsStateChange: (next: OpenTabsState) => void;
   previewComments?: PreviewComment[];
-  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -681,7 +680,6 @@ export function FileWorkspace({
   tabsState,
   onTabsStateChange,
   previewComments = NO_PREVIEW_COMMENTS,
-  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -2791,7 +2789,6 @@ export function FileWorkspace({
      commentSendDisabled={commentSendDisabled}
       previewComments={previewComments}
       commentPagePaths={commentPagePaths}
-      onRecoverPreviewComment={onRecoverPreviewComment}
       onSavePreviewComment={onSavePreviewComment}
       onReplyPreviewComment={onReplyPreviewComment}
       onRemovePreviewComment={onRemovePreviewComment}

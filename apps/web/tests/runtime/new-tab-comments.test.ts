@@ -606,7 +606,43 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
-  it.each(['author', 'viewer', 'reference'])('only shares a verified pin recovery for its author (%s)', mode => {
+  it('sends the recorded view and point when creating a blank share pin', () => {
+    const config = { token: 'pin', channelName: 'share-preview-comments', filePath: FILE_PATH, labels: LABELS, sharePreview: true };
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Reports</main>', 'Review', config);
+    const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
+    try {
+      const { document } = window;
+      const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const host = (type: string, payload: object = {}) => window.dispatchEvent(new window.MessageEvent('message', {
+        source: window.parent, origin: ORIGIN, data: { type, token: config.token, channel: config.channelName, origin: ORIGIN, ...payload },
+      }));
+      host('ready-ack');
+      host('share-preview', { filePath: FILE_PATH, anchorBridge: true, open: true });
+      host('comments-snapshot', { capabilities: { canCreate: true }, comments: [] });
+      const replay = {
+        version: 1, sourceRevision: '412:abc', kind: 'point', view: '2222222222222222',
+        target: { tag: 'main', path: '0123456789abcdef', identity: '1111111111111111' },
+        offset: { x: 0.5, y: 0.6 }, steps: [],
+      };
+      const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
+      window.dispatchEvent(new window.MessageEvent('message', { source: frame.contentWindow, origin: 'null', data: {
+        ...makeTarget(), type: 'od:comment-target', elementId: 'pin-captured', freePin: true,
+        position: { ...makeTarget().position, contentPoint: { x: 55, y: 42 }, replay },
+      } }));
+      const input = document.querySelector<HTMLTextAreaElement>('#new-comment-input')!;
+      input.value = 'New point';
+      input.dispatchEvent(new window.Event('input'));
+      document.querySelector<HTMLButtonElement>('#comment-popover button.primary')!.click();
+      expect(post.mock.calls.map(([data]) => data)).toContainEqual(expect.objectContaining({
+        type: 'save-comment', target: expect.objectContaining({
+          savedPosition: expect.objectContaining({ replay }),
+        }),
+      }));
+    } finally { window.close(); }
+  });
+
+  it.each(['author', 'viewer', 'reference'])('does not write an old pin path during focus (%s)', mode => {
     const config = { token: 'pin', channelName: 'share-preview-comments', filePath: FILE_PATH, labels: LABELS, sharePreview: true };
     const html = buildNewTabCommentsPreviewDocumentV2('<main>Reports</main>', 'Review', config);
     const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
@@ -632,8 +668,7 @@ describe('new-tab comments wrapper', () => {
           locationKind: mode === 'reference' ? 'reference' : 'exact', position: { ...position, contentPoint: { ...position.contentPoint, region } },
         } }));
       const writes = post.mock.calls.map(([data]) => data).filter(data => data.type === 'recover-comment');
-      expect(writes).toHaveLength(mode === 'author' ? 1 : 0);
-      if (mode === 'author') expect(writes[0].recovery).toEqual({ sourceRevision, pageId: 'reports', region });
+      expect(writes).toHaveLength(0);
     } finally { window.close(); }
   });
 
@@ -691,6 +726,11 @@ describe('new-tab comments wrapper', () => {
       expect(document.querySelector('#preview')).toBe(pending);
       expect(document.querySelectorAll('iframe')).toHaveLength(2);
       host('share-comments-toggle', { open: false });
+      expect(document.querySelector('#preview')).toBe(pending);
+      expect(pending.inert).toBe(false);
+      expect(pending.hasAttribute('aria-hidden')).toBe(false);
+      expect(document.querySelectorAll('iframe')).toHaveLength(2);
+      host('share-preview', { filePath: FILE_PATH, anchorBridge: true, reset: true });
       expect(document.querySelector('#preview')).toBe(original);
       expect(document.querySelectorAll('iframe')).toHaveLength(1);
     } finally { window.close(); }

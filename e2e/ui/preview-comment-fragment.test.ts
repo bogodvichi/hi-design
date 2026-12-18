@@ -2,8 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { Locator, Page } from '@playwright/test';
 import { clusterTest as test, expect } from '@/playwright/suite';
-import { recoveredCommentEvidence } from '../../packages/preview-comments/src/comment-runtime.ts';
-import { mergePreviewCommentRecovery, normalizePreviewCommentMarker, type PreviewCommentArtifactAnchor } from '../../packages/contracts/src/api/comments.ts';
+import { normalizePreviewCommentMarker, type PreviewCommentArtifactAnchor } from '../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSandboxShim } from '../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { buildPreviewSelectionBridge } from '../../packages/preview-comments/src/selection.ts';
 
@@ -118,31 +117,17 @@ for (const version of [2, 3]) for (const shareReview of [false, true]) {
     await expect(frame.locator('[data-comment-anchor]')).toHaveCount(1);
   });
 
-  test(`[P1] Vue ${version} ${shareReview ? 'share' : 'client'} reopens a persisted legacy drawer without cache`, async ({ page }) => {
-    const { frame, reload, receive, focus } = await setup(page, `
+  test(`[P1] Vue ${version} ${shareReview ? 'share' : 'client'} cold replays a newly tagged drawer without cache`, async ({ page }) => {
+    const { frame, reload, capture, focus } = await setup(page, `
       <button @click="detail = true">Show image</button>
       <aside v-if="detail" role="dialog"><p>Image details</p></aside>`);
-    const view = { hash: '', tabs: [] };
-    const offset = { x: 0.5, y: 0.5 };
-    const container = { selector: 'body > div:nth-of-type(1) > aside:nth-of-type(1)', tag: 'aside', text: 'Image details' };
-    const selector = container.selector + ' > p:nth-of-type(1)';
-    const saved = { id: 'legacy', selector, position: {
-      x: 1, y: 1, width: 80, height: 20, homePoint: { x: 5, y: 5, view },
-      reference: { view, viewportOffset: offset, fingerprint: { selector, tag: 'p', text: 'Image details' },
-        ancestorChain: [{ identity: container, anchorOffset: offset }], unresolved: { sourceRevision: '100:abcd' } },
-    } };
     await reload();
-    await page.locator('iframe').evaluate((el: HTMLIFrameElement, comment) => el.contentWindow!.postMessage({
-      type: 'od:comment-watch-anchors', targetScope: 'watched', comments: [comment],
-    }, '*'), saved);
-    const recovery = receive('od:comment-display-recovered');
     await frame.getByText('Show image').click();
-    const evidence = recoveredCommentEvidence(saved, await recovery as Parameters<typeof recoveredCommentEvidence>[1]);
-    const position = mergePreviewCommentRecovery(saved.position, evidence);
-    expect(position?.artifactAnchor.display?.steps[0]?.trigger.text).toBe('Show image');
+    const captured = await capture('Image details');
+    expect(captured.position.artifactAnchor.display.steps[0]?.trigger.text).toBe('Show image');
     await reload();
-    await expect(focus({ position: JSON.parse(JSON.stringify(position)) })).resolves.toMatchObject({ locationKind: 'exact' });
-    await expect(frame.locator('aside p')).toHaveAttribute('data-comment-anchor', position!.anchorId);
+    await expect(focus(JSON.parse(JSON.stringify(captured)))).resolves.toMatchObject({ locationKind: 'exact' });
+    await expect(frame.locator('aside p')).toHaveAttribute('data-comment-anchor', captured.position.anchorId);
   });
 
   test(`[P1] Vue ${version} ${shareReview ? 'share' : 'client'} verifies the rendered opener and popup field without checkVisibility`, async ({ page }) => {
@@ -314,6 +299,42 @@ for (const version of [2, 3]) for (const shareReview of [false, true]) {
     await expect(focus(item)).resolves.toMatchObject({ hidden: true });
     await expect(frame.locator('main p')).toHaveText('Item details');
     await expect(frame.locator('main p')).not.toHaveAttribute('data-comment-anchor', item.position.anchorId);
+  });
+
+  test(`[P1] Vue ${version} ${shareReview ? 'share' : 'client'} shows saved pins when the default tab gains its fragment`, async ({ page }) => {
+    const { frame, reload, capture, receive } = await setup(page, `
+      <main><h1>Device details</h1>
+        <div role="tablist">
+          <button role="tab" id="summary" data-route="overview" aria-controls="metrics"
+            :aria-selected="!detail" @click="detail = false">Overview</button>
+          <button role="tab" id="network" data-route="network" aria-controls="addresses"
+            :aria-selected="detail" @click="detail = true">Network</button>
+        </div>
+        <section role="tabpanel" id="metrics" aria-labelledby="summary" v-show="!detail"><p>CPU usage</p></section>
+        <section role="tabpanel" id="addresses" aria-labelledby="network" v-show="detail"><p>IP address</p></section>
+      </main>`, `for (const tab of document.querySelectorAll('[role="tab"]')) {
+        tab.addEventListener('click', () => { location.hash = tab.dataset.route; });
+      }`);
+    await reload();
+    const saved = await capture('CPU usage');
+    expect(saved.position.artifactAnchor.view.hash).toBe('');
+    await reload();
+    await frame.getByText('Network').click();
+    await expect(frame.getByText('IP address')).toBeVisible();
+    await frame.getByText('Overview').click();
+    await expect(frame.getByText('CPU usage')).toBeVisible();
+    await expect(frame.locator('body').evaluate(() => location.hash)).resolves.toBe('#overview');
+
+    const reopened = receive('od:comment-visibility');
+    await page.locator('iframe').evaluate((el: HTMLIFrameElement, comment) => el.contentWindow!.postMessage({
+      type: 'od:comment-watch-anchors', targetScope: 'watched', comments: [{ ...comment, id: 'cpu' }],
+    }, '*'), saved);
+    await expect(reopened).resolves.toMatchObject({ hiddenCommentIds: [] });
+    await expect(frame.getByText('CPU usage')).toHaveAttribute('data-comment-anchor', saved.position.anchorId);
+
+    const unrelated = receive('od:comment-visibility');
+    await frame.locator('body').evaluate(() => { location.hash = '#other'; });
+    await expect(unrelated).resolves.toMatchObject({ hiddenCommentIds: ['cpu'] });
   });
 
   test(`[P1] Vue ${version} ${shareReview ? 'share' : 'client'} captures the rendered home before hashless navigation`, async ({ page }) => {

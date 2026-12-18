@@ -50,6 +50,7 @@ export function buildPreviewSandboxShim(): string {
     if (href === null) return;
     var isAnchor = href.indexOf('#') === 0 || href === '';
     if (isAnchor) {
+      var handled = e.defaultPrevented;
       e.preventDefault();
       if (href === '' || href === '#') {
         window.scrollTo({ top: 0 });
@@ -60,6 +61,8 @@ export function buildPreviewSandboxShim(): string {
         if (target) {
           target.scrollIntoView();
           if (location.hash === href) history.replaceState(null, '', ' ');
+          location.hash = href;
+        } else if (!handled && href.startsWith('#/') && !link.target) {
           location.hash = href;
         }
       }

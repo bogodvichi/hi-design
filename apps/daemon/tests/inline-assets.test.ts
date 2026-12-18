@@ -76,6 +76,13 @@ describe('inlineRelativeAssets (FS-backed)', () => {
     expect(out.match(/<script[^>]*>/g)?.length).toBe(1);
   });
 
+  it('keeps a classic deferred script external to the parser when embedding its bytes', async () => {
+    const script = 'document.querySelector("form").title = "借阅 #1";';
+    write('bindings.js', script);
+    const out = await inlineRelativeAssets('<script defer src="bindings.js"></script><form></form>', 'index.html', fsReader());
+    expect(out).toBe('<script defer src="data:text/javascript;charset=utf-8,' + encodeURIComponent(script) + '"></script><form></form>');
+  });
+
   it('does NOT inline a <script> that has no src attribute (already inline)', async () => {
     const html = '<html><head><script>console.log("hi")</script></head></html>';
     const out = await inlineRelativeAssets(html, 'index.html', fsReader());

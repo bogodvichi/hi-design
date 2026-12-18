@@ -32,7 +32,7 @@ it('keeps the last confirmed preview across superseded requests, late replies an
     });
     const target = comment({ position: { ...comment({}).position, homePoint: { x: 12, y: 32 } } });
     const focus = () => {
-      preview.start(target, { recovered: false });
+      preview.start(target);
       return preview.focus!.id;
     };
     preview.result(focus(), target.id, { hidden: true }, false);
@@ -73,7 +73,7 @@ it('rechecks a previously located preview before switching back and discards sta
   const target = (id: string) => ({ id, position: { homePoint: {}, anchorId: id,
     artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'p' } } } });
   const start = (id: string) => {
-    preview.start(target(id), { recovered: false });
+    preview.start(target(id));
     return preview.focus!.id;
   };
   const locate = (id: string) => {
@@ -98,6 +98,28 @@ it('rechecks a previously located preview before switching back and discards sta
   expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: null }));
   preview.reset();
   expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
+});
+
+it('rechecks a retained replay before repeating actions and starts fresh on a miss', () => {
+  let serial = 0;
+  const render = vi.fn();
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: { anchorId: id, homePoint: {}, replay: { steps: [{}] },
+    artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'p' } } } });
+  try {
+    for (const id of ['a', 'b']) {
+      preview.start(target(id));
+      preview.result(preview.focus!.id, id, { locationKind: 'exact' }, true);
+    }
+    preview.start(target('a'));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: '1', visible: '2' }));
+    expect(preview.focus?.mountedOnly).toBe(true);
+    preview.result(preview.focus!.id, 'a', { hidden: true }, false);
+    expect(preview.focus?.homeOnly).toBe(true);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: preview.focus?.id, visible: '2' }));
+  } finally { preview.reset(); }
 });
 
 it('uses one task number for the same marked target within an artifact', () => {

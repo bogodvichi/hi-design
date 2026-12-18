@@ -203,7 +203,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       if (!data || typeof data.type !== 'string') return;
       for (const frame of frames) if (!frame.isConnected) frames.delete(frame);
       if (event.source === window.parent) {
-        if (['od:comment-mode', 'od-edit-mode', 'od-edit-guides-mode', 'od-edit-capture-chrome'].includes(data.type)) {
+        if (['od:comment-mode', 'od:comment-projection', 'od-edit-mode', 'od-edit-guides-mode', 'od-edit-capture-chrome'].includes(data.type)) {
           if (data.type === 'od-edit-mode' && !data.enabled) stopSelection(false);
           modes.set(data.type, data);
           frames.forEach(frame => post(frame, data));

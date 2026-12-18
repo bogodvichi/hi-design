@@ -202,7 +202,27 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
-  it('repairs only the author’s legacy media evidence, preserving concurrent edits and the document', async () => {
+  it('preserves a pagination destination when saving and reopening a point comment', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const control = { tag: 'li', path: '0123456789abcdef', identity: '1000000000000000' };
+    const pagination = { binding: 'fedcba9876543210', page: 73, size: 8 };
+    const replay = {
+      version: 1, sourceRevision: '123:abcd', kind: 'point', offset: { x: 0.3, y: 0.2 },
+      target: { tag: 'main', path: '1111111111111111', identity: '2222222222222222' },
+      view: '3333333333333333',
+      steps: [{ action: 'click', control, before: '4444444444444444', effect: '3333333333333333', pagination }],
+    };
+    const target = { ...api.commentTarget, elementId: 'pin-123', selector: '[data-od-pin="pin-123"]',
+      position: { ...api.commentTarget.position, replay } };
+    const saved = await api.json(route, { method: 'POST', member: 'alice', body: { target, note: 'Check this page' } });
+    expect(saved.status).toBe(200);
+    expect(saved.body.comment.position.replay).toEqual(replay);
+    const listed = await api.json(route, { member: 'alice' });
+    expect(listed.body.comments[0].position.replay).toEqual(replay);
+  });
+
+  it('rejects media path backfills while allowing the author to edit the note', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
     const pageId = 'gallery';
@@ -227,25 +247,21 @@ describe('preview comment permission gating', () => {
     const repair = (member: string, patch = recovery) => api.json(route + '/' + id, {
       member, method: 'PATCH', body: { recovery: patch },
     });
-    expect((await repair(OWNER)).status).toBe(403);
+    expect((await repair(OWNER)).status).toBe(400);
     expect((await repair('alice', { ...recovery, sourceRevision: '456:abc' })).status).toBe(400);
     expect((await repair('alice', { ...recovery, resourceHash: 'invalid' })).status).toBe(400);
     const [edited, upgraded] = await Promise.all([
       api.json(route, { member: 'alice', method: 'POST', body: { id, target, note: 'Updated' } }),
       repair('alice'),
     ]);
-    expect([edited.status, upgraded.status]).toEqual([200, 200]);
+    expect([edited.status, upgraded.status]).toEqual([200, 400]);
     expect((await repair('alice')).status).toBe(400);
     const listed = await api.json(route, { member: OWNER });
-    expect(listed.body.comments[0]).toMatchObject({ id, note: 'Updated', position: {
-      anchorId: recovery.anchorId, pageId, x: 8, y: 12, artifactAnchor: { sourceRevision,
-        target: { selector, tag: 'img', label: 'Sea', resourceHash: recovery.resourceHash } },
-    } });
-    expect(listed.body.comments[0].position.reference.unresolved).toBeUndefined();
+    expect(listed.body.comments[0]).toMatchObject({ id, note: 'Updated', position: saved.body.comment.position });
     expect(fs.readFileSync(api.artifactPath)).toEqual(original);
   });
 
-  it('persists a recovered region only once for the original pin without changing its coordinates', async () => {
+  it('preserves a pin during edits and replies after rejecting a region backfill', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
     const original = Buffer.from('\uFEFF<!doctype html>\r\n<section><h3>Plans</h3></section>\r\n');
@@ -263,19 +279,19 @@ describe('preview comment permission gating', () => {
     const patch = (member: string, x = region.x) => api.json(route + '/' + saved.body.comment.id, {
       member, method: 'PATCH', body: { recovery: { region: { ...region, x }, pageId: 'reports' } },
     });
-    expect((await patch(OWNER)).status).toBe(403);
+    expect((await patch(OWNER)).status).toBe(400);
     expect((await patch('alice', 2)).status).toBe(400);
-    expect((await patch('alice')).status).toBe(200);
+    expect((await patch('alice')).status).toBe(400);
     expect((await patch('alice')).status).toBe(400);
     const listed = await api.json(route, { member: 'alice' });
-    expect(listed.body.comments[0].position.contentPoint).toEqual({ x: 10, y: 20, region });
+    expect(listed.body.comments[0].position.contentPoint).toEqual({ x: 10, y: 20 });
     unchanged();
     const { id, elementId, selector } = saved.body.comment;
     const edited = await api.json(route, { member: 'alice', method: 'POST', body: {
       id, target: { ...api.commentTarget, elementId, selector, position }, note: 'Edited',
     } });
     expect(edited.status).toBe(200);
-    expect(edited.body.comment.position.contentPoint.region).toEqual(region);
+    expect(edited.body.comment.position.contentPoint).toEqual({ x: 10, y: 20 });
     unchanged();
     const reply = await api.json(route, { member: OWNER, method: 'POST', body: {
       parentId: id, target: { ...api.commentTarget, elementId, selector, position }, note: 'Reply',
@@ -287,7 +303,7 @@ describe('preview comment permission gating', () => {
     unchanged();
   });
 
-  it('patches only the original author’s missing marker and relays it once', async () => {
+  it('rejects an anchor backfill without relaying a comment update', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
     const view = { hash: '', tabs: [] };
@@ -307,20 +323,17 @@ describe('preview comment permission gating', () => {
     const patch = (member: string, evidence = recovery) => api.json(`${route}/${id}`, {
       member, method: 'PATCH', body: { recovery: evidence, note: 'Ignore', status: 'resolved' },
     });
-    expect((await patch(OWNER)).status).toBe(403);
+    expect((await patch(OWNER)).status).toBe(400);
     expect((await patch('alice', { ...recovery, sourceRevision: '1:abc' })).status).toBe(400);
-    expect((await patch('alice')).status).toBe(200);
-    await patch('alice');
-    expect(api.updated).toEqual([id]);
-    expect(api.repairs).toEqual([id]);
+    expect((await patch('alice')).status).toBe(400);
+    expect(api.updated).toEqual([]);
+    expect(api.repairs).toEqual([]);
     const listed = await api.json(route, { member: 'alice' });
     expect(listed.body.comments).toHaveLength(1);
     expect(listed.body.comments[0]).toMatchObject({
       id, authorMemberId: 'alice', note: 'Keep me', status: 'open',
-      position: { anchorId: recovery.anchorId, homePoint: position.homePoint,
-        artifactAnchor: { target: fingerprint, scope: container, sourceRevision, display: recovery.display } },
+      position: saved.body.comment.position,
     });
-    expect(listed.body.comments[0].position.reference.unresolved).toBeUndefined();
   });
 
   it('round-trips a verified view path without assigning an anchor to ambiguous buttons', async () => {

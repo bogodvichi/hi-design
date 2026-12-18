@@ -356,6 +356,10 @@ function buildInlineScriptBlock(tag: string, js: string): string {
     .replace(/^<script/i, '')
     .replace(/>$/i, '')
     .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
+  if (/\sdefer(?:\s|=|$)/i.test(attrs) && !/\sasync(?:\s|=|$)/i.test(attrs)
+    && /^(?:(?:application|text)\/javascript)?$/i.test(readHtmlAttr(open, 'type') ?? '')) {
+    return `<script${attrs} src="data:text/javascript;charset=utf-8,${encodeURIComponent(js)}"></script>`;
+  }
   return `<script${attrs}>\n${js.replace(/<\/script/gi, '<\\/script')}\n</script>`;
 }
 

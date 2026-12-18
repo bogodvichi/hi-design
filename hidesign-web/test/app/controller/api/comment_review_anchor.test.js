@@ -23,49 +23,16 @@ describe('share review comment anchors', () => {
     return controller;
   }
 
-  it('persists a recovered dialog on the live author record without editing other fields', async () => {
-    const view = { hash: '', tabs: [] };
-    const container = { selector: '#modal', tag: 'div', text: 'Upload' };
-    const sourceRevision = '642:82d5b2ee';
-    const position = { x: 8, y: 22, width: 100, height: 50, homePoint: { x: 10, y: 12, view },
-      reference: { view, fingerprint: container, unresolved: { sourceRevision } } };
-    const recovery = { anchorId: 'auto_0123456789abcdef', sourceRevision, display: { view, steps: [{
-      kind: 'dialog', action: 'click', trigger: { selector: '#open', tag: 'button', text: 'Upload' }, container,
-    }] } };
+  it('rejects a share backfill and acknowledges delayed recovery without writing', async () => {
+    const recovery = { anchorId: 'auto_0123456789abcdef', sourceRevision: '642:82d5b2ee' };
     const controller = createReview({ action: 'recover', id: 'old', recovery });
-    const row = { id: 'old', member_id: 'reviewer', file_path: 'index.html', position, selector: '#modal', updated_at: 12 };
-    let changes;
-    const query = {
-      where() { return this; },
-      first() { return row; },
-      update(values) { changes = values; return this; },
-      returning() { return [{ seq: 42 }]; },
-    };
-    controller.getKnex = () => Object.assign(() => query, { raw: sql => sql });
-    controller.ctx.state.reviewActor = { id: 'other', canModerate: true };
-    await assert.rejects(controller.review(), /NOT_COMMENT_AUTHOR/);
-    controller.ctx.state.reviewActor.id = row.member_id;
-    await controller.review();
-    assert.deepEqual(Object.keys(changes).sort(), ['position', 'seq', 'updated_at']);
-    assert.equal(changes.position.anchorId, recovery.anchorId);
-    assert.deepEqual(changes.position.artifactAnchor.display, recovery.display);
-    assert.equal(changes.position.reference.unresolved, undefined);
-    assert.equal(changes.position.x, 8);
-    assert.equal(controller.ctx.body.seq, 42);
-    const persisted = changes.position;
-    row.position = persisted;
-    await assert.rejects(controller.review(), /INVALID_COMMENT_RECOVERY/);
+    controller.getKnex = () => { assert.fail('recovery must not write to the comment store'); };
+    await assert.rejects(controller.review(), /INVALID_ACTION/);
 
-    // A delayed desktop delivery cannot overwrite a newer cloud edit.
-    row.position = position;
-    changes = null;
-    controller.ctx.state.commentRecoveryTarget = row;
-    controller.ctx.request.body = { comment: {
-      id: row.id, filePath: row.file_path, recoveryOnly: true, position: persisted, note: 'Stale text', status: 'open',
-    } };
+    controller.ctx.state.commentRecoveryTarget = { id: 'old', seq: 42 };
+    controller.ctx.request.body = { comment: { id: 'old', recoveryOnly: true, position: recovery } };
     await CommentController.prototype.pushComment.call(controller);
-    assert.deepEqual(Object.keys(changes).sort(), ['position', 'seq', 'updated_at']);
-    assert.deepEqual(changes.position, persisted);
+    assert.deepEqual(controller.ctx.body, { seq: 42 });
   });
 
   it('preserves the semantic marker, display entry and ancestor reference when saving', async () => {
@@ -110,67 +77,18 @@ describe('share review comment anchors', () => {
     assert.deepEqual(controller.ctx.request.body.comment.position, position);
   });
 
-  it('recovers a shared media target using the saved page name and selector', async () => {
-    const pageId = 'gallery';
-    const root = { tag: 'main', selector: 'body > main:nth-of-type(1)', key: { attribute: 'id', value: 'root' } };
-    const page = { tag: 'section', selector: root.selector + ' > section:nth-of-type(1)', label: 'Sea',
-      key: { attribute: 'data-od-page-id', value: pageId } };
-    const selector = page.selector + ' > img:nth-of-type(1)';
-    const sourceRevision = '123:abcd';
-    const recovery = { anchorId: 'auto_0123456789abcdef', resourceHash: '0123456789abcdef', sourceRevision };
-    const position = { x: 8, y: 12, width: 80, height: 120, pageId, reference: {
-      view: { pageId, hash: '', tabs: [] }, viewportOffset: { x: 0.1, y: 0.2 },
-      ancestorChain: [{ identity: page, anchorOffset: { x: 0.4, y: 0.5 } }],
-      unresolved: { reason: 'targetInsufficient', sourceRevision, owner: { root } },
-    } };
-    const controller = createReview({ action: 'recover', id: 'old', recovery });
-    const row = { id: 'old', member_id: 'reviewer', file_path: 'index.html', position, selector, updated_at: 12 };
-    let changes;
-    const query = {
-      where() { return this; },
-      first() { return row; },
-      update(values) { changes = values; return this; },
-      returning() { return [{ seq: 42 }]; },
-    };
-    controller.getKnex = () => Object.assign(() => query, { raw: sql => sql });
-    await controller.review();
-    assert.equal(changes.position.anchorId, recovery.anchorId);
-    assert.deepEqual(changes.position.artifactAnchor.target, { tag: 'img', selector, label: 'Sea', resourceHash: recovery.resourceHash });
-    assert.equal(changes.position.reference.unresolved, undefined);
-    row.position = changes.position;
-    await assert.rejects(controller.review(), /INVALID_COMMENT_RECOVERY/);
-  });
-
-  it('recovers a shared pin without a selector only for the saved UUID and original page', async () => {
-    const region = { tag: 'section', heading: 'Plans', x: 0.3, y: 0.8 };
-    const position = { x: 20, y: 35, width: 0, height: 0, pageId: 'stats', pagePoint: { x: 0.2, y: 0.4 },
-      homePoint: { x: 20, y: 35, view: { pageId: 'stats', hash: '' } }, contentPoint: { x: 20, y: 35 } };
-    const row = { id: 'old', member_id: 'reviewer', file_path: 'index.html', position, selector: '', updated_at: 12,
-      element_id: 'share-00000000-0000-4000-8000-000000000001' };
-    const recovery = { sourceRevision: '123:abcd', pageId: 'stats', region };
-    const controller = createReview({ action: 'recover', id: row.id, recovery });
-    const query = {
-      where() { return this; },
-      first() { return row; },
-      update(values) { row.position = values.position; return this; },
-      returning() { return [{ seq: 2 }]; },
-    };
-    controller.getKnex = () => Object.assign(() => query, { raw: sql => sql });
-    await assert.rejects(controller.review(), /INVALID_COMMENT_RECOVERY/);
-    row.element_id = row.element_id.replace('share-', 'pin-');
-    await controller.review();
-    assert.deepEqual(row.position, { ...position, contentPoint: { ...position.contentPoint, region } });
-    await assert.rejects(controller.review(), /INVALID_COMMENT_RECOVERY/);
-  });
-
   it('preserves the identity and coordinates of a free pin without a prototype page', async () => {
     const contentPoint = { x: 60, y: 300, containerSelector: '#content' };
     const elementId = 'pin-00000000-0000-4000-8000-000000000001';
     const homePoint = { x: 80, y: 250, view: { hash: '#/records', tabs: ['details'] } };
-    const controller = createReview({ elementId, position: { x: 80, y: 250, contentPoint, homePoint } });
+    const replay = { version: 1, sourceRevision: '123:abcd', kind: 'point', steps: [],
+      target: { tag: 'section', path: '0123456789abcdef', identity: '0123456789abcdef' },
+      view: 'fedcba9876543210', offset: { x: 0.2, y: 0.8 } };
+    const controller = createReview({ elementId, position: { x: 80, y: 250, contentPoint, homePoint, replay } });
     await controller.review();
     assert.equal(controller.ctx.request.body.comment.elementId, elementId);
     assert.deepEqual(controller.ctx.request.body.comment.position.contentPoint, contentPoint);
     assert.deepEqual(controller.ctx.request.body.comment.position.homePoint, homePoint);
+    assert.deepEqual(controller.ctx.request.body.comment.position.replay, replay);
   });
 });

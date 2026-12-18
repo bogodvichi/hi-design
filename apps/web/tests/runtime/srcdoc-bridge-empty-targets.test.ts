@@ -3,8 +3,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, normalizePreviewCommentMarker, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
-import { commentFocusLabel, recoveredCommentEvidence } from '@open-design/preview-comments';
 import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, semanticAnchorId } from '@open-design/preview-comments/selection';
+import { commentFocusLabel } from '@open-design/preview-comments';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
 // Behavioral coverage for nexu-io/open-design#890. The Examples / Tweaks
@@ -3103,84 +3103,6 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['unique', 'renamed', 'duplicate', 'wrong image', 'different revision', 'from detail', 'edited detail'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
-    const prefix = kind === 'renamed' ? 'Afficher ' : '预览';
-    const button = `<button aria-label="${prefix}Violet"><img src="violet.jpg"></button>`;
-    const fromDetail = kind.endsWith('detail');
-    const body = (fromDetail ? '<main><h1>Gallery</h1><a href="#styles">Styles</a><input></main>' : '')
-      + `<button aria-label="${prefix}Blue"><img src="blue.jpg"></button>` + button
-      + (kind === 'duplicate' ? button : '') + '<dialog><h2></h2><img></dialog>';
-    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['dialog', 'dialog img'], body);
-    try {
-      const dialog = win.document.querySelector('dialog')!;
-      const image = dialog.querySelector('img')!;
-      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
-      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 120 } });
-      const open = vi.fn(() => {
-        dialog.querySelector('h2')!.outerHTML = '×<h2>Violet</h2>';
-        image.src = kind === 'wrong image' ? 'other.jpg' : 'violet.jpg';
-        dialog.open = true;
-      });
-      Array.from(win.document.querySelectorAll('button')).forEach((b, i) => {
-        markVisible(win, 'button:nth-of-type(' + (i + 1) + ')');
-        if (i) b.onclick = open;
-      });
-      const view = { hash: '', tabs: [], ...(fromDetail ? { landmark: 'Gallery' } : {}) };
-      const selector = 'body > dialog:nth-of-type(1)';
-      const target = { tag: 'img', text: 'img', selector: selector + ' > img:nth-of-type(1)' };
-      const sibling = { id: 'blue', position: { anchorId: 'auto_1111111111111111', artifactAnchor: {
-        sourceRevision: previewCommentSourceRevision(kind === 'different revision' ? 'old' : body), view, target,
-        scope: { tag: 'dialog', text: '×Blue', selector },
-        display: { view, steps: [{ kind: 'dialog', action: 'click',
-          trigger: { tag: 'button', key: { attribute: 'aria-label', value: prefix + 'Blue' }, text: prefix + 'Blue' },
-          container: { tag: 'dialog', selector, text: 'Blue' } }] },
-      } } };
-      const legacy = { id: 'violet', selector: target.selector, position: { homePoint: { x: 30, y: 32, view },
-        reference: { view, ancestorChain: [{ identity: { tag: 'dialog', selector, text: '×Violet' } }] } } };
-      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      send({ type: 'od:comment-watch-anchors', comments: [sibling, legacy] });
-      if (fromDetail) {
-        for (const selector of ['h1', 'a']) markVisible(win, selector);
-        win.addEventListener('hashchange', () => {
-          win.document.querySelector('h1')!.textContent = win.location.hash ? 'Detail' : 'Gallery';
-        });
-        const detail = { hash: '#styles', tabs: [], landmark: 'Detail' };
-        send({ type: 'od:comment-focus', requestId: 'detail', position: {
-          anchorId: 'auto_2222222222222222', homePoint: { x: 30, y: 32, view },
-          artifactAnchor: { sourceRevision: previewCommentSourceRevision(body), view: detail,
-            target: { tag: 'h1', text: 'Detail', selector: 'main > h1' },
-            display: { view: detail, steps: [{ kind: 'view', action: 'click', view: detail,
-              trigger: { tag: 'a', text: 'Styles', selector: 'main > a' } }] } },
-        } });
-        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
-          .toMatchObject({ locationKind: 'exact', text: 'Detail' });
-        parentPostMessage.mockClear();
-        if (kind === 'edited detail') {
-          const input = win.document.querySelector('input')!;
-          input.value = 'unsaved';
-          input.dispatchEvent(new win.Event('input', { bubbles: true }));
-        }
-      }
-      expect(open).not.toHaveBeenCalled();
-      send({ ...legacy, type: 'od:comment-focus', commentId: legacy.id, requestId: 'first' });
-      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
-      if (kind === 'edited detail') {
-        expect(result).toMatchObject({ homeRequired: true });
-        expect(win.location.hash).toBe('#styles');
-        expect(open).not.toHaveBeenCalled();
-      } else if (kind === 'unique' || kind === 'renamed' || kind === 'from detail') {
-        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact', homeRequired: false });
-        expect(win.location.hash).toBe('');
-        expect(open).toHaveBeenCalledOnce();
-        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered').at(-1)).toMatchObject({ commentId: 'violet' });
-      } else {
-        expect(result?.outcome).not.toBe('located');
-        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
-        if (kind !== 'wrong image') expect(open).not.toHaveBeenCalled();
-      }
-    } finally { win.close(); }
-  });
-
   it('switches image comments in a reused dialog without retrying in a fresh preview', async () => {
     const body = '<button id="dusk">Dusk</button><button id="blue">Blue</button><dialog><h2></h2><img></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['#dusk', '#blue', 'dialog', 'img'], body);
@@ -3289,65 +3211,6 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['match', 'duplicate', 'changed', 'revision', 'unrelated'])(
-    'restores a legacy dialog root only from a matching sibling opening (%s)', async mode => {
-      const opener = '<button aria-label="Preview Alpha details">Alpha</button>';
-      const html = '<main><h1>Library</h1>' + opener + (mode === 'duplicate' ? opener : '')
-        + '<button aria-label="Preview Beta details">Beta</button></main>';
-      const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment',
-        ['h1', 'button', 'button:last-of-type'], html);
-      try {
-        const doc = win.document;
-        const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-        const buttons = doc.querySelectorAll('button');
-        const clicked: string[] = [];
-        for (const button of buttons) {
-          button.onclick = () => {
-            const name = button.textContent!;
-            clicked.push(name);
-            doc.body.insertAdjacentHTML('beforeend', '<aside role="dialog" aria-modal="true" aria-label="' + name
-              + ' details"><p>' + (mode === 'changed' && name === 'Alpha' ? 'Unexpected' : name) + ' information</p></aside>');
-            markVisible(win, 'aside');
-            markVisible(win, 'aside p');
-            const dialog = doc.querySelector('aside')!;
-            Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
-          };
-        }
-        clickAsUser(buttons[buttons.length - 1]!);
-        doc.querySelector('aside p')!.dispatchEvent(new win.MouseEvent('click', {
-          altKey: true, bubbles: true, clientX: 30, clientY: 32,
-        }));
-        const marker = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
-        if (mode === 'revision') marker.artifactAnchor!.sourceRevision = '999:123';
-        doc.querySelector('aside')!.remove();
-        const view = { hash: '', tabs: [] };
-        const fingerprint = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Alpha information' };
-        const legacy = { id: 'legacy', selector: fingerprint.selector,
-          htmlHint: '<aside role="dialog" aria-modal="true" aria-label="Alpha details">',
-          position: { homePoint: { x: 30, y: 32, view: { ...view, landmark: 'Library' } }, reference: { fingerprint, view } } };
-        send({ type: 'od:comment-watch-anchors', comments: [legacy, { id: 'other', position: marker }] });
-        const focus = async (data: PostedMessage) => {
-          parentPostMessage.mockClear();
-          send({ ...data, type: 'od:comment-focus', requestId: data.id, commentId: data.id });
-          return (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0];
-        };
-        if (mode === 'unrelated') legacy.htmlHint = '<aside role="dialog" aria-label="Different">';
-        const result = await focus(legacy);
-        if (mode !== 'match') {
-          expect(result).toBeDefined();
-          expect(result?.locationKind).not.toBe('exact');
-          expect(clicked).toEqual(mode === 'changed' ? ['Beta', 'Alpha'] : ['Beta']);
-          expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
-          return;
-        }
-        expect(result).toMatchObject({ locationKind: 'exact', text: 'Alpha information' });
-        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toMatchObject([
-          { commentId: 'legacy', display: { steps: [{ trigger: { text: 'Preview Alpha details' } }] } },
-        ]);
-      } finally { win.close(); }
-    },
-  );
-
   it('captures a drawer root and returns to it from another view and another dialog after saving', async () => {
     const body = '<main><h1>Home</h1><button id="favorites">Favorites</button>'
       + '<button aria-label="View image details">Image</button>'
@@ -3423,104 +3286,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it('recovers an unresolved drawer child only when its saved record and source match', async () => {
-    const body = '<button>View image</button>';
-    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button'], body);
-    try {
-      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const button = win.document.querySelector('button')!;
-      button.onclick = () => {
-        win.document.body.insertAdjacentHTML('beforeend', '<aside role="dialog"><h2>Image</h2><p>Details</p></aside>');
-        markVisible(win, 'aside');
-        markVisible(win, 'p');
-        const drawer = win.document.querySelector('aside')!;
-        Object.defineProperty(drawer, 'getClientRects', { value: () => [drawer.getBoundingClientRect()] });
-      };
-      const view = { hash: '', tabs: [] };
-      const selector = 'body > aside:nth-of-type(1)';
-      const fingerprint = { tag: 'p', selector: selector + ' > p:nth-of-type(1)', text: 'Details' };
-      const comment = (id: string, title: string, source = body) => ({
-        id, selector: fingerprint.selector, position: { homePoint: { x: 30, y: 32, view }, reference: {
-          view, fingerprint, unresolved: { sourceRevision: previewCommentSourceRevision(source) },
-          ancestorChain: [{ identity: { tag: 'aside', selector, text: title + 'Details' } }],
-        } },
-      });
-      const saved = comment('child', 'Image');
-      const ambiguous = comment('ambiguous', 'Image');
-      Object.assign(ambiguous.position.reference.unresolved, { reason: 'entryAmbiguous' });
-      send({ type: 'od:comment-watch-anchors', comments: [
-        saved, ambiguous, comment('other', 'Folder'), comment('stale', 'Image', 'previous version'),
-      ] });
-      clickAsUser(button);
-      const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered');
-      expect(messages).toMatchObject([{ commentId: 'child' }]);
-      const { anchorId, sourceRevision, display } = messages[0]!;
-      if (typeof anchorId !== 'string' || typeof sourceRevision !== 'string') throw new Error('Missing recovered anchor');
-      const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(saved, { anchorId, sourceRevision, display }));
-      expect(recoveredCommentEvidence(ambiguous, { anchorId, sourceRevision, display })).toBeUndefined();
-      expect(marker.artifactAnchor?.target).toEqual(fingerprint);
-      win.document.querySelector('aside')!.remove();
-      send({ type: 'od:comment-focus', requestId: 'reopen', position: { ...saved.position, ...marker } });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ locationKind: 'exact', text: 'Details' });
-    } finally { win.close(); }
-  });
-
-  it.each(['reference', 'automatic', 'late reference', 'late automatic'])('recovers a legacy drawer root only after observing the matching record and its opener (%s)', async kind => {
-    const body = '<button>View folder</button><button>View image</button>';
-    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
-    try {
-      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const target = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Image details' };
-      const view = { hash: '', tabs: [] };
-      const position = { homePoint: { x: 30, y: 32, view }, reference: { fingerprint: target, view },
-        ...(kind.endsWith('automatic') ? { anchorId: 'auto_0123456789abcdef',
-          artifactAnchor: { sourceRevision: previewCommentSourceRevision(body), target, view } } : {}) };
-      const watch = () => send({ type: 'od:comment-watch-anchors', comments: [{ id: 'legacy', position }] });
-      if (!kind.startsWith('late')) watch();
-      const [folder, image] = win.document.querySelectorAll('button');
-      let fading = false;
-      for (const button of [folder!, image!]) {
-        button.onclick = () => {
-          win.document.body.insertAdjacentHTML('beforeend', '<aside role="dialog">' + (button === image ? 'Image' : 'Folder') + ' details</aside>');
-          markVisible(win, 'aside');
-          const drawer = win.document.querySelector('aside')!;
-          Object.defineProperty(drawer, 'getClientRects', { value: () => fading ? [] : [drawer.getBoundingClientRect()] });
-        };
-      }
-      clickAsUser(folder!);
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
-      win.document.querySelector('aside')!.remove();
-      fading = true;
-      clickAsUser(image!);
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      fading = false;
-      win.document.querySelector('aside')!.dispatchEvent(new win.Event('animationend', { bubbles: true }));
-      if (kind.startsWith('late')) {
-        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
-        watch();
-        watch();
-      }
-      const recovered = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1);
-      expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(1);
-      expect(recovered).toMatchObject({
-        ...(kind.endsWith('reference') ? { commentId: 'legacy' } : {}),
-        anchorId: position.anchorId ?? expect.stringMatching(/^auto_/), sourceRevision: previewCommentSourceRevision(body),
-        display: { steps: [{ kind: 'dialog', trigger: { text: 'View image' } }] },
-      });
-      win.document.querySelector('aside')!.remove();
-      const marker = normalizePreviewCommentMarker({
-        anchorId: recovered!.anchorId,
-        artifactAnchor: { target, view, sourceRevision: recovered!.sourceRevision, display: recovered!.display },
-      });
-      send({ type: 'od:comment-focus', requestId: 'reopen', commentId: 'legacy', position: { ...position, ...marker } });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
-        .toMatchObject({ locationKind: 'exact', text: 'Image details', position: { anchorId: marker.anchorId } });
-    } finally { win.close(); }
-  });
-
-  it.each(['new', 'existing', 'new without home landmark'] as const)('replays a replaced dialog opener for the %s comment', async kind => {
+  it.each(['new', 'new without home landmark'] as const)('replays a replaced dialog opener for the %s comment', async kind => {
     const opener = '<button type="button">Open settings</button>';
     const homeHeading = 'Home overview';
     const body = '<main><h1>' + homeHeading + '</h1>' + opener + '</main>';
@@ -3544,29 +3310,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         if ((event.target as Element).matches('button')) render(true);
       });
       const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const existing = { id: 'saved', position: {
-        anchorId: 'auto_0123456789abcdef',
-        artifactAnchor: {
-          sourceRevision: previewCommentSourceRevision(html),
-          target: { selector: '#setting', tag: 'input', key: { attribute: 'id', value: 'setting' } },
-          scope: { selector: '[role="dialog"]', tag: 'div', text: 'Settings' },
-          view: { hash: '', tabs: [] },
-        },
-        homePoint: { x: 20, y: 30, view: { hash: '', tabs: [], landmark: homeHeading } },
-      } };
-      let saved: PostedMessage;
-      if (kind === 'existing') send({ type: 'od:comment-watch-anchors', comments: [existing] });
       clickAsUser(app.querySelector('button')!);
       const display = { steps: [{ kind: 'dialog', trigger: { text: 'Open settings' } }] };
-      if (kind === 'existing') {
-        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1))
-          .toMatchObject({ anchorId: existing.position.anchorId, display });
-        saved = existing;
-      } else {
-        app.querySelector('#setting')!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
-        saved = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
-        expect(saved.position).toMatchObject({ artifactAnchor: { display } });
-      }
+      app.querySelector('#setting')!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const saved = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      expect(saved.position).toMatchObject({ artifactAnchor: { display } });
       if (kind === 'new without home landmark') {
         const position = saved.position as PreviewCommentPosition;
         position.homePoint = { x: 20, y: 30, view: { hash: '', tabs: [] } };

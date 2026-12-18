@@ -1,12 +1,13 @@
 // These functions also run inside the standalone document. Keep them closure-free.
 type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
-}[] } };
+}[] } | undefined };
 type Position = {
+  replay?: { steps: unknown[] };
   anchorId?: string;
   homePoint?: unknown;
   artifactAnchor?: WithDisplay & { sourceRevision?: string; target?: { tag: string; selector?: string }; imageRevision?: string };
-  reference?: { unresolved?: WithDisplay };
+  reference?: { unresolved?: WithDisplay & { candidate?: WithDisplay['display'] } };
 };
 type FocusResult = {
   locationReason?: string;
@@ -61,8 +62,13 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     stop();
     const id = host.requestId();
     const { position } = comment;
-    const display = position.artifactAnchor?.display ?? position.reference?.unresolved?.display;
-    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (display?.steps.length ?? 0);
+    // A retained frame is checked without actions. A miss or timeout must
+    // still restart recorded actions in an isolated document.
+    const unresolved = position.reference?.unresolved;
+    if (!mounted && !stage && (position.replay?.steps.length || unresolved?.candidate || unresolved?.display)
+      && host.canReplay(comment)) stage = 'home';
+    const display = position.artifactAnchor?.display ?? unresolved?.display ?? unresolved?.candidate;
+    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
       if (mounted) {
@@ -85,27 +91,19 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 
   return {
     get focus() { return state.focus; },
-    start(comment: T, options: { recovered: boolean; native?: boolean }) {
+    start(comment: T, options: { native?: boolean } = {}) {
       native = Boolean(options.native);
       if (native) recent.clear();
       const key = identity(comment);
-      if (key && host.canReplay(comment) && !(state.visible && recent.get(state.visible)?.includes(key))) {
+      if (key && host.canReplay(comment)) {
+        if (state.visible && recent.get(state.visible)?.includes(key)) {
+          return request(comment, undefined, comment.position.replay?.steps.length ? state.visible : undefined);
+        }
         for (const [frame, keys] of recent) {
-          if (frame !== state.visible && keys.includes(key)) return request(comment, undefined, frame);
+          if (keys.includes(key)) return request(comment, undefined, frame);
         }
       }
-      const anchor = comment.position.artifactAnchor;
-      const steps = anchor?.display?.steps;
-      const entry = steps?.length === 1 ? steps[0] : undefined;
-      // A keyed opener and dialog can be checked in the mounted document.
-      // Keep staged replay for ambiguous entries and blocked views.
-      const reuse = !options.native && entry?.kind === 'dialog' && (
-        (anchor?.target?.tag === 'img' && anchor.imageRevision)
-        || (entry.trigger?.key && entry.container?.key && anchor?.target?.selector
-          && entry.container.selector === anchor.target.selector)
-      );
-      const clean = !state.visible && options.recovered && !reuse && host.canReplay(comment);
-      request(comment, clean ? 'locate' : undefined);
+      request(comment);
     },
     result(id: string | undefined, commentId: string | null, data: FocusResult, valid: boolean) {
       const { focus, pending, visible } = state;
@@ -157,19 +155,6 @@ export function commentFocusLabel(result: FocusResult) {
   if (result.locationKind === 'reference') return 'anchorReferenceArea';
   return result.locationKind === 'text' || result.hidden || result.anchorUnavailable ? 'anchorUnavailable' : null;
 }
-
-type Fingerprint = { tag: string; selector: string; text?: string };
-type SavedPosition = {
-  anchorId?: string;
-  artifactAnchor?: { target: Fingerprint; scope?: unknown; display?: unknown; sourceRevision: string };
-  reference?: {
-    fingerprint?: Fingerprint;
-    view: unknown;
-    ancestorChain?: { identity: Fingerprint }[];
-    unresolved?: { sourceRevision: string; display?: unknown; reason?: string };
-  };
-  homePoint?: unknown;
-};
 
 // Also runs in the self-contained preview document.
 export function installCommentCardTooltips(panel: HTMLElement) {
@@ -227,75 +212,6 @@ export function installCommentCardTooltips(panel: HTMLElement) {
     panel.removeEventListener('pointerover', show);
     panel.removeEventListener('focusin', show);
   };
-}
-
-export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
-  const { anchorId, reference } = comment.position;
-  return `od-comment-display:${JSON.stringify([previewKey, comment.id, anchorId ?? reference?.fingerprint])}`;
-}
-
-// Shared by the task viewer and the standalone share document. The host
-// checks authorship and the active focus request before proposing a repair.
-export function commentTargetRecovery<Region>(
-  comment: { parentId?: string; elementId: string; position: {
-    anchorId?: string; pageId?: string; contentPoint?: { region?: unknown; containerSelector?: string };
-    reference?: { unresolved?: { reason?: string; sourceRevision: string } };
-  } },
-  located: { anchorId?: string; contentPoint?: { region?: Region };
-    artifactAnchor?: { sourceRevision: string; target: { tag?: string; childTags?: string; resourceHash?: string } } },
-) {
-  const saved = comment.position;
-  if (comment.parentId || saved.anchorId) return;
-  const { anchorId, artifactAnchor, contentPoint } = located;
-  if (comment.elementId.startsWith('pin-') && saved.pageId && !saved.reference
-    && saved.contentPoint && !saved.contentPoint.containerSelector && !saved.contentPoint.region && contentPoint?.region) {
-    return { pageId: saved.pageId, region: contentPoint.region };
-  }
-  const pending = saved.reference?.unresolved;
-  if (anchorId && artifactAnchor?.target?.tag === 'img' && artifactAnchor.target.resourceHash
-    && pending?.reason === 'targetInsufficient' && pending.sourceRevision === artifactAnchor.sourceRevision) {
-    return { anchorId, sourceRevision: artifactAnchor.sourceRevision, resourceHash: artifactAnchor.target.resourceHash };
-  }
-  if (anchorId && artifactAnchor?.target?.childTags && pending && !pending.reason
-    && pending.sourceRevision === artifactAnchor.sourceRevision) {
-    return { anchorId, sourceRevision: artifactAnchor.sourceRevision, childTags: artifactAnchor.target.childTags };
-  }
-}
-
-export function recoveredCommentEvidence(comment: { position: SavedPosition; selector: string }, recovery: {
-  anchorId?: string; sourceRevision?: string; imageRevision?: string; display?: unknown;
-}) {
-  const { anchorId, artifactAnchor, reference } = comment.position;
-  if (reference?.unresolved?.reason || !recovery || !/^auto_[0-9a-f]{16}$/.test(recovery.anchorId ?? '')
-    || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.sourceRevision ?? '')) return;
-  if (anchorId ? !artifactAnchor || artifactAnchor.display || anchorId !== recovery.anchorId
-    || artifactAnchor.sourceRevision !== recovery.sourceRevision : !comment.position.homePoint || !reference) return;
-  const saved = anchorId ? artifactAnchor : {
-    target: reference?.fingerprint, view: reference?.view, sourceRevision: recovery.sourceRevision,
-  };
-  const display = recovery.display as { steps?: { kind: string; container?: Fingerprint }[]; view?: { hash?: string } };
-  const steps = display?.steps;
-  if (!Array.isArray(steps) || steps.length > 16 || typeof display.view?.hash !== 'string'
-    || !steps.some(step => step?.kind === 'dialog')) return;
-  const last = steps.at(-1);
-  if (!anchorId && (!reference?.fingerprint || reference.fingerprint.selector !== last?.container?.selector)) {
-    const scope = reference?.ancestorChain?.find(entry => entry.identity?.selector === last?.container?.selector)?.identity;
-    if (!scope?.text || scope.tag !== last?.container?.tag || last?.kind !== 'dialog'
-      || !comment.selector.startsWith(scope.selector + ' > ')) return;
-    if (reference?.fingerprint) {
-      if (reference.unresolved?.display || reference.unresolved?.sourceRevision !== recovery.sourceRevision
-        || reference.fingerprint.selector !== comment.selector) return;
-      return { anchorId: recovery.anchorId, artifactAnchor: { ...saved, scope, display } };
-    }
-    if (!/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
-      || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.imageRevision ?? '')) return;
-    return { anchorId: recovery.anchorId, artifactAnchor: {
-      ...saved, target: { tag: 'img', selector: comment.selector, text: 'img' }, scope, imageRevision: recovery.imageRevision, display,
-    } };
-  }
-  if (!artifactAnchor?.scope && (last?.kind !== 'dialog' || last.container?.selector !== saved?.target?.selector
-    || last.container?.tag !== saved?.target?.tag)) return;
-  return { anchorId: recovery.anchorId, artifactAnchor: { ...saved, display } };
 }
 
 type Thread = {

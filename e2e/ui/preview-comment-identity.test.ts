@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
 import { clusterTest as test, expect } from '@/playwright/suite';
-import { normalizePreviewCommentMarker, normalizePreviewCommentContentPoint, type PreviewCommentPosition } from '../../packages/contracts/src/api/comments.ts';
+import { normalizePreviewCommentMarker, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, type PreviewCommentPosition } from '../../packages/contracts/src/api/comments.ts';
+import { createCommentPreviewLifecycle } from '../../packages/preview-comments/src/comment-runtime.ts';
 import { buildPreviewSelectionBridge } from '../../packages/preview-comments/src/selection.ts';
 
 type Message = {
@@ -43,19 +44,20 @@ async function preview(page: Page) {
     const saved = JSON.parse(JSON.stringify(await response)) as Message;
     const { x, y, width, height, pageId, pagePoint, contentPoint } = saved.position;
     const point = normalizePreviewCommentContentPoint(contentPoint);
+    const notice = normalizePreviewCommentNoticePresentation(saved.position.noticePresentation);
     saved.position = { x, y, width, height, ...(pageId ? { pageId } : {}), ...(pagePoint ? { pagePoint } : {}),
-      ...normalizePreviewCommentMarker(saved.position), ...(point ? { contentPoint: point } : {}) };
+      ...normalizePreviewCommentMarker(saved.position), ...(notice ? { noticePresentation: notice } : {}), ...(point ? { contentPoint: point } : {}) };
     return saved;
   }
   let id = 0;
-  async function focus(saved: Message, readOnly = false, mountedOnly = false) {
+  async function focus(saved: Message, readOnly = false, mountedOnly = false, staged = false) {
     const response = receive('od:comment-focus-result');
     await iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'),
-      { ...saved, type: 'od:comment-focus', requestId: String(++id), commentId: 'one', readOnly, mountedOnly });
+      { ...saved, type: 'od:comment-focus', requestId: String(++id), commentId: 'one', readOnly, mountedOnly, staged });
     return response;
   }
-  async function verify(saved: Message) {
-    const result = await focus(saved);
+  async function verify(saved: Message, staged = false) {
+    const result = await focus(saved, false, false, staged);
     expect(result.locationKind).toBe('exact');
     if (saved.position.anchorId) expect(result.position.anchorId).toBe(saved.position.anchorId);
     const hit = await frame.locator('.probe').evaluate((el, point) => {
@@ -64,7 +66,7 @@ async function preview(page: Page) {
     }, result.hoverPoint);
     expect(hit).toBe(true);
   }
-  return { frame, render, capture, focus, verify, iframe };
+  return { frame, render, capture, focus, verify, iframe, receive };
 }
 
 const image = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2248%22%3E%3Crect width=%22120%22 height=%2248%22 fill=%22blue%22/%3E%3C/svg%3E';
@@ -202,6 +204,610 @@ for (const framework of ['Vue 2', 'Vue 3', 'React']) {
       await toggle(true);
       await ui.verify(stored);
     });
+  });
+}
+
+test('[P1] one shortcut navigates and opens a delayed dialog that stays interactive after replay', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<section id="start"><h1>Home</h1><button id="shortcut">Check in</button></section>'
+    + '<section id="people" hidden><h1>Residents</h1><button id="other">Check in</button></section>'
+    + '<dialog id="details"><h2>Check in</h2><form id="booking"><label>Date<input class="probe" name="date"></label></form></dialog>',
+    `<script>
+      document.querySelector('#shortcut').onclick = () => {
+        location.hash = '#/residents';
+        document.querySelector('#start').hidden = true;
+        document.querySelector('#people').hidden = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('dialog').showModal()));
+      };
+      document.querySelector('#other').onclick = () => document.querySelector('dialog').remove();
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#shortcut').click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display).toMatchObject({
+    version: 1, steps: [{ kind: 'dialog', trigger: { key: { value: 'shortcut' } },
+      fromView: { landmark: 'Home' }, view: { hash: '#/residents' }, form: { key: { value: 'booking' } } }],
+  });
+  await render();
+  await ui.verify(saved, true);
+  await ui.frame.locator('.probe').fill('Friday');
+  await expect(ui.frame.locator('.probe')).toHaveValue('Friday');
+});
+
+test('[P1] an autofocus dialog may open before its router updates and removes the opener', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<main><h1>Catalogue</h1><button id="loan" aria-controls="details">Borrow</button></main>'
+    + '<dialog id="details"><h2>Borrow</h2><input autofocus name="date" class="probe"></dialog>',
+    `<script>document.querySelector('#loan').onclick = () => {
+      document.querySelector('dialog').showModal();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        location.hash = '#/loans';
+        document.querySelector('#loan').remove();
+        document.querySelector('h1').textContent = 'Loans';
+      }));
+    }</script>`);
+  await render();
+  await ui.frame.locator('#loan').click();
+  await expect(ui.frame.locator('h1')).toHaveText('Loans');
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.steps).toMatchObject([
+    { kind: 'dialog', action: 'click', fromView: { hash: '' }, view: { hash: '#/loans' } },
+  ]);
+  await render();
+  await ui.verify(saved, true);
+});
+
+test('[P1] records pointer and keyboard changes before revealing a point in a portalled menu', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button id="filters" aria-haspopup="listbox" aria-expanded="false">Filters</button>'
+    + '<div role="listbox" id="menu" aria-label="Filters" hidden>'
+    + '<button role="option" id="advanced" aria-expanded="false">Advanced</button>'
+    + '<section id="details" hidden><p class="probe">Priority</p></section></div>',
+    `<script>
+      const filter = document.querySelector('#filters');
+      const advanced = document.querySelector('#advanced');
+      filter.onpointerdown = () => {
+        document.querySelector('#menu').hidden = false;
+        filter.setAttribute('aria-expanded', 'true');
+      };
+      advanced.onkeydown = event => {
+        if (event.key === 'ArrowRight') {
+          document.querySelector('#details').hidden = false;
+          advanced.setAttribute('aria-expanded', 'true');
+        }
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#filters').click();
+  await ui.frame.locator('#advanced').press('ArrowRight');
+  await expect(ui.frame.locator('.probe')).toBeVisible();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['pointerdown', 'ArrowRight']);
+  expect(saved.position.replay?.steps.every(step => step.before !== step.effect)).toBe(true);
+  await render();
+  await expect(ui.frame.locator('.probe')).toBeHidden();
+  await ui.verify(saved, true);
+  await render();
+  await ui.frame.locator('#filters').click();
+  await expect(ui.frame.locator('#menu')).toBeVisible();
+  await ui.verify(saved, true);
+});
+
+test('[P1] captures a newly visible inline branch when the route and selections stay the same', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<section><button type="button" id="open">Show details</button>'
+    + '<section id="detail" hidden><p class="probe">Version history</p></section></section>',
+    `<script>document.querySelector('#open').onclick = () => {
+      const detail = document.querySelector('#detail');
+      detail.hidden = !detail.hidden;
+    };</script>`,
+  );
+  await render();
+  await ui.frame.locator('#open').click();
+  await expect(ui.frame.locator('.probe')).toBeVisible();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toMatchObject([{ action: 'click', reveals: { tag: 'section' } }]);
+  const [step] = saved.position.replay!.steps;
+  expect(step!.before).toBe(step!.effect);
+  await render();
+  await expect(ui.frame.locator('.probe')).toBeHidden();
+  await ui.verify(saved, true);
+});
+
+test('[P1] keeps layout gaps as points even when a parent inherits its only child’s text', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<div><div class="probe" style="display:grid;grid-template-columns:40px 40px;gap:40px">'
+    + '<article>A</article><article>B</article></div></div>');
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.replay).toMatchObject({ kind: 'point', target: { tag: 'div' } });
+  await render();
+  await ui.verify(saved, true);
+});
+
+test('[P1] pagination records a blank point and restores it without scanning even on 100 pages', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (count: number, options: { legacyPage?: number; gap?: boolean } = {}) => ui.render(
+    `<main class="probe" style="width:420px;height:${options.gap ? 600 : 360}px">`
+    + '<div class="el-table"><table style="width:100%"><tbody></tbody></table></div>'
+    + '<div class="el-pagination"></div></main>',
+    `<script>
+      const grid = document.querySelector('.el-table'), pager = document.querySelector('.el-pagination');
+      const owner = {}, count = ${count};
+      grid.__vue__ = { $parent:owner, $el:grid, store:{ states:{ columns:[{id:'name'}] } } };
+      const binding = { $parent:owner, $el:pager, $nextTick:fn => queueMicrotask(fn), internalPageCount:count,
+        internalPageSize:4, total:count * 4 - 3, handleCurrentChange:go };
+      if (!${!!options.legacyPage}) pager.__vue__ = binding;
+      function go(page) {
+        binding.internalCurrentPage = page;
+        pager.dataset.current = String(page);
+        pager.dataset.moves = String(Number(pager.dataset.moves || 0) + 1);
+        const rows = page === count ? 1 : 4;
+        grid.__vue__.data = Array.from({length:rows}, (_, i) => ({ id:i }));
+        grid.querySelector('tbody').innerHTML = '<tr><td style="height:60px">Device</td></tr>'.repeat(rows);
+        pager.replaceChildren();
+        for (const n of new Set([1, page, Math.min(page + 1, count), count])) {
+          const b = document.createElement('button');
+          b.textContent = n;
+          b.onclick = () => go(n);
+          pager.append(b);
+        }
+      }
+      go(${options.legacyPage ?? 1});
+      pager.dataset.moves = '0';
+    </script>`,
+  );
+  const pager = ui.frame.locator('.el-pagination');
+  // The same gap is exposed on every page. Neither an unobstructed hit nor
+  // fewer rows on the last page can identify an unrecorded destination.
+  for (const gap of [true, false]) {
+    await render(100, { legacyPage: gap ? 73 : 100, gap });
+    const legacy = await ui.capture();
+    expect(legacy.position.replay).toMatchObject({ kind: 'point', steps: [] });
+    await render(100, { gap });
+    for (const staged of [false, true]) {
+      const result = await ui.focus(legacy, false, false, staged);
+      expect(result.locationKind).toBe('text');
+      expect(result.hoverPoint).toBeUndefined();
+    }
+    await expect(pager).toHaveAttribute('data-current', '1');
+    await expect(pager).toHaveAttribute('data-moves', '0');
+  }
+
+  // Repeated clicks should still produce a single destination, even past the
+  // replay limit and when the destination button is collapsed on cold load.
+  await render(100, { gap: true });
+  for (let n = 2; n <= 73; n++) await ui.frame.getByRole('button', { name: String(n), exact: true }).click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toMatchObject([{ pagination: { page: 73, size: 4 } }]);
+  await render(100, { gap: true });
+  await ui.verify(saved, true);
+  await expect(pager).toHaveAttribute('data-current', '73');
+  await expect(pager).toHaveAttribute('data-moves', '1');
+});
+
+test('[P1] blank document points ignore the transient picker overlay on cold replay', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<button>Controls</button>');
+  await ui.frame.locator('html').evaluate(el => el.append(document.createElement('od-comment-pins')));
+  const response = ui.receive('od:comment-target');
+  const box = await ui.iframe.boundingBox();
+  await page.keyboard.down('Alt');
+  await page.mouse.click(box!.x + 400, box!.y + 400);
+  await page.keyboard.up('Alt');
+  const saved = await response;
+  expect(saved.position.replay).toMatchObject({ kind: 'point', target: { tag: 'html' } });
+  await ui.render('<button>Controls</button>');
+  expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact' });
+});
+
+test('[P1] keeps a layout target distinct from its nested content when a clock advances', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (clock: string) => ui.render(
+    '<div data-od-id="layout" class="probe"><div><span>Overview</span><time>' + clock + '</time></div></div>',
+  );
+  await render('15:17');
+  const saved = await ui.capture();
+  await render('15:18');
+  await ui.verify(saved);
+  await expect(ui.focus(saved, true)).resolves.toMatchObject({ locationKind: 'exact' });
+  await render('15:19');
+  await ui.frame.locator('span').evaluate(el => { el.textContent = 'Other record'; });
+  expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+});
+
+for (const pager of ['HUI', 'native']) {
+  test(`[P1] comment 55 restores a keyed category and retains navigation after ${pager} pagination`, async ({ page }) => {
+    const ui = await preview(page);
+    const render = (capture: boolean) => ui.render(
+      '<nav><a href="#/event" aria-current="page">Events</a><a href="#/resource">Resources</a></nav>'
+      + '<section hidden><aside><div title="Device">Device</div><div title="Alarm">Alarm</div></aside>'
+      + '<div role="tablist"><div role="tab" aria-selected="true"></div></div>'
+      + `<div><table ${pager === 'HUI' ? 'class="h-table__body"' : 'id="attributes"'}><tbody>`
+      + '<tr><td class="code"></td><td><span class="probe"></span></td></tr></tbody></table></div>'
+      + '<nav><button>1</button><button>4</button></nav></section>',
+      `<script>
+        const [events, resources] = document.links;
+        const panel = document.querySelector('section'), tab = document.querySelector('[role=tab]');
+        const row = document.querySelector('tr'), pages = [...document.querySelectorAll('button')];
+        const owner = {};
+        const pagination = { parent:owner, vnode:{ el:pages[0].parentNode }, props:{} };
+        const columns = [{ id:'code', property:'code' }, { id:'name', property:'name' }];
+        const table = { parent:owner, vnode:{ el:row.closest('div') }, props:{ rowKey:'code' },
+          setupState:{ store:{ states:{ columns:{ value:columns } } } } };
+        function go(page) {
+          pagination.props.currentPage = Number(page);
+          if ('${pager}' === 'native') pages.forEach(b => b.setAttribute('aria-current', b.textContent === page ? 'page' : 'false'));
+          const code = page === '4' ? 'status' : 'name';
+          if ('${pager}' === 'native') row.dataset.rowKey = code;
+          row.querySelector('.code').textContent = code;
+          row.querySelector('span').textContent = page === '4' ? 'Enabled' : 'Name';
+        }
+        pages.forEach(b => b.onclick = () => go(b.textContent));
+        const children = [...document.querySelectorAll('aside div')].map(el => {
+          const key = el.title.toLowerCase();
+          el.style.cursor = 'pointer';
+          el.onclick = () => { tab.id = 'tab-' + key; tab.textContent = el.title; go('1'); };
+          return { type:'div', el, key, props:{ onClick:el.onclick } };
+        });
+        if ('${pager}' === 'HUI') {
+          pagination.vnode.el.className = 'h-pagination';
+          table.vnode.el.className = 'h-table';
+          children.push({ component:table }, { component:pagination });
+        }
+        panel._vnode = { children };
+        resources.onclick = e => {
+          e.preventDefault();
+          events.removeAttribute('aria-current');
+          resources.setAttribute('aria-current', 'page');
+          panel.hidden = false;
+          children[0].el.click();
+        };
+        if (${capture}) { resources.click(); children[1].el.click(); go('4'); }
+      </script>`,
+    );
+    await render(true);
+    const saved = await ui.capture();
+    expect(saved.position.replay?.steps).toEqual([]);
+    expect(saved.position.artifactAnchor?.row).toMatchObject({ page: 4, key: { value: 'status' } });
+    await render(false);
+    await ui.verify(saved, true);
+    await expect(ui.frame.locator('[role=tab]')).toHaveText('Alarm');
+    await expect(ui.frame.locator('.code')).toHaveText('status');
+    await ui.verify(saved);
+
+    const next = await ui.capture();
+    expect(next.position.artifactAnchor?.row?.page).toBe(4);
+    expect(next.position.artifactAnchor?.display?.steps.map(step => step.trigger.text)).toEqual(['Resources', 'Alarm']);
+    expect(next.position.replay?.steps.map(step => step.control.tag)).toEqual(['a', 'div', 'button']);
+    expect(next.position.replay?.steps.at(-1)?.effect).toBe(next.position.replay?.view);
+    await render(false);
+    await ui.verify(next, true);
+    const recaptured = await ui.capture();
+    expect(recaptured.position.replay?.steps).toEqual(next.position.replay?.steps);
+    expect(recaptured.position.artifactAnchor?.display).toEqual(next.position.artifactAnchor?.display);
+    await render(false);
+    await ui.verify(recaptured, true);
+  });
+}
+
+test('[P1] comment 9 keeps the route to a remounted input after an unobserved dismissal', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string, placeholder = 'Model name') => ui.render(
+    '<nav><a aria-current="page" href="#events">Events</a><a href="#models">Models</a></nav>'
+    + '<input placeholder="Event name"><aside hidden><button aria-expanded="false">Options</button>'
+    + `<input type="text" class="probe" id="${id}" placeholder="${placeholder}"></aside>`,
+    `<script>
+      const [events, models] = document.links;
+      const options = document.querySelector('button');
+      models.onclick = event => {
+        event.preventDefault();
+        events.removeAttribute('aria-current');
+        models.setAttribute('aria-current', 'page');
+        document.querySelector('aside').hidden = false;
+      };
+      options.onclick = () => options.setAttribute('aria-expanded', 'true');
+      document.onkeydown = event => {
+        if (event.key === 'Escape') options.setAttribute('aria-expanded', 'false');
+      };
+    </script>`,
+  );
+  await render('h-id-8777-26');
+  await ui.frame.getByText('Models').click();
+  const options = ui.frame.getByText('Options');
+  await options.click();
+  const opened = await ui.capture();
+  expect(opened.position.replay?.steps).toHaveLength(2);
+  await options.press('Escape');
+  await options.click();
+  await ui.capture();
+  await options.press('Escape');
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toEqual(opened.position.replay?.steps.slice(0, 1));
+  expect(saved.position.artifactAnchor?.target.placeholder).toBe('Model name');
+  expect(saved.position.artifactAnchor?.target.key).toBeUndefined();
+  await render('h-id-3321-26');
+  await ui.verify(saved, true);
+
+  // Older records include both opens, but no matching dismissals.
+  const legacy = structuredClone(saved);
+  const steps = opened.position.replay!.steps;
+  legacy.position.replay!.steps = [...steps, steps[1]!];
+  legacy.position.artifactAnchor!.target.key = { attribute: 'id', value: 'h-id-8777-26' };
+  await render('h-id-5261-26');
+  await ui.verify(legacy, true);
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await render('h-id-5261-26', 'Another field');
+  expect((await ui.focus(legacy, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] replays the outer tab header when nested wrappers share its identity', async ({ page }) => {
+  const ui = await preview(page);
+  const header = '<div class="probe" style="width:520px"><div style="width:180px"><div><div role="tablist">'
+    + '<button role="tab" aria-selected="true">Devices</button><button role="tab">Alarms</button>'
+    + '</div></div></div></div>';
+  const render = (markup = header) => ui.render(
+    '<button aria-controls="resources" aria-expanded="false">Resources</button><section id="resources" hidden>'
+    + markup + '</section>',
+    '<script>document.querySelector("button").onclick = function(){ this.setAttribute("aria-expanded","true"); document.querySelector("section").hidden=false; }</script>',
+  );
+  await render();
+  await ui.frame.getByRole('button', { name: 'Resources' }).click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toHaveLength(1);
+  // An unresolved layout comment has replay evidence but no projected anchor.
+  delete saved.position.anchorId;
+  delete saved.position.artifactAnchor;
+  await render();
+  await ui.verify(saved, true);
+  await ui.verify(saved);
+  await render(header + header);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] distinguishes composite controls and nested dialog wrappers with identical text', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<div class="el-select"><input placeholder="Region" readonly></div>'
+    + '<div class="el-select"><input placeholder="Building" readonly></div>'
+    + '<dialog aria-label="Buildings"><div><div class="probe"><form>Choose</form></div></div></dialog>',
+    `<script>
+      document.querySelector('[placeholder="Building"]').parentNode.onclick = () => document.querySelector('dialog').showModal();
+    </script>`,
+  );
+  await render();
+  await ui.frame.getByPlaceholder('Building').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toMatchObject([{ control: { tag: 'div' } }]);
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.focus(saved, true)).resolves.toMatchObject({ locationKind: 'exact' });
+});
+
+for (const target of ['subtitle', 'row', 'menu'] as const) {
+  test('[P1] cold replay restores the declared page after ambiguous actions for a ' + target, async ({ page }) => {
+    const ui = await preview(page);
+    const render = () => ui.render(
+      '<section data-od-page-id="home" data-od-page-active><button>Attendance</button></section>'
+      + '<section data-od-page-id="attendance" hidden><button>Review</button><button>Review</button></section>'
+      + '<section data-od-page-id="checkin" hidden>'
+      + {
+        row: '<table><tr><td>A12</td><td><span class="probe">Idle</span></td></tr></table>',
+        subtitle: '<p class="probe">Recent check-ins</p>',
+        menu: '<button id="building" aria-haspopup="listbox" aria-controls="options" aria-expanded="false">Building</button>'
+          + '<ul role="listbox" id="options" hidden><li role="option">A</li><li role="option" class="probe">B</li></ul>',
+      }[target] + '</section>',
+      `<script>
+        document.querySelector('main').removeAttribute('id');
+        const active = () => document.querySelector('[data-od-page-active]').dataset.odPageId;
+        function show(id) {
+          for (const el of document.querySelectorAll('section')) {
+            el.hidden = el.dataset.odPageId !== id;
+            el.toggleAttribute('data-od-page-active', !el.hidden);
+          }
+        }
+        document.querySelector('button').onclick = () => {
+          document.body.dataset.visitedAttendance = 'yes';
+          show('attendance');
+        };
+        const building = document.querySelector('#building');
+        if (building) building.onclick = () => {
+          document.querySelector('#options').hidden = false;
+          building.setAttribute('aria-expanded', 'true');
+        };
+        for (const button of document.querySelectorAll('[data-od-page-id="attendance"] button')) {
+          button.onclick = () => { document.body.dataset.reviewed = 'yes'; show('checkin'); };
+        }
+        window.odCommentPresentation = {
+          describe: () => ({ entry: 'school', pageKey: active(), dependencies: [{ key: 'page', value: active() }] }),
+          entries: { school: { page: { sideEffect: 'display', read: active, set: show,
+            verify: (id, context, current) => id === current } } }
+        };
+      </script>`,
+    );
+    await render();
+    await ui.frame.getByText('Attendance').click();
+    await ui.frame.getByText('Review').first().click();
+    if (target === 'menu') await ui.frame.getByText('Building').click();
+    const saved = await ui.capture();
+    expect(saved.position.replay?.steps).toHaveLength(target === 'menu' ? 3 : 2);
+    expect(saved.position.artifactAnchor?.view.pageId).toBe('checkin');
+    if (target === 'row') {
+      expect(saved.position.artifactAnchor?.row?.cells).toEqual(['A12', 'Idle']);
+      // A table can have a declared page and row but no separate shortcut to the view.
+      delete saved.position.artifactAnchor!.display;
+    }
+    async function reopen(position: PreviewCommentPosition) {
+      await render();
+      await ui.frame.locator('main').evaluate(main => {
+        main.insertAdjacentHTML('beforeend', `<style>
+          @keyframes enter { from { transform: translateY(12px) } to { transform: translateY(0) } }
+          [data-od-page-id="checkin"][data-od-page-active] { animation: enter 2s both }
+        </style>`);
+      });
+      let staged = false;
+      const lifecycle = createCommentPreviewLifecycle({
+        requestId: () => 'cold', canReplay: () => true, abort() {}, timedOut() {},
+        render(state) { staged = state.pending === state.focus?.id; },
+      });
+      lifecycle.start({ id: 'one', position });
+      try {
+        const response = ui.receive('od:comment-focus-result');
+        const { id, homeOnly } = lifecycle.focus!;
+        await ui.iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'), {
+          ...saved, position, type: 'od:comment-focus', commentId: 'one', requestId: id, homeOnly, staged,
+        });
+        return await response;
+      } finally { lifecycle.cancel(); }
+    }
+    const result = await reopen(saved.position);
+    expect(result.locationKind).toBe('exact');
+    await expect(ui.frame.locator('body')).not.toHaveAttribute('data-reviewed', 'yes');
+    expect(await ui.frame.locator('body').getAttribute('data-visited-attendance')).toBeNull();
+    expect(await ui.frame.locator('.probe').evaluate((el, p) =>
+      el === document.elementFromPoint(p!.x, p!.y), result.hoverPoint)).toBe(true);
+    if (target === 'row') {
+      const stale = await reopen({ ...saved.position,
+        replay: { ...saved.position.replay!, sourceRevision: '200:1234' },
+        artifactAnchor: { ...saved.position.artifactAnchor!, sourceRevision: '200:1234' },
+      });
+      expect(stale).toMatchObject({ locationKind: 'text', hidden: true });
+      await expect(ui.frame.locator('[data-od-page-active]')).toHaveAttribute('data-od-page-id', 'home');
+    }
+  });
+}
+
+test('[P1] cold replays a row dialog reached from a shortcut that moved after capture', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<nav><button type="button">Browse records</button></nav>'
+    + '<section hidden><table><tbody><tr data-row-key="B"><td>Record B</td>'
+    + '<td><button type="button">Show details</button></td></tr></tbody></table>'
+    + '<nav aria-label="Pages"><button data-page="1" aria-current="page">1</button><button data-page="2">2</button></nav></section>'
+    + '<dialog aria-label="Record B details"><p class="probe">Owner of Record B</p></dialog>',
+    `<script>
+      document.querySelector('main > nav').addEventListener('click', event => {
+        if (event.target.textContent !== 'Browse records') return;
+        document.querySelector('section').hidden = false;
+        location.hash = '#/records';
+      });
+      document.querySelector('td button').onclick = () => document.querySelector('dialog').showModal();
+    </script>`,
+  );
+  await render();
+  await ui.frame.getByRole('button', { name: 'Browse records' }).click();
+  await ui.frame.getByRole('button', { name: 'Show details' }).click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.steps).toMatchObject([
+    { kind: 'view' }, { kind: 'dialog', table: { row: { cells: ['Record B', 'Show details'] } } },
+  ]);
+  expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['click', 'click']);
+  async function reloadAfterLayoutChange() {
+    await render();
+    await ui.frame.locator('main > nav').evaluate(nav => {
+      nav.insertAdjacentHTML('afterbegin', '<button type="button">Open dashboard</button>');
+    });
+  }
+  await reloadAfterLayoutChange();
+  const withoutObservedPath = { ...saved, position: { ...saved.position } };
+  delete withoutObservedPath.position.replay;
+  await expect(ui.focus(withoutObservedPath, false, false, true)).resolves.not.toMatchObject({ locationKind: 'exact' });
+  await reloadAfterLayoutChange();
+  await page.evaluate(saved => {
+    document.body.dataset.closed = '';
+    window.addEventListener('message', event => {
+      if (event.data?.closedDisplayCommentId) document.body.dataset.closed = event.data.closedDisplayCommentId;
+    });
+    frames[0]!.postMessage({ type: 'od:comment-watch-anchors', targetScope: 'watched',
+      comments: [{ ...saved, id: 'one' }] }, '*');
+  }, saved);
+  await ui.verify(saved, true);
+  await expect(ui.frame.getByRole('dialog', { name: 'Record B details' })).toBeVisible();
+  await expect(ui.focus(saved, true)).resolves.toMatchObject({ locationKind: 'exact' });
+  await expect(page.locator('body')).toHaveAttribute('data-closed', '');
+  await ui.frame.locator('dialog').evaluate((el: HTMLDialogElement) => el.close());
+  await expect(page.locator('body')).toHaveAttribute('data-closed', 'one');
+});
+
+test('[P1] opens an explicitly linked confirmation without invoking its action during replay', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button type="button" id="remove" aria-controls="confirm">Remove device</button>'
+    + '<dialog id="confirm" role="alertdialog"><p class="probe">Confirm removal</p></dialog>',
+    `<script>document.querySelector('#remove').onclick = () => {
+      document.body.dataset.actionCalled = 'true';
+      document.querySelector('#confirm').showModal();
+    };</script>`,
+  );
+  await render();
+  await ui.frame.locator('#remove').click();
+  const saved = await ui.capture();
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-action-called', 'true');
+});
+
+test('[P1] replays only the static warning from an unlinked confirmation without repeating the action', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<button type="button" id="apply">Delete subscription</button>'
+    + '<dialog role="alertdialog"><p class="probe">End subscription?</p>'
+    + '<button>Cancel</button><button>Confirm</button></dialog>',
+    `<script>document.querySelector('#apply').onclick = () => {
+      document.body.dataset.invoked = 'yes'; document.querySelector('dialog').showModal();
+    }</script>`);
+  await render();
+  await ui.frame.locator('#apply').click();
+  const saved = await ui.capture();
+  expect(saved.position.noticePresentation?.markup).toContain('End subscription?');
+  expect(saved.position.noticePresentation?.markup).not.toContain('button');
+  await render();
+  expect((await ui.focus(saved, false, false, true)).locationKind).toBe('historical');
+  await expect(ui.frame.locator('[data-od-comment-history]')).toHaveText('End subscription?');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-invoked', 'yes');
+  await expect(ui.frame.locator('dialog')).toBeHidden();
+});
+
+test('[P1] refuses a destructive control even when a matching dialog follows it', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<button id="apply">Delete record</button>'
+    + '<dialog id="status"><h2>Deleted</h2><p class="probe">Complete</p></dialog>',
+    `<script>document.querySelector('button').onclick = () => {
+      document.body.dataset.mutated = 'true'; document.querySelector('dialog').showModal();
+    }</script>`);
+  await render();
+  await ui.frame.locator('#apply').click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display).toBeUndefined();
+  await render();
+  expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-mutated', 'true');
+});
+
+for (const action of ['dblclick', 'contextmenu']) {
+  test('[P1] records and replays a ' + action + ' before comment mode starts', async ({ page }) => {
+    const ui = await preview(page);
+    const render = () => ui.render('<button id="show" aria-controls="menu">Options</button>'
+      + '<dialog id="menu"><h2>Options</h2><button class="probe">Zoom</button></dialog>',
+      `<script>document.querySelector('#show').on${action} = e => {
+        e.preventDefault(); document.querySelector('dialog').showModal();
+      }</script>`);
+    await render();
+    const mode = (enabled: boolean) => ui.iframe.evaluate((el: HTMLIFrameElement, enabled) =>
+      el.contentWindow!.postMessage({ type: 'od:comment-mode', enabled }, '*'), enabled);
+    await mode(false);
+    const button = ui.frame.locator('#show');
+    if (action === 'dblclick') await button.dblclick();
+    else await button.click({ button: 'right' });
+    await mode(true);
+    const saved = await ui.capture();
+    expect(saved.position.artifactAnchor?.display?.steps[0]?.action).toBe(action);
+    await render();
+    await ui.verify(saved);
   });
 }
 
