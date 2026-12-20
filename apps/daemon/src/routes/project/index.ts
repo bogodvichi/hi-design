@@ -2207,40 +2207,29 @@ function markNewProjectGitWorktreePending(
 }
 
 /**
- * A selection marked `pending` at creation is the only shape that still owes
- * the task its managed worktree. Imported user folders own their own Git
- * state and must never be warmed into a daemon-managed worktree.
+ * Every Git-associated task must own the managed directory shape: `.worktree`
+ * holds `.git` and the task files, and the outer task root holds only daemon
+ * state. A copied task inherits the source's repository/branch binding but
+ * owns a new, empty worktree, and an interrupted sync can strand files beside
+ * `.worktree`. Entering such a task therefore settles its worktree exactly
+ * like a freshly created one: off the response path, through the shared
+ * per-project queue, and idempotent — a task whose shape is already correct
+ * is left untouched, and a failed clone leaves the selection `pending` for the
+ * next entry (or the first run) to retry.
  */
-function hasPendingProjectGitWorktree(
-  metadata: Record<string, unknown> | null | undefined,
-): boolean {
-  const branch = metadata?.defaultGitBranch;
-  if (!branch || typeof branch !== 'object') return false;
-  if ((branch as { worktreeState?: unknown }).worktreeState !== 'pending') return false;
-  return hasGitWorktreeMetadata(metadata);
-}
-
-/**
- * A copied task inherits the source's repository/branch binding but owns a new,
- * empty worktree, so none of the source's file tree exists in it yet. Entering
- * such a task must therefore warm the managed worktree exactly like a freshly
- * created one: off the response path, through the shared per-project queue, and
- * idempotent — a completed activation flips the selection to `active`, so
- * repeated entry reads never re-clone, and a failed clone leaves the selection
- * `pending` for the next entry (or the first run) to retry.
- */
-function warmPendingProjectGitWorktree(
-  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles' | 'notifyProjectMetadataChanged'>,
+function warmProjectGitWorktree(
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles'>,
   projectId: string,
   metadata: unknown,
 ): void {
   const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
   if (typeof activateProjectGitWorktree !== 'function') return;
-  if (!hasPendingProjectGitWorktree(metadata as Record<string, unknown> | null | undefined)) return;
+  // Imported user folders own their own Git state and must never be warmed
+  // into a daemon-managed worktree.
+  if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
   void (async () => {
     try {
       await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
-      ctx.notifyProjectMetadataChanged?.(projectId);
     } catch (error) {
       console.warn(
         `[project-git-worktree] activation on task entry failed for ${projectId}:`,
@@ -2248,6 +2237,32 @@ function warmPendingProjectGitWorktree(
       );
     }
   })();
+}
+
+/**
+ * A copy has to leave both tasks with the managed directory shape before it
+ * answers: `.worktree` owns `.git` and every copied file. This settles the
+ * worktree on the response path, through the same shared per-project queue the
+ * entry warm-up uses. It is best-effort on purpose — a failed clone keeps the
+ * selection `pending` and the next task entry retries it — so a copy is never
+ * rolled back over an unreachable repository.
+ */
+async function settleProjectGitWorktree(
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles'>,
+  projectId: string,
+  metadata: unknown,
+): Promise<void> {
+  const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
+  if (typeof activateProjectGitWorktree !== 'function') return;
+  if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
+  try {
+    await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
+  } catch (error) {
+    console.warn(
+      `[project-git-worktree] activation during task copy failed for ${projectId}:`,
+      error,
+    );
+  }
 }
 
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
@@ -5848,7 +5863,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
      // response path on purpose: creation is already durable, a failed clone
      // leaves the selection `pending`, and the first run (or the Git panel
      // pull) retries the same activation through the shared per-project queue.
-    warmPendingProjectGitWorktree(ctx, id, pendingProjectMetadata);
+    warmProjectGitWorktree(ctx, id, pendingProjectMetadata);
      // After seeding template HTML, generate a cover screenshot so the
      // new project's list card shows a preview image immediately.
      coverHelpers.triggerCoverForProjectEntry(id, { name: name.trim(), metadata: projectMetadata });
@@ -6246,6 +6261,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         }
       }
 
+      // A source whose worktree was never synced has no file tree to copy, so
+      // settle it first and re-read the record before listing its files.
+      await settleProjectGitWorktree(ctx, sourceProject.id, sourceProject.metadata);
+      sourceProject = getProject(db, req.params.id) ?? sourceProject;
+
       const targetProjectId = randomId();
       const targetName = normalizeProjectDuplicateName(req.body?.name, sourceProject);
       const metadata = cloneProjectMetadataForDuplicate(sourceProject);
@@ -6305,6 +6325,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           updatedAt: now,
         });
         insertedProject = true;
+        // The copy wrote its files into the outer task root (a pending
+        // selection resolves there), so settle the copy's worktree before
+        // answering: `.worktree` must own `.git` and every copied file.
+        await settleProjectGitWorktree(ctx, targetProjectId, metadata);
+        const copiedProject = getProject(db, targetProjectId) ?? project;
         bindDuplicateIntoRequestWorkspace(createHome, targetProjectId, now, {
           visibility: requestedVisibility === 'team' ? 'team' : 'personal',
           syncState: requestedVisibility === 'team' ? 'pending_upload' : 'local_only',
@@ -6330,7 +6355,9 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           try {
             if (coverDigest && !availableOnHdw && hdwCloudClient) {
               const { uploadHdwCommunityBlob } = await import('../../http/hdw.js');
-              const uploaded = await uploadHdwCommunityBlob(path.join(targetDir, '.cover.png'), RUNTIME_DATA_DIR);
+              // The settled copy keeps its cover inside `.worktree`.
+              const coverDir = await ensureProject(PROJECTS_DIR, targetProjectId, copiedProject.metadata);
+              const uploaded = await uploadHdwCommunityBlob(path.join(coverDir, '.cover.png'), RUNTIME_DATA_DIR);
               if (!uploaded) throw new Error('Copied task cover could not be published');
             }
             const published = await collabSync.requestTeamShare(
@@ -6366,13 +6393,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
        const body = {
          project: createHome
             ? {
-                ...project,
+                ...copiedProject,
                 workspaceId: createHome.workspaceId,
                 ...(finalBinding?.visibility
                   ? { workspaceVisibility: finalBinding.visibility }
                   : {}),
               }
-            : project,
+            : copiedProject,
           conversationId,
           copiedFiles,
         };
@@ -6503,7 +6530,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       }
       // Copy only needs source READ authority. A verified Shared-with-me record
       // is already sufficient; ordinary team members use the existing read
-      // authorization path. The source project itself is never mutated here.
+      // authorization path. The source project's record is never mutated here;
+      // settling its worktree only materializes the shape it already owes.
       if (!sharedRecipientAccess && !await authorizeProjectReadWithShare(req, res, sourceProject.id)) return;
       if (isDesignSystemLikeProject(sourceProject)) {
         return sendApiError(
@@ -6529,6 +6557,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         typeof req.body?.targetFolderId === 'string' && req.body.targetFolderId.trim()
           ? req.body.targetFolderId.trim()
           : null;
+
+      // A source whose worktree was never synced has no file tree to copy, so
+      // settle it first and re-read the record before listing its files.
+      await settleProjectGitWorktree(ctx, sourceProject.id, sourceProject.metadata);
+      sourceProject = getProject(db, req.params.projectId) ?? sourceProject;
 
       const targetProjectId = randomId();
       const targetName = normalizeProjectDuplicateName(req.body?.name, sourceProject);
@@ -6589,6 +6622,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           updatedAt: now,
         });
         insertedProject = true;
+        // The copy wrote its files into the outer task root (a pending
+        // selection resolves there), so settle the copy's worktree before
+        // answering: `.worktree` must own `.git` and every copied file.
+        await settleProjectGitWorktree(ctx, targetProjectId, metadata);
+        const copiedProject = getProject(db, targetProjectId) ?? project;
         // Bind the copy into the caller's personal workspace, not the
         // source team workspace. The personal workspace member ID is the
         // caller's own identity in that workspace.
@@ -6661,7 +6699,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
 
        /** @type {import('@open-design/contracts').DuplicateProjectResponse} */
         const body = {
-          project: { ...project, workspaceId: personalIdentity.workspaceId },
+          project: { ...copiedProject, workspaceId: personalIdentity.workspaceId },
           conversationId,
           copiedFiles,
         };
@@ -6716,10 +6754,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       }
     }
     if (!referenceAuthorized && !await authorizeProjectReadWithShare(req, res, project.id)) return;
-    // Entering a task that still owes its managed worktree — a copy taken
-    // before the source synced its repository — syncs that branch here instead
-    // of waiting for the first run.
-    warmPendingProjectGitWorktree(ctx, project.id, project.metadata);
+    // Entering a task settles the managed worktree it still owes — a copy that
+    // was never synced, or one whose files were stranded beside `.worktree` —
+    // instead of waiting for the first run.
+    warmProjectGitWorktree(ctx, project.id, project.metadata);
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
@@ -9726,9 +9764,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
       // The workspace is the surface a copied task is entered through, so this
-      // read warms a worktree the copy still owes. It runs off the response
-      // path; the inventory below answers from the outer task root meanwhile.
-      warmPendingProjectGitWorktree(ctx, project.id, project.metadata);
+      // read settles a worktree the task still owes. It runs off the response
+      // path; the inventory below answers from the current task root meanwhile.
+      warmProjectGitWorktree(ctx, project.id, project.metadata);
       const files = await listFiles(PROJECTS_DIR, req.params.id, {
         since: Number.isFinite(since) ? since : undefined,
         metadata: project?.metadata,

@@ -698,6 +698,24 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
   }
 }
 
+/**
+ * True when `.git` resolves to an admin directory that still exists on disk.
+ * This is a filesystem-only check: task entry runs it for every Git task, so
+ * the healthy shape must not cost a Git process.
+ */
+async function hasUsableGitAdminPath(worktreeRoot: string): Promise<boolean> {
+  const adminStat = await stat(path.join(worktreeRoot, '.git')).catch(() => null);
+  if (!adminStat) return false;
+  if (adminStat.isDirectory()) return true;
+  if (!adminStat.isFile()) return false;
+  const pointer = (await readFile(path.join(worktreeRoot, '.git'), 'utf8').catch(() => ''))
+    .trim();
+  const adminPath = /^gitdir:\s*(.+)$/iu.exec(pointer)?.[1]?.trim();
+  if (!adminPath) return false;
+  return (await stat(path.resolve(worktreeRoot, adminPath)).catch(() => null))
+    ?.isDirectory() === true;
+}
+
 async function isUnmanagedProjectGitAdminPath(
   worktreeRoot: string,
   repositoryUrl: string,
@@ -1759,30 +1777,28 @@ async function prepareProjectGitWorktreeUnlocked(
 
   if (!await preparationShouldProceed(input)) return null;
 
+  // Classify the current shape before anything is touched: a strict
+  // preparation must be able to reject a task root without having deleted or
+  // moved a single file.
+  const rootStat = await stat(worktreeRoot).catch(() => null);
+  const rootIsDirectory = rootStat?.isDirectory() === true;
+  const hasAdminPath = rootIsDirectory && await hasOwnGitAdminPath(worktreeRoot);
   // A crashed preparation can leave a partial worktree whose `.git` never
-  // received the selection markers. It holds no deliverables, so rebuild it
-  // instead of rejecting the task as a foreign repository. The outer entries
-  // are then the only copy of the task output and must be migrated, not
-  // rejected by the strict content check.
-  let rebuildingPartialNestedWorktree = false;
-  if (
-    nestedLayout
-    && await hasOwnGitAdminPath(worktreeRoot)
-    && await isUnmanagedProjectGitAdminPath(worktreeRoot, repositoryUrl)
-  ) {
-    rebuildingPartialNestedWorktree = true;
-    if (!await preparationShouldProceed(input)) return null;
-    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
+  // received the selection markers. It is rebuilt instead of rejecting the
+  // task as a foreign repository, and its entries are migrated, not deleted.
+  const rebuildingPartialNestedWorktree = nestedLayout
+    && hasAdminPath
+    && await isUnmanagedProjectGitAdminPath(worktreeRoot, repositoryUrl);
+
+  if (!rebuildingPartialNestedWorktree) {
+    await assertManagedWorkspaceSelectionLocked(
+      worktreeRoot,
+      repositoryUrl,
+      branch,
+    );
   }
 
-  await assertManagedWorkspaceSelectionLocked(
-    worktreeRoot,
-    repositoryUrl,
-    branch,
-  );
-
-  const rootStat = await stat(worktreeRoot).catch(() => null);
-  if (rootStat?.isDirectory() && await hasOwnGitAdminPath(worktreeRoot)) {
+  if (hasAdminPath && !rebuildingPartialNestedWorktree) {
     if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) {
       throw new Error('task directory contains invalid git metadata');
     }
@@ -1819,36 +1835,22 @@ async function prepareProjectGitWorktreeUnlocked(
     };
   }
 
-  // A leftover `.worktree` without Git metadata holds files an interrupted
-  // preparation stranded. Merge them back into the outer root so the strict
-  // content check below sees them and nothing is deleted.
-  if (rootStat?.isDirectory()) {
-    if (!await preparationShouldProceed(input)) return null;
-    for (const entry of await readdir(worktreeRoot)) {
-      if (entry !== '.git') {
-        await cp(
-          path.join(worktreeRoot, entry),
-          path.join(outerRoot, entry),
-          { recursive: true, force: true },
-        );
-      }
-    }
-    if (!await preparationShouldProceed(input)) return null;
-    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
-  } else if (rootStat) {
-    if (!await preparationShouldProceed(input)) return null;
-    await rm(worktreeRoot, { force: true });
-  }
-
-  const outerEntries = (await stat(outerRoot).catch(() => null))?.isDirectory()
-    ? await readdir(outerRoot)
+  // Everything below rebuilds `.worktree`. A leftover worktree (without Git
+  // metadata, or with an incomplete one) holds files an interrupted
+  // preparation stranded inside it; they merge back into the outer root so
+  // the strict content check sees them and nothing is deleted.
+  const strandedWorktreeEntries = nestedLayout && rootIsDirectory
+    ? (await readdir(worktreeRoot).catch(() => [] as string[]))
+      .filter((entry) => entry !== '.git')
     : [];
-  const sourceEntries = outerEntries.filter(
-    (entry) => !DAEMON_PRIVATE_OUTER_ENTRIES.has(entry),
-  );
-  const unmanaged = sourceEntries.filter(
-    (entry) => !RESERVED_TASK_ROOT_ENTRIES.has(entry),
-  );
+  const outerEntries = (await stat(outerRoot).catch(() => null))?.isDirectory()
+    ? await readdir(outerRoot).catch(() => [] as string[])
+    : [];
+  const unmanaged = [...new Set([...outerEntries, ...strandedWorktreeEntries])]
+    .filter(
+      (entry) => !DAEMON_PRIVATE_OUTER_ENTRIES.has(entry)
+        && !RESERVED_TASK_ROOT_ENTRIES.has(entry),
+    );
   if (
     unmanaged.length > 0
     && !input.preserveExistingFiles
@@ -1861,6 +1863,21 @@ async function prepareProjectGitWorktreeUnlocked(
     );
   }
 
+  // The nested layout is the only one that owns a `.worktree` to replace. A
+  // legacy task root resolves to itself and must never be emptied or removed.
+  if (nestedLayout && rootStat) {
+    if (!await preparationShouldProceed(input)) return null;
+    await mkdir(outerRoot, { recursive: true });
+    for (const entry of strandedWorktreeEntries) {
+      await cp(
+        path.join(worktreeRoot, entry),
+        path.join(outerRoot, entry),
+        { recursive: true, force: true },
+      );
+    }
+    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
+  }
+
   await mkdir(worktreeRoot, { recursive: true });
   try {
     const result = await createSparseTaskWorktree(
@@ -1869,10 +1886,11 @@ async function prepareProjectGitWorktreeUnlocked(
       targetDir,
       repositoryUrl,
       branch,
-      rootStat?.isDirectory() === true,
+      rootIsDirectory,
       async () => {
         if (!await preparationShouldProceed(input)) return false;
         // `git worktree add` refuses a non-empty directory even with --force.
+        if (!nestedLayout) return true;
         for (const entry of await readdir(worktreeRoot).catch(() => [] as string[])) {
           if (entry !== '.git') {
             await rm(path.join(worktreeRoot, entry), { recursive: true, force: true });
@@ -1896,8 +1914,10 @@ async function prepareProjectGitWorktreeUnlocked(
     return result;
   } catch (error) {
     if (!await preparationShouldProceed(input)) return null;
-    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 })
-      .catch(() => undefined);
+    if (nestedLayout) {
+      await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 })
+        .catch(() => undefined);
+    }
     throw error;
   }
 }
@@ -2184,19 +2204,99 @@ export async function pushProjectGitBranch(input: {
   };
 }
 
+export interface ProjectGitWorktreeRepairProbeInput {
+  metadata: ProjectMetadata | null | undefined;
+  projectId: string;
+  projectsRoot: string;
+}
+
+/**
+ * Decide whether a Git-associated task directory lost the shape the daemon
+ * owns: `.worktree` holds `.git`, the task files live inside it, and the outer
+ * task root keeps only daemon-private state.
+ *
+ * The probe never mutates. An intact worktree bound to a different repository
+ * or branch is a locked selection rather than a broken shape, so it reports
+ * `false` and the existing lock error keeps surfacing.
+ */
+export async function projectGitWorktreeNeedsRebuild(
+  input: ProjectGitWorktreeRepairProbeInput,
+): Promise<boolean> {
+  const metadata = input.metadata;
+  const defaultGitBranch = metadata?.defaultGitBranch;
+  if (!defaultGitBranch || !hasGitWorktreeMetadata(metadata)) return false;
+  if (!isSafeId(input.projectId)) return false;
+  const branch = typeof defaultGitBranch.branch === 'string'
+    ? defaultGitBranch.branch.trim()
+    : '';
+  const repositoryUrl = typeof defaultGitBranch.repositoryUrl === 'string'
+    ? defaultGitBranch.repositoryUrl.trim()
+    : '';
+  if (!branch || !repositoryUrl) return false;
+  // A deferred selection has not built its worktree at all.
+  if (isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState)) return true;
+
+  const outerRoot = typeof metadata.baseDir === 'string' && path.isAbsolute(metadata.baseDir)
+    ? path.normalize(metadata.baseDir)
+    : projectDir(input.projectsRoot, input.projectId);
+  const worktreeRoot = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    metadata,
+  );
+  // A task root that already owns `.git` (the pre-nested layout) resolves to
+  // itself and keeps its own shape.
+  if (samePath(worktreeRoot, outerRoot)) return false;
+
+  const rootStat = await stat(worktreeRoot).catch(() => null);
+  if (!rootStat?.isDirectory()) return true;
+  if (!await hasOwnGitAdminPath(worktreeRoot)) return true;
+
+  const outerEntries = (await stat(outerRoot).catch(() => null))?.isDirectory()
+    ? await readdir(outerRoot).catch(() => [] as string[])
+    : [];
+  const outerIsClean = !outerEntries.some(
+    (entry) => !DAEMON_PRIVATE_OUTER_ENTRIES.has(entry)
+      && !RESERVED_TASK_ROOT_ENTRIES.has(entry),
+  );
+  // The healthy shape is recognized without spawning Git: `.worktree` owns a
+  // usable admin path and the outer task root holds nothing but daemon state.
+  // Repository identity only decides whether a suspicious directory may be
+  // rebuilt, so it is checked once something is already wrong.
+  if (outerIsClean && await hasUsableGitAdminPath(worktreeRoot)) return false;
+
+  if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) return true;
+  const selectedBranch = await configuredValue(worktreeRoot, 'od.selectedBranch');
+  const configuredRepositoryUrl = await configuredValue(worktreeRoot, 'od.repositoryUrl');
+  // An interrupted preparation can leave a repository that never received its
+  // selection markers; it belongs to this task and is rebuilt.
+  if (selectedBranch == null || configuredRepositoryUrl == null) return true;
+  if (selectedBranch !== branch || configuredRepositoryUrl !== repositoryUrl) return false;
+
+  // The selection matches, so the only remaining problem is task content
+  // stranded beside `.worktree`.
+  return !outerIsClean;
+}
+
 /**
  * Promote a deferred Git selection on the next run. The task root itself is
  * initialized as the Git workspace. Callers must persist the returned metadata
- * atomically.
+ * atomically. An already-activated task is re-entered only when its directory
+ * shape is broken; see `projectGitWorktreeNeedsRebuild`.
  */
 export async function activateProjectGitWorktreeSelection(
   input: ActivatePendingProjectGitWorktreeInput,
 ): Promise<ProjectMetadata | null> {
   const metadata = input.metadata!;
   const defaultGitBranch = metadata?.defaultGitBranch;
-  if (!defaultGitBranch || !isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState)) {
-    return metadata;
-  }
+  if (!defaultGitBranch) return metadata;
+  const deferred = isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState);
+  const repairing = !deferred && await projectGitWorktreeNeedsRebuild({
+    metadata,
+    projectId: input.projectId,
+    projectsRoot: input.projectsRoot,
+  });
+  if (!deferred && !repairing) return metadata;
   if (!isSafeId(input.projectId)) throw new Error('invalid project id');
   if (!await preparationShouldProceed(input)) return null;
 
@@ -2205,7 +2305,7 @@ export async function activateProjectGitWorktreeSelection(
     input.projectId,
     metadata,
   );
-  await mkdir(worktreeRoot, { recursive: true });
+  if (deferred) await mkdir(worktreeRoot, { recursive: true });
 
   const activeMetadata: ProjectMetadata = {
     ...metadata,
@@ -2215,13 +2315,16 @@ export async function activateProjectGitWorktreeSelection(
     },
   };
   const prepared = await prepareProjectGitWorktree({
-    metadata: activeMetadata,
+    metadata: deferred ? activeMetadata : metadata,
     projectId: input.projectId,
     projectsRoot: input.projectsRoot,
     dataDir: input.dataDir,
     // A plain chat run may have created the task root before Git was attached,
     // so earlier agent output must survive as the worktree's untracked files.
     preserveExistingFiles: true,
+    // A repair only restores the directory shape around files this task
+    // already owns, so it must not depend on reaching the remote.
+    ...(repairing ? { preferLocalReference: true } : {}),
     ...(input.shouldProceed ? { shouldProceed: input.shouldProceed } : {}),
   });
 
@@ -2231,7 +2334,7 @@ export async function activateProjectGitWorktreeSelection(
     if (input.shouldProceed && !await preparationShouldProceed(input)) return null;
     throw new Error('git workspace preparation returned no result');
   }
-  return activeMetadata;
+  return deferred ? activeMetadata : metadata;
 }
 
 /**

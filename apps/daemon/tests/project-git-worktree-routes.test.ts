@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -567,11 +567,13 @@ describe('project routes materialize selected git branches', () => {
     const targetId = duplicate.project.id;
     createdProjects.push(targetId);
     expect(duplicate.project.id).toBe(targetId);
+    // The copy answers with the managed shape already in place: `.worktree`
+    // owns `.git` and every copied file before the response leaves.
     expect(duplicate.project.metadata?.defaultGitBranch).toEqual({
       repositoryUrl,
       branch: 'feature/created',
       gitRefId,
-      worktreeState: 'pending',
+      worktreeState: 'active',
     });
     expect(duplicate.project.metadata?.sourceProjectId).toBe(id);
     expect(duplicate.project.metadata?.sourceProjectName).toBe('Git worktree copy source');
@@ -584,12 +586,18 @@ describe('project routes materialize selected git branches', () => {
 
     expect(existsSync(resolve(prepared.worktreeRoot, '.git'))).toBe(true);
     expect(existsSync(resolve(prepared.worktreeRoot, 'preview-dist', 'index.html'))).toBe(true);
+    const targetWorktreeRoot = resolve(projectsRoot, targetId, '.worktree');
+    expect(existsSync(resolve(targetWorktreeRoot, '.git'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
-    expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'))).toBe(true);
+    // Nothing is left beside `.worktree`: the task root keeps only daemon
+    // state, so the file list resolves inside the worktree.
+    expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, 'dist', 'index.js'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, 'build', 'bundle.js'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, 'src', 'App.vue'))).toBe(false);
-    expect(readFileSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'), 'utf8'))
+    expect(existsSync(resolve(targetWorktreeRoot, 'preview-dist', 'index.html'))).toBe(true);
+    expect(existsSync(resolve(targetWorktreeRoot, 'preview-dist', 'assets', 'app.css'))).toBe(true);
+    expect(readFileSync(resolve(targetWorktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
       .toBe('<p>managed output</p>');
 
     const remoteBranches = await execFileAsync(
@@ -600,7 +608,7 @@ describe('project routes materialize selected git branches', () => {
     expect(remoteBranches.stdout).not.toContain(`feature/hd_${targetId}`);
   });
 
-  it('syncs a copy taken before its source synced any file when the copy is entered', async () => {
+  it('syncs both tasks when a copy is taken before its source synced any file', async () => {
     const sourceId = `git-worktree-unsynced-source-${randomUUID()}`;
     createdProjects.push(sourceId);
     await createUnsyncedGitSource(baseUrl, 'Unsynced copy source', {
@@ -616,39 +624,54 @@ describe('project routes materialize selected git branches', () => {
       'Copy of an unsynced task',
     );
     createdProjects.push(targetId);
-    // The source had nothing to copy, yet the copy still owns the same
-    // repository/branch binding and owes its own worktree.
+    // The copy settles the source first, so the copy inherits the source's
+    // file tree instead of an empty task, then settles its own worktree.
     expect(copiedFiles).toEqual([]);
-    expect(worktreeState).toBe('pending');
-    expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(false);
-
-    // Entering the copy is what syncs it; the response path stays cheap.
-    const detailResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}`);
-    expect(detailResponse.status).toBe(200);
-    await waitForActiveWorktree(targetId, dataDir);
+    expect(worktreeState).toBe('active');
     expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
 
-    // Only the task that was entered syncs: the source still owes its own.
+    // The source was never entered, yet it owns its worktree too.
     const db = openDatabase(process.cwd(), { dataDir });
-    expect(getProject(db, sourceId)?.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
-    expect(existsSync(resolve(projectsRoot, sourceId, '.worktree', '.git'))).toBe(false);
+    expect(getProject(db, sourceId)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
+    expect(existsSync(resolve(projectsRoot, sourceId, '.worktree', '.git'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, sourceId, '.git'))).toBe(false);
   });
 
-  it('lets an open copy follow the worktree it syncs when entered through its file inventory', async () => {
-    const sourceId = `git-worktree-unsynced-events-source-${randomUUID()}`;
-    createdProjects.push(sourceId);
-    await createUnsyncedGitSource(baseUrl, 'Unsynced events source', {
-      sourceId,
-      repositoryUrl,
-      gitRefId,
-      dataDir,
+  it('repairs a stranded active task when it is entered through its file inventory', async () => {
+    const id = `git-worktree-stranded-events-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: 'Stranded active task',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
     });
-    const { targetId } = await duplicateUnsyncedSource(baseUrl, sourceId, 'Watched copy');
-    createdProjects.push(targetId);
+    expect(createResponse.status).toBe(200);
+    await waitForActiveWorktree(id, dataDir);
+
+    // An interrupted sync leaves the shape task entry has to repair: `.worktree`
+    // lost its `.git` and task output landed beside it.
+    rmSync(resolve(projectsRoot, id, '.worktree', '.git'), { recursive: true, force: true });
+    mkdirSync(resolve(projectsRoot, id, 'preview-dist'), { recursive: true });
+    writeFileSync(
+      resolve(projectsRoot, id, 'preview-dist', 'index.html'),
+      '<p>stranded</p>',
+      'utf8',
+    );
 
     const controller = new AbortController();
-    const stream = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}/events`, {
+    const stream = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}/events`, {
       signal: controller.signal,
     });
     expect(stream.status).toBe(200);
@@ -656,13 +679,24 @@ describe('project routes materialize selected git branches', () => {
     try {
       await readSseEvent(reader, 'ready');
       // The workspace enters a task through its file inventory.
-      const filesResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}/files`);
+      const filesResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}/files`);
       expect(filesResponse.status).toBe(200);
-      await waitForActiveWorktree(targetId, dataDir);
       // The tree moved into `.worktree`, a dot-directory the outer watcher
       // ignores, so the open view needs an explicit signal to re-read it.
       await readSseEvent(reader, 'file-changed');
-      expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(true);
+      const deadline = Date.now() + 60_000;
+      while (
+        !existsSync(resolve(projectsRoot, id, '.worktree', '.git'))
+        || existsSync(resolve(projectsRoot, id, 'preview-dist'))
+      ) {
+        if (Date.now() > deadline) {
+          throw new Error(`timed out waiting for the repair of ${id}`);
+        }
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+      }
+      // The repair moves the stranded output in; it never deletes it.
+      expect(readFileSync(resolve(projectsRoot, id, '.worktree', 'preview-dist', 'index.html'), 'utf8'))
+        .toBe('<p>stranded</p>');
     } finally {
       await reader.cancel().catch(() => {});
       controller.abort();

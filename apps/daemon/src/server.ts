@@ -122,6 +122,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
+  projectGitWorktreeNeedsRebuild,
   removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
@@ -3139,17 +3140,31 @@ export async function startServer({
       await previousActivation.catch(() => null);
       // The latest metadata wins when a queued run was superseded by a new
       // branch/repository selection while an older activation was in flight.
-      const metadata = getProject(db, projectId)?.metadata ?? requestedMetadata;
-      if (!isDeferredProjectGitWorktree(metadata)) return metadata;
+      const project = getProject(db, projectId);
+      const metadata = project?.metadata ?? requestedMetadata;
+      const deferred = isDeferredProjectGitWorktree(metadata);
+      // An already-activated task is re-entered only when its directory shape
+      // broke: files stranded beside `.worktree`, or a `.worktree` that lost
+      // its `.git`. A task with no row left never owes a repair.
+      const repairing = !deferred && project != null && await projectGitWorktreeNeedsRebuild({
+        metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+      });
+      if (!deferred && !repairing) return metadata;
       const requestedBranch = metadata?.defaultGitBranch ?? null;
       // A long clone can outlive the selection that asked for it. Anything
       // that deletes or overwrites task-root content must first confirm the
       // task still owes this exact worktree.
-      const stillOwesThisWorktree = () => {
+      const stillOwesThisWorktree = async () => {
         try {
           const current = getProject(db, projectId)?.metadata ?? null;
-          return isDeferredProjectGitWorktree(current)
-            && isSameProjectGitBranchBinding(current?.defaultGitBranch, requestedBranch);
+          if (!isSameProjectGitBranchBinding(current?.defaultGitBranch, requestedBranch)) {
+            return false;
+          }
+          return deferred
+            ? isDeferredProjectGitWorktree(current)
+            : !isDeferredProjectGitWorktree(current);
         } catch {
           return false;
         }
@@ -3177,12 +3192,13 @@ export async function startServer({
         if (!current) return null;
         const currentMetadata = current.metadata ?? {};
         const currentBranch = currentMetadata.defaultGitBranch;
-        if (
-          !isDeferredProjectGitWorktree(currentMetadata)
-          || !isSameProjectGitBranchBinding(currentBranch, requestedBranch)
-        ) {
+        if (!isSameProjectGitBranchBinding(currentBranch, requestedBranch)) {
           return current;
         }
+        // A repair restores the directory shape around a selection that is
+        // already active, so it has nothing to persist.
+        if (!deferred) return current;
+        if (!isDeferredProjectGitWorktree(currentMetadata)) return current;
         return updateProject(db, projectId, {
           metadata: {
             ...currentMetadata,
@@ -3193,6 +3209,15 @@ export async function startServer({
       if (!updatedProject) {
         throw new Error('Project disappeared during Git worktree activation.');
       }
+      // The activation moved task files into `.worktree`, a dot-directory the
+      // outer watcher ignores, so an open view needs explicit signals to
+      // re-read the tree and the record.
+      emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
+      emitProjectEvent(projectId, {
+        type: 'project-metadata-changed',
+        projectId,
+        at: Date.now(),
+      });
       return updatedProject.metadata;
     })();
     pendingProjectGitWorktreeActivations.set(projectId, activation);
