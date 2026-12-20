@@ -215,13 +215,20 @@ export interface ProjectDefaultGitBranch {
    * `pending` keeps legacy project output at the outer task root until the
    * next conversation activates its managed Git worktree. `switching` keeps
    * the existing worktree and its outputs while the next conversation moves
-   * the admin path to the newly selected repository and branch. Absent state
+   * the admin path to the newly selected repository and branch.
+   * `unmaterialized` means the managed directory shape is already correct —
+   * `.worktree` owns every task file — while no repository was cloned or
+   * checked out yet; the next task entry or run materializes it. Absent state
    * means the pre-existing `active` behavior for backward compatibility.
    */
   worktreeState?: ProjectGitWorktreeState;
 }
 
-export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
+export type ProjectGitWorktreeState =
+  | 'pending'
+  | 'switching'
+  | 'unmaterialized'
+  | 'active';
 
 /**
  * Missing state predates explicit worktree lifecycle metadata and keeps the
@@ -231,6 +238,16 @@ export function isActiveProjectGitWorktreeState(
   state: ProjectGitWorktreeState | undefined,
 ): boolean {
   return state === undefined || state === 'active';
+}
+
+/**
+ * States whose repository is not materialized: the task still owes its
+ * `.git`, and the next task entry or run settles it.
+ */
+export function isDeferredProjectGitWorktreeState(
+  state: ProjectGitWorktreeState | undefined,
+): boolean {
+  return state === 'pending' || state === 'switching' || state === 'unmaterialized';
 }
 
 export interface ProjectGitPullResponse {

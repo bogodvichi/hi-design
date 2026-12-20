@@ -4,7 +4,10 @@ import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
+import {
+  isActiveProjectGitWorktreeState,
+  isDeferredProjectGitWorktreeState,
+} from '@open-design/contracts';
 import type {
   ProjectGitCommitResponse,
   ProjectGitPushResponse,
@@ -151,14 +154,6 @@ export class ProjectGitOperationError extends Error {
     super(message, options);
     this.name = 'ProjectGitOperationError';
   }
-}
-
-type DeferredProjectGitWorktreeState = 'pending' | 'switching';
-
-function isDeferredProjectGitWorktreeState(
-  state: unknown,
-): state is DeferredProjectGitWorktreeState {
-  return state === 'pending' || state === 'switching';
 }
 
 function projectWorktreePreparationKey(worktreeRoot: string): string {

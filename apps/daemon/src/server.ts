@@ -1,5 +1,6 @@
 // @ts-nocheck
 import {
+  isDeferredProjectGitWorktreeState,
   isCommunityPublicationScope,
   LANZ_DEFAULT_MODEL,
   LANZ_OPENAI_BASE_URL,
@@ -3119,8 +3120,7 @@ export async function startServer({
     // best-effort: a fresh db with no library_tokens is fine
   }
   const isDeferredProjectGitWorktree = (metadata: ProjectMetadata | null | undefined) => {
-    const state = metadata?.defaultGitBranch?.worktreeState;
-    return state === 'pending' || state === 'switching';
+    return isDeferredProjectGitWorktreeState(metadata?.defaultGitBranch?.worktreeState);
   };
   const isSameProjectGitBranchBinding = (
     a: ProjectMetadata['defaultGitBranch'],
@@ -11925,11 +11925,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         if (
           projectGitWorkspaceIntent
           && chatMeta?.defaultGitBranch
-          && (chatMeta.defaultGitBranch.worktreeState === 'pending'
-            || chatMeta.defaultGitBranch.worktreeState === 'switching')
+          && isDeferredProjectGitWorktree(chatMeta)
         ) {
+          // A copied task owns the managed directory shape but not its
+          // repository yet, so its first run clones exactly like a freshly
+          // created task does.
           const shouldEmitInitializationDiagnostic =
-            chatMeta.defaultGitBranch.worktreeState === 'pending';
+            chatMeta.defaultGitBranch.worktreeState === 'pending'
+            || chatMeta.defaultGitBranch.worktreeState === 'unmaterialized';
           if (shouldEmitInitializationDiagnostic) {
             design.runs.emit(run, 'diagnostic', {
               type: 'project_git_worktree_initialization',

@@ -567,13 +567,14 @@ describe('project routes materialize selected git branches', () => {
     const targetId = duplicate.project.id;
     createdProjects.push(targetId);
     expect(duplicate.project.id).toBe(targetId);
-    // The copy answers with the managed shape already in place: `.worktree`
-    // owns `.git` and every copied file before the response leaves.
+    // The copy answers with the managed shape already in place and no
+    // repository of its own: `.worktree` owns every copied file, and cloning
+    // the branch is left to the first task entry or run.
     expect(duplicate.project.metadata?.defaultGitBranch).toEqual({
       repositoryUrl,
       branch: 'feature/created',
       gitRefId,
-      worktreeState: 'active',
+      worktreeState: 'unmaterialized',
     });
     expect(duplicate.project.metadata?.sourceProjectId).toBe(id);
     expect(duplicate.project.metadata?.sourceProjectName).toBe('Git worktree copy source');
@@ -586,8 +587,10 @@ describe('project routes materialize selected git branches', () => {
 
     expect(existsSync(resolve(prepared.worktreeRoot, '.git'))).toBe(true);
     expect(existsSync(resolve(prepared.worktreeRoot, 'preview-dist', 'index.html'))).toBe(true);
+    expect(existsSync(resolve(prepared.worktreeRoot, 'src', 'App.vue'))).toBe(true);
     const targetWorktreeRoot = resolve(projectsRoot, targetId, '.worktree');
-    expect(existsSync(resolve(targetWorktreeRoot, '.git'))).toBe(true);
+    // Copying runs no Git at all: the copy owns no repository yet.
+    expect(existsSync(resolve(targetWorktreeRoot, '.git'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
     // Nothing is left beside `.worktree`: the task root keeps only daemon
     // state, so the file list resolves inside the worktree.
@@ -606,9 +609,28 @@ describe('project routes materialize selected git branches', () => {
       { cwd: repositoryUrl, windowsHide: true },
     );
     expect(remoteBranches.stdout).not.toContain(`feature/hd_${targetId}`);
+
+    // Entering the copy materializes its own worktree around the copied
+    // files; the source keeps the repository and the files it already owned.
+    const enterResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}/files`);
+    expect(enterResponse.status).toBe(200);
+    await waitForActiveWorktree(targetId, dataDir);
+    const enteredDb = openDatabase(process.cwd(), { dataDir });
+    expect(getProject(enteredDb, targetId)?.metadata?.defaultGitBranch?.worktreeState)
+      .toBe('active');
+    expect(existsSync(resolve(targetWorktreeRoot, '.git'))).toBe(true);
+    expect(readFileSync(resolve(targetWorktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
+      .toBe('<p>managed output</p>');
+    expect(existsSync(resolve(targetWorktreeRoot, 'preview-dist', 'assets', 'app.css'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, 'dist'))).toBe(false);
+    expect(getProject(enteredDb, id)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
+    expect(existsSync(resolve(prepared.worktreeRoot, '.git'))).toBe(true);
+    expect(readFileSync(resolve(prepared.worktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
+      .toBe('<p>managed output</p>');
   });
 
-  it('syncs both tasks when a copy is taken before its source synced any file', async () => {
+  it('copies a source that never synced without materializing either task', async () => {
     const sourceId = `git-worktree-unsynced-source-${randomUUID()}`;
     createdProjects.push(sourceId);
     await createUnsyncedGitSource(baseUrl, 'Unsynced copy source', {
@@ -624,18 +646,83 @@ describe('project routes materialize selected git branches', () => {
       'Copy of an unsynced task',
     );
     createdProjects.push(targetId);
-    // The copy settles the source first, so the copy inherits the source's
-    // file tree instead of an empty task, then settles its own worktree.
+    // Nothing was synced, so the copy owns the managed shape and no
+    // repository: materializing belongs to the first entry of each task.
     expect(copiedFiles).toEqual([]);
-    expect(worktreeState).toBe('active');
-    expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(true);
+    expect(worktreeState).toBe('unmaterialized');
+    expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
 
-    // The source was never entered, yet it owns its worktree too.
+    // The source was never entered, and copying must not sync it either.
     const db = openDatabase(process.cwd(), { dataDir });
-    expect(getProject(db, sourceId)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
-    expect(existsSync(resolve(projectsRoot, sourceId, '.worktree', '.git'))).toBe(true);
+    expect(getProject(db, sourceId)?.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
+    expect(existsSync(resolve(projectsRoot, sourceId, '.worktree', '.git'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, sourceId, '.git'))).toBe(false);
+  });
+
+  it('copies a stranded active source into the managed shape without repairing it', async () => {
+    const id = `git-worktree-stranded-copy-source-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: 'Stranded copy source',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(createResponse.status).toBe(200);
+    await waitForActiveWorktree(id, dataDir);
+
+    // An interrupted sync strands the task files beside an empty `.worktree`.
+    rmSync(resolve(projectsRoot, id, '.worktree'), { recursive: true, force: true });
+    mkdirSync(resolve(projectsRoot, id, '.worktree'), { recursive: true });
+    mkdirSync(resolve(projectsRoot, id, 'preview-dist'), { recursive: true });
+    writeFileSync(
+      resolve(projectsRoot, id, 'preview-dist', 'index.html'),
+      '<p>stranded</p>',
+      'utf8',
+    );
+    writeFileSync(
+      resolve(projectsRoot, id, 'package.json'),
+      '{"name":"stranded"}\n',
+      'utf8',
+    );
+
+    const { targetId, copiedFiles, worktreeState } = await duplicateUnsyncedSource(
+      baseUrl,
+      id,
+      'Copy of a stranded task',
+    );
+    createdProjects.push(targetId);
+    expect(worktreeState).toBe('unmaterialized');
+    expect([...copiedFiles].sort()).toEqual(['package.json', 'preview-dist/index.html']);
+
+    const targetWorktreeRoot = resolve(projectsRoot, targetId, '.worktree');
+    expect(existsSync(resolve(targetWorktreeRoot, '.git'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
+    expect(readFileSync(resolve(targetWorktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
+      .toBe('<p>stranded</p>');
+    expect(readFileSync(resolve(targetWorktreeRoot, 'package.json'), 'utf8'))
+      .toBe('{"name":"stranded"}\n');
+    expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, 'package.json'))).toBe(false);
+
+    // Copying never repairs its source: the stranded task keeps its own broken
+    // shape and its active selection until the source itself is entered.
+    const db = openDatabase(process.cwd(), { dataDir });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
+    expect(existsSync(resolve(projectsRoot, id, '.worktree', '.git'))).toBe(false);
+    expect(readFileSync(resolve(projectsRoot, id, 'preview-dist', 'index.html'), 'utf8'))
+      .toBe('<p>stranded</p>');
   });
 
   it('repairs a stranded active task when it is entered through its file inventory', async () => {

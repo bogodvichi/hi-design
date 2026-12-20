@@ -7,7 +7,7 @@
 // All paths flowing in from HTTP handlers are validated against the project
 // directory to prevent path traversal — see resolveSafe().
 
-import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
+import { constants as fsConstants, createReadStream, existsSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -194,6 +194,17 @@ function usesExternalProjectRoot(metadata?) {
   return isSandboxImportedProjectRootAllowed(metadata.baseDir);
 }
 
+// The file API never lists a dot entry, and daemon-owned task state is always
+// dot-prefixed, so a directory that holds nothing but dot entries shows the
+// user no task content at all.
+function hasVisibleTaskEntries(dir) {
+  try {
+    return readdirSync(dir).some((entry) => !entry.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
 // Returns the folder a project's files live in. For git-linked projects
 // (metadata.baseDir set), this is the user's own folder. Otherwise falls
 // back to the standard computed path under projectsRoot.
@@ -202,7 +213,22 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
     assertSandboxProjectRootAvailable(metadata);
   }
   if (usesProjectGitWorktree(metadata)) {
-    return resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
+    const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
+    // An unmaterialized task owns the managed shape but not its repository
+    // yet. Materializing it moves the task files out of `.worktree` into the
+    // task root while it rebuilds, and a failed materialization leaves them
+    // there, so while `.worktree` shows no task content the outer root is the
+    // one that still holds it.
+    if (
+      metadata?.defaultGitBranch?.worktreeState === 'unmaterialized'
+      && !hasVisibleTaskEntries(worktreeRoot)
+    ) {
+      const outerRoot = hasExternalProjectRoot(metadata)
+        ? path.normalize(metadata.baseDir)
+        : projectDir(projectsRoot, projectId);
+      if (hasVisibleTaskEntries(outerRoot)) return outerRoot;
+    }
+    return worktreeRoot;
   }
   if (usesExternalProjectRoot(metadata)) {
     return path.normalize(metadata.baseDir);
