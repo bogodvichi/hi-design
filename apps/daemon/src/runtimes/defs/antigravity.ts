@@ -238,6 +238,13 @@ export const antigravityAgentDef = {
     return args;
   },
   promptViaStdin: false,
+  // `-p <prompt>` puts the whole composed prompt on argv (agy has no
+  // stdin sentinel and no prompt-file flag), so the spawn path needs the
+  // same argv budget the other argv-bound plain adapters declare. Without
+  // it the Windows guards stay no-ops and an oversized prompt surfaces as
+  // cmd.exe's raw `The command line is too long.` instead of the
+  // actionable AGENT_PROMPT_TOO_LARGE payload.
+  maxPromptArgBytes: 30_000,
   streamFormat: 'plain',
   installUrl: 'https://antigravity.google/cli',
   docsUrl: 'https://antigravity.google/docs/cli-overview',

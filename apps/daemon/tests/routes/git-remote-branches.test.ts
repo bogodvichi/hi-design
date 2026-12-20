@@ -21,6 +21,10 @@ describe('git remote branch route helpers', () => {
     expect(parseGitLsRemoteBranches(stdout)).toEqual([
       'main',
       'feature/search',
+      // Legacy `feature/hd_<projectId>` task branches are no longer hidden:
+      // managed tasks now run as independent HEAD worktrees of the linked
+      // branch, so every remote head stays selectable.
+      'feature/hd_task-123',
       'feature/hdfoo',
     ]);
   });

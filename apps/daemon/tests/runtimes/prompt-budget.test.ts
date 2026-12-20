@@ -198,7 +198,7 @@ test('checkPromptArgvBudget is a no-op for adapters without maxPromptArgBytes', 
 // command line length using the same quoting math the platform layer
 // uses on Windows, so a quote-heavy prompt under the byte budget still
 // fails with `AGENT_PROMPT_TOO_LARGE` before spawn.
-test('checkWindowsCmdShimCommandLineBudget flags quote-heavy prompts that expand past CreateProcess limit', () => {
+test('checkWindowsCmdShimCommandLineBudget flags quote-heavy prompts that expand past the cmd.exe limit', () => {
   // Prompt is *under* the raw byte budget, but ~entirely `"` chars so
   // cmd.exe's quote-doubling roughly doubles its command-line cost.
   const quoteHeavyPromptLength = deepseekMaxPromptArgBytes - 100;
@@ -237,7 +237,7 @@ test('checkWindowsCmdShimCommandLineBudget flags quote-heavy prompts that expand
     flagged.limit < 32_768,
     'guard must keep its safe limit strictly under the documented Windows CreateProcess cap',
   );
-  assert.match(flagged.message, /DeepSeek/);
+  assert.match(flagged.message, new RegExp(deepseek.name));
   assert.match(flagged.message, /cmd\.exe quote-doubling/);
   assert.match(flagged.message, /stdin support/);
 });
@@ -250,6 +250,48 @@ test('checkWindowsCmdShimCommandLineBudget lets ordinary prompts through .cmd re
   const resolvedBin = 'C:\\Users\\Tester\\AppData\\Roaming\\npm\\deepseek.cmd';
   assert.equal(
     checkWindowsCmdShimCommandLineBudget(deepseek, resolvedBin, args),
+    null,
+  );
+});
+
+// Regression: cmd.exe refuses to process a command line longer than 8191
+// chars, far below CreateProcess's 32_767 cap, so a `.cmd` shim spawn has
+// to be budgeted against the lower number. Budgeting it against the kernel
+// cap let prompts between the two limits through this guard and straight
+// into cmd.exe's raw `The command line is too long.` stderr line, which
+// surfaces as a generic AGENT_EXECUTION_FAILED instead of the actionable
+// AGENT_PROMPT_TOO_LARGE payload. 12 KB is the size of a normal
+// project-scoped composed prompt, so this is not an exotic edge.
+test('checkWindowsCmdShimCommandLineBudget flags prompts past cmd.exe 8191-char limit', () => {
+  const prompt = 'x'.repeat(12_000);
+
+  // Under the adapter's raw argv-byte budget, so only the post-buildArgs
+  // shim guard can catch it.
+  assert.equal(checkPromptArgvBudget(deepseek, prompt), null);
+
+  const args = deepseek.buildArgs(prompt, [], [], {});
+  const flagged = checkWindowsCmdShimCommandLineBudget(
+    deepseek,
+    'C:\\Users\\Tester\\AppData\\Roaming\\npm\\deepseek.cmd',
+    args,
+  );
+  assert.ok(flagged, 'a 12 KB prompt through a .cmd shim must trip the guard');
+  assert.equal(flagged.code, 'AGENT_PROMPT_TOO_LARGE');
+  assert.ok(
+    flagged.limit < 8_191,
+    `cmd-shim limit (${flagged.limit}) must stay under cmd.exe's 8191-char cap`,
+  );
+  assert.match(flagged.message, /cmd\.exe command-line limit/);
+  assert.match(flagged.message, /stdin support/);
+
+  // The same argv through a direct `.exe` spawn stays far under
+  // CreateProcess's 32_767 cap, so the companion guard must not fire.
+  assert.equal(
+    checkWindowsDirectExeCommandLineBudget(
+      deepseek,
+      'C:\\Program Files\\DeepSeek\\deepseek.exe',
+      args,
+    ),
     null,
   );
 });
@@ -387,7 +429,7 @@ test('checkWindowsDirectExeCommandLineBudget flags quote-heavy prompts on a dire
     flagged.limit < 32_768,
     'guard must keep its safe limit strictly under the documented Windows CreateProcess cap',
   );
-  assert.match(flagged.message, /DeepSeek/);
+  assert.match(flagged.message, new RegExp(deepseek.name));
   assert.match(flagged.message, /libuv quote-escaping/);
   assert.match(flagged.message, /stdin support/);
 });

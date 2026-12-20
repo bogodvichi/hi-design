@@ -118,22 +118,31 @@ function quoteForWindowsDirectExe(value: unknown): string {
   return result;
 }
 
-// Windows' CreateProcess caps `lpCommandLine` at 32_767 chars. Going
-// through a `.cmd` / `.bat` shim adds a `cmd.exe /d /s /c "<inner>"`
-// wrapper, and `quoteForWindowsCmdShim` doubles every embedded `"` plus
-// wraps any whitespace/special-char arg in outer quotes — so a prompt
-// well under `maxPromptArgBytes` can still expand past the kernel cap
-// once it's run through the shim. Leave headroom for any per-CLI flag
-// the adapter might tack on at exec time and for cmd.exe's own framing.
+// Windows' CreateProcess caps `lpCommandLine` at 32_767 chars, which is
+// the ceiling a direct `.exe` spawn has to stay under once libuv has
+// quote-escaped every argv entry. Leave headroom for any per-CLI flag
+// the adapter might tack on at exec time.
 const WINDOWS_CREATE_PROCESS_LIMIT = 32_767;
 const WINDOWS_CREATE_PROCESS_HEADROOM = 256;
+
+// `cmd.exe` refuses to process a command line longer than 8191 chars,
+// far below CreateProcess's 32_767 cap, so a `.cmd` / `.bat` shim spawn
+// has to be budgeted against the lower number. `quoteForWindowsCmdShim`
+// doubles every embedded `"` and wraps whitespace/special-char args in
+// outer quotes, so a prompt well under `maxPromptArgBytes` can still
+// expand past it. Budgeting the shim path against the kernel cap let
+// prompts between the two limits through the guard and straight into
+// cmd.exe's own `The command line is too long.` stderr line, which
+// surfaces as a generic AGENT_EXECUTION_FAILED.
+const WINDOWS_CMD_LINE_LIMIT = 8_191;
+const WINDOWS_CMD_LINE_HEADROOM = 256;
 
 // Post-buildArgs guard for argv-bound adapters whose binary resolves to
 // a Windows `.cmd` / `.bat` shim. Computes the exact command line shape
 // `createCommandInvocation` (in packages/platform) hands to `spawn` —
 // `cmd.exe /d /s /c "<quoted command + quoted args>"` — and refuses the
-// run when that line would exceed the CreateProcess limit (less a small
-// headroom). Returns the same `AGENT_PROMPT_TOO_LARGE` shape as
+// run when that line would exceed cmd.exe's own command-line limit (less
+// a small headroom). Returns the same `AGENT_PROMPT_TOO_LARGE` shape as
 // `checkPromptArgvBudget` so the SSE error path in `/api/chat` doesn't
 // have to special-case it.
 //
@@ -142,7 +151,7 @@ const WINDOWS_CREATE_PROCESS_HEADROOM = 256;
 //     never go through this path);
 //   - the resolved binary isn't a `.cmd` / `.bat` (POSIX hosts and
 //     direct `.exe` resolutions on Windows skip the cmd.exe wrap);
-//   - the assembled line fits comfortably under the kernel cap.
+//   - the assembled line fits comfortably under cmd.exe's limit.
 //
 // Pure: takes `resolvedBin` explicitly so a test on macOS can pass a
 // fake `C:\\…\\deepseek.cmd` path and exercise the same math the daemon
@@ -162,12 +171,12 @@ export function checkWindowsCmdShimCommandLineBudget(
   // plus the two outer quote chars rounds out the full command line.
   const commandLineLength = 'cmd.exe /d /s /c '.length + inner.length + 2;
   const safeLimit =
-    WINDOWS_CREATE_PROCESS_LIMIT - WINDOWS_CREATE_PROCESS_HEADROOM;
+    WINDOWS_CMD_LINE_LIMIT - WINDOWS_CMD_LINE_HEADROOM;
   if (commandLineLength <= safeLimit) return null;
   return {
     code: 'AGENT_PROMPT_TOO_LARGE',
     message:
-      `${def.name} on Windows runs through a .cmd shim and this run's prompt would expand past the CreateProcess command-line limit ` +
+      `${def.name} on Windows runs through a .cmd shim and this run's prompt would expand past the cmd.exe command-line limit ` +
       `after cmd.exe quote-doubling (${commandLineLength} > ${safeLimit} chars). ` +
       'Reduce quote-heavy content in the selected skills/design-system context, shorten the conversation, or pick an adapter with stdin support.',
     commandLineLength,

@@ -736,7 +736,12 @@ test('antigravity passes prompt via -p argument (print mode)', () => {
   assert.deepEqual(firstTurn, ['-p', 'first']);
   assert.equal(antigravity.resumesSessionViaCli, undefined);
 
-  assert.equal(antigravity.maxPromptArgBytes, undefined);
+  // `-p <prompt>` is the only delivery shape agy accepts, so the adapter
+  // declares an argv-byte budget like the other argv-bound plain adapters.
+  // Without it the Windows post-buildArgs guards stay no-ops and an
+  // oversized prompt surfaces as cmd.exe's raw `The command line is too
+  // long.` instead of an actionable AGENT_PROMPT_TOO_LARGE payload.
+  assert.equal(antigravity.maxPromptArgBytes, 30_000);
 
   // Picker exposes the synthetic Default + the 8 labels agy's TUI
   // Switch-Model surfaces for consumer-tier accounts. The set is small

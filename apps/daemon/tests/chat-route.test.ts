@@ -44,6 +44,77 @@ import { workspaceTeamDesignSystemBindingResourceId } from '../src/design-system
 
 const FAKE_VELA_FIXTURE = resolve(process.cwd(), 'tests', 'fixtures', 'fake-vela.mjs');
 
+// This repo ships no bundled skill catalogue, so composition tests install
+// their own entries under the daemon's user-skills root (`<OD_DATA_DIR>/skills`)
+// and assert against the exact bodies below.
+const FAQ_PAGE_SKILL_MD = `---
+name: faq-page
+description: FAQ page fixture skill.
+---
+
+# FAQ Page Skill
+
+Draft an FAQ page with category filtering.
+`;
+
+const RELEASE_NOTES_SKILL_MD = `---
+name: release-notes-one-pager
+description: Release notes fixture skill.
+---
+
+# Release notes one-pager
+
+Read references/checklist.md before drafting.
+`;
+
+const RELEASE_NOTES_CHECKLIST = '# Release notes checklist\n\n- Lead with the user-visible change.\n';
+
+const SWISS_SKILL_MD = `---
+name: swiss-creative-mode-template
+description: Swiss creative mode fixture skill.
+---
+
+# Swiss creative mode template
+
+Read references/checklist.md before drafting.
+`;
+
+const SWISS_CHECKLIST = '# Swiss checklist\n\n- Lock every slide to the grid.\n';
+
+const DECK_SKILL_MD = `---
+name: open-design-landing-deck
+description: Brand-story deck fixture skill.
+od:
+  mode: deck
+---
+
+# open-design-landing-deck
+
+Seed the deck from assets/template.html and keep its slide structure.
+`;
+
+const IMAGEGEN_SKILL_MD = `---
+name: imagegen
+description: Image generation fixture skill.
+od:
+  mode: image
+---
+
+# imagegen
+
+Generate project images through the media dispatcher.
+`;
+
+const LANDING_SKILL_MD = `---
+name: open-design-landing
+description: Landing page fixture skill.
+---
+
+# open-design-landing
+
+Build the landing page from the editorial collage system.
+`;
+
 async function withFakeAgent<T>(
   binName: string,
   script: string,
@@ -99,6 +170,23 @@ describe('/api/chat', () => {
   const originalPath = process.env.PATH;
   const originalAgentHome = process.env.OD_AGENT_HOME;
   const tempDirs: string[] = [];
+  const fixtureSkillDirs: string[] = [];
+
+  async function installFixtureSkill(id: string, files: Record<string, string>): Promise<string> {
+    const dataDir = process.env.OD_DATA_DIR;
+    if (!dataDir) {
+      throw new Error('OD_DATA_DIR is required for fixture skill tests');
+    }
+    const dir = resolve(dataDir, 'skills', id);
+    await fsp.rm(dir, { recursive: true, force: true });
+    for (const [relativePath, content] of Object.entries(files)) {
+      const target = resolve(dir, relativePath);
+      await fsp.mkdir(dirname(target), { recursive: true });
+      await fsp.writeFile(target, content, 'utf8');
+    }
+    fixtureSkillDirs.push(dir);
+    return dir;
+  }
 
   function runGitFixture(args: readonly string[], cwd: string): string {
     return execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' }).trim();
@@ -310,6 +398,9 @@ describe('/api/chat', () => {
   });
 
   afterAll(async () => {
+    for (const dir of fixtureSkillDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -820,6 +911,8 @@ process.stdin.on('end', () => {
             context: 128_000,
             output: 16_384,
           },
+          attachment: false,
+          modalities: { input: ['text'] },
         });
         expect(JSON.stringify(parsed)).not.toContain('sk-test-byok');
       },
@@ -1366,6 +1459,13 @@ child.on('exit', (code, signal) => {
       await writeAppConfig(process.env.OD_DATA_DIR, {
         agentModels: { codex: { model: 'gpt-5.5' } },
       });
+      const projectId = `proj-codex-tier-${randomUUID()}`;
+      const createProjectResponse = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: projectId, name: 'Codex service tier fixture' }),
+      });
+      expect(createProjectResponse.ok).toBe(true);
       await withFakeAgent(
         'codex',
         `
@@ -1390,6 +1490,7 @@ process.exit(0);
             body: JSON.stringify({
               agentId: 'codex',
               message: 'hello',
+              projectId,
               serviceTier: 'priority',
             }),
           });
@@ -1419,6 +1520,13 @@ process.exit(0);
     const previousConfig = await readAppConfig(process.env.OD_DATA_DIR);
     try {
       await writeAppConfig(process.env.OD_DATA_DIR, { agentModels: null });
+      const projectId = `proj-codex-tier-none-${randomUUID()}`;
+      const createProjectResponse = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: projectId, name: 'Codex service tier fixture without settings' }),
+      });
+      expect(createProjectResponse.ok).toBe(true);
       await withFakeAgent(
         'codex',
         `
@@ -1444,6 +1552,7 @@ process.exit(0);
             body: JSON.stringify({
               agentId: 'codex',
               message: 'hello',
+              projectId,
               serviceTier: 'priority',
             }),
           });
@@ -2046,6 +2155,7 @@ process.stdin.on('end', () => {
   });
 
   it('injects @-mention skillIds into the composed system prompt', async () => {
+    await installFixtureSkill('faq-page', { 'SKILL.md': FAQ_PAGE_SKILL_MD });
     await withFakeAgent(
       'opencode',
       `
@@ -2091,9 +2201,13 @@ process.stdin.on('end', () => {
 
   it('stages ad-hoc skill side files into the project cwd', async () => {
     const projectId = `project-${randomUUID()}`;
-    const stagedRelativePath = `.od-skills/${skillCwdAliasSegment(resolve(process.cwd(), '..', '..', 'skills', 'release-notes-one-pager'))}/references/checklist.md`;
+    const skillDir = await installFixtureSkill('release-notes-one-pager', {
+      'SKILL.md': RELEASE_NOTES_SKILL_MD,
+      'references/checklist.md': RELEASE_NOTES_CHECKLIST,
+    });
+    const stagedRelativePath = `.od-skills/${skillCwdAliasSegment(skillDir)}/references/checklist.md`;
     const expectedChecklist = await fsp.readFile(
-      resolve(process.cwd(), '..', '..', 'skills', 'release-notes-one-pager', 'references', 'checklist.md'),
+      resolve(skillDir, 'references', 'checklist.md'),
       'utf8',
     );
 
@@ -2197,14 +2311,22 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'pinned-skill-retry-com
 
   it('stages side files for every composed skill into the project cwd', async () => {
     const projectId = `project-${randomUUID()}`;
+    const releaseNotesDir = await installFixtureSkill('release-notes-one-pager', {
+      'SKILL.md': RELEASE_NOTES_SKILL_MD,
+      'references/checklist.md': RELEASE_NOTES_CHECKLIST,
+    });
+    const swissDir = await installFixtureSkill('swiss-creative-mode-template', {
+      'SKILL.md': SWISS_SKILL_MD,
+      'references/checklist.md': SWISS_CHECKLIST,
+    });
     const stagedPaths = [
-      `.od-skills/${skillCwdAliasSegment(resolve(process.cwd(), '..', '..', 'skills', 'release-notes-one-pager'))}/references/checklist.md`,
-      `.od-skills/${skillCwdAliasSegment(resolve(process.cwd(), '..', '..', 'skills', 'swiss-creative-mode-template'))}/references/checklist.md`,
+      `.od-skills/${skillCwdAliasSegment(releaseNotesDir)}/references/checklist.md`,
+      `.od-skills/${skillCwdAliasSegment(swissDir)}/references/checklist.md`,
     ] as const;
     const expectedBodies = await Promise.all(
       [
-        resolve(process.cwd(), '..', '..', 'skills', 'release-notes-one-pager', 'references', 'checklist.md'),
-        resolve(process.cwd(), '..', '..', 'skills', 'swiss-creative-mode-template', 'references', 'checklist.md'),
+        resolve(releaseNotesDir, 'references', 'checklist.md'),
+        resolve(swissDir, 'references', 'checklist.md'),
       ].map((file) => fsp.readFile(file, 'utf8')),
     );
 
@@ -2262,6 +2384,7 @@ process.stdin.on('end', () => {
   });
 
   it('injects an ad-hoc deck skill without adding the Open Design deck framework', async () => {
+    await installFixtureSkill('open-design-landing-deck', { 'SKILL.md': DECK_SKILL_MD });
     await withFakeAgent(
       'opencode',
       `
@@ -2303,6 +2426,8 @@ process.stdin.on('end', () => {
   });
 
   it('preserves a persisted media skill as the primary surface over a composed deck mention', async () => {
+    await installFixtureSkill('imagegen', { 'SKILL.md': IMAGEGEN_SKILL_MD });
+    await installFixtureSkill('open-design-landing-deck', { 'SKILL.md': DECK_SKILL_MD });
     await withFakeAgent(
       'opencode',
       `
@@ -2523,6 +2648,8 @@ process.stdin.on('end', () => {
     expect(createProjectResponse.ok).toBe(true);
     expect(createProjectBody.appliedPluginSnapshotId).toBeTruthy();
 
+    await installFixtureSkill('faq-page', { 'SKILL.md': FAQ_PAGE_SKILL_MD });
+
     await withFakeAgent(
       'opencode',
       `
@@ -2679,6 +2806,7 @@ process.stdin.on('end', () => {
   });
 
   it('canonicalizes aliased skill ids before deduping composed skills', async () => {
+    await installFixtureSkill('open-design-landing', { 'SKILL.md': LANDING_SKILL_MD });
     await withFakeAgent(
       'opencode',
       `
@@ -3094,8 +3222,13 @@ process.exit(0);
   });
 
   it('fails plain-stream runs when stdout artifact persistence fails', async () => {
+    // AtomCode is the plain-stream adapter that delivers the composed prompt
+    // through a prompt file, so this fake `.cmd` shim never has to carry the
+    // ~16 KB project-scoped prompt on argv. Every argv-bound plain adapter
+    // (Antigravity / Aider / DeepSeek) would trip cmd.exe's 8191-char command
+    // line limit on Windows before the run ever reaches artifact persistence.
     await withFakeAgent(
-      'agy',
+      'atomcode',
       `
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
@@ -3118,7 +3251,7 @@ process.exit(0);
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            agentId: 'antigravity',
+            agentId: 'atomcode',
             projectId,
             message: 'emit blocked artifact',
           }),
@@ -4191,7 +4324,9 @@ process.stdin.on('end', () => {
     }
   });
 
-  it('composes the project creator Personal design system', async () => {
+  // Design-system composition is retired: a bound project design system must
+  // no longer reach the prompt, even while its files still exist on disk.
+  it('does not compose the project creator Personal design system', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for Workspace design-system prompt tests');
     }
@@ -4272,8 +4407,8 @@ process.stdin.on('end', () => {
           const body = await response.text();
 
           expect(response.ok).toBe(true);
-          expect(body).toContain('own-personal-design-system-visible');
-          expect(body).not.toContain('own-personal-design-system-missing');
+          expect(body).toContain('own-personal-design-system-missing');
+          expect(body).not.toContain('own-personal-design-system-visible');
         },
       );
     } finally {
@@ -4281,7 +4416,10 @@ process.stdin.on('end', () => {
     }
   });
 
-  it('composes a Team design system without touching same-slug Personal or foreign projects', async () => {
+  // Retired composition: a Team-bound design system must stay out of the
+  // prompt, and a Team run must still leave same-slug Personal and foreign
+  // projects untouched.
+  it('does not compose a Team design system and leaves same-slug Personal and foreign projects untouched', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for Workspace design-system prompt tests');
     }
@@ -4478,8 +4616,8 @@ process.stdin.on('end', () => {
           }
 
           expect.soft(response.ok).toBe(true);
-          expect.soft(body).toContain('team-design-system-visible');
-          expect.soft(body).not.toContain('team-design-system-missing');
+          expect.soft(body).toContain('team-design-system-missing');
+          expect.soft(body).not.toContain('team-design-system-visible');
         },
       );
     } finally {

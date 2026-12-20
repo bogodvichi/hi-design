@@ -10125,7 +10125,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } else {
         source = typeof body.source === 'string' ? body.source : '';
         if (!source) return res.status(400).json({ error: 'source is required' });
-        const looksAbsolute = source.startsWith('/') || source.startsWith('./') || source.startsWith('~');
+        // Local folders must never fall through to the marketplace lookup.
+        // `path.isAbsolute` covers Windows drive-letter and UNC sources, which
+        // the POSIX-style prefixes below miss entirely.
+        const looksAbsolute = source.startsWith('/')
+          || source.startsWith('./')
+          || source.startsWith('../')
+          || source.startsWith('~')
+          || path.isAbsolute(source)
+          || path.win32.isAbsolute(source);
         const looksGithub = source.startsWith('github:');
         const looksHttps = /^https:\/\//i.test(source);
         if (!looksAbsolute && !looksGithub && !looksHttps) {
@@ -12501,7 +12509,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     const unavailableSelectedMcp = runMcpPlan.explicitTurnSelectionIds.filter((id) => !externalMcpSelection.enabledServers.some((server) => server.id === id)
       && !projectMcpServers.some((server) => server.id === id)
-      && !resolveManagedMcpBridgeServerIds(process.env).includes(id));
+      && !resolveManagedMcpBridgeServerIds(process.env).has(id));
     if (unavailableSelectedMcp.length > 0) return failRun('MCP_NOT_CONNECTED', `MCP is not connected for this account: ${unavailableSelectedMcp.join(', ')}. Connect it from Community before using it.`);
     const runtimeMcpServerIds = new Set(runMcpPlan.runtimeServerIds);
     enabledExternalMcp = enabledExternalMcp.filter((server) => runtimeMcpServerIds.has(server.id));
