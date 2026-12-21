@@ -120,4 +120,98 @@ describe('git runtime sync', () => {
     await sync.ensure(taskRoot, runtimeRoot);
     expect(await readFile(path.join(runtimeRoot, 'late.txt'), 'utf8')).toBe('late\n');
   });
+
+  it('removes an untracked mirror that disappeared while suspended', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-suspended-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-suspended-runner-');
+    const taskFile = path.join(taskRoot, 'untracked.txt');
+    const runnerFile = path.join(runtimeRoot, 'untracked.txt');
+    await writeFile(taskFile, 'task-owned\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+    expect(await readFile(runnerFile, 'utf8')).toBe('task-owned\n');
+
+    await sync.suspend(runtimeRoot);
+    await rm(taskFile);
+    await sync.resume(runtimeRoot);
+
+    expect(await exists(runnerFile)).toBe(false);
+  });
+
+  it('does not miss a task change made while a suspended mirror catches up', { timeout: 60_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-resume-window-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-resume-window-runner-');
+    const bulkRoot = path.join(taskRoot, 'bulk');
+    const markerFile = path.join(runtimeRoot, 'bulk', '0000.txt');
+    await mkdir(bulkRoot, { recursive: true });
+    for (let index = 0; index < 2_000; index += 1) {
+      await writeFile(
+        path.join(bulkRoot, `${String(index).padStart(4, '0')}.txt`),
+        `${index}\n`.repeat(512),
+        'utf8',
+      );
+    }
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+    await sync.suspend(runtimeRoot);
+    await rm(markerFile);
+
+    const resuming = sync.resume(runtimeRoot);
+    // The marker proves the catch-up traversal already read the task root, so
+    // a new root file cannot be discovered by that traversal itself.
+    await waitFor(async () => await exists(markerFile));
+    await writeFile(path.join(taskRoot, 'late.txt'), 'late\n', 'utf8');
+    await resuming;
+
+    await waitFor(async () => (
+      await readFile(path.join(runtimeRoot, 'late.txt'), 'utf8').catch(() => '') === 'late\n'
+    ));
+  });
+
+  it('does not miss a task change made while the initial mirror catches up', { timeout: 60_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-ensure-window-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-ensure-window-runner-');
+    const bulkRoot = path.join(taskRoot, 'bulk');
+    const markerFile = path.join(runtimeRoot, 'bulk', '0000.txt');
+    await mkdir(bulkRoot, { recursive: true });
+    for (let index = 0; index < 2_000; index += 1) {
+      await writeFile(
+        path.join(bulkRoot, `${String(index).padStart(4, '0')}.txt`),
+        `${index}\n`.repeat(512),
+        'utf8',
+      );
+    }
+
+    const sync = makeSync();
+    const ensuring = sync.ensure(taskRoot, runtimeRoot);
+    // The marker proves the catch-up traversal already read the task root, so
+    // a new root file cannot be discovered by that traversal itself.
+    await waitFor(async () => await exists(markerFile));
+    await writeFile(path.join(taskRoot, 'late.txt'), 'late\n', 'utf8');
+    await ensuring;
+
+    await waitFor(async () => (
+      await readFile(path.join(runtimeRoot, 'late.txt'), 'utf8').catch(() => '') === 'late\n'
+    ));
+  });
+
+  it('resumes a suspended mirror when ensure is called again', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-reensure-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-reensure-runner-');
+    await writeFile(path.join(taskRoot, 'first.txt'), 'first\n', 'utf8');
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+
+    await sync.suspend(runtimeRoot);
+    await writeFile(path.join(taskRoot, 'missed.txt'), 'missed\n', 'utf8');
+    await sync.ensure(taskRoot, runtimeRoot);
+
+    expect(await readFile(path.join(runtimeRoot, 'missed.txt'), 'utf8')).toBe('missed\n');
+    await writeFile(path.join(taskRoot, 'later.txt'), 'later\n', 'utf8');
+    await waitFor(async () => (
+      await readFile(path.join(runtimeRoot, 'later.txt'), 'utf8').catch(() => '') === 'later\n'
+    ));
+  });
 });

@@ -35,11 +35,19 @@ type SyncEntry = {
   pending: Map<string, PendingKind>;
   timer: NodeJS.Timeout | null;
   queue: Promise<unknown>;
+  /** Mirroring is paused while the daemon rewrites runner content. */
+  suspended: boolean;
 };
 
 export interface GitRuntimeSync {
   /** Start mirroring a task directory into an existing runtime runner. */
   ensure(taskRoot: string, runtimeRoot: string): Promise<void>;
+  /** Mirror the whole task directory into the runner right now. */
+  syncNow(taskRoot: string, runtimeRoot: string): Promise<void>;
+  /** Stop mirroring while the daemon rewrites runner content. */
+  suspend(runtimeRoot: string): Promise<void>;
+  /** Resume mirroring after the rewrite and catch up on missed changes. */
+  resume(runtimeRoot: string): Promise<void>;
   /** Stop mirroring before a runner is removed or rebuilt. */
   release(runtimeRoot: string): Promise<void>;
   shutdown(): Promise<void>;
@@ -166,6 +174,42 @@ export function createGitRuntimeSync(): GitRuntimeSync {
   const entries = new Map<string, SyncEntry>();
   const ensuring = new Map<string, Promise<void>>();
 
+  const fullSync = (entry: SyncEntry): Promise<void> => {
+    const operation = entry.queue.then(async () => {
+      await copyTaskTree(entry, entry.taskRoot, '');
+      // A suspended mirror misses watcher deletions. Reconcile every file it
+      // previously copied so an untracked task file that disappeared while
+      // suspended cannot survive in the runner.
+      for (const relative of [...entry.copied]) {
+        const source = path.resolve(entry.taskRoot, ...relative.split('/'));
+        const info = await lstat(source).catch(() => null);
+        if (!info?.isFile() || info.isSymbolicLink()) {
+          await removeSyncFile(entry, relative);
+        }
+      }
+      for (const relative of await deletedTrackedFiles(entry.taskRoot)) {
+        if (!isIgnoredRelativePath(relative)) await removeSyncFile(entry, relative);
+      }
+    }).catch((error) => {
+      console.warn('[git-runtime-sync] full task sync failed:', error instanceof Error ? error.message : error);
+    });
+    entry.queue = operation;
+    return operation;
+  };
+
+  const waitForWatcher = (entry: SyncEntry): Promise<void> => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, SYNC_READY_TIMEOUT_MS);
+    entry.watcher?.once('ready', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
+  const entriesForRuntimeRoot = (runtimeRoot: string): [string, SyncEntry][] => {
+    const target = pathKey(runtimeRoot);
+    return [...entries.entries()].filter(([, entry]) => pathKey(entry.runtimeRoot) === target);
+  };
+
   const flush = (entry: SyncEntry): void => {
     entry.timer = null;
     const paths = [...entry.pending.entries()].sort(([left], [right]) => left.localeCompare(right));
@@ -218,14 +262,63 @@ export function createGitRuntimeSync(): GitRuntimeSync {
   };
 
   const release = async (runtimeRoot: string): Promise<void> => {
-    const target = pathKey(runtimeRoot);
-    const matching = [...entries.entries()]
-      .filter(([, entry]) => pathKey(entry.runtimeRoot) === target);
-    for (const [key, entry] of matching) {
+    for (const [key, entry] of entriesForRuntimeRoot(runtimeRoot)) {
       entries.delete(key);
       if (entry.timer) clearTimeout(entry.timer);
       await entry.queue.catch(() => undefined);
       await entry.watcher?.close().catch(() => undefined);
+    }
+  };
+
+  const syncNow = async (taskRootInput: string, runtimeRootInput: string): Promise<void> => {
+    const taskRoot = await realpath(taskRootInput).catch(() => null);
+    const runtimeRoot = await realpath(runtimeRootInput).catch(() => null);
+    if (!taskRoot || !runtimeRoot) return;
+    const existing = entries.get(`${pathKey(taskRoot)}\0${pathKey(runtimeRoot)}`);
+    if (existing) {
+      await fullSync(existing);
+      return;
+    }
+    // No watcher yet: a one-shot copy still guarantees the runner sees every
+    // task edit before the daemon rewrites runner content.
+    await fullSync({
+      taskRoot,
+      runtimeRoot,
+      watcher: null,
+      copied: new Set<string>(),
+      pending: new Map<string, PendingKind>(),
+      timer: null,
+      queue: Promise.resolve(),
+      suspended: false,
+    });
+  };
+
+  const suspend = async (runtimeRoot: string): Promise<void> => {
+    for (const [, entry] of entriesForRuntimeRoot(runtimeRoot)) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      entry.pending.clear();
+      entry.suspended = true;
+      await entry.queue.catch(() => undefined);
+      await entry.watcher?.close().catch(() => undefined);
+      entry.watcher = null;
+    }
+  };
+
+  const resume = async (runtimeRoot: string): Promise<void> => {
+    for (const [, entry] of entriesForRuntimeRoot(runtimeRoot)) {
+      if (!entry.suspended) continue;
+      // Observe the task directory before catching up. Starting the watcher
+      // after the full sync leaves a window where a newly created task file
+      // is absent from both the traversal snapshot and the watcher.
+      const watcher = attach(entry);
+      entry.watcher = watcher;
+      await waitForWatcher(entry);
+      if (entry.watcher !== watcher) continue;
+      entry.suspended = false;
+      await fullSync(entry);
     }
   };
 
@@ -236,7 +329,13 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     const key = `${pathKey(taskRoot)}\0${pathKey(runtimeRoot)}`;
     const existing = entries.get(key);
     if (existing) {
-      if (await lstat(runtimeRoot).catch(() => null)) return;
+      if (await lstat(runtimeRoot).catch(() => null)) {
+        // A previous save or refresh may have been interrupted after
+        // suspending the watcher. Re-ensuring must restore mirroring instead
+        // of treating the surviving runner directory as already healthy.
+        if (existing.suspended) await resume(runtimeRoot);
+        return;
+      }
       await release(runtimeRoot);
     }
     const pending = ensuring.get(key);
@@ -250,20 +349,17 @@ export function createGitRuntimeSync(): GitRuntimeSync {
         pending: new Map<string, PendingKind>(),
         timer: null,
         queue: Promise.resolve(),
+        suspended: false,
       };
-      await copyTaskTree(entry, taskRoot, '');
-      for (const relative of await deletedTrackedFiles(taskRoot)) {
-        if (!isIgnoredRelativePath(relative)) await removeSyncFile(entry, relative);
-      }
-      entry.watcher = attach(entry);
+      // Observe the task directory before the initial traversal. Attaching
+      // afterwards leaves a window where a file created after the traversal
+      // read its parent directory is absent from both the snapshot and the
+      // watcher (which ignores files found by its initial scan).
+      const watcher = attach(entry);
+      entry.watcher = watcher;
+      await waitForWatcher(entry);
+      await fullSync(entry);
       entries.set(key, entry);
-      await new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, SYNC_READY_TIMEOUT_MS);
-        entry.watcher?.once('ready', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
     })();
     ensuring.set(key, operation);
     try {
@@ -283,5 +379,5 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     }
   };
 
-  return { ensure, release, shutdown };
+  return { ensure, syncNow, suspend, resume, release, shutdown };
 }

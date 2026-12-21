@@ -4422,6 +4422,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.expandGroup': string;
   'designFiles.collapseGroup': string;
   'designFiles.sectionPages': string;
+  /** Cover badge tooltip for a page that lives in the task's Git runner. */
+  'designFiles.gitContext.badge': string;
+  /** Accessible label of a runner-hosted page card. */
+  'designFiles.gitContext.open': string;
+  /** Saving a runner page (and its task-directory copy) failed. */
+  'designFiles.gitContext.saveFailed': string;
+  /** The runner changed after this editor loaded and the draft is unsaved. */
+  'designFiles.gitContext.conflict': string;
   'designFiles.previewServiceTab': string;
   'designFiles.previewServiceTitle': string;
   'designFiles.sectionScripts': string;

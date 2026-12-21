@@ -15,6 +15,7 @@ import {
   DesignFilesPanel,
   type DesignFilesNavState,
 } from "../../src/components/DesignFilesPanel";
+import { mergeGitContextFiles } from "../../src/components/design-files/gitContextFiles";
 import { setHtmlSourceSnapshot } from "../../src/components/html-source-snapshot-cache";
 import type {
   ProjectFile,
@@ -1408,5 +1409,122 @@ describe("DesignFilesPanel artifact output directories", () => {
     openFolder("app");
     clickTab("folders");
     expect(dirNames()).toEqual(["dist"]);
+  });
+});
+
+describe("DesignFilesPanel Git runner pages", () => {
+  afterEach(() => cleanup());
+
+  const runnerPages = [
+    {
+      relativePath: "docs/home.html",
+      name: "home.html",
+      size: 2 * 1024 * 1024,
+      mtime: 1700000000000,
+    },
+    {
+      relativePath: "docs/about.html",
+      name: "about.html",
+      size: 2 * 1024 * 1024,
+      mtime: 1700000000001,
+    },
+  ];
+
+  // The workspace merges task and runner entries before handing them to the
+  // panel; these tests exercise that merged list through the real panel.
+  function mergedFiles(
+    taskFiles: ProjectFile[],
+    caseInsensitivePaths = false,
+  ): ProjectFile[] {
+    return mergeGitContextFiles(taskFiles, runnerPages, { caseInsensitivePaths });
+  }
+
+  function stubThumbnailFetch() {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("shows runner pages in the existing directory navigation with a Git badge", async () => {
+    stubThumbnailFetch();
+    const { container } = renderPanel(mergedFiles([]));
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-source="git"]')).toHaveLength(2);
+    });
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-source="git"]'));
+    expect(cards.every(card => card.querySelector("span[title] svg"))).toBe(true);
+
+    clickTab("folders");
+    fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
+    clickTab("cat:html");
+
+    expect(document.querySelector(".df-breadcrumb-current")?.textContent).toBe("docs");
+    expect(
+      Array.from(container.querySelectorAll('[data-source="git"] .df-card-name'))
+        .map(element => element.textContent),
+    ).toEqual(["about", "home"]);
+  });
+
+  it("keeps a task page at the same path and drops its runner twin", async () => {
+    stubThumbnailFetch();
+    const { container } = renderPanel(
+      mergedFiles([
+        file({
+          name: "docs/home.html",
+          size: 2 * 1024 * 1024,
+          mtime: 1700000000002,
+        }),
+      ]),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
+    });
+    const shadowed = screen.getAllByTestId("design-file-row-docs/home.html");
+    expect(shadowed).toHaveLength(1);
+    expect(shadowed[0]!.getAttribute("data-source")).toBeNull();
+    expect(
+      screen.getByTestId("design-file-row-docs/about.html").getAttribute("data-source"),
+    ).toBe("git");
+    expect(container.querySelectorAll('[data-source="git"]')).toHaveLength(1);
+  });
+
+  it("keeps case variants apart when daemon paths are case-sensitive", async () => {
+    stubThumbnailFetch();
+    const { container } = renderPanel(mergedFiles([file({ name: "Docs/HOME.html" })]));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
+    });
+    expect(screen.getByTestId("design-file-row-Docs/HOME.html")).toBeTruthy();
+    expect(screen.getByTestId("design-file-row-docs/home.html")).toBeTruthy();
+    expect(container.querySelectorAll('[data-source="git"]')).toHaveLength(2);
+  });
+
+  it("lets a task page shadow a case variant when daemon paths ignore case", async () => {
+    stubThumbnailFetch();
+    const { container } = renderPanel(
+      mergedFiles([file({ name: "Docs/HOME.html" })], true),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
+    });
+    expect(screen.getByTestId("design-file-row-Docs/HOME.html")).toBeTruthy();
+    expect(screen.queryByTestId("design-file-row-docs/home.html")).toBeNull();
+    expect(container.querySelectorAll('[data-source="git"]')).toHaveLength(1);
+  });
+
+  it("opens a runner page through the ordinary file viewer", async () => {
+    stubThumbnailFetch();
+    const { container, onOpenFile } = renderPanel(mergedFiles([]));
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-source="git"]')).toBeTruthy();
+    });
+    fireEvent.click(container.querySelector('[data-source="git"] .df-card-thumb')!);
+
+    expect(onOpenFile).toHaveBeenCalledWith("docs/about.html");
   });
 });

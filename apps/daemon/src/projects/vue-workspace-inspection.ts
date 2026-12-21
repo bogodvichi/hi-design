@@ -1,6 +1,6 @@
 import type { SqliteDb } from '../db.js';
 import { getProject } from '../db.js';
-import { getSharedProjectGitContextCheckout } from '../git-workspace.js';
+import { ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import { hasGitWorktreeMetadata, resolveProjectDir } from '../projects.js';
 import {
   inspectProjectVueArtifacts,
@@ -30,8 +30,8 @@ function withWorkspaceInspection(
 
 /**
  * Classify a project after a conversation. Git-backed projects are inspected
- * from the shared branch checkout so the task directory stays unattached;
- * every other project is inspected from its task directory directly.
+ * from the task's own runner so the task directory stays unattached; every
+ * other project is inspected from its task directory directly.
  */
 export async function inspectProjectVueAfterConversation(input: {
   db: SqliteDb;
@@ -57,13 +57,14 @@ export async function inspectProjectVueAfterConversation(input: {
 
     if (hasGitWorktreeMetadata(project.metadata) && repositoryUrl && branch) {
       // A pending selection is still Git-backed; classifying it from the
-      // shared context must not activate or attach `.git` in the task directory.
-      const contextRoot = await getSharedProjectGitContextCheckout({
-        repositoryUrl,
-        branch,
+      // runner must not activate or attach `.git` in the task directory.
+      const contextRoot = await ensureProjectGitRuntimeCheckout({
+        metadata: project.metadata,
+        projectId: input.projectId,
+        projectsRoot: input.projectsRoot,
         dataDir: input.dataDir,
-        preferLocalReference: true,
       });
+      if (!contextRoot) return null;
       return await inspectProjectVueArtifacts({
         db: input.db,
         projectId: input.projectId,

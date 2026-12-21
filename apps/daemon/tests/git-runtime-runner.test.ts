@@ -10,7 +10,9 @@ import type { ProjectMetadata } from '@open-design/contracts';
 import {
   ensureProjectGitRuntimeCheckout,
   fetchSelectedProjectGitBranch,
+  isProjectGitRuntimeRunnerReady,
   prepareProjectGitWorktree,
+  removeLegacySharedProjectGitContextCheckouts,
   removeOrphanProjectGitRuntimeRunners,
   removeProjectGitRuntimeRunner,
   removeProjectGitWorktree,
@@ -18,6 +20,7 @@ import {
 import {
   gitContextRunnerPath,
   gitContextRunnersDir,
+  legacyRepositoryObjectCachePath,
   repositoryObjectCachePath,
 } from '../src/git-cache-paths.js';
 import { removeOrphanEmptyProjectGitWorktrees } from '../src/projects.js';
@@ -88,8 +91,6 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     const preparedB = await prepareProjectGitWorktree({
       metadata, projectId: projectIdB, projectsRoot, dataDir,
     });
-    const baseline = preparedA!.contextCheckoutPath;
-    const baselineHead = await git(['rev-parse', 'HEAD'], baseline);
 
     const runnerA = await ensureProjectGitRuntimeCheckout({
       metadata, projectId: projectIdA, projectsRoot, dataDir,
@@ -113,7 +114,9 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     expect(await git(['rev-parse', 'HEAD'], runnerB!))
       .toBe(await git(['rev-parse', 'HEAD'], preparedB!.worktreeRoot));
     expect(await readFile(path.join(runnerA!, 'README.md'), 'utf8')).toContain('feature/runner');
-    expect(await git(['rev-parse', 'HEAD'], baseline)).toBe(baselineHead);
+    // Preparation already created this task's runner: it is the only checkout.
+    expect(runnerA).toBe(preparedA!.contextRoot);
+    expect(runnerB).toBe(preparedB!.contextRoot);
   });
 
   it('fast-forwards only the changed task runner when its worktree HEAD advances', { timeout: 120_000 }, async () => {
@@ -129,8 +132,6 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     await prepareProjectGitWorktree({
       metadata, projectId: projectIdB, projectsRoot, dataDir,
     });
-    const baseline = preparedA!.contextCheckoutPath;
-    const baselineHead = await git(['rev-parse', 'HEAD'], baseline);
     const runnerA = await ensureProjectGitRuntimeCheckout({
       metadata, projectId: projectIdA, projectsRoot, dataDir,
     });
@@ -159,7 +160,6 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     expect((await readFile(path.join(runnerA!, 'local.txt'), 'utf8')).replace(/\r\n/gu, '\n')).toBe('local\n');
     expect(await readFile(path.join(runnerA!, 'node_modules', 'installed.txt'), 'utf8')).toBe('deps\n');
     expect(await git(['rev-parse', 'HEAD'], runnerB!)).toBe(runnerBHead);
-    expect(await git(['rev-parse', 'HEAD'], baseline)).toBe(baselineHead);
   });
 
   it('keeps runner deletion off the task-worktree delete path', { timeout: 120_000 }, async () => {
@@ -215,6 +215,12 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     const orphanRunner = await ensureProjectGitRuntimeCheckout({
       metadata, projectId: orphanProjectId, projectsRoot, dataDir,
     });
+    const unrelatedDirectory = path.join(
+      gitContextRunnersDir(dataDir, remoteDir, 'feature/orphan-sweep'),
+      'runner-orphan-user-data',
+    );
+    await mkdir(unrelatedDirectory, { recursive: true });
+    await writeFile(path.join(unrelatedDirectory, 'keep.txt'), 'keep\n', 'utf8');
 
     await removeOrphanProjectGitRuntimeRunners({
       dataDir,
@@ -223,12 +229,69 @@ describe('ensureProjectGitRuntimeCheckout', () => {
 
     await expect(stat(runner!)).resolves.toBeTruthy();
     await expect(stat(orphanRunner!)).rejects.toThrow();
+    await expect(stat(path.join(unrelatedDirectory, 'keep.txt'))).resolves.toBeTruthy();
     const worktreeList = (await git(
       ['worktree', 'list', '--porcelain'],
       repositoryObjectCachePath(dataDir, remoteDir),
     )).replace(/\\/gu, '/');
     expect(worktreeList).toContain(runner!.replace(/\\/gu, '/'));
     expect(worktreeList).not.toContain(orphanRunner!.replace(/\\/gu, '/'));
+  });
+
+  it('prunes registrations in a legacy full-length object cache', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const branch = 'feature/legacy-cache-cleanup';
+    const { remoteDir } = await makeBareRemote(dataDir, branch);
+    const legacyCache = legacyRepositoryObjectCachePath(dataDir, remoteDir);
+    await mkdir(legacyCache, { recursive: true });
+    await git(['init', '--bare', '-b', branch], legacyCache);
+    await git(['remote', 'add', 'origin', remoteDir], legacyCache);
+    await git(['config', 'extensions.worktreeConfig', 'true'], legacyCache);
+    await git([
+      'fetch',
+      'origin',
+      `+refs/heads/${branch}:refs/heads/${branch}`,
+    ], legacyCache);
+
+    const metadata = branchMetadata(branch, remoteDir);
+    const orphanRunner = await ensureProjectGitRuntimeCheckout({
+      metadata,
+      projectId: 'runner-legacy-cache-orphan',
+      projectsRoot,
+      dataDir,
+    });
+    const repositoryRoot = path.dirname(path.dirname(gitContextRunnersDir(dataDir, remoteDir, branch)));
+    const legacySharedRoot = path.join(repositoryRoot, 'legacy-shared-checkout');
+    await mkdir(repositoryRoot, { recursive: true });
+    await git(
+      [
+        'worktree',
+        'add',
+        '--detach',
+        '--no-checkout',
+        legacySharedRoot,
+        `refs/heads/${branch}`,
+      ],
+      legacyCache,
+    );
+    await git(['config', '--worktree', 'core.bare', 'false'], legacySharedRoot);
+    await git(['checkout', '--detach'], legacySharedRoot);
+
+    await removeOrphanProjectGitRuntimeRunners({
+      dataDir,
+      projectExists: () => false,
+    });
+    await removeLegacySharedProjectGitContextCheckouts({ dataDir });
+
+    await expect(stat(orphanRunner!)).rejects.toThrow();
+    await expect(stat(legacySharedRoot)).rejects.toThrow();
+    const worktreeList = (await git(
+      ['worktree', 'list', '--porcelain'],
+      legacyCache,
+    )).replace(/\\/gu, '/');
+    expect(worktreeList).not.toContain(orphanRunner!.replace(/\\/gu, '/'));
+    expect(worktreeList).not.toContain(legacySharedRoot.replace(/\\/gu, '/'));
   });
 
   it('sweeps only empty orphan task worktree shells on startup', async () => {
@@ -342,4 +405,55 @@ describe('ensureProjectGitRuntimeCheckout', () => {
       dataDir,
     })).rejects.toThrow('invalid project id');
   });
+});
+
+describe('isProjectGitRuntimeRunnerReady', () => {
+  it('rejects a nested directory that resolves to a parent Git worktree', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir, 'feature/readiness-nested');
+    const projectId = 'runner-readiness-nested';
+    const metadata = branchMetadata('feature/readiness-nested', remoteDir);
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const nested = path.join(runner!, 'nested');
+    await mkdir(nested);
+
+    await expect(isProjectGitRuntimeRunnerReady({
+      runtimeRoot: nested,
+      repositoryUrl: remoteDir,
+      branch: 'feature/readiness-nested',
+      projectId,
+    })).resolves.toBe(false);
+  });
+
+  it.each(['repository', 'branch', 'project'] as const)(
+    'rejects a runner whose %s identity does not match',
+    { timeout: 120_000 },
+    async (mismatch) => {
+      const projectId = 'runner-readiness';
+      const dataDir = await makeDataRoot();
+      const projectsRoot = path.join(dataDir, 'projects');
+      const { remoteDir: actualRemoteDir } = await makeBareRemote(dataDir, 'feature/readiness');
+      const repositoryUrl = mismatch === 'repository'
+        ? 'https://example.com/other/repo.git'
+        : actualRemoteDir;
+      const branch = mismatch === 'branch' ? 'feature/other' : 'feature/readiness';
+      const candidateProjectId = mismatch === 'project'
+        ? 'runner-readiness-other'
+        : projectId;
+    const metadata = branchMetadata('feature/readiness', actualRemoteDir);
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+
+    await expect(isProjectGitRuntimeRunnerReady({
+      runtimeRoot: runner!,
+        repositoryUrl,
+      branch,
+      projectId: candidateProjectId,
+    })).resolves.toBe(false);
+    },
+  );
 });

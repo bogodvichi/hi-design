@@ -34,8 +34,7 @@ import { getProject, getWorkspaceProjectByProjectId, listWorkspaceProjects, rebi
 import { createHdwFolders, shareFolderProjectsToSharedSpace, fetchSharedFolders, uploadHdwCommunityBlob, fetchHdwFolderTree } from '../http/hdw.js';
 import { createHdwFolderShares } from '../http/hdw.js';
 import { unshareHdwFolder } from '../http/hdw.js';
-import path from 'node:path';
-import { ensureProject } from '../projects.js';
+import { resolveReadableProjectCoverPath } from '../artifacts/project-cover-storage.js';
 
 /**
  * Mock mirror of workspace collab-context routes.
@@ -987,8 +986,12 @@ export function registerCollabContextHideSignRoutes(
         const project = getProject(deps.db, projectId);
         coverDigest = project?.coverDigest ?? null;
         if (coverDigest) {
-          const coverDir = await ensureProject(deps.projectsDir, projectId, project?.metadata);
-          const coverPath = path.join(coverDir, '.cover.png');
+          const coverPath = await resolveReadableProjectCoverPath(
+            deps.projectsDir,
+            projectId,
+            project?.metadata,
+          );
+          if (!coverPath) throw new Error('project cover is missing');
           await uploadHdwCommunityBlob(coverPath, deps.dataDir);
         }
       } catch { /* best-effort: blob may already exist or cover may be absent */ }
@@ -1270,8 +1273,12 @@ export function registerCollabContextHideSignRoutes(
             const project = getProject(deps.db, pid);
             coverDigest = project?.coverDigest ?? null;
             if (coverDigest) {
-              const coverDir = await ensureProject(deps.projectsDir, pid, project?.metadata);
-              const coverPath = path.join(coverDir, '.cover.png');
+              const coverPath = await resolveReadableProjectCoverPath(
+                deps.projectsDir,
+                pid,
+                project?.metadata,
+              );
+              if (!coverPath) throw new Error('project cover is missing');
               await uploadHdwCommunityBlob(coverPath, deps.dataDir!);
             }
           } catch { /* best-effort: blob may already exist or cover may be absent */ }

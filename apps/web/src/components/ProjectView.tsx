@@ -11779,6 +11779,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           projectId={project.id}
           projectName={currentProject.name}
           projectFramework={currentProject.metadata?.framework ?? null}
+          gitContextEnabled={Boolean(currentProject.metadata?.defaultGitBranch)}
           viewerOnly={projectViewerOnlyPresentation}
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}

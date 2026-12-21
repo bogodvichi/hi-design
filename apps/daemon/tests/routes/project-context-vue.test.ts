@@ -58,7 +58,7 @@ describe('project task-context Vue classification', () => {
       },
     };
     const prepare = vi.fn(async () => ({
-      contextCheckoutPath: path.join(root, 'git-context'),
+      contextRoot: path.join(root, 'git-context'),
     }));
     const inspect = vi.fn(async () => ({
       project,
@@ -461,7 +461,7 @@ describe('project task-context Vue classification', () => {
       },
     };
     const prepare = vi.fn(async () => ({
-      contextCheckoutPath: path.join(root, 'git-context-error'),
+      contextRoot: path.join(root, 'git-context-error'),
     }));
     const inspect = vi.fn(async () => {
       throw new Error('inspection storage failed');

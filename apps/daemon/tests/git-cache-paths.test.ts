@@ -5,7 +5,6 @@ import { expect, it } from 'vitest';
 
 import {
   branchCacheKey,
-  gitContextCheckoutPath,
   gitContextRunnerPath,
   gitContextRunnersDir,
   legacyRepositoryObjectCachePath,
@@ -45,8 +44,6 @@ it('derives short case-insensitive cache keys from normalized repository URLs an
   expect(branchCacheKey('  feature/chat-work  ')).toBe(branchKey);
   expect(repositoryCacheKey('https://example.com/team/other.git')).not.toBe(repositoryKey);
   expect(branchCacheKey('main')).not.toBe(branchKey);
-  expect(gitContextCheckoutPath('data-root', repositoryUrl, 'main'))
-    .toBe(path.join('data-root', 'git-context-cache', repositoryKey, branchCacheKey('main')));
 });
 
 it('places task-private runners below the shared repository directory', () => {

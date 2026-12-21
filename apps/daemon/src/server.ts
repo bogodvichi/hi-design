@@ -65,7 +65,10 @@ import {
   stopReasonIsTruncation,
   todoItemsFromTodoWriteInput,
 } from '@open-design/contracts';
-import type { ProjectMetadata } from '@open-design/contracts';
+import type {
+  ProjectGitRunnerRefreshResult,
+  ProjectMetadata,
+} from '@open-design/contracts';
 import {
   loadOdNextTaskResourcesForSnapshot,
   materializeOdNextDeviceFrames,
@@ -122,6 +125,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
+  removeLegacySharedProjectGitContextCheckouts,
   removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
@@ -3160,6 +3164,20 @@ export async function startServer({
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
         shouldProceed: stillOwesThisWorktree,
+        // Activation is one of the two moments this task's runner catches up
+        // with origin. The daemon owns that merge; the task's working tree is
+        // only touched to keep an unmodified copy consistent with the runner.
+        refreshRuntimeRunnerToOrigin: true,
+        runtimeMirror: projectGitRuntimeRunnerMirror,
+        onRuntimeRunnerReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+        onRuntimeRunnerStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
+        onRuntimeRunnerRefreshResult: (result) => {
+          // A successful refresh always re-scans repository pages, including
+          // a no-op refresh, so the right-hand panel cannot keep a stale list.
+          if (result.state === 'refreshed') {
+            emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
+          }
+        },
       });
       if (!activeMetadata) {
         // Superseded mid-flight: another surface owns the selection now, so
@@ -8502,6 +8520,15 @@ const teamResourceListByKind = {
     console.warn('[git] runtime runner orphan sweep failed', error);
   });
 
+  // Earlier daemon versions kept a shared read-only checkout per branch below
+  // `git-context-cache/<repoKey>/`. The runner is the only checkout now, so
+  // those directories are dead weight; reclaim them without blocking startup.
+  void removeLegacySharedProjectGitContextCheckouts({
+    dataDir: RUNTIME_DATA_DIR,
+  }).catch((error) => {
+    console.warn('[git] legacy shared context checkout sweep failed', error);
+  });
+
   // A task-directory delete can lose a race with runtime file watchers on
   // Windows. Repair only the empty `<taskId>/.worktree` shells it may leave.
   void removeOrphanEmptyProjectGitWorktrees(
@@ -9293,6 +9320,14 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     validation: validationDeps,
     authorizeProjectRequest,
+    // Resolved lazily: the runner mirror and preview release exist further
+    // down in startup, long after this route registration.
+    refreshProjectGitRuntimeRunner: input => refreshProjectGitRuntimeRunner(input),
+    suspendProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.suspend(runtimeRoot),
+    resumeProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.resume(runtimeRoot),
+    ensureProjectGitRuntimeMirror: (taskRoot, runtimeRoot) =>
+      gitRuntimeSync.ensure(taskRoot, runtimeRoot),
+    releaseProjectGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
     inspectProjectVueAfterWorktreeInit: async (projectId) => {
       const project = getProject(db, projectId);
       if (!project || !usesProjectGitWorktree(project.metadata)) return;
@@ -9313,8 +9348,8 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
         db,
         projectId,
         projectRoot,
-        ...(preparedGitWorktree?.contextCheckoutPath
-          ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
+        ...(preparedGitWorktree?.contextRoot
+          ? { contextRoot: preparedGitWorktree.contextRoot }
           : {}),
         ...(project.metadata?.defaultGitBranch?.repositoryUrl
           && project.metadata?.defaultGitBranch?.branch
@@ -9478,6 +9513,9 @@ const projectRouteResult = registerProjectRoutes(app, {
     isProjectUnmaterializedPlaceholder: (projectId) =>
       projectIsUnmaterializedSharedPlaceholder(projectId),
     releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    // Closure over a service created further down; it only runs once a
+    // first-conversation warm-up prepares a runner.
+    ensureGitRuntimeMirror: (taskRoot, runtimeRoot) => gitRuntimeSync.ensure(taskRoot, runtimeRoot),
     // A delete must not orphan a process that keeps writing into a directory
     // that is about to disappear. Everything this daemon runs for the task is
     // force-stopped first; a survivor rejects, and the route turns that into a
@@ -9744,6 +9782,48 @@ const projectRouteResult = registerProjectRoutes(app, {
       : {}),
   });
   const gitRuntimeSync = createGitRuntimeSync();
+  /**
+   * Task-directory mirroring the daemon owns while it rewrites runner content.
+   * The closures keep the runner refresh usable from routes registered before
+   * this service exists.
+   */
+  const projectGitRuntimeRunnerMirror = {
+    syncNow: (taskRoot: string, runtimeRoot: string) => gitRuntimeSync.syncNow(taskRoot, runtimeRoot),
+    suspend: (runtimeRoot: string) => gitRuntimeSync.suspend(runtimeRoot),
+    resume: (runtimeRoot: string) => gitRuntimeSync.resume(runtimeRoot),
+  };
+  /**
+   * Bring one task's runner up to the fetched origin tip. Explicit pulls use
+   * this; activation passes the same inputs straight into preparation.
+   */
+  const refreshProjectGitRuntimeRunner = async (input: {
+    projectId: string;
+    metadata: ProjectMetadata | null | undefined;
+  }): Promise<ProjectGitRunnerRefreshResult> => {
+    let refreshResult: ProjectGitRunnerRefreshResult | undefined;
+    await ensureProjectGitRuntimeCheckout({
+      metadata: input.metadata,
+      projectId: input.projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      refreshToOrigin: true,
+      mirror: projectGitRuntimeRunnerMirror,
+      onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+      onStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
+      onRefreshResult: (result) => {
+        refreshResult = result;
+        // A successful refresh always re-scans repository pages, including a
+        // no-op refresh, so open file views never keep pre-pull content.
+        if (result.state === 'refreshed') {
+          emitProjectEvent(input.projectId, { type: 'file-changed', path: '', kind: 'change' });
+        }
+      },
+    });
+    if (!refreshResult) {
+      throw new Error('runtime runner refresh did not report an outcome');
+    }
+    return refreshResult;
+  };
   const developerTools = createDeveloperToolsService(
     db,
     url => observeRepresentativePage(browserSessionService, url),
@@ -12088,7 +12168,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
-    let projectGitContextCheckoutPath: string | null = null;
+    let projectGitContextRoot: string | null = null;
     let projectGitRuntimeRoot: string | null = null;
     if (
       projectRecord
@@ -12102,26 +12182,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
         preserveExistingFiles: true,
+        onRuntimeRunnerStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+        onRuntimeRunnerReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
       }));
-      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+      // The runner is both the runtime environment and the repository context
+      // source, so preparation already ensured it.
+      projectGitContextRoot = preparedGitWorktree?.contextRoot ?? null;
+      projectGitRuntimeRoot = projectGitContextRoot;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
-      if (projectGitContextCheckoutPath) {
-        try {
-          projectGitRuntimeRoot = await ensureProjectGitRuntimeCheckout({
-            metadata: projectRecord.metadata,
-            projectId: projectRecord.id,
-            projectsRoot: PROJECTS_DIR,
-            dataDir: RUNTIME_DATA_DIR,
-            onStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
-            onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
-          });
-        } catch (error) {
-          console.warn(
-            '[project-git-worktree] runtime runner preparation failed:',
-            error instanceof Error ? error.message : error,
-          );
-        }
-      }
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
@@ -12157,8 +12225,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             projectRecord.id,
             projectRecord.metadata,
           ),
-          ...(projectGitContextCheckoutPath
-            ? { contextRoot: projectGitContextCheckoutPath }
+          ...(projectGitContextRoot
+            ? { contextRoot: projectGitContextRoot }
             : {}),
           ...(projectRecord.metadata?.defaultGitBranch?.repositoryUrl
             && projectRecord.metadata?.defaultGitBranch?.branch
@@ -12222,9 +12290,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? await renderProjectGitWorktreeHintForRun(
           projectRecord.metadata,
           projectRecord.id,
-          projectGitContextCheckoutPath ?? undefined,
-          projectGitWorkspaceIntent,
           projectGitRuntimeRoot ?? undefined,
+          projectGitWorkspaceIntent,
         )
       : '';
     let runContextPrompt = nativePromptCore
@@ -12778,8 +12845,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let previewStartBlocked = false;
     const initialPreviewGeneration = developmentAction === 'preview' && cwd && run.conversationId
       ? (await developerTools.status(run.conversationId, cwd).catch(() => null))?.preview.generation : undefined;
-    const gitReferenceFiles = projectGitContextCheckoutPath && cwd
-      ? await listGitReferenceFiles(projectGitContextCheckoutPath).catch(() => null)
+    const gitReferenceFiles = projectGitContextRoot && cwd
+      ? await listGitReferenceFiles(projectGitContextRoot).catch(() => null)
       : null;
     const projectOutputContainmentRoot = cwd && projectRecord
       ? await resolveProjectOutputContainmentRoot({
@@ -12872,8 +12939,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } else {
         try {
           const after = afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd);
-          const gitInputs = gitReferenceFiles && projectGitContextCheckoutPath
-            ? unchangedGitInputs(artifactBaseline.cwd, projectGitContextCheckoutPath, gitReferenceFiles, artifactBaseline.before, after)
+          const gitInputs = gitReferenceFiles && projectGitContextRoot
+            ? unchangedGitInputs(artifactBaseline.cwd, projectGitContextRoot, gitReferenceFiles, artifactBaseline.before, after)
             : undefined;
           if (gitInputs?.size) run.gitInputPaths = [...gitInputs.values()];
           const diff = diffRunArtifacts(artifactBaseline.before, after, gitInputs);

@@ -51,7 +51,7 @@ export async function ensureProjectVueClassificationBeforePublication(
         dataDir: input.dataDir,
         preferLocalReference: true,
       });
-      contextRoot = preparedGitWorktree?.contextCheckoutPath;
+      contextRoot = preparedGitWorktree?.contextRoot;
     } catch (error) {
       console.warn(
         `[od] Vue publication classification continues without the Git context checkout (${input.projectId}):`,

@@ -94,6 +94,72 @@ export interface ProjectFilesResponse {
   files: ProjectFile[];
 }
 
+/**
+ * One HTML page that lives in the task's Git runner instead of the task
+ * directory. The runner is the repository context source, so these entries
+ * are shown next to task files without ever being copied into the task.
+ */
+export interface ProjectGitContextFile {
+  /** Repository-relative path, always `/`-separated. */
+  relativePath: string;
+  /** Base name of the file. */
+  name: string;
+  size: number;
+  mtime: number;
+}
+
+/**
+ * `ready` — the runner exists and its pages are listed.
+ * `pending` — the runner is still being prepared; poll again.
+ * `unavailable` — the task has no Git branch, so there is no runner.
+ */
+export type ProjectGitContextFilesState = 'ready' | 'pending' | 'unavailable';
+
+export interface ProjectGitContextFilesResponse {
+  state: ProjectGitContextFilesState;
+  files: ProjectGitContextFile[];
+  /**
+   * Every repository-context path exposed by the runner, including linked
+   * stylesheets, scripts, images, and other non-HTML resources. Paths are
+   * `/`-separated and exclude ignored and daemon-reserved entries.
+   *
+   * Optional for compatibility with daemons that predate runner resource
+   * discovery; callers must treat a missing value as an empty list.
+   */
+  assetPaths?: string[];
+  /**
+   * Whether the daemon resolves paths case-insensitively. The panel uses this
+   * instead of guessing from the browser platform so task files shadow runner
+   * pages exactly as the daemon filesystem does.
+   */
+  caseInsensitivePaths?: boolean;
+}
+
+export interface ProjectGitContextFileWriteRequest {
+  content: string;
+  /**
+   * Revision returned by the latest raw read. When it no longer matches the
+   * runner file, the daemon rejects the write. Older clients may omit it and
+   * keep the legacy unconditional-write shape.
+   */
+  expectedRevision?: string;
+  /**
+   * Records that replacing the current runner content is intentional. It
+   * does not disable revision checking: callers must first re-read the latest
+   * revision and submit that value, so an update that races this write is
+   * still reported as a conflict.
+   */
+  overwrite?: boolean;
+}
+
+export interface ProjectGitContextFileWriteResponse {
+  relativePath: string;
+  size: number;
+  mtime: number;
+  /** SHA-256 revision of the bytes now stored in the runner. */
+  revision: string;
+}
+
 export interface SpreadsheetPreviewBorder {
   color: string;
   width: number;
@@ -389,6 +455,71 @@ export function buildProjectRawFileUrl(
 
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
   return `${normalizedBaseUrl}/api/projects/${encodeURIComponent(projectId)}/raw/${segments}`;
+}
+
+/**
+ * URL of a directory inside the task's Git runner, always ending in `/` so a
+ * browser resolves a page's relative assets against the runner instead of the
+ * hosting document. An empty `relativeDir` addresses the runner root.
+ */
+export function buildProjectGitContextDirUrl(
+  baseUrl: string,
+  projectId: string,
+  relativeDir: unknown,
+): string {
+  const segments = typeof relativeDir === 'string'
+    ? relativeDir
+        .split('/')
+        .filter((segment) => segment.length > 0)
+        .map(encodeURIComponent)
+        .join('/')
+    : '';
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+  const suffix = segments ? `${segments}/` : '';
+  return `${normalizedBaseUrl}/api/projects/${encodeURIComponent(projectId)}/git-context/raw/${suffix}`;
+}
+
+/**
+ * URL of a runner-hosted repository page. It serves the runner's own bytes and
+ * never copies them into the task directory.
+ */
+export function buildProjectGitContextRawUrl(
+  baseUrl: string,
+  projectId: string,
+  relativePath: unknown,
+): string | null {
+  return buildProjectGitContextPath(baseUrl, projectId, 'raw', relativePath);
+}
+
+/**
+ * URL used to write an edited runner-hosted repository page. The daemon
+ * updates the runner file and keeps a task-directory copy at the same
+ * relative path.
+ */
+export function buildProjectGitContextFileUrl(
+  baseUrl: string,
+  projectId: string,
+  relativePath: unknown,
+): string | null {
+  return buildProjectGitContextPath(baseUrl, projectId, 'files', relativePath);
+}
+
+function buildProjectGitContextPath(
+  baseUrl: string,
+  projectId: string,
+  kind: 'raw' | 'files',
+  relativePath: unknown,
+): string | null {
+  if (typeof relativePath !== 'string' || relativePath.length === 0) return null;
+  const segments = relativePath
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map(encodeURIComponent)
+    .join('/');
+  if (segments.length === 0) return null;
+
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+  return `${normalizedBaseUrl}/api/projects/${encodeURIComponent(projectId)}/git-context/${kind}/${segments}`;
 }
 
 /**

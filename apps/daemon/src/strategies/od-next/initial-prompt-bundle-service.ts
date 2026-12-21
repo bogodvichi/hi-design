@@ -30,7 +30,6 @@ import {
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
-  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHintForRun,
 } from '../../git-workspace.js';
@@ -302,8 +301,7 @@ export function createOdNextInitialPromptBundleService(
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
-    let projectGitContextCheckoutPath: string | null = null;
-    let projectGitRuntimeRoot: string | null = null;
+    let projectGitRunnerRoot: string | null = null;
     if (
       project
       && projectId
@@ -317,36 +315,29 @@ export function createOdNextInitialPromptBundleService(
         projectsRoot: deps.projectsDir,
         dataDir: deps.runtimeDataDir,
         preserveExistingFiles: true,
+        // Preparation creates this task's runner directly; there is no
+        // separate shared checkout to warm afterwards.
+        ...(deps.syncGitRuntime
+          ? {
+            onRuntimeRunnerReady: (runnerRoot: string, taskRoot: string) =>
+              deps.syncGitRuntime!(taskRoot, runnerRoot),
+          }
+          : {}),
+        ...(deps.releaseGitRuntimeRoot
+          ? {
+            onRuntimeRunnerStale: (runnerRoot: string) =>
+              deps.releaseGitRuntimeRoot!(runnerRoot),
+          }
+          : {}),
       });
-      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
-      if (projectGitContextCheckoutPath) {
-        try {
-          projectGitRuntimeRoot = await ensureProjectGitRuntimeCheckout({
-            metadata: project.metadata,
-            projectId,
-            projectsRoot: deps.projectsDir,
-            dataDir: deps.runtimeDataDir,
-            ...(deps.releaseGitRuntimeRoot
-              ? { onStale: runtimeRoot => deps.releaseGitRuntimeRoot!(runtimeRoot) }
-              : {}),
-            onReady: (runnerRoot, taskRoot) =>
-              deps.syncGitRuntime?.(taskRoot, runnerRoot) ?? Promise.resolve(),
-          });
-        } catch (error) {
-          console.warn(
-            '[project-git-worktree] runtime runner preparation failed:',
-            error instanceof Error ? error.message : error,
-          );
-        }
-      }
+      projectGitRunnerRoot = preparedGitWorktree?.contextRoot ?? null;
     }
     const projectGitWorktreeHint = project && projectId
       ? await renderProjectGitWorktreeHintForRun(
         project.metadata,
         projectId,
-        projectGitContextCheckoutPath ?? undefined,
+        projectGitRunnerRoot ?? undefined,
         projectGitWorkspaceIntent,
-        projectGitRuntimeRoot ?? undefined,
       )
       : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);

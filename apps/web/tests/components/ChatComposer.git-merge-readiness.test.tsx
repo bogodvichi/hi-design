@@ -92,7 +92,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   setWorkspace();
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
   vi.stubGlobal('fetch', fetcher);
-  const onSend = vi.fn((prompt: string) => undefined);
+  const onSend = vi.fn();
 
   renderComposer(onSend, { conversationStarted: true });
   await flushMounts();
@@ -100,14 +100,21 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   expect(screen.queryByTestId('git-branch-more')).toBeNull();
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
-  await waitFor(() => expect(onSend).toHaveBeenCalledWith(
-    '请在当前任务工作区执行，不要切换分支：\n'
-      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
-      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  const pullPrompt = onSend.mock.calls[0]?.[0] as string;
+  expect(pullPrompt).toContain(
+    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
+  );
+  expect(pullPrompt).toContain('runnerRefresh.runner.conflictedPaths');
+  expect(pullPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(pullPrompt).toContain('不要把选择题交给用户');
+  expect(pullPrompt).toContain('不会向任务目录写入新的仓库文件');
+  expect(onSend).toHaveBeenCalledWith(
+    pullPrompt,
     [],
     [],
-    undefined,
-  ));
+    expect.objectContaining({ actionCard: 'git-pull' }),
+  );
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-commit'));
@@ -119,21 +126,41 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   });
   fireEvent.click(screen.getByRole('button', { name: '提交更改' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-  expect(onSend.mock.calls[1]?.[0]).toBe(
-    '请在当前任务工作区执行，不要切换分支或推送：\n'
-      + 'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --message "Update the task outputs" --refresh-context --json\n'
-      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  const commitPrompt = onSend.mock.calls[1]?.[0] as string;
+  expect(commitPrompt).toContain(
+    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
+  );
+  expect(commitPrompt).toContain(
+    'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --message "Update the task outputs" --refresh-context --json',
+  );
+  expect(commitPrompt.indexOf('od project git pull'))
+    .toBeLessThan(commitPrompt.indexOf('od project git commit'));
+  expect(commitPrompt).toContain('GIT_COMMIT_CONFLICT');
+  expect(commitPrompt).toContain('提交命令不会隐式拉取远程更新');
+  expect(commitPrompt).toContain('runnerRefresh.runner.conflictedPaths');
+  expect(commitPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(onSend.mock.calls[1]?.[3]).toEqual(
+    expect.objectContaining({ actionCard: 'git-commit' }),
   );
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-push'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-  expect(onSend.mock.calls[2]?.[0]).toBe(
-    '请在当前任务工作区执行，禁止 force：\n'
-      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
-      + 'od project git push project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
-      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
-      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  const pushPrompt = onSend.mock.calls[2]?.[0] as string;
+  expect(pushPrompt).toContain(
+    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
+  );
+  expect(pushPrompt).toContain(
+    'od project git push project-1 --workspace workspace-1 --workspace-member member-1 --json',
+  );
+  expect(pushPrompt.match(/od project git pull/gu)).toHaveLength(2);
+  expect(pushPrompt).toContain('runnerRefresh.runner.conflictedPaths');
+  expect(pushPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(pushPrompt).toContain('GIT_PUSH_REJECTED');
+  expect(pushPrompt).toContain('禁止 force');
+  expect(pushPrompt).not.toMatch(/--force(?:-with-lease)?\b/u);
+  expect(onSend.mock.calls[2]?.[3]).toEqual(
+    expect.objectContaining({ actionCard: 'git-push' }),
   );
 });
 
@@ -172,8 +199,16 @@ it('uses the automatic commit-message command when no description is provided', 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   const prompt = onSend.mock.calls[0]?.[0] as string;
   expect(prompt).toContain(
+    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
+  );
+  expect(prompt).toContain(
     'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --refresh-context --json',
   );
+  expect(prompt.indexOf('od project git pull'))
+    .toBeLessThan(prompt.indexOf('od project git commit'));
+  expect(prompt).toContain('GIT_COMMIT_CONFLICT');
+  expect(prompt).toContain('runnerRefresh.runner.conflictedPaths');
+  expect(prompt).toContain('runnerRefresh.state === "failed"');
   expect(prompt).not.toContain('--message');
   expect(prompt).not.toContain('{projectId}');
 });
@@ -190,9 +225,11 @@ it('omits workspace flags when no workspace context is available', async () => {
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toBe(
-    '请在当前任务工作区执行，不要切换分支：\n'
-      + 'od project git pull project-1 --json\n'
-      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
-  );
+  const prompt = onSend.mock.calls[0]?.[0] as string;
+  expect(prompt).toContain('od project git pull project-1 --json');
+  expect(prompt).not.toContain('--workspace');
+  expect(prompt).toContain('runnerRefresh.runner.conflictedPaths');
+  expect(prompt).toContain('runnerRefresh.state === "failed"');
+  expect(prompt).toContain('不要把选择题交给用户');
+  expect(prompt).toContain('不会向任务目录写入新的仓库文件');
 });

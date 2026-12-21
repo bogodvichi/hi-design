@@ -2,6 +2,7 @@ import { Button, FilterChip, FilterChipCount } from '@open-design/components';
 import batchStyles from './DesignFilesBatchActions.module.css';
 import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
+import gitContextStyles from './design-files/GitContextPage.module.css';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -11,7 +12,12 @@ import { useT } from '../i18n';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
-import { projectFileUrl, projectRawUrl } from '../providers/registry';
+import {
+  projectFileUrl,
+  projectGitContextDirUrl,
+  projectGitContextRawUrl,
+  projectRawUrl,
+} from '../providers/registry';
 import {
   appendResourceQuery,
   workspaceIdentityCacheKey,
@@ -27,6 +33,7 @@ import {
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
 import { designFileNameParts } from './design-files/fileName';
+import { isGitContextFile } from './design-files/gitContextFiles';
 import {
   buildArtifactOutputVisibility,
   isHiddenArtifactOutputDir,
@@ -512,6 +519,7 @@ export function DesignFilesPanel({
   uploadError = null,
   onClearUploadError,
   onCurrentDirChange,
+  onRefreshFiles,
   onPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
   hiddenPluginActionPaths = new Set(),
@@ -1070,7 +1078,70 @@ export function DesignFilesPanel({
   // workspace tab; the name button is the inline-rename entry point for
   // editors (read-only viewers open instead), and the ⋯ menu carries
   // open / rename / copy-path / download / delete.
+  // A repository page served from the task's runner. It uses the exact same
+  // card anatomy and ordinary workspace viewer as a task-directory page. The
+  // only difference is the Git badge; runner entries deliberately expose no
+  // task-directory mutation controls before the first edit materializes one.
+  function renderGitContextPageCard(f: ProjectFile, category: FileCategory) {
+    const { directory, baseName } = designFileNameParts(f.name);
+    const displayName = currentDir ? baseName : `${directory}${baseName}`;
+    const cardName = truncatePageCardName(displayName);
+    const openLabel = `${t('designFiles.gitContext.open')} ${f.name}`;
+    const openPage = () => onOpenFile(f.name);
+    return (
+      <div
+        key={`git:${f.name}`}
+        data-testid={`design-file-row-${f.name}`}
+        data-source="git"
+        className="df-card df-card--git-context"
+      >
+        <button
+          type="button"
+          className="df-card-thumb"
+          onClick={openPage}
+          title={openLabel}
+          aria-label={openLabel}
+        >
+          <HtmlCardThumbnail
+            projectId={projectId}
+            file={f}
+            filesRefreshKey={filesRefreshKey}
+            gitContext
+          />
+          <span className={gitContextStyles.badge} title={t('designFiles.gitContext.badge')}>
+            <Icon name="fork" size={14} />
+          </span>
+        </button>
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
+            <button
+              type="button"
+              className="df-card-name-btn"
+              title={openLabel}
+              aria-label={displayName}
+              onClick={(e) => {
+                e.stopPropagation();
+                openPage();
+              }}
+            >
+              <span
+                className="df-card-name"
+                title={currentDir ? f.name.slice(currentDir.length + 1) : f.name}
+              >
+                {cardName}
+              </span>
+            </button>
+          </div>
+          <span className="df-card-sub">
+            {categoryLabel(category, t)} · {relativeTime(f.mtime, t)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   function renderPageCard(f: ProjectFile, category: FileCategory) {
+    if (isGitContextFile(f)) return renderGitContextPageCard(f, category);
     const isSelected = selected.has(f.name);
     const renameState = renaming?.name === f.name ? renaming : null;
     const { directory, baseName } = designFileNameParts(f.name);
@@ -1998,17 +2069,25 @@ function HtmlCardThumbnail({
   projectId,
   file,
   filesRefreshKey,
+  gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
   filesRefreshKey: number;
+  /** Render the task's Git runner bytes instead of the task directory's. */
+  gitContext?: boolean;
 }) {
   const {
     workspaceContext,
     workspaceContextLoading,
   } = useProjectCollabContext();
   const tooLargeForThumbnail = file.size > HTML_THUMBNAIL_INLINE_MAX_BYTES;
-  const url = projectFileUrl(projectId, file.name, workspaceContext);
+  // Runner pages are fetched with workspace headers (a plain fetch can carry
+  // them) while their relative assets resolve through navigation query
+  // authority on the directory base href.
+  const url = gitContext
+    ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
+    : projectFileUrl(projectId, file.name, workspaceContext);
   const authorizationScopeKey = workspaceContextLoading
     ? null
     : workspaceContext
@@ -2019,15 +2098,19 @@ function HtmlCardThumbnail({
     ? {
         authorizationScopeKey,
         projectId,
-        fileName: file.name,
+        // Runner bytes live under a different route than task-directory
+        // bytes, so they must never share a cache slot.
+        fileName: gitContext ? `git-context:${file.name}` : file.name,
         refreshKey,
       }
     : null;
-  const baseHref = projectRawUrl(
-    projectId,
-    baseDirForFile(file.name),
-    workspaceContext,
-  );
+  const baseHref = gitContext
+    ? projectGitContextDirUrl(projectId, baseDirForFile(file.name), workspaceContext)
+    : projectRawUrl(
+      projectId,
+      baseDirForFile(file.name),
+      workspaceContext,
+    );
   const [srcDoc, setSrcDoc] = useState<string | null>(() => {
     if (!thumbnailIdentity) return null;
     const source =
@@ -2098,8 +2181,17 @@ function HtmlCardThumbnail({
         thumbnailIdentity,
         async () => {
           const response = await fetch(
-            appendResourceQuery(url, `v=${Math.round(file.mtime)}&odPreviewBridge=base`),
-            {},
+            appendResourceQuery(
+              url,
+              gitContext
+                ? `v=${Math.round(file.mtime)}`
+                : `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
+            ),
+            // The runner route is workspace-scoped and has no share token, so
+            // a plain fetch must carry the workspace headers.
+            gitContext && workspaceContext
+              ? { headers: workspaceProjectHeaders(workspaceContext) }
+              : {},
           );
           return response?.ok ? response.text() : null;
         },
@@ -2125,6 +2217,7 @@ function HtmlCardThumbnail({
   }, [
     authorizationScopeKey,
     baseHref,
+    gitContext,
     nearViewport,
     refreshKey,
     tooLargeForThumbnail,

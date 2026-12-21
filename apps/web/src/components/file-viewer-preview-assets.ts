@@ -368,10 +368,20 @@ export function rewriteInlinedCssAssetRefs(
   cssFilePath: string,
   projectFilePaths: ReadonlySet<string> | null,
   toRawUrl: (projectPath: string) => string,
+  options?: { requireMembership?: boolean },
 ): string {
   return css.replace(CSS_URL, (match, quote: string, value: string) => {
     const trimmed = value.trim();
     const { suffix } = splitRefSuffix(trimmed);
+    if (options?.requireMembership) {
+      // Mixed task/runner previews must never manufacture a request for a
+      // path no source owns: an unconfirmed ref stays untouched instead of
+      // being pointed at a source that may shadow it.
+      if (projectFilePaths === null) return match;
+      const confirmed = confirmedProjectAssetPath(cssFilePath, trimmed, projectFilePaths);
+      if (!confirmed) return match;
+      return `url(${quote}${appendAssetRefSuffix(toRawUrl(confirmed), suffix)}${quote})`;
+    }
     const rootPath =
       projectFilePaths === null ? null : rootRelativeProjectAssetPath(trimmed, projectFilePaths);
     const projectPath = rootPath ?? resolveRelativeAssetPath(cssFilePath, trimmed);
