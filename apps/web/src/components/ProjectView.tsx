@@ -11727,6 +11727,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     taskId={project.id}
                     conversationId={activeConversationId}
                     assumedCapabilities={currentProject.metadata?.framework === 'vue'}
+                    gitLinked={Boolean(currentProject.metadata?.defaultGitBranch)}
+                    fileNames={projectFilesSnapshot.authorityKey === projectRunAuthorityKey ? projectFileNames : undefined}
+                    readProjectText={readProjectHtml}
                     refreshKey={JSON.stringify([
                       committedFilesRefreshKey,
                       project.metadata?.defaultGitBranch,
