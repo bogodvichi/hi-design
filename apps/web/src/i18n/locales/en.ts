@@ -21,6 +21,7 @@ export const en: Dict = {
   'developerTools.build.missing': 'Artifact missing',
   'developerTools.build.recompile': 'Recompile',
   'developerTools.build.retry': 'Retry compilation',
+  'developerTools.build.start': 'Start compilation',
   'developerTools.build.previous': 'Previous build',
   'developerTools.build.outputPath': 'Output location: {path}',
   'developerTools.recheck': 'Check again',

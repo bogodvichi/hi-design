@@ -93,6 +93,15 @@ function confirmedMetadataCapabilities(
     || (record.branch ?? '') !== (selection?.branch ?? '')) return null;
   // A scan that confirmed nothing is never recorded, so an older record can
   // only be a positive one — but treat a negative record as "detect again".
+  // Service implies both user-facing actions regardless of how preview/build
+  // were recorded; its compiler flow still distinguishes a real pipeline from
+  // a service-only branch when preparing the prompt.
+  // A service record is only meaningful for a linked branch; an imported
+  // folder cannot run branch-scoped service compilation.
+  if (record.service && !selection) return null;
+  if (record.service && selection) {
+    return { ...record, preview: true, build: true };
+  }
   return record.preview || record.build || record.service ? record : null;
 }
 

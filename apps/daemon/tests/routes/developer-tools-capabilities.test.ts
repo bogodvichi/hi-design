@@ -159,14 +159,48 @@ it('never offers a recorded service capability without a linked branch', async (
     },
   });
   try {
+    // The partial service record is not trusted, even without a linked branch.
     const { status } = await route.read();
     expect(status.capabilities).toEqual({
-      preview: true,
+      preview: false,
       build: false,
       service: false,
       checkoutPending: false,
     });
+    expect(scanCalls.count).toBe(1);
+  } finally {
+    await route.stop();
+  }
+});
+
+it('trusts an incomplete service capability record without scanning again', async () => {
+  scanCalls.count = 0;
+  const route = await startCapabilityRoute({
+    defaultGitBranch: { repositoryUrl, branch: 'main', worktreeState: 'active' },
+    frontendCapabilities: {
+      schemaVersion: 1,
+      preview: false,
+      build: false,
+      service: true,
+      repositoryUrl,
+      branch: 'main',
+      detectedAt: 1,
+    },
+  });
+  try {
+    const first = await route.read();
+    expect(first.status.capabilities).toEqual({
+      preview: true,
+      build: true,
+      service: true,
+      checkoutPending: false,
+    });
     expect(scanCalls.count).toBe(0);
+    expect(route.metadata()?.frontendCapabilities?.detectedAt).toBe(1);
+
+    await route.read();
+    expect(scanCalls.count).toBe(0);
+    expect(route.metadata()?.frontendCapabilities?.detectedAt).toBe(1);
   } finally {
     await route.stop();
   }

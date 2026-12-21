@@ -270,7 +270,9 @@ export async function frontendCapabilities(
     service: git ? confirmed?.service ?? false : false,
     checkoutPending: git?.preparing ?? false,
   };
-  if (!(confirmed?.preview && confirmed?.build)) {
+  // A service-only result also has no more capability discovery to do; the
+  // service compiler keeps its own fresh local-service gate before capture.
+  if (!confirmed?.service && !(confirmed?.preview && confirmed?.build)) {
     await inspectTree(canonicalRoot, result);
     result.preview ||= (await artifactPreviewActions(canonicalRoot)).preview;
     // Service evidence only counts for a linked Git branch. An imported folder

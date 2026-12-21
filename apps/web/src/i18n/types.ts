@@ -38,6 +38,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.missing': string;
   'developerTools.build.recompile': string;
   'developerTools.build.retry': string;
+  'developerTools.build.start': string;
   'developerTools.build.previous': string;
   'developerTools.build.outputPath': string;
   'developerTools.recheck': string;

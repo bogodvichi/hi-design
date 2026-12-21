@@ -21,6 +21,7 @@ export const zhCN: Dict = {
   'developerTools.build.missing': '成果物缺失',
   'developerTools.build.recompile': '重新编译',
   'developerTools.build.retry': '重试编译',
+  'developerTools.build.start': '开始编译',
   'developerTools.build.previous': '上次编译',
   'developerTools.build.outputPath': '输出位置：{path}',
   'developerTools.recheck': '重新检查',

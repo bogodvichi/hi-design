@@ -36,7 +36,7 @@ it('updates the directory toolbar when a project appears or is removed', async (
   state.capabilities.preview = true;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); menu();
   expect(screen.getByRole('menuitem', { name: 'Start' })).toBeTruthy();
-  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
   state.capabilities.preview = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
@@ -49,7 +49,7 @@ it('treats a confirmed Vue project as capable before discovery responds', async 
   expect((screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement).disabled).toBe(false);
   menu();
   expect((screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false);
-  expect(screen.getByRole('menuitem', { name: /^Compile artifact/ })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: /^Start compilation/ })).toBeTruthy();
 });
 
 it('keeps preview and build available while the chat is streaming', async () => {
@@ -62,7 +62,7 @@ it('keeps preview and build available while the chat is streaming', async () => 
   expect(preview.getByRole('status')).toHaveTextContent('Not started');
   expect(build.getByRole('status')).toHaveTextContent('Not compiled');
   expect(preview.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
-  expect(build.getByRole('menuitem', { name: 'Compile artifact' })).toBeEnabled();
+  expect(build.getByRole('menuitem', { name: 'Start compilation' })).toBeEnabled();
   expect(preview.queryByRole('menuitem', { name: 'Local preview service' })).toBeNull();
   expect(build.queryByRole('menuitem', { name: 'Compiled artifact' })).toBeNull();
 });
@@ -87,7 +87,7 @@ it('serializes preparations so a second prompt cannot overtake the first', async
   const start = screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement;
   expect(start.disabled).toBe(true);
   expect(start.title).toBe('Preparing to start the preview service...');
-  const compile = screen.getByRole('menuitem', { name: /^Compile artifact/ });
+  const compile = screen.getByRole('menuitem', { name: /^Start compilation/ });
   expect(compile).toBeDisabled();
   fireEvent.click(compile);
   expect(requestDeveloperTools).not.toHaveBeenCalledWith('task', 'conversation', undefined,
@@ -105,7 +105,7 @@ it('offers compilation independently and explains when Git preparation blocks it
   view(); await settle();
   fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
   expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
-  const build = screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement;
+  const build = screen.getByRole('menuitem', { name: /^Start compilation/ }) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).toContain('Git checkout');
 });
@@ -116,7 +116,7 @@ it('keeps an active preview and ready artifact accessible when discovery finds n
   state.build = { id: 'build', status: 'ready', sourceFile: 'source', outputFile: 'review.html',
     sourceDigest: 'source', outputDigest: 'output', startedAt: 1, completedAt: 2, error: null };
   view(true, true); await settle(); menu();
-  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
   expect((screen.getByRole('menuitem', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
   const openPreview = screen.getByRole('menuitem', { name: 'Local preview service' });
   expect(openPreview).toHaveAccessibleDescription('http://127.0.0.1:5173/');
@@ -135,7 +135,7 @@ it('disables repeat compilation while a registered build is in progress', async 
   state.build = { id: 'build', status: 'building', sourceFile: 'main.ts', outputFile: 'review.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  expect(screen.queryByRole('menuitem', { name: 'Compile artifact' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Start compilation' })).toBeNull();
   expect(screen.getByRole('menuitem', { name: 'Stop build operation' })).toBeEnabled();
 });
 
@@ -202,17 +202,21 @@ it('omits the build dot when the project cannot compile', async () => {
 });
 
 it('offers compilation for a branch that can only start a local service', async () => {
-  state.capabilities = { preview: true, build: false, service: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: false, service: true, checkoutPending: false };
   view(); await settle(); menu();
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
   const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
-  const compile = build.getByRole('menuitem', { name: 'Compile artifact' });
+  expect(preview.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
+  const compile = build.getByRole('menuitem', { name: 'Start compilation' });
   expect(compile).toBeEnabled();
   fireEvent.click(compile); await settle();
   expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
-  // Losing the service entry removes the entry point again; nothing is implied by preview.
+  // Losing the service entry removes both entries again; neither preview nor
+  // build alone can stand in for service evidence.
   state.capabilities.service = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); menu();
-  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
 });
 
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {
@@ -248,7 +252,7 @@ it('opens, stops and restarts existing services directly without sending AI mess
 
 it('sends the build prompt and opens the registered HTML after completion', async () => {
   view(); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: /^Compile artifact/ })); await settle();
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
   expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
   state.build = { id: 'build', status: 'ready', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: 'source', outputDigest: 'output', startedAt: Date.now(), completedAt: Date.now() + 1, error: null };

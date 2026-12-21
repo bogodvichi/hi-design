@@ -262,7 +262,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const build = status?.build;
   const assumed = Boolean(props.assumedCapabilities);
   const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : undefined;
-  const canStart = assumed || (capabilities?.preview ?? Boolean(status));
+  const canStart = assumed || (capabilities ? Boolean(capabilities.preview || capabilities.service) : Boolean(status));
   // A branch that can only start a local service still compiles: static
   // templates are built by hand, otherwise the preview page is captured.
   const canBuild = assumed || (capabilities ? Boolean(capabilities.build || capabilities.service) : Boolean(status));
@@ -279,7 +279,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const buildError = buildState === 'missing' ? t('developerTools.error.compiledMissing')
     : buildState === 'building' ? null : localizeDeveloperToolsError(build?.error, t);
   const buildActionLabel = artifactFile || buildState === 'missing' ? t('developerTools.build.recompile')
-    : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build');
+    : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build.start');
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
   const showBuild = canBuild || building || Boolean(artifactFile);
   const hasActions = showPreview || showBuild;
