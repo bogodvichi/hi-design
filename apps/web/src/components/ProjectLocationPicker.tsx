@@ -18,6 +18,7 @@ import {
   useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
+import { useComposerPickerPanel } from './useComposerPickerPanel';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
 import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
@@ -79,6 +80,7 @@ export function ProjectLocationPicker({
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useComposerPickerPanel(wrapRef, open, placement);
   const defaultSelectionRef = useRef<HomeFolderContext | null>(null);
   const defaultSelectionActiveRef = useRef(false);
 
@@ -377,6 +379,7 @@ export function ProjectLocationPicker({
       {open ? (
         <div
           className={`${styles.panel} ${styles.projectPanel}${placement === 'up' ? ` ${styles.panelUp}` : ''}`}
+          ref={panelRef}
           role="menu"
           data-testid="project-location-panel"
           data-placement={placement}

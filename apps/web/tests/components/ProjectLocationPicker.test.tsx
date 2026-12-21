@@ -265,7 +265,9 @@ describe('ProjectLocationPicker spaces', () => {
     expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Other Team');
 
     fireEvent.click(screen.getByTestId('project-location-trigger'));
-    fireEvent.click(await screen.findByTestId('project-location-stop-project'));
+    const stop = await screen.findByTestId('project-location-stop-project');
+    expect(stop).toHaveTextContent('Work outside a project');
+    fireEvent.click(stop);
     expect(onClearProjectSelection).toHaveBeenCalledTimes(1);
   });
 

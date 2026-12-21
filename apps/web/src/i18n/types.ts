@@ -2100,11 +2100,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'linkedDirAccess.approved': string;
   'linkedDirAccess.denied': string;
   'homeGitBranch.trigger': string;
+  'homeGitBranch.search': string;
+  'homeGitBranch.noMatches': string;
   'homeGitBranch.change': string;
   'homeGitBranch.clear': string;
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;
   'homeGitBranch.reposEmpty': string;
+  'homeGitBranch.addRepository': string;
+  'homeGitBranch.stopRepository': string;
   'homeGitBranch.configure': string;
   'homeGitBranch.configureHint': string;
   'homeGitBranch.configureHintPersonal': string;
