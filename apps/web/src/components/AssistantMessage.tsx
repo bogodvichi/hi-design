@@ -58,6 +58,7 @@ import {
   splitOnOdCards,
   stripTrailingOpenOdCard,
   type LinkedDirAccessDecision,
+  type LinkedFileChange,
   type OdCard,
   type RunContextSelection,
   type ToolLoopWarning,
@@ -527,7 +528,10 @@ function AssistantMessageImpl({
     () => splitTaskActivity(blocks, streaming, message.sessionMode === "chat"),
     [blocks, message.sessionMode, streaming],
   );
-  const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
+  const { fileOps, linkedFiles } = useMemo(
+    () => splitTurnFileChanges(displayEvents, projectMetadata?.linkedDirs, projectResolvedDir),
+    [displayEvents, projectMetadata?.linkedDirs, projectResolvedDir],
+  );
   const isOutputFile = useMemo(() => {
     const inputs = new Set((inputPaths ?? []).map(normalizeTouchedPath));
     return (file: ProjectFile) => {
@@ -571,18 +575,22 @@ function AssistantMessageImpl({
     [displayedProduced, fileOps],
   );
   const turnFiles = useMemo(
-    () => summarizeTurnFiles(
-      fileOps,
-      produced,
-      !streaming && projectId ? displayedProduced : [],
-      Boolean(message.startedAt && message.endedAt),
-    ),
-    [displayedProduced, fileOps, message.endedAt, message.startedAt, produced, projectId, streaming],
+    () => [
+      ...summarizeTurnFiles(
+        fileOps,
+        produced,
+        !streaming && projectId ? displayedProduced : [],
+        Boolean(message.startedAt && message.endedAt),
+      ),
+      ...linkedFiles.map((linkedFile): TurnFile => ({ linkedFile })),
+    ],
+    [displayedProduced, fileOps, linkedFiles, message.endedAt, message.startedAt, produced, projectId, streaming],
   );
   const renderFileSummary = (compiledOutput?: string) => {
     const outputPath = compiledOutput && normalizeTouchedPath(compiledOutput);
     const root = projectResolvedDir && normalizeTouchedPath(projectResolvedDir).replace(/\/+$/, "");
-    const entries = outputPath ? turnFiles.filter(({ file, operation }) => {
+    const entries = outputPath ? turnFiles.filter(({ file, operation, linkedFile }) => {
+      if (linkedFile) return true;
       const path = normalizeTouchedPath(file?.path || file?.name || operation?.fullPath || "");
       const relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
       return relativePath !== outputPath;
@@ -1045,6 +1053,42 @@ function mergeProducedFilesIntoFileOps(
     });
   }
   return merged;
+}
+
+function splitTurnFileChanges(
+  events: AgentEvent[],
+  linkedDirs: readonly string[] | undefined,
+  projectRoot?: string | null,
+): { fileOps: FileOpEntry[]; linkedFiles: LinkedFileChange[] } {
+  const linkedFiles = new Map<string, LinkedFileChange>();
+  for (const event of events) {
+    if (event.kind !== 'linked_files_changed') continue;
+    for (const entry of event.files) {
+      const key = localFilePathKey(entry.path);
+      if (linkedFiles.get(key)?.change !== 'created') linkedFiles.set(key, entry);
+    }
+  }
+  const roots = (linkedDirs ?? []).map(dir => localFilePathKey(dir).replace(/\/+$/, ''));
+  const taskRoot = projectRoot ? localFilePathKey(projectRoot).replace(/\/+$/, '') : null;
+  const fileOps = deriveFileOps(events).filter((operation) => {
+    const key = localFilePathKey(operation.fullPath);
+    if (linkedFiles.has(key)) return false;
+    // Older messages only have tool logs. Keep confirmed writes to linked
+    // folders out of basename matching against similarly named task files.
+    if (key.split('/').includes('..') || (taskRoot && key.startsWith(`${taskRoot}/`))
+      || !roots.some(root => root && key.startsWith(`${root}/`))) return true;
+    if (operation.status === 'done' && !operation.ops.includes('delete')) {
+      if (operation.ops.includes('edit')) linkedFiles.set(key, { path: operation.fullPath, change: 'updated' });
+      else if (operation.ops.includes('write')) linkedFiles.set(key, { path: operation.fullPath, change: 'created' });
+    }
+    return false;
+  });
+  return { fileOps, linkedFiles: [...linkedFiles.values()] };
+}
+
+function localFilePathKey(path: string): string {
+  const normalized = normalizeTouchedPath(path);
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 function summarizeTurnFiles(

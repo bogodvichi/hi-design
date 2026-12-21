@@ -16,6 +16,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { LinkedFileChange } from '@open-design/contracts';
+import { isInsideDirectory } from './linked-dirs.js';
 import {
   isArtifactPath,
   isDesignSystemFile,
@@ -58,6 +60,7 @@ function isSupportingMediaPath(filePath: string): boolean {
 export interface ArtifactFingerprint {
   size: number;
   mtimeMs: number;
+  ctimeMs?: number;
   // Content hash for files up to `HASH_MAX_BYTES`, else null. size + mtime
   // already catch every real agent edit (the baseline is taken before the run,
   // so a write during the run advances mtime), but the hash closes the
@@ -247,8 +250,15 @@ export function snapshotProjectArtifacts(rootDir: string): ArtifactSnapshot {
 // best-effort error behavior; the only difference is that directory, stat, and
 // content reads yield the daemon event loop instead of pausing unrelated HTTP
 // and SSE traffic while a large project is scanned.
-export async function snapshotProjectArtifactsAsync(rootDir: string): Promise<ArtifactSnapshot> {
+export async function snapshotProjectArtifactsAsync(rootDir: string, { statOnly = false } = {}): Promise<ArtifactSnapshot> {
   const snapshot: ArtifactSnapshot = new Map();
+  if (statOnly) {
+    try {
+      if (path.relative(rootDir, await fs.promises.realpath(rootDir)) !== '') return snapshot;
+    } catch {
+      return snapshot;
+    }
+  }
   const files: Array<{ full: string; tracked: boolean }> = [];
   let trackedCount = 0;
   let otherCount = 0;
@@ -290,10 +300,16 @@ export async function snapshotProjectArtifactsAsync(rootDir: string): Promise<Ar
       nextIndex += 1;
       const { full, tracked } = files[index]!;
       try {
-        const stat = await fs.promises.stat(full);
+        const stat = statOnly ? await fs.promises.lstat(full) : await fs.promises.stat(full);
+        if (!stat.isFile()) {
+          fingerprints[index] = null;
+          continue;
+        }
         fingerprints[index] = [
           full,
-          tracked
+          statOnly
+            ? { ...statOnlyFingerprint(stat.size, stat.mtimeMs), ctimeMs: stat.ctimeMs }
+            : tracked
             ? await fingerprintFileAsync(full, stat.size, stat.mtimeMs)
             : statOnlyFingerprint(stat.size, stat.mtimeMs),
         ];
@@ -312,6 +328,30 @@ export async function snapshotProjectArtifactsAsync(rootDir: string): Promise<Ar
     if (fingerprint) snapshot.set(fingerprint[0], fingerprint[1]);
   }
   return snapshot;
+}
+
+export async function diffLinkedFiles(
+  root: string,
+  projectRoot: string | null | undefined,
+  before: ArtifactSnapshot,
+  after: ArtifactSnapshot,
+  startedAt: number,
+): Promise<LinkedFileChange[]> {
+  const files: LinkedFileChange[] = [];
+  for (const [filePath, current] of after) {
+    if (projectRoot && isInsideDirectory(projectRoot, filePath)) continue;
+    if (Math.max(current.mtimeMs, current.ctimeMs ?? 0) < startedAt) continue;
+    const prior = before.get(filePath);
+    if (prior && prior.size === current.size && prior.mtimeMs === current.mtimeMs && prior.ctimeMs === current.ctimeMs) continue;
+    try {
+      const canonical = await fs.promises.realpath(filePath);
+      if (path.relative(filePath, canonical) !== '' || !isInsideDirectory(root, canonical)) continue;
+      files.push({ path: canonical, change: prior ? 'updated' : 'created' });
+    } catch {
+      // A file can disappear while the run is being finalized.
+    }
+  }
+  return files;
 }
 
 export interface RunArtifactDiff {
@@ -508,7 +548,7 @@ export interface RunArtifactBaseline {
 // both the incoming run and every still-open run sharing its cwd as contended;
 // `peek` lets pre-finish hooks inspect without consuming the baseline, and
 // `take` removes and returns it for the final analytics pass.
-export function createRunArtifactBaselines(cap = 2000) {
+export function createRunArtifactBaselines(cap = 2000, sameDirectory = (a: string, b: string) => a === b) {
   const baselines = new Map<string, RunArtifactBaseline>();
   return {
     remember(runId: string, cwd: string, before: ArtifactSnapshot): void {
@@ -518,7 +558,7 @@ export function createRunArtifactBaselines(cap = 2000) {
       }
       let contended = false;
       for (const [id, other] of baselines) {
-        if (id !== runId && other.cwd === cwd) {
+        if (id !== runId && sameDirectory(other.cwd, cwd)) {
           other.contended = true; // the already-open run is now contended too
           contended = true;
         }

@@ -1811,6 +1811,9 @@ function translateAgentEvent(data: DaemonAgentPayload): AgentEvent | null {
     const { type: kind, ...update } = data;
     return { kind, ...update };
   }
+  if (data.type === 'linked_files_changed') {
+    return { kind: data.type, files: data.files };
+  }
   const t = data.type;
   if (t === 'status' && typeof data.label === 'string') {
     return {

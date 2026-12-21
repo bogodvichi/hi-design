@@ -26,7 +26,7 @@ import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useModalConfirmation } from './useModalConfirmation';
 import { isMacPlatform } from '../utils/platform';
-import { deleteProjectFile, fetchProjectFileText, fetchProjectFolders, fetchProjectGitContextFiles, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
+import { checkOfflinePreviewFileExists, deleteProjectFile, fetchProjectFileText, fetchProjectFolders, fetchProjectGitContextFiles, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
 import type { Dict } from '../i18n/types';
 import { STAGE_ATTACHMENT_EVENT, type StageAttachmentEventDetail } from './ChatComposer';
 import { registerNavigationGuard } from '../router';
@@ -1748,6 +1748,47 @@ export function FileWorkspace({
     }
     closeTab(activeTab);
   }
+
+  const closeMissingOfflineTabs = useStableHandler((missing: Map<string, string>) => {
+    const current = tabsStateRef.current;
+    const browsers = browserTabsFromState(current.browserTabs);
+    const closing = new Set(browsers.filter(tab => missing.get(tab.id) === tab.url && missing.has(tab.id)).map(tab => tab.id));
+    if (closing.size === 0) return;
+    const remaining = browsers.filter(tab => !closing.has(tab.id));
+    const active = activeTabRef.current;
+    const order = currentOrderedTabIds().filter(id => id === active || !closing.has(id));
+    const nextActive = closing.has(active)
+      ? tabNavigationRef.current.navigation.afterClose(order, active, DESIGN_FILES_TAB)
+      : active;
+    for (const id of closing) tabNavigationRef.current.navigation.closed(id);
+    setBrowserTabs(remaining);
+    if (closing.has(active)) setActiveTab(nextActive);
+    commitTabsState(workspaceTabsState(current.tabs, nextActive, remaining));
+    if (closing.has(active)) restoreClosedTabFocus(active);
+  });
+
+  const offlineTabsKey = JSON.stringify(browserTabs.flatMap(tab =>
+    tab.url && /^file:\/\//i.test(tab.url) ? [[tab.id, tab.url]] : [],
+  ));
+  const activeOfflineTab = browserTabs.some(tab =>
+    tab.id === activeTab && tab.url && /^file:\/\//i.test(tab.url),
+  ) ? activeTab : null;
+  useEffect(() => {
+    if (initialMaterializationPending || offlineTabsKey === '[]') return;
+    const candidates: [string, string][] = JSON.parse(offlineTabsKey);
+    const controller = new AbortController();
+    void Promise.allSettled(candidates.map(([, url]) =>
+      checkOfflinePreviewFileExists(projectId, url, workspaceContextRef.current, controller.signal),
+    )).then(results => {
+      if (controller.signal.aborted || activeProjectIdRef.current !== projectId || workspaceIdentityCacheKey(workspaceContextRef.current) !== workspaceScopeKey) return;
+      const missing = candidates.filter((_, index) => {
+        const result = results[index];
+        return result?.status === 'fulfilled' && !result.value;
+      });
+      if (missing.length > 0) closeMissingOfflineTabs(new Map(missing));
+    });
+    return () => controller.abort();
+  }, [activeOfflineTab, browserOpenRequest?.nonce, closeMissingOfflineTabs, initialMaterializationPending, offlineTabsKey, projectId, workspaceScopeKey]);
 
   // Open `openName` (focusing it) and close `closeName` in a single tab-state
   // update. Used by the React module pointer (issue #2744): once the user

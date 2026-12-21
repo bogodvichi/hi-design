@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import type Database from 'better-sqlite3';
-import { toolLoopWarningStatus, type PersistedAgentEvent } from '@open-design/contracts';
+import { toolLoopWarningStatus, type LinkedFileChange, type PersistedAgentEvent } from '@open-design/contracts';
 import type { RunFinishedProps } from '@open-design/contracts/analytics';
 import {
   appendMessageAgentEvents,
@@ -414,6 +414,12 @@ export function daemonAgentPayloadToPersistedAgentEvent(data: unknown): Persiste
     return null;
   }
   if (type === 'thinking_start') return { kind: 'status', label: 'thinking' };
+  if (type === 'linked_files_changed' && Array.isArray(data.files)) {
+    const files = data.files.filter((file): file is LinkedFileChange =>
+      isRecord(file) && typeof file.path === 'string' && (file.change === 'created' || file.change === 'updated'),
+    );
+    return { kind: type, files };
+  }
   if (type === 'live_artifact') {
     return {
       kind: 'live_artifact',

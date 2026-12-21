@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createBrowserOpenInvocation, openBrowser } from '../src/browser/index.js';
+import { createBrowserOpenInvocation, openBrowser, openLocalFileInDefaultBrowser } from '../src/browser/index.js';
 
 describe('browser open helper', () => {
   it('opens URLs on Windows through cmd.exe instead of spawning the shell builtin directly', () => {
@@ -36,5 +37,32 @@ describe('browser open helper', () => {
 
     expect(() => child.emit('error', new Error('spawn xdg-open ENOENT'))).not.toThrow();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('failed to open browser'));
+  });
+
+  it('passes a local asset URL to the default web browser explicitly on macOS', async () => {
+    const run = vi.fn<(command: string, args: string[]) => Promise<string>>()
+      .mockResolvedValueOnce('/Applications/Google Chrome.app\n')
+      .mockResolvedValueOnce('');
+    const url = pathToFileURL('/tmp/交付 文件/theme #1.css', { windows: false });
+
+    await expect(openLocalFileInDefaultBrowser(url, { platform: 'darwin', run })).resolves.toBe(true);
+    expect(run).toHaveBeenNthCalledWith(1, '/usr/bin/osascript', [
+      '-l', 'JavaScript', '-e', expect.stringContaining('URLForApplicationToOpenURL'),
+    ]);
+    expect(run).toHaveBeenNthCalledWith(2, '/usr/bin/open', ['-a', '/Applications/Google Chrome.app', url.href]);
+    expect(url.href).toContain('theme%20%231.css');
+  });
+
+  it('reports an unavailable explicit browser launch without using file associations', async () => {
+    const url = new URL('file:///tmp/asset.js');
+    const run = vi.fn<(command: string, args: string[]) => Promise<string>>()
+      .mockResolvedValueOnce('/Applications/Google Chrome.app\n')
+      .mockRejectedValueOnce(new Error('Launch failed'));
+
+    await expect(openLocalFileInDefaultBrowser(url, { platform: 'darwin', run })).resolves.toBe(false);
+    expect(run).toHaveBeenCalledTimes(2);
+    await expect(openLocalFileInDefaultBrowser(url, { platform: 'win32', run })).resolves.toBe(false);
+    await expect(openLocalFileInDefaultBrowser(new URL('file://share/asset.js'), { platform: 'darwin', run })).resolves.toBe(false);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

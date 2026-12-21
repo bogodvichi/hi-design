@@ -129,7 +129,11 @@ export async function observeRepresentativePage(browser: BrowserSessionService, 
 /** Capture the observed preview as a project cover. Fire-and-forget; callers
  * must handle null for when the preview is not rendering or no browser is
  * available. Uses the same isolated-browser workflow as page observation. */
-export async function capturePreviewCover(browser: BrowserSessionService, url: string): Promise<string | null> {
+export async function capturePreviewCover(
+  browser: BrowserSessionService,
+  url: string,
+  { exactTarget = false } = {},
+): Promise<string | null> {
   const target = new URL(url);
   if (!['http:', 'https:'].includes(target.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) return null;
   let sessionId: string | undefined;
@@ -182,7 +186,10 @@ export async function capturePreviewCover(browser: BrowserSessionService, url: s
     if (!ready) return null;
     // Brief settle for async mounts and CSS transitions before capturing.
     await delay(500, undefined, { signal });
+    const isStillTarget = async () => (await command('Page.getFrameTree')).frameTree?.frame?.url === target.href;
+    if (exactTarget && !await isStillTarget()) return null;
     const { data } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    if (exactTarget && !await isStillTarget()) return null;
     return typeof data === 'string' && data.length > 0 && data.length <= 4_000_000 ? data : null;
   } catch {
     return null;

@@ -101,6 +101,7 @@ describe('od:// protocol proxy', () => {
 
   it.each([
     ['GET', '/api/projects/task/preview/scope-123/prototype/src/app.js', 'od://app', 'null'],
+    ['GET', '/api/projects/task/preview/linked/00abcdef-0000-4000-8000-000000000000/assets/script.js', 'od://app', 'null'],
     ['GET', '/api/projects/task/preview/scope-123/prototype/vendor/vue.esm.browser.js', 'null', 'null'],
     ['GET', '/api/projects/task/preview/scope-123/prototype/src/app.js', 'https://example.invalid', 'https://example.invalid'],
     ['POST', '/api/projects/task/preview/scope-123/renew', 'od://app', 'od://app'],
@@ -114,6 +115,20 @@ describe('od:// protocol proxy', () => {
     expect(result.status).toBe(200);
     expect(fetchImpl.mock.calls[0]?.[0].headers.get('origin')).toBe(expected);
     expect(request.headers.get('origin')).toBe(origin);
+  });
+
+  it('maps the linked preview resource policy to the od scheme without changing its scope', async () => {
+    const upstreamOrigin = 'http://127.0.0.1:17579';
+    const scope = '/api/projects/task/preview/linked/00abcdef-0000-4000-8000-000000000000/';
+    const policy = `sandbox allow-scripts; default-src 'none'; style-src ${upstreamOrigin}${scope}; img-src data: ${upstreamOrigin}${scope}`;
+    const fetchImpl = async () => new Response('<main>Preview</main>', {
+      headers: { 'content-security-policy': policy },
+    });
+    const response = await handleOdRequest(new Request(`od://app${scope}index.html`), upstreamOrigin, fetchImpl);
+
+    expect(response.headers.get('content-security-policy')).toBe(policy.replaceAll(upstreamOrigin, 'od://app'));
+    const unrelated = await handleOdRequest(new Request('od://app/api/unrelated'), upstreamOrigin, fetchImpl);
+    expect(unrelated.headers.get('content-security-policy')).toBe(policy);
   });
 
   // Font loads are CORS-mode requests per the CSS Fonts spec; without an

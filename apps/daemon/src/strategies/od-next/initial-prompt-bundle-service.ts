@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { renderDevelopmentContract } from '../../prompts/development-contract.js';
+import { OFFLINE_EXTERNAL_OUTPUT_PROMPT } from '../../prompts/offline-external-output.js';
 
 import {
   OD_NEXT_BUNDLE_ECHO_GUARD_V2,
@@ -450,6 +451,7 @@ export function createOdNextInitialPromptBundleService(
     runContextPrompt = [
       renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      projectId ? OFFLINE_EXTERNAL_OUTPUT_PROMPT : '',
       projectId && conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId, daemonUrl: deps.daemonUrl }) : '',
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Connect them from Community before use; never restore connections from history.`;

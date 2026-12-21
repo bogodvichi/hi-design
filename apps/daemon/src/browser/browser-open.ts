@@ -1,5 +1,7 @@
-import { spawn as nodeSpawn } from 'node:child_process';
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
 
 type SupportedPlatform = NodeJS.Platform;
 
@@ -15,6 +17,38 @@ type OpenBrowserDeps = {
   warn?: (message: string) => void;
   env?: NodeJS.ProcessEnv;
 };
+
+const execFileAsync = promisify(execFile);
+const FIND_MAC_DEFAULT_BROWSER = [
+  'ObjC.import("AppKit");',
+  'const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.invalid/"));',
+  'if (app.isNil()) throw Error("No registered browser");',
+  'ObjC.unwrap(app.path);',
+].join('\n');
+
+type RunBrowserCommand = (command: string, args: string[]) => Promise<string>;
+
+async function runBrowserCommand(command: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(command, args, { timeout: 5_000, maxBuffer: 16 * 1024 });
+  return stdout;
+}
+
+/** Launch the HTTPS handler explicitly so local scripts, styles and images
+ * bypass the OS file-type associations and are opened as browser documents. */
+export async function openLocalFileInDefaultBrowser(
+  fileUrl: URL,
+  { platform = process.platform, run = runBrowserCommand }: { platform?: SupportedPlatform; run?: RunBrowserCommand } = {},
+): Promise<boolean> {
+  if (platform !== 'darwin' || fileUrl.protocol !== 'file:' || fileUrl.hostname) return false;
+  try {
+    const browser = (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', FIND_MAC_DEFAULT_BROWSER])).trimEnd();
+    if (!isAbsolute(browser) || !browser.endsWith('.app')) return false;
+    await run('/usr/bin/open', ['-a', browser, fileUrl.href]);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function quoteWindowsCommandArg(value: string, { force = false }: { force?: boolean } = {}): string {
   if (value.length === 0) return '""';

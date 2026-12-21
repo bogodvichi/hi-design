@@ -17,6 +17,11 @@ const BLOCKED_CANONICAL = (() => {
 const WIN_ROOT_RE = /^[A-Za-z]:\\?$/;
 const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'];
 
+export function isInsideDirectory(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 function isFilesystemRoot(p: string): boolean {
   if (process.platform === 'win32') return WIN_ROOT_RE.test(p);
   return p === '/';
