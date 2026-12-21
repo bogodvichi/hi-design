@@ -121,6 +121,21 @@ async function startProxy(daemonPort: number): Promise<number> {
   return (proxy.address() as AddressInfo).port;
 }
 
+it('forwards the browser authority for scoped HTML previews', async () => {
+  const daemon = createHttpServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ host: request.headers.host, forwardedHost: request.headers['x-forwarded-host'] }));
+  });
+  await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+  const daemonPort = (daemon.address() as AddressInfo).port;
+  cleanups.push(() => new Promise<void>(resolve => daemon.close(() => resolve())));
+  const proxyPort = await startProxy(daemonPort);
+  const response = await fetch(`http://127.0.0.1:${proxyPort}/api/projects/p1/preview/linked/scope/index.html`, {
+    headers: { 'X-Forwarded-Host': 'untrusted.example' },
+  });
+  expect(await response.json()).toEqual({ host: `127.0.0.1:${daemonPort}`, forwardedHost: `127.0.0.1:${proxyPort}` });
+});
+
 describe('sidecar daemon proxy keep-alive resilience', () => {
   it('replays an idempotent request once when the daemon resets a reused pooled socket', async () => {
     const daemon = await startFlakyDaemon();

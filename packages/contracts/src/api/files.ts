@@ -219,6 +219,16 @@ export interface ProjectFilePreview {
   sections: ProjectFilePreviewSection[];
 }
 
+/** Checks and successful browser handoffs return 204 without a preview descriptor. */
+export type LinkedFilePreviewRequest =
+  | { filePath: string; checkOnly?: true }
+  | { filePath: string; openInBrowser: true }
+  | { fileUrl: string; checkOnly: true };
+
+export type LinkedFilePreviewResponse =
+  | { kind: 'document'; name: string; preview: ProjectFilePreview }
+  | { kind: 'html' | 'image' | 'video' | 'audio' | 'text'; name: string; url: string };
+
 export type ProjectFileVersionSource = 'ai' | 'manual' | 'restore';
 export type ProjectFileVersionPromptSource = 'message' | 'project' | 'manual' | 'restore';
 

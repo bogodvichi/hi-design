@@ -302,7 +302,7 @@ import {
 } from './skills/workspace-team-binding.js';
 import { listTeamSkillCatalog } from './skills/team-catalog.js';
 import { uninstallCloudSkillFromWorkspace, uninstallCloudSkillFromAccount } from './skills/cloud-uninstall.js';
-import { validateLinkedDirs } from './linked-dirs.js';
+import { isBlockedWriteGrantDir, isInsideDirectory, validateLinkedDirs } from './linked-dirs.js';
 import { uninstallById } from './library-install.js';
 import {
   buildWindowsFolderDialogCommand,
@@ -499,6 +499,7 @@ import {
 } from './run-analytics-observability.js';
 import {
   createRunArtifactBaselines,
+  diffLinkedFiles,
   diffRunArtifacts,
   snapshotProjectArtifacts,
   snapshotProjectArtifactsAsync,
@@ -808,10 +809,14 @@ import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
 import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
+import { registerLinkedFilePreviewRoutes } from './routes/linked-file-preview.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
 import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
+import { selectProjectCoverEntry } from './artifacts/project-cover.js';
+import { matchesConversationOutput, rememberConversationOutputFiles, resolveConversationOutputTargets } from './artifacts/conversation-output-folders.js';
+import { OFFLINE_EXTERNAL_OUTPUT_PROMPT } from './prompts/offline-external-output.js';
 import { captureOfflinePage } from './browser/offline-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
@@ -1684,6 +1689,9 @@ const critiqueCfg = loadCritiqueConfigFromEnv();
 // must not trust the whole-tree diff (it would cross-attribute writes) and fall
 // back to the per-run tool-stream count.
 const runArtifactBaselines = createRunArtifactBaselines();
+const linkedFileBaselines = createRunArtifactBaselines(2000, (a, b) =>
+  a === b || isInsideDirectory(a, b) || isInsideDirectory(b, a),
+);
 // Tracks adapter streamFormat values that have already received a one-time
 // warning explaining why the Critique Theater orchestrator was bypassed.
 // Adapter denylist for orchestrator routing is implicit: anything that is
@@ -9320,6 +9328,13 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     projectFiles: projectFileDeps,
     authorizeProjectRequest,
   });
+  const openLinkedHtmlForCapture = registerLinkedFilePreviewRoutes(app, {
+    db,
+    http: httpDeps,
+    daemonUrlRef,
+    projectStore: projectStoreDeps,
+    authorizeProjectRequest,
+  });
   // OD Library — global asset registry (clipper ingest, grid, pairing, apply).
   registerLibraryRoutes(app, {
     db,
@@ -9863,7 +9878,7 @@ const projectRouteResult = registerProjectRoutes(app, {
       try { handle?.noteAgentActivity?.(); } catch { /* activity is best-effort */ }
     },
     observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
-    capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
+    capturePreviewPage: (url, options) => capturePreviewCover(browserSessionService, url, options),
     captureOfflinePage: url => captureOfflinePage(browserSessionService, url),
     syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
     notifyPreviewCoverChanged: (projectId, coverDigest) => {
@@ -12391,7 +12406,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectRecord.metadata,
       )
       : null;
-   const linkedDirectoryReferences = linkedDirsHint;
+    const linkedDirectoryReferences = cwd
+      ? `${linkedDirsHint}\n\n${OFFLINE_EXTERNAL_OUTPUT_PROMPT}\n\n`
+      : linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -12917,11 +12934,53 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             .then((before) => ({ cwd, before }))
             .catch(() => null)
         : Promise.resolve(null);
+    const linkedUserTurn = run.conversationId && typeof chatBody.userMessageId === 'string'
+      ? getMessage(db, chatBody.userMessageId, run.conversationId) : null;
+    const outputInstruction = linkedUserTurn?.role === 'user' && typeof linkedUserTurn.content === 'string'
+      ? linkedUserTurn.content
+      : typeof currentPrompt === 'string' && currentPrompt.trim() ? currentPrompt
+        : typeof message === 'string' ? message : '';
+    let outputTargets = run.projectId && run.conversationId
+      ? await resolveConversationOutputTargets(outputInstruction, cwd) : [];
+    if (outputTargets.length === 0 && run.projectId && run.conversationId
+      && (chatBody.linkedDirAccessRequestId || /^\s*(?:继续|接着|修改|更新|continue\b|resume\b|update\b|revise\b)/i.test(outputInstruction))) {
+      const recentUserTurns = db.prepare(`
+        SELECT content FROM messages WHERE conversation_id = ? AND role = 'user'
+        ORDER BY position DESC LIMIT 8
+      `).all(run.conversationId);
+      for (const turn of recentUserTurns) {
+        if (typeof turn.content !== 'string' || turn.content === outputInstruction) continue;
+        outputTargets = await resolveConversationOutputTargets(turn.content, cwd);
+        if (outputTargets.length > 0) break;
+      }
+    }
+    const internalOutputRoots = [cwd, projectOutputContainmentRoot, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean);
+    const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
+      root === location || isInsideDirectory(root, location),
+    );
+    const trackableLinkedDirs = [...new Set([...linkedWritableDirs, ...outputTargets.map(target => target.root)])].filter(dir =>
+      !isBlockedWriteGrantDir(dir) && !isInternalOutput(dir),
+    );
+    const linkedFileRoots = trackableLinkedDirs.filter((dir) =>
+      !trackableLinkedDirs.some((other) => other !== dir && isInsideDirectory(other, dir)),
+    );
+    const linkedFileBaselineKey = (dir: string) => `${run.id}\0${dir}`;
+    const linkedFileBaselinePromise = Promise.all(linkedFileRoots.map(async (dir) => {
+      const key = linkedFileBaselineKey(dir);
+      if (linkedFileBaselines.peek(key)) return;
+      // Reserve the root before scanning so overlapping runs are marked
+      // contended even if one of them finishes while this scan is in flight.
+      const before = new Map();
+      linkedFileBaselines.remember(key, dir, before);
+      const snapshot = await snapshotProjectArtifactsAsync(dir, { statOnly: true });
+      for (const [file, fingerprint] of snapshot) before.set(file, fingerprint);
+    }));
     let artifactBaselineRegistered = false;
+    let linkedFileTrackingStarted = false;
     const registerArtifactBaselineBeforeAgentStart = async () => {
       if (artifactBaselineRegistered) return;
       artifactBaselineRegistered = true;
-      const baseline = await artifactBaselinePromise;
+      const [baseline] = await Promise.all([artifactBaselinePromise, linkedFileBaselinePromise]);
       if (
         baseline
         && !run.artifactOutcome
@@ -12929,6 +12988,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ) {
         runArtifactBaselines.remember(run.id, baseline.cwd, baseline.before);
       }
+      linkedFileTrackingStarted = !design.runs.isTerminal(run.status) && !run.cancelRequested;
     };
     const latestRunPromptForHtmlVersionSnapshot = () => {
       if (run.conversationId) {
@@ -13075,7 +13135,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // their filesystem baseline before the terminal SSE frame is published.
     const previousOnFinalize = run.onFinalize;
     run.onFinalize = null;
-    run.onPreFinish = async () => {
+    run.onPreFinish = async (status) => {
       try {
         await previousOnFinalize?.();
       } catch (error) {
@@ -13099,6 +13159,63 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         resolveRunArtifactOutcomeBeforeFinish();
       } catch (error) {
         console.warn('[runs] artifact outcome resolution failed:', error);
+      }
+      const linkedChanges = await Promise.all(linkedFileRoots.map(async (dir) => {
+        const key = linkedFileBaselineKey(dir);
+        const baseline = linkedFileBaselines.peek(key);
+        if (!baseline) return [];
+        try {
+          if (!linkedFileTrackingStarted || baseline.contended) return [];
+          const after = await snapshotProjectArtifactsAsync(dir, { statOnly: true });
+          const files = await diffLinkedFiles(dir, cwd, baseline.before, after, run.createdAt);
+          return baseline.contended ? [] : files;
+        } finally {
+          linkedFileBaselines.take(key);
+        }
+      }));
+      const files = linkedChanges.flat().filter(file => !isInternalOutput(file.path) && (
+        linkedWritableDirs.some(dir => isInsideDirectory(dir, file.path))
+        || outputTargets.some(target => matchesConversationOutput(target, file.path))),
+      );
+      if (files.length > 0) {
+        if (run.projectId && run.conversationId) {
+          rememberConversationOutputFiles(db, run.projectId, run.conversationId, outputTargets, files);
+        }
+        const payload = { type: 'linked_files_changed', files };
+        persistRunEventToAssistantMessage(db, run, 'agent', payload);
+        finalizeRunMessageEvents(db, run);
+        design.runs.emit(run, 'agent', payload);
+      }
+      if (status === 'succeeded' && cwd && run.projectId && run.conversationId) {
+        const htmlFiles = files.filter(file => /\.html?$/i.test(file.path));
+        const entry = htmlFiles.find(file => path.basename(file.path).toLowerCase() === 'index.html') ?? htmlFiles[0];
+        if (entry) {
+          const projectIdForCover = run.projectId;
+          void developerToolsRoutes.captureLinkedFileCoverFallback({
+            projectId: projectIdForCover,
+            conversationId: run.conversationId,
+            projectDir: cwd,
+            metadata: projectRecord?.metadata,
+            tryTaskOutput: async () => {
+              const currentProject = getProject(db, projectIdForCover);
+              if (!currentProject || currentProject.metadata?.teamMirrorRevokedAt) return true;
+              const taskFiles = await listFiles(PROJECTS_DIR, projectIdForCover, { metadata: currentProject.metadata });
+              const coverable = taskFiles.filter(file =>
+                ['html', 'image', 'pdf', 'document', 'presentation', 'spreadsheet', 'video', 'sketch'].includes(file.kind),
+              );
+              const name = selectProjectCoverEntry(coverable, currentProject.metadata?.entryFile);
+              if (!name) return false;
+              try {
+                const output = await readProjectFile(PROJECTS_DIR, projectIdForCover, name, currentProject.metadata);
+                await projectRouteResult.coverHelpers.generateProjectCover(projectIdForCover, name, output.buffer, currentProject);
+              } catch { /* The preview service can still provide the cover. */ }
+              return true;
+            },
+            openLinkedPreview: () => openLinkedHtmlForCapture(projectIdForCover, entry.path, daemonUrl),
+          }).catch((error) => {
+            console.warn('[project-cover] linked preview fallback failed:', error instanceof Error ? error.message : String(error));
+          });
+        }
       }
     };
    const extraAllowedDirs = [
@@ -13514,7 +13631,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       browserUnavailableGuard: browserUsePromptGuard,
       titleGenerationDirective: titleGenerationPrompt,
       clientSystemPrompt: includeStableForPayload && !nativePromptCore ? systemPrompt : '',
-     cwdReference: cwdHint,
+      cwdReference: cwdHint,
       linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
       requestOrStageText: requestWithProcessContext,

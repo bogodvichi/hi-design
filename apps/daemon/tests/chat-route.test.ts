@@ -11,12 +11,15 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
 import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
-import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateLinkedDirAccessRequestResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
+import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateLinkedDirAccessRequestResponse, CreateProjectResponse, LinkedFilePreviewResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
   composeLiveInstructionPrompt,
@@ -41,6 +44,8 @@ import {
 } from '../src/db.js';
 import { teamResourceWorkspaceRoot } from '../src/collab/team-resource-materialization.js';
 import { workspaceTeamDesignSystemBindingResourceId } from '../src/design-systems/workspace-team-binding.js';
+import * as representativePage from '../src/browser/representative-page.js';
+import * as browserOpen from '../src/browser/browser-open.js';
 
 const FAKE_VELA_FIXTURE = resolve(process.cwd(), 'tests', 'fixtures', 'fake-vela.mjs');
 
@@ -3967,10 +3972,27 @@ setInterval(() => {}, 1000);
     }
   });
 
-  it('continues with refreshed linked-dir permissions and keeps the original user turn', async () => {
+  it('continues with refreshed linked-dir permissions and keeps the original user turn', async ({ onTestFinished }) => {
+    const coverPng = await sharp({
+      create: { width: 426, height: 284, channels: 3, background: 'darkblue' },
+    }).composite([{
+      input: await sharp({ create: { width: 213, height: 284, channels: 3, background: 'coral' } }).png().toBuffer(),
+      top: 0, left: 0,
+    }]).png().toBuffer();
+    const capture = vi.spyOn(representativePage, 'capturePreviewCover')
+      .mockImplementation(async (_browser, url) => {
+        const html = await fetch(url);
+        return html.ok && (await html.text()).includes('<!doctype html>') ? coverPng.toString('base64') : null;
+      });
+    onTestFinished(() => { capture.mockRestore(); });
     const dir = mkdtempSync(join(tmpdir(), 'od-chat-linked-dir-'));
     tempDirs.push(dir);
     const canonicalDir = await fsp.realpath(dir);
+    const createdPath = join(canonicalDir, '设计 #1.html');
+    const updatedPath = join(canonicalDir, 'notes.md');
+    await fsp.writeFile(updatedPath, 'before');
+    await fsp.writeFile(join(canonicalDir, 'unchanged.md'), 'leave this alone');
+    await fsp.writeFile(join(canonicalDir, 'theme.css'), 'main { color: red }');
     const projectId = `proj-${randomUUID()}`;
     const requestPath = `/api/projects/${projectId}/linked-dir-access-requests`;
     const projectResponse = await fetch(`${baseUrl}/api/projects`, {
@@ -3996,6 +4018,9 @@ async function run() {
     if (!response.ok) throw new Error('Write request was rejected: ' + response.status);
   } else if (!input.includes('Update the linked folder') || !input.includes('read-only-folder') || !input.includes('Continue the work in progress')) {
     throw new Error('The continuation lost the prior conversation');
+  } else {
+    fs.writeFileSync(${JSON.stringify(createdPath)}, '<!doctype html>');
+    fs.writeFileSync(${JSON.stringify(updatedPath)}, 'updated notes');
   }
   console.log(JSON.stringify({ type: 'text', part: { text: writable ? 'writable-folder' : 'read-only-folder' } }));
 }
@@ -4042,10 +4067,173 @@ if (process.argv[2] === 'run') run().catch(() => { process.exitCode = 1; });
       expect(continuation.status).toBe(202);
       const { runId } = await continuation.json() as ChatRunCreateResponse;
       const events = await fetch(`${baseUrl}/api/runs/${runId}/events`);
-      expect(await events.text()).toContain('writable-folder');
+      const stream = await events.text();
+      expect(stream).toContain('writable-folder');
+      expect(stream).toContain('linked_files_changed');
       const after = await readMessages();
       expect(after.filter(message => message.role === 'user')).toEqual(before.filter(message => message.role === 'user'));
       expect(after.at(-1)).toMatchObject({ role: 'assistant', content: 'writable-folder' });
+      expect(after.at(-1)).toMatchObject({ events: expect.arrayContaining([{
+        kind: 'linked_files_changed',
+        files: expect.arrayContaining([
+          { path: createdPath, change: 'created' },
+          { path: updatedPath, change: 'updated' },
+        ]),
+      }]) });
+      expect(stream).not.toContain('unchanged.md');
+
+      const previewResponse = await fetch(`${baseUrl}/api/projects/${projectId}/linked-file-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filePath: createdPath }),
+      });
+      expect(previewResponse.status).toBe(200);
+      const preview = await previewResponse.json() as LinkedFilePreviewResponse;
+      expect(preview).toMatchObject({ kind: 'html', name: '设计 #1.html' });
+      if (!('url' in preview)) throw new Error('Expected an HTML preview URL');
+      const htmlUrl = new URL(preview.url, baseUrl);
+      const html = await fetch(htmlUrl);
+      expect(html.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+      expect(await html.text()).toContain('<!doctype html>');
+      const css = await fetch(new URL('theme.css', htmlUrl), { headers: { Origin: 'null' } });
+      expect(css.status).toBe(200);
+      expect(await css.text()).toContain('color: red');
+      const unrelated = await fetch(new URL('unchanged.md', htmlUrl));
+      expect(unrelated.status).toBe(404);
+      const checkLinkedFile = (filePath: string) => fetch(`${baseUrl}/api/projects/${projectId}/linked-file-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filePath, checkOnly: true }),
+      });
+      expect((await checkLinkedFile(createdPath)).status).toBe(204);
+      const missing = await checkLinkedFile(join(canonicalDir, 'missing.html'));
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: { code: 'FILE_NOT_FOUND' } });
+      await vi.waitFor(async () => {
+        const cover = await fetch(`${baseUrl}/api/projects/${projectId}/cover`);
+        expect(cover.headers.get('content-type')).toContain('image/png');
+        const pixels = await sharp(Buffer.from(await cover.arrayBuffer())).raw().toBuffer();
+        expect(pixels).toEqual(await sharp(coverPng).raw().toBuffer());
+      }, { timeout: 5000 });
+      expect(capture).toHaveBeenCalledOnce();
+      expect(capture.mock.calls[0]?.[1]).toContain(encodeURIComponent('设计 #1.html'));
+    });
+  });
+
+  it('supports offline preview for generated files in a conversation-designated external folder', async ({ onTestFinished }) => {
+    const capture = vi.spyOn(representativePage, 'capturePreviewCover').mockResolvedValue(null);
+    const openLocalFile = vi.spyOn(browserOpen, 'openLocalFileInDefaultBrowser').mockResolvedValue(true);
+    const openBrowser = vi.spyOn(browserOpen, 'openBrowser').mockImplementation(() => {
+      const child = new EventEmitter() as ChildProcess;
+      queueMicrotask(() => {
+        child.emit('spawn');
+        child.emit('exit', 0);
+      });
+      return child;
+    });
+    onTestFinished(() => { capture.mockRestore(); openLocalFile.mockRestore(); openBrowser.mockRestore(); });
+    const root = mkdtempSync(join(tmpdir(), 'od-external-output-'));
+    tempDirs.push(root);
+    const folder = join(await fsp.realpath(root), '交付 文件');
+    await fsp.mkdir(folder);
+    const html = join(folder, '交付 #1.html');
+    const css = join(folder, 'theme.css');
+    const script = join(folder, '交互 #1.js');
+    const image = join(folder, '封面.svg');
+    const existing = join(folder, 'existing.md');
+    await fsp.writeFile(existing, 'previous work');
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'External output folder' }),
+    });
+    expect(project.ok).toBe(true);
+
+    await withFakeAgent('opencode', `
+const fs = require('node:fs');
+const input = fs.readFileSync(0, 'utf8');
+if (process.argv[2] === 'run') {
+  if (!input.includes('Offline HTML deliverables outside the task directory')) {
+    throw new Error('The offline delivery guidance is missing.');
+  }
+  fs.writeFileSync(${JSON.stringify(html)}, '<!doctype html><link rel="stylesheet" href="./theme.css"><main>Offline output</main>');
+  fs.writeFileSync(${JSON.stringify(css)}, 'main { color: blue }');
+  fs.writeFileSync(${JSON.stringify(script)}, 'console.log("example");');
+  fs.writeFileSync(${JSON.stringify(image)}, '<svg xmlns="http://www.w3.org/2000/svg" />');
+  console.log(JSON.stringify({ type: 'text', part: { text: 'Output ready' } }));
+}
+`, async () => {
+      const start = await conversationTurnFixture(projectId, { message: `生成页面并输出到 \`${folder}\`` });
+      const run = await start();
+      expect(run.events).toContain('linked_files_changed');
+      expect(run.events).toContain('交付 #1.html');
+      expect(run.events).not.toContain('existing.md');
+
+      const requestPreview = (body: object) => fetch(`${baseUrl}/api/projects/${projectId}/linked-file-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const response = await requestPreview({ filePath: html });
+      expect(response.status).toBe(200);
+      const preview = await response.json() as LinkedFilePreviewResponse;
+      if (!('url' in preview)) throw new Error('Expected an external HTML preview');
+      expect(await fetch(new URL(preview.url, baseUrl)).then(result => result.text())).toContain('Offline output');
+      expect(await fetch(new URL('theme.css', new URL(preview.url, baseUrl))).then(result => result.text())).toContain('color: blue');
+
+      const webOrigin = new URL(baseUrl);
+      webOrigin.port = webOrigin.port === '45123' ? '45124' : '45123';
+      const previousWebPort = process.env.OD_WEB_PORT;
+      process.env.OD_WEB_PORT = webOrigin.port;
+      try {
+        const forwardedPreview = await fetch(new URL(preview.url, baseUrl), {
+          headers: { 'X-Forwarded-Host': webOrigin.host },
+        });
+        const previewScope = new URL('./', new URL(preview.url, webOrigin)).href;
+        const policy = forwardedPreview.headers.get('content-security-policy');
+        expect(policy).toContain(`style-src 'unsafe-inline' ${previewScope};`);
+        expect(policy).toContain(`img-src data: ${previewScope};`);
+        const untrustedPreview = await fetch(new URL(preview.url, baseUrl), {
+          headers: { 'X-Forwarded-Host': `untrusted.example:${webOrigin.port}` },
+        });
+        const untrustedPolicy = untrustedPreview.headers.get('content-security-policy');
+        expect(untrustedPolicy).not.toContain('untrusted.example');
+        expect(untrustedPolicy).toContain(new URL('./', new URL(preview.url, baseUrl)).href);
+      } finally {
+        if (previousWebPort === undefined) delete process.env.OD_WEB_PORT;
+        else process.env.OD_WEB_PORT = previousWebPort;
+      }
+      expect((await requestPreview({ filePath: existing })).status).toBe(404);
+      expect((await requestPreview({ checkOnly: true, fileUrl: pathToFileURL(existing).href })).status).toBe(204);
+      const missing = await requestPreview({ checkOnly: true, fileUrl: pathToFileURL(join(folder, 'missing.html')).href });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: { code: 'FILE_NOT_FOUND' } });
+
+      expect(openLocalFile).not.toHaveBeenCalled();
+      for (const filePath of [html, css, script, image]) {
+        expect((await requestPreview({ filePath, openInBrowser: true })).status).toBe(204);
+        expect(openLocalFile).toHaveBeenLastCalledWith(pathToFileURL(filePath));
+      }
+      expect(openBrowser).not.toHaveBeenCalled();
+
+      openLocalFile.mockResolvedValue(false);
+      for (const [filePath, mime, content] of [
+        [css, 'text/plain', 'color: blue'],
+        [script, 'text/plain', 'console.log'],
+        [image, 'image/svg+xml', '<svg'],
+      ] as const) {
+        expect((await requestPreview({ filePath, openInBrowser: true })).status).toBe(204);
+        const browserUrl = new URL(openBrowser.mock.lastCall![0]);
+        expect(browserUrl.origin).toBe(baseUrl);
+        expect(browserUrl.pathname).toContain(encodeURIComponent(filePath.slice(folder.length + 1)));
+        const result = await fetch(browserUrl);
+        expect(result.headers.get('content-type')).toContain(mime);
+        expect(await result.text()).toContain(content);
+      }
+      expect((await requestPreview({ filePath: existing, openInBrowser: true })).status).toBe(404);
+      expect(openLocalFile).toHaveBeenCalledTimes(7);
+      expect(openBrowser).toHaveBeenCalledTimes(3);
     });
   });
 

@@ -712,6 +712,8 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
     case 'live_artifact_refresh':
     case 'plugin_candidate':
       return true;
+    case 'linked_files_changed':
+      return event.files.length > 0;
     case 'tool_result':
       return false;
     case 'raw':

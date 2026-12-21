@@ -3,6 +3,7 @@ import {
   Agent as HttpAgent,
   createServer as createHttpServer,
   request as createHttpRequest,
+  type IncomingHttpHeaders,
   type IncomingMessage,
   type Server as HttpServer,
   type ServerResponse,
@@ -511,8 +512,12 @@ async function proxyHttpRequest(
 ): Promise<void> {
   const secure = target.protocol === "https:";
   const proxyRequestFactory = secure ? createHttpsRequest : createHttpRequest;
-  const headers = { ...request.headers, host: target.host };
+  const headers: IncomingHttpHeaders = { ...request.headers, host: target.host };
   if (options.daemonWebPort != null) {
+    // The daemon sees its own Host after proxying, but preview CSP sources
+    // must match the origin from which the browser loaded the response.
+    if (request.headers.host) headers["x-forwarded-host"] = request.headers.host;
+    else delete headers["x-forwarded-host"];
     const origin = normalizeDaemonProxyOriginHeader({
       daemonOrigin: target.origin,
       origin: typeof request.headers.origin === "string" ? request.headers.origin : undefined,

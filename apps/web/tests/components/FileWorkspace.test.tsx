@@ -41,6 +41,7 @@ import {
   projectUsesPersonalWorkspacePresentation,
 } from '../../src/components/ProjectView';
 import {
+  checkOfflinePreviewFileExists,
   fetchProjectFileText,
   uploadProjectFiles,
   writeProjectTextFile,
@@ -84,6 +85,7 @@ vi.mock('../../src/providers/registry', async () => {
   );
   return {
     ...actual,
+    checkOfflinePreviewFileExists: vi.fn().mockResolvedValue(true),
     fetchProjectFileText: vi.fn(),
     uploadProjectFiles: vi.fn(),
     writeProjectBase64File: vi.fn(),
@@ -1056,6 +1058,36 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  it('closes missing file URL previews while retaining web and ordinary file tab state', async () => {
+    const onTabsStateChange = vi.fn();
+    function Harness({ generation }: { generation: number }) {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['ordinary.html'],
+        active: '__browser__:1',
+        browserTabs: [
+          { id: '__browser__:1', label: 'Offline HTML', url: 'file:///tmp/offline%20missing.html' },
+          { id: '__browser__:2', label: 'Web preview', url: 'https://example.test/' },
+        ],
+      });
+      return <FileWorkspace projectId="restored-offline-file-tabs" projectKind="prototype"
+        files={generation > 0 ? [workspaceFile('ordinary.html')] : []} liveArtifacts={[]} isDeck={false}
+        onRefreshFiles={vi.fn()} tabsState={state} onTabsStateChange={next => {
+          setState(next);
+          onTabsStateChange(next);
+        }} filesGeneration={generation} />;
+    }
+    vi.mocked(checkOfflinePreviewFileExists).mockResolvedValue(false);
+    render(<Harness generation={1} />);
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'], active: '__browser__:2',
+      browserTabs: [{ id: '__browser__:2', label: 'Web preview', url: 'https://example.test/' }],
+    }));
+    expect(checkOfflinePreviewFileExists).toHaveBeenCalledExactlyOnceWith(
+      'restored-offline-file-tabs', 'file:///tmp/offline%20missing.html', null, expect.any(AbortSignal),
+    );
+    expect(screen.queryByRole('tab', { name: 'file:///tmp/offline%20missing.html' })).toBeNull();
+  });
+
   function TabInteractionHarness() {
     const [state, setState] = useState<OpenTabsState>({ tabs: ['a.html', 'b.html', 'c.html'], active: 'b.html' });
     return <FileWorkspace projectId="tab-interaction-test" projectKind="prototype"

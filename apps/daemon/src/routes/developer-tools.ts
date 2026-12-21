@@ -1,8 +1,8 @@
 import type { Express } from 'express';
 import chokidar, { type FSWatcher } from 'chokidar';
 import type { Stats } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { link, lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathContains } from '@open-design/platform';
 import {
@@ -228,7 +228,7 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   developerTools: DeveloperToolsService;
   /** Isolated-browser checks and URL screenshots are injected by the server. */
   observePreviewPage: (url: string) => Promise<RepresentativePageObservation>;
-  capturePreviewPage: (url: string) => Promise<string | null>;
+  capturePreviewPage: (url: string, options?: { exactTarget?: boolean }) => Promise<string | null>;
   /** Convert a page the running preview already rendered into an offline document. */
   captureOfflinePage: (url: string) => Promise<OfflinePageCapture>;
   gitRuntimeSync?: GitRuntimeSync;
@@ -267,17 +267,19 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
   const coverJobs = new Map<string, Promise<void>>();
   const coverForceRequested = new Map<string, boolean>();
   const coverForcedFollowUps = new Map<string, Promise<void>>();
+  const linkedCoverJobs = new Map<string, Promise<void>>();
   const previewWatchers = new Map<string, PreviewWatcherEntry>();
   /** Best-effort preview cover: only replaces a blank or missing cover so a
    * good static-file cover is not overwritten by an unverified screenshot. */
   async function storePreviewCover(projectId: string, screenshotBase64: string,
     metadata: ProjectMetadata | null | undefined,
-    options: { force?: boolean } = {}): Promise<void> {
+    options: { force?: boolean; fallbackOnly?: boolean } = {}): Promise<void> {
     const existing = (await readProjectCover(
       ctx.paths.PROJECTS_DIR,
       projectId,
       metadata,
     ))?.buffer;
+    if (options.fallbackOnly && existing) return;
     if (!options.force && existing && existing.length > 0 && !await isLikelyBlankCover(existing)) return;
     const buffer = Buffer.from(screenshotBase64, 'base64');
     const normalized = await normalizeProjectCover(buffer);
@@ -294,10 +296,25 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       metadata,
     );
     await mkdir(path.dirname(coverFile), { recursive: true });
-    await writeFile(tempCoverFile, normalized);
-    await rename(tempCoverFile, coverFile);
+    if (options.fallbackOnly) {
+      const temporary = `${tempCoverFile}.${randomUUID()}`;
+      await writeFile(temporary, normalized, { flag: 'wx' });
+      try {
+        // A task file or preview can produce a cover while the fallback is
+        // rendering. Publish only if that destination is still unoccupied.
+        await link(temporary, coverFile);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
+        throw error;
+      } finally {
+        await unlink(temporary).catch(() => {});
+      }
+    } else {
+      await writeFile(tempCoverFile, normalized);
+      await rename(tempCoverFile, coverFile);
+    }
     updateProject(ctx.db, projectId, { coverDigest: digest });
-    void ctx.syncPreviewCoverToHdw?.(projectId, normalized, metadata).catch(() => {});
+    if (!options.fallbackOnly) void ctx.syncPreviewCoverToHdw?.(projectId, normalized, metadata).catch(() => {});
     ctx.notifyPreviewCoverChanged?.(projectId, digest);
   }
   async function hasHealthyCover(
@@ -374,6 +391,45 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     metadata: ProjectMetadata | null | undefined,
     options: { force?: boolean } = {}): void {
     void captureCover(projectId, key, projectDir, metadata, options).catch(() => {});
+  }
+
+  function captureLinkedFileCoverFallback(options: {
+    projectId: string;
+    conversationId: string;
+    projectDir: string;
+    metadata?: ProjectMetadata | null;
+    tryTaskOutput: () => Promise<boolean>;
+    openLinkedPreview: () => Promise<{ url: string; close: () => void } | null>;
+  }): Promise<void> {
+    const { projectId, conversationId, projectDir, metadata, tryTaskOutput, openLinkedPreview } = options;
+    const existingJob = linkedCoverJobs.get(projectId);
+    if (existingJob) return existingJob.catch(() => {}).then(() => captureLinkedFileCoverFallback(options));
+    const hasCover = async () => {
+      const project = ctx.projectStore.getProject(ctx.db, projectId);
+      if (!project || project.metadata?.teamMirrorRevokedAt) return true;
+      return Boolean(project.coverDigest || await readProjectCover(ctx.paths.PROJECTS_DIR, projectId, metadata));
+    };
+    const job = (async () => {
+      if (await hasCover()) return;
+      const hasTaskOutput = await tryTaskOutput();
+      if (await hasCover()) return;
+      await captureCover(projectId, conversationId, projectDir, metadata).catch(() => {});
+      if (hasTaskOutput || await hasCover() || await tryTaskOutput()) return;
+      const preview = await openLinkedPreview();
+      if (!preview) return;
+      try {
+        const screenshot = await ctx.capturePreviewPage(preview.url, { exactTarget: true });
+        if (screenshot && !await hasCover() && !await tryTaskOutput()) {
+          await storePreviewCover(projectId, screenshot, metadata, { fallbackOnly: true });
+        }
+      } finally {
+        preview.close();
+      }
+    })().finally(() => {
+      linkedCoverJobs.delete(projectId);
+    });
+    linkedCoverJobs.set(projectId, job);
+    return job;
   }
   /** Preview changes happen in the runtime checkout, not the sparse task root. */
   function watchPreviewFiles(projectId: string, key: string, projectDir: string,
@@ -868,6 +924,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     }
   });
   return {
+    captureLinkedFileCoverFallback,
     /** Release the file watchers of conversations that are about to disappear. */
     async closePreviewWatchers(keys: Iterable<string>) {
       for (const key of keys) await closePreviewWatcher(key);

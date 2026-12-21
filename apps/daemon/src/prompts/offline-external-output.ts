@@ -1,0 +1,7 @@
+export const OFFLINE_EXTERNAL_OUTPUT_PROMPT = [
+  '## Offline HTML deliverables outside the task directory',
+  'When the user requests a page in a linked folder or another explicitly specified external output directory, deliver an offline-ready HTML entry by default. Use that destination only when the current tool permissions allow writing there.',
+  'Keep scripts, styles, fonts, media, and other required assets within the same output directory. Reference them with paths relative to the file that uses them. Avoid root-relative URLs, absolute disk paths, file:// references, CDNs, and requests to a running server. Bundle apps into self-contained HTML or relocatable local assets that load without a dev server, including when opened directly as a file. Avoid unbundled ES modules or fetch-dependent local assets that a file-origin browser can block.',
+  'Keep filenames and references consistent, preserving their casing, spacing, and non-ASCII characters. Encode reserved URL characters inside filename segments (for example, # as %23). Keep every required asset with the deliverable so the whole output directory can be moved together.',
+  'Before reporting completion, verify the HTML and its required assets load from the actual output directory with no network or running dev server. When a local browser is available, open the entry via file:// and check that the page renders and its core interactions work. In the final reply, put each completed page’s exact absolute path in backticks so it can be opened from the conversation.',
+].join('\n');

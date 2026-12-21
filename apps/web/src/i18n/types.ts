@@ -2084,15 +2084,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
-  'homeWorkingDir.writeAllow': string;
-  'homeWorkingDir.writeRevoke': string;
-  'homeWorkingDir.writeFailed': string;
-  'homeWorkingDir.writeRevokeFailed': string;
-  'homeWorkingDir.writeConfirmTitle': string;
-  'homeWorkingDir.writeConfirmDescription': string;
   'homeWorkingDir.writeConfirmCancel': string;
   'homeWorkingDir.writeConfirmAllow': string;
-  'homeWorkingDir.writeConfirmBusy': string;
   'linkedDirAccess.agentRequest': string;
   'linkedDirAccess.cliRequest': string;
   'linkedDirAccess.reason': string;
@@ -5226,6 +5219,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.resumeRunCta': string;
   'assistant.outTokens': string;
   'assistant.producedFiles': string;
+  'assistant.linkedDirectoryFile': string;
+  'assistant.openExternalFile': string;
+  'assistant.externalFileMissing': string;
+  'assistant.externalFileOpenFailed': string;
   'assistant.fileEdited': string;
   'assistant.fileGenerated': string;
   'assistant.showMoreProducedFiles': string;

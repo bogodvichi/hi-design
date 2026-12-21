@@ -68,6 +68,18 @@
   flex: 0 1 auto;
 }
 
+.external {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.previewAction {
+  flex-shrink: 0;
+  margin-inline-end: 8px;
+  height: 28px;
+}
+
 .editLabel {
   flex-shrink: 0;
   border: 1px solid #a1e9b0;

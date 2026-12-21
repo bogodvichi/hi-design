@@ -6,7 +6,8 @@ import { isHarmlessSocketOptionError } from "./logging.js";
 
 const OD_ENTRY_URL = `${OD_SCHEME}://app/`;
 const OD_APP_ORIGIN = OD_ENTRY_URL.slice(0, -1);
-const SCOPED_PREVIEW_PATH = /^\/api\/projects\/[^/]+\/preview\/[A-Za-z0-9_-]{8,128}\/.+$/u;
+const SCOPED_PREVIEW_PATH = /^\/api\/projects\/[^/]+\/preview\/(?:linked\/)?[A-Za-z0-9_-]{8,128}\/.+$/u;
+const LINKED_PREVIEW_SCOPE = /^\/api\/projects\/[^/]+\/preview\/linked\/[a-f0-9-]{36}\//u;
 type OdProtocolFetch = (request: Request) => Promise<Response>;
 
 /**
@@ -250,12 +251,22 @@ export function createLoopbackBypassFetch(
  *    requests per the CSS Fonts spec; od:// is reachable only from this
  *    app's own renderer, so the wildcard leaks nothing.
  */
-function sanitizeProxyResponseHeaders(headers: Headers): Headers {
+function sanitizeProxyResponseHeaders(headers: Headers, target: URL): Headers {
   const out = new Headers(headers);
   out.delete("content-encoding");
   out.delete("content-length");
   out.delete("transfer-encoding");
   out.set("Access-Control-Allow-Origin", "*");
+  const previewScope = target.pathname.match(LINKED_PREVIEW_SCOPE)?.[0];
+  const policy = out.get("Content-Security-Policy");
+  if (previewScope && policy) {
+    // Keep the same file scope when the document is served to the renderer
+    // over od:// instead of the loopback HTTP transport.
+    out.set("Content-Security-Policy", policy.replaceAll(
+      `${target.origin}${previewScope}`,
+      `${OD_APP_ORIGIN}${previewScope}`,
+    ));
+  }
   return out;
 }
 
@@ -264,6 +275,7 @@ async function fetchOdTargetOnce(
   target: string,
   fetchImpl: OdProtocolFetch,
 ): Promise<Response> {
+  const targetUrl = new URL(target);
   const controller = new AbortController();
   const abortUpstream = () => controller.abort();
   if (request.signal != null) {
@@ -276,7 +288,7 @@ async function fetchOdTargetOnce(
   // through both proxy transports. The daemon still validates the scope
   // and workspace access before serving the file.
   if (request.method === "GET" && request.url.startsWith(OD_ENTRY_URL)
-    && headers.get("origin") === OD_APP_ORIGIN && SCOPED_PREVIEW_PATH.test(new URL(target).pathname)) {
+    && headers.get("origin") === OD_APP_ORIGIN && SCOPED_PREVIEW_PATH.test(targetUrl.pathname)) {
     headers = new Headers(headers);
     headers.set("origin", "null");
   }
@@ -295,7 +307,7 @@ async function fetchOdTargetOnce(
     return new Response(null, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: sanitizeProxyResponseHeaders(upstream.headers),
+      headers: sanitizeProxyResponseHeaders(upstream.headers, targetUrl),
     });
   }
   const reader = upstream.body.getReader();
@@ -322,7 +334,7 @@ async function fetchOdTargetOnce(
   return new Response(body, {
     status: upstream.status,
     statusText: upstream.statusText,
-    headers: sanitizeProxyResponseHeaders(upstream.headers),
+    headers: sanitizeProxyResponseHeaders(upstream.headers, targetUrl),
   });
 }
 

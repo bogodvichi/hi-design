@@ -1,8 +1,10 @@
 import { type ReactNode, useId, useMemo, useState } from 'react';
+import { Button } from '@open-design/components';
+import type { LinkedFileChange } from '@open-design/contracts';
 import { isOpenDesignHostAvailable } from '@open-design/host';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useT } from '../i18n';
-import { projectFileUrl } from '../providers/registry';
+import { LinkedPreviewFileMissingError, openLinkedFileInBrowser, projectFileUrl } from '../providers/registry';
 import type { FileOpEntry } from '../runtime/file-ops';
 import { inferProjectFileKind } from '../utils/project-file-kind';
 import { Icon, type IconName } from './Icon';
@@ -10,8 +12,9 @@ import { notifyToast } from './toast-context';
 import type { ProjectFile } from '../types';
 import styles from './FileOpsSummary.module.css';
 
-export type TurnFile = { operation: FileOpEntry; file?: ProjectFile }
-  | { operation?: undefined; file: ProjectFile };
+export type TurnFile = { operation: FileOpEntry; file?: ProjectFile; linkedFile?: undefined }
+  | { operation?: undefined; file: ProjectFile; linkedFile?: undefined }
+  | { operation?: undefined; file?: undefined; linkedFile: LinkedFileChange };
 
 interface Props {
   entries: TurnFile[];
@@ -48,11 +51,11 @@ export function FileOpsSummary({
   const hiddenFileCount = entries.length - VISIBLE_FILE_COUNT;
   const visibleEntries = expanded ? orderedEntries : orderedEntries.slice(0, VISIBLE_FILE_COUNT);
   const rows = visibleEntries.map(({ entry, kind, isNew }) => {
-    const { file, operation } = entry;
-    const name = file?.name ?? operation?.path;
+    const { file, operation, linkedFile } = entry;
+    const name = file?.name ?? operation?.path ?? linkedFileName(linkedFile);
     if (!name) return null;
     const available = !operation || (projectFileNames?.has(name) ?? true);
-    const openFile = available && !operation?.ops.includes('delete') && onRequestOpenFile
+    const openFile = !linkedFile && available && !operation?.ops.includes('delete') && onRequestOpenFile
       ? () => onRequestOpenFile(name)
       : undefined;
     let heading: string | undefined;
@@ -63,14 +66,26 @@ export function FileOpsSummary({
     }
     return (
       <FileSummaryRow
-        key={file?.path || file?.name || operation?.fullPath || name}
+        key={linkedFile ? `linked:${linkedFile.path}` : file?.path || file?.name || operation?.fullPath || name}
         name={name}
-        path={file?.path || operation?.fullPath || name}
+        path={file?.path || operation?.fullPath || linkedFile?.path || name}
         icon={kindIconName(kind)}
         heading={heading}
-        edited={!single && operation?.ops.includes('edit')}
+        edited={!single && (operation?.ops.includes('edit') || linkedFile?.change === 'updated')}
+        external={Boolean(linkedFile)}
         size={file?.size}
         openFile={openFile}
+        openInBrowser={linkedFile && projectId
+          ? () => {
+              void openLinkedFileInBrowser(projectId, linkedFile.path, workspaceContext).catch(error => {
+                notifyToast({
+                  message: t(error instanceof LinkedPreviewFileMissingError
+                    ? 'assistant.externalFileMissing' : 'assistant.externalFileOpenFailed', { name }),
+                  tone: 'error',
+                });
+              });
+            }
+          : undefined}
         downloadUrl={file && projectId ? projectFileUrl(projectId, name, workspaceContext) : undefined}
       />
     );
@@ -145,9 +160,11 @@ export function FileSummaryRow({
   icon,
   heading,
   edited,
+  external,
   size,
   statusText,
   openFile,
+  openInBrowser,
   openDisabled,
   openPending,
   downloadUrl,
@@ -157,21 +174,29 @@ export function FileSummaryRow({
   icon: IconName;
   heading?: string | undefined;
   edited?: boolean | undefined;
+  external?: boolean;
   size?: number | undefined;
   statusText?: string | undefined;
   openFile?: (() => void) | undefined;
+  openInBrowser?: (() => void) | undefined;
   openDisabled?: boolean;
   openPending?: boolean;
   downloadUrl?: string | undefined;
 }) {
   const t = useT();
   const editLabelId = useId();
+  const externalLabelId = useId();
   const headingId = useId();
   const statusId = useId();
-  const description = [edited && editLabelId, statusText ? statusId : heading && headingId].filter(Boolean).join(' ');
+  const description = [external && externalLabelId, edited && editLabelId, statusText ? statusId : heading && headingId].filter(Boolean).join(' ');
   const filename = (
     <span className={styles.fileName}>
       <code className="file-ops-row-path" title={path}>{name}</code>
+      {external ? (
+        <span id={externalLabelId} className={styles.external} role="img" aria-label={t('assistant.linkedDirectoryFile')} title={t('assistant.linkedDirectoryFile')}>
+          <Icon name="external-link" size={12} />
+        </span>
+      ) : null}
       {edited ? (
         <span id={editLabelId} className={styles.editLabel}>
           <span className={styles.editLabelText}>{t('tool.edit')}</span>
@@ -219,6 +244,11 @@ export function FileSummaryRow({
       ) : (
         <div className={mainClassName}>{content}</div>
       )}
+      {openInBrowser ? (
+        <Button variant="ghost" className={styles.previewAction} onClick={openInBrowser} aria-label={t('assistant.openExternalFile', { name })}>
+          {t('assistant.openFile')}
+        </Button>
+      ) : null}
       {downloadUrl ? (
         <a
           className={styles.download}
@@ -245,12 +275,16 @@ function orderTurnFiles(
   const before = preTurnFileNames && new Set(preTurnFileNames);
   const recordedNewFiles = new Set(traceObjectFiles.filter((file) => file.traceObjectReason === 'new').map((file) => file.name));
   return entries.map((entry) => {
-    const { file, operation } = entry;
-    const kind = file?.kind ?? inferProjectFileKind(operation?.path ?? '');
-    const isNew = file && (before ? !before.has(file.name) : recordedNewFiles.has(file.name));
+    const { file, operation, linkedFile } = entry;
+    const kind = file?.kind ?? inferProjectFileKind(operation?.path ?? linkedFileName(linkedFile) ?? '');
+    const isNew = linkedFile ? linkedFile.change === 'created' : file && (before ? !before.has(file.name) : recordedNewFiles.has(file.name));
     const priority = (kind === 'html' ? 0 : 2) + (isNew ? 0 : 1);
     return { entry, kind, isNew, priority };
   }).sort((a, b) => a.priority - b.priority);
+}
+
+function linkedFileName(file: LinkedFileChange | undefined): string | undefined {
+  return file?.path.split(/[/\\]/).pop();
 }
 
 function kindIconName(kind: ProjectFile['kind']): IconName {

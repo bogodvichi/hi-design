@@ -7392,6 +7392,10 @@ async function runProject(args) {
                     (default timeout 120s).
   od project linked-dir-access <id> <dir> --read-only [--json]
                     Revoke that authorization.
+  od project preview-linked-file <id> <absolute-file> [--json]
+                    Get a local read-only preview of a file in a linked directory.
+  od project open-linked-file <id> <absolute-file> [--json]
+                    Open a linked file or external output in the system browser.
   od project list                         List projects.
   od project info <id>                    Print one project.
   od project set-skill <id> <skill-id> [--skill-workspace <id> --skill-member <id>]
@@ -7955,6 +7959,35 @@ Common options:
         const status = ed.available ? 'available' : 'missing';
         console.log(`${ed.id}\t${ed.label}\t${status}`);
       }
+      return;
+    }
+    case 'open-linked-file':
+    case 'preview-linked-file': {
+      const [projectId, filePath] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      const { isAbsolute } = await import('node:path');
+      if (!projectId || !filePath || !isAbsolute(filePath)) {
+        console.error(`Usage: od project ${sub} <id> <absolute-file> [--json]`);
+        process.exit(2);
+      }
+      const body: import('@open-design/contracts').LinkedFilePreviewRequest = sub === 'open-linked-file'
+        ? { filePath, openInBrowser: true }
+        : { filePath };
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/linked-file-preview`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...workspaceHeaders },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'project-not-found');
+      if (sub === 'open-linked-file') {
+        if (flags.json) process.stdout.write(JSON.stringify({ ok: true }, null, 2) + '\n');
+        else console.log('[project] opened the external file in the browser');
+        return;
+      }
+      const result: import('@open-design/contracts').LinkedFilePreviewResponse = await response.json();
+      if ('url' in result) result.url = new URL(result.url, base).href;
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      if ('url' in result) console.log(result.url);
+      else for (const section of result.preview.sections) console.log([section.title, ...section.lines].join('\n'));
       return;
     }
     case 'open-in': {
