@@ -27,6 +27,7 @@ import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.j
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
 import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
+import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
 import { developmentResultMessage } from './storage/development-results.js';
 import { listGitReferenceFiles } from './git-workspace.js';
@@ -12377,7 +12378,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         sections.push(
           `${nativePromptCore
             ? 'Linked directories (writable)'
-            : 'Linked code folders the user authorized you to write to (treat them like the working directory)'}:\n${
+            : 'Linked code folders the user authorized you to write to'}:\n${
             linkedWritableDirs.map((d) => `- \`${d}\``).join('\n')
           }`,
         );
@@ -12543,6 +12544,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      linkedWritableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
       developmentContract,
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;

@@ -246,7 +246,7 @@ describe('/api/chat', () => {
 
   async function conversationTurnFixture(
     projectId: string,
-    { message, skillIds }: Pick<ChatRunCreateRequest, 'message' | 'skillIds'>,
+    { message, skillIds, commentAttachments }: Pick<ChatRunCreateRequest, 'message' | 'skillIds' | 'commentAttachments'>,
   ) {
     const response = await fetch(`${baseUrl}/api/projects/${projectId}/conversations`);
     expect(response.ok).toBe(true);
@@ -264,6 +264,7 @@ describe('/api/chat', () => {
         clientRequestId: randomUUID(),
         currentPrompt: message,
         message,
+        ...(commentAttachments ? { commentAttachments } : {}),
         ...(skillIds ? { skillIds } : {}),
       };
       const started = await fetch(`${baseUrl}/api/runs`, {
@@ -3967,6 +3968,37 @@ setInterval(() => {}, 1000);
     }
   });
 
+  it('scopes preview edits to the annotated copy without changing ordinary unlinked turns', async () => {
+    const projectId = `proj-${randomUUID()}`;
+    const response = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Imported HTML' }),
+    });
+    expect(response.ok).toBe(true);
+    await withFakeAgent('opencode', `
+if (process.argv[2] === 'run') {
+  const input = require('node:fs').readFileSync(0, 'utf8');
+  const scoped = input.includes('A preview comment targets the annotated artifact')
+    && input.includes('Never mirror edits between copies');
+  const annotated = input.includes('file: index.html') && input.includes('#task');
+  console.log(JSON.stringify({ type: 'text', part: { text: 'scope-' + scoped + '-annotation-' + annotated } }));
+}
+`, async () => {
+      const ordinary = await conversationTurnFixture(projectId, { message: 'Create a table' });
+      expect((await ordinary()).events).toContain('scope-false-annotation-false');
+      const edit = await conversationTurnFixture(projectId, {
+        message: 'Rename the header',
+        commentAttachments: [{
+          id: randomUUID(), order: 1, filePath: 'index.html', elementId: 'task', selector: '#task',
+          label: 'Header', comment: 'Rename the header', currentText: 'Task',
+          pagePosition: { x: 10, y: 10, width: 60, height: 20 }, htmlHint: '<th id="task">Task</th>',
+        }],
+      });
+      expect((await edit()).events).toContain('scope-true-annotation-true');
+    });
+  });
+
   it('continues with refreshed linked-dir permissions and keeps the original user turn', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'od-chat-linked-dir-'));
     tempDirs.push(dir);
@@ -3996,6 +4028,16 @@ async function run() {
     if (!response.ok) throw new Error('Write request was rejected: ' + response.status);
   } else if (!input.includes('Update the linked folder') || !input.includes('read-only-folder') || !input.includes('Continue the work in progress')) {
     throw new Error('The continuation lost the prior conversation');
+  }
+  if (writable && (
+    input.includes('treat them like the working directory')
+    || !input.includes('Keep an explicitly chosen external target')
+    || !input.includes('A preview comment targets the annotated artifact')
+    || !input.includes('Never mirror edits between copies')
+    || !input.includes('If the copies differ')
+  )) {
+    console.log(JSON.stringify({ type: 'text', part: { text: 'missing-copy-edit-guard' } }));
+    return;
   }
   console.log(JSON.stringify({ type: 'text', part: { text: writable ? 'writable-folder' : 'read-only-folder' } }));
 }
