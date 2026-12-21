@@ -2,6 +2,7 @@ import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewL
 import path from 'node:path';
 import { redactSecrets } from '../redact.js';
 import { COMPILED_OUTPUT_FILE, isCompiledOutputFile } from '../artifacts/compiled-artifact.js';
+import { TASK_TEMP_FILES_MANIFEST_NAME, taskTempFilesManifestPath } from '../task-temp-files.js';
 
 export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN' : '"$OD_NODE_BIN" "$OD_BIN"';
@@ -33,6 +34,12 @@ const previewEntryConfirmRule = '候选里有多个非静态服务时，先让�
 // directory, so a single turn of parallel calls all failed before any real
 // work started. One turn should fail at most once.
 const shellRule = '执行 Shell 命令时使用平台默认 shell 的语法：Windows 上是 PowerShell，不要用 bash.exe -c 或 Git Bash 执行 PowerShell cmdlet（Get-Content、Get-ChildItem、Select-Object、ForEach-Object、Where-Object 等），Git Bash 里也没有 rg。命令的工作目录必须填写实际存在的目录，拼错会导致进程无法启动。';
+
+const taskTempFilesRule = (manifestPath: string, runtimeRoot?: string) => [
+  `如果确实必须在${runtimeRoot ? '任务目录' : '当前任务目录'}中创建预览或编译流程专用辅助文件，创建后把它登记到 ${JSON.stringify(manifestPath)}，格式为 {"files":["preview.config.json","export.config.js"]} 或 {"files":[{"path":"preview.config.json","reason":"preview-only"}]}。登记路径是任务相对路径；保留已有条目，不要写入凭据或重复登记仓库已有文件。`,
+  `preview.config.json 只有在本次新创建于任务目录时才可登记；仓库本来就有的 preview.config.json 不能登记。${TASK_TEMP_FILES_MANIFEST_NAME} 自身不要登记、不要展示为任务文件。`,
+  'preview-dist 绝对不要登记；它是编译成果物位置，必须保持可见。',
+].join('\n\n');
 
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
@@ -74,6 +81,7 @@ export function developerToolsPrompt(input: {
     '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
     '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
+  const sharedTaskTempFilesRule = taskTempFilesRule(taskTempFilesManifestPath(input.cwd), runtimeRoot);
   const validate = `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
@@ -106,6 +114,7 @@ export function developerToolsPrompt(input: {
       ? `本任务关联 Git 分支。任务目录为 ${JSON.stringify(input.cwd)}，任务专属运行目录为 ${JSON.stringify(runtimeRoot)}（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）。先检查文件再完成工作，不要只提供操作建议。`
       : `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
     '遵守工程已有约定，先检查 package.json、锁文件、入口、路由、环境变量和 API 调用；使用工程匹配的包管理器。保留源工程，避免改写生产配置。',
+    ...runtimeRoot ? [] : [sharedTaskTempFilesRule],
     installRule,
     ...runtimeRules,
     cliUsage,

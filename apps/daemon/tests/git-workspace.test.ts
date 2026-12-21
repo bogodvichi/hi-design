@@ -853,6 +853,45 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(worktreeRoot)).toBe('HEAD');
   });
 
+  it('prepares the runtime runner before rebuilding a nested worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-runner-before-rebuild';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.git'), 'not a gitdir pointer\n', 'utf8');
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, 'hdw-latest.md'), 'pulled\n', 'utf8');
+
+    const readyEvents: Array<{ runnerRoot: string; taskRoot: string }> = [];
+    let runnerWasReadyBeforeWorktreeAdd = false;
+    beforeGitCommand = async (args) => {
+      if (args?.[0] !== 'worktree' || args[1] !== 'add' || !args.includes(worktreeRoot)) return;
+      runnerWasReadyBeforeWorktreeAdd = readyEvents.length > 0;
+    };
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+      onRuntimeRunnerReady: async (runnerRoot, taskRoot) => {
+        readyEvents.push({ runnerRoot, taskRoot });
+      },
+    });
+
+    expect(result?.worktreeRoot).toBe(worktreeRoot);
+    expect(runnerWasReadyBeforeWorktreeAdd).toBe(true);
+    expect(readyEvents.length).toBeGreaterThanOrEqual(2);
+    expect(readyEvents[0]).toMatchObject({ runnerRoot: result?.contextRoot, taskRoot: worktreeRoot });
+    expect(readyEvents.at(-1)).toMatchObject({ runnerRoot: result?.contextRoot, taskRoot: worktreeRoot });
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'hdw-latest.md'), 'utf8')).toBe('pulled\n');
+  });
+
   it('keeps pre-existing task output when the first pull attaches the worktree', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');

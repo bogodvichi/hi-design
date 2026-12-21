@@ -42,6 +42,10 @@ import { resolveBuiltPreviewDocument, resolveBuiltPreviewHtml } from './artifact
 import { bundleStandaloneHtml, StandaloneHtmlExportError } from './artifacts/standalone-html.js';
 import { APPLICATION_BUILD_RECEIPT, captureApplicationBuildSources, prepareApplicationBuild, verifyApplicationBuildBytes } from './artifacts/application-build.js';
 import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
+import {
+  isTaskTempFilePath,
+  readTaskTempFilePaths,
+} from './task-temp-files.js';
 import { assertDependencyReadable, assertDependencyWritable, checkTaskDependencyAccess, collectDependencyArchiveEntries, dependencyForPath, TaskDependencyError, verifyDependencyBytes } from './artifacts/task-dependencies.js';
 import { isTaskProcessPath, TASK_PROCESS_DIRECTORY } from './runtimes/task-process-context.js';
 import {
@@ -257,20 +261,23 @@ export async function listFiles(projectsRoot, projectId, opts = {}) {
   // Skip hidden trees and node_modules for all project roots; conventional
   // build/install output stays visible unless it is stored in one of those.
   await collectFiles(dir, '', out, isIgnoredProjectDirName, dir);
+  const tempFilePaths = await readTaskTempFilePaths(dir);
+  const visible = out.filter((file) => !isTaskTempFilePath(file.name, tempFilePaths));
   // Newest first — matches the visual order users expect after generating.
-  out.sort((a, b) => b.mtime - a.mtime);
+  visible.sort((a, b) => b.mtime - a.mtime);
   const since = Number(opts.since);
   if (Number.isFinite(since) && since > 0) {
-    return out.filter((f) => Number(f.mtime) > since);
+    return visible.filter((f) => Number(f.mtime) > since);
   }
-  return out;
+  return visible;
 }
 
 export async function listProjectFolders(projectsRoot, projectId, opts = {}) {
   const metadata = opts?.metadata;
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const out = [];
-  await collectFolders(dir, '', out, isIgnoredProjectDirName, Boolean(opts?.hideDisplaylessFolders));
+  const tempFilePaths = await readTaskTempFilePaths(dir);
+  await collectFolders(dir, '', out, isIgnoredProjectDirName, Boolean(opts?.hideDisplaylessFolders), tempFilePaths);
   out.sort((a, b) => a.name.localeCompare(b.name));
   return out;
 }
@@ -281,6 +288,7 @@ async function collectFolders(
   out,
   shouldSkipDir?: (name: string) => boolean,
   hideDisplaylessFolders = false,
+  tempFilePaths: Set<string> = new Set(),
 ) {
   let entries = [];
   try {
@@ -294,8 +302,8 @@ async function collectFolders(
     if (e.name.startsWith('.')) continue;
     if (shouldSkipDir?.(e.name)) continue;
     const full = path.join(dir, e.name);
-    if (hideDisplaylessFolders && !(await hasDisplayableEntries(full, shouldSkipDir))) continue;
     const rel = relDir ? `${relDir}/${e.name}` : e.name;
+    if (hideDisplaylessFolders && !(await hasDisplayableEntries(full, shouldSkipDir, tempFilePaths, rel))) continue;
     let st;
     try {
       st = await stat(full);
@@ -310,7 +318,7 @@ async function collectFolders(
       size: 0,
       mtime: st.mtimeMs,
     });
-    await collectFolders(full, rel, out, shouldSkipDir, hideDisplaylessFolders);
+    await collectFolders(full, rel, out, shouldSkipDir, hideDisplaylessFolders, tempFilePaths);
   }
 }
 
@@ -318,6 +326,8 @@ async function collectFolders(
 async function hasDisplayableEntries(
   dir,
   shouldSkipDir?: (name: string) => boolean,
+  tempFilePaths: Set<string> = new Set(),
+  relDir = '',
 ): boolean {
   let entries;
   try {
@@ -330,10 +340,11 @@ async function hasDisplayableEntries(
     if (entry.name.startsWith('.')) continue;
     if (entry.isDirectory()) {
       if (shouldSkipDir?.(entry.name)) continue;
-      if (await hasDisplayableEntries(path.join(dir, entry.name), shouldSkipDir)) return true;
+      const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (await hasDisplayableEntries(path.join(dir, entry.name), shouldSkipDir, tempFilePaths, childRel)) return true;
       continue;
     }
-    return true;
+    if (!isTaskTempFilePath(relDir ? `${relDir}/${entry.name}` : entry.name, tempFilePaths)) return true;
   }
   return false;
 }
@@ -552,6 +563,19 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     throw err;
   }
 
+  const tempFilePaths = await readTaskTempFilePaths(projectRoot);
+  const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
+  const archiveTempFilePaths = new Set([...tempFilePaths].filter((entryPath) => (
+    !archivePrefix
+      ? true
+      : entryPath === archivePrefix || entryPath.startsWith(`${archivePrefix}/`)
+  )).map((entryPath) => (
+    archivePrefix && entryPath === archivePrefix
+      ? archivePrefix
+      : archivePrefix
+        ? entryPath.slice(archivePrefix.length + 1)
+        : entryPath
+  )));
   const htmlReview = options?.format === 'html-review';
   const interactionReview = options?.format === 'interaction-review';
   const reviewArchive = htmlReview || interactionReview;
@@ -559,8 +583,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined, { allowSourceWhenOutputMissing: interactionReview })
     : null;
   const entries = [];
-  await collectArchiveEntries(archiveRoot, '', entries);
-  const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
+  await collectArchiveEntries(archiveRoot, '', entries, false, archiveTempFilePaths);
   const { entries: dependencyEntries, authority } = await collectDependencyArchiveEntries(projectRoot, entries, metadata?.runtimeDependencies, options?.dependencyAccess, options?.recoverDependency);
   const { entries: applicationEntries } = compiledReview ? { entries: [] } : await collectPreparedApplicationBuildEntries(projectRoot,
     entries.map(entry => path.posix.join(archivePrefix, entry.relPath)), metadata,
@@ -701,6 +724,7 @@ export async function createBatchArchiveStream(projectsRoot, projectId, fileName
   const projectRoot = resolveProjectDir(projectsRoot, projectId, metadata);
   const eligible = [];
   const rejected = [];
+  const tempFilePaths = await readTaskTempFilePaths(projectRoot);
 
   for (const name of fileNames) {
     let filePath;
@@ -724,6 +748,11 @@ export async function createBatchArchiveStream(projectsRoot, projectId, fileName
     }
     if (hidden) {
       rejected.push({ name, reason: 'hidden segments are not eligible for archive' });
+      continue;
+    }
+    const relativeName = path.relative(projectRoot, filePath).split(path.sep).join('/');
+    if (isTaskTempFilePath(relativeName, tempFilePaths)) {
+      rejected.push({ name, reason: 'temporary task helper files are not eligible for archive' });
       continue;
     }
     if (path.basename(filePath).endsWith('.artifact.json')) {
@@ -1007,7 +1036,13 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
   }
 }
 
-async function collectArchiveEntries(dir, relDir, out, preparedBuild = false) {
+async function collectArchiveEntries(
+  dir,
+  relDir,
+  out,
+  preparedBuild = false,
+  tempFilePaths: Set<string> = new Set(),
+) {
   let entries = [];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -1022,10 +1057,11 @@ async function collectArchiveEntries(dir, relDir, out, preparedBuild = false) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (!preparedBuild && isIgnoredProjectDirName(e.name)) continue;
-      await collectArchiveEntries(full, rel, out, preparedBuild);
+      await collectArchiveEntries(full, rel, out, preparedBuild, tempFilePaths);
       continue;
     }
     if (e.name.endsWith('.artifact.json')) continue;
+    if (isTaskTempFilePath(rel, tempFilePaths)) continue;
     const st = await lstat(full);
     // A directory entry can be swapped for a symlink between readdir() and
     // metadata collection. Keep the archive allowlist fail-closed; the lazy
