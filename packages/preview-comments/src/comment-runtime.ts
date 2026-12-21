@@ -3,7 +3,7 @@ type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } | undefined };
 type Position = {
-  replay?: { steps: unknown[] };
+  replay?: { view?: string; steps: unknown[] };
   anchorId?: string;
   pageId?: string;
   homePoint?: unknown;
@@ -43,8 +43,20 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   const recent = new Map<string, string[]>();
   const frameSources = new Map<string, string>();
   const frameComments = new Map<string, string>();
-  const framePages = new Map<string, string>();
+  const frameViews = new Map<string, string>();
   let native = false;
+  // Single-page apps can share a source and URL across distinct tabs and dialogs.
+  // This only selects a candidate frame. The bridge still verifies the target.
+  function viewKey(pageId: string | undefined, position: Position) {
+    if (pageId) return 'page:' + pageId;
+    return position.replay?.view ? 'view:' + position.replay.view : undefined;
+  }
+  function forgetFrame(frame: string) {
+    recent.delete(frame);
+    frameSources.delete(frame);
+    frameComments.delete(frame);
+    frameViews.delete(frame);
+  }
   function identity(comment: T) {
     const { anchorId, artifactAnchor } = comment.position;
     return anchorId && artifactAnchor?.sourceRevision
@@ -77,10 +89,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
       if (mounted) {
-        recent.delete(mounted);
-        frameSources.delete(mounted);
-        frameComments.delete(mounted);
-        framePages.delete(mounted);
+        forgetFrame(mounted);
         return request(comment);
       }
       if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
@@ -105,11 +114,11 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         recent.clear();
         frameSources.clear();
         frameComments.clear();
-        framePages.clear();
+        frameViews.clear();
       }
       const key = identity(comment);
       const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
-      const pageId = comment.position.pageId;
+      const view = viewKey(comment.position.pageId, comment.position);
       if (key && host.canReplay(comment)) {
         if (state.visible && recent.get(state.visible)?.includes(key)) {
           return request(comment, undefined, comment.position.replay?.steps.length ? state.visible : undefined);
@@ -118,16 +127,16 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
           if (keys.includes(key)) return request(comment, undefined, frame);
         }
       }
-      if (sourceRevision && pageId) {
+      if (sourceRevision && view) {
         for (const [frame, frameSource] of frameSources) {
-          if (frame !== state.visible && frameSource === sourceRevision && framePages.get(frame) === pageId) {
+          if (frame !== state.visible && frameSource === sourceRevision && frameViews.get(frame) === view) {
             request(comment, undefined, frame);
             return;
           }
         }
       }
       if (state.visible && sourceRevision && frameSources.get(state.visible) === sourceRevision
-        && (!pageId || framePages.get(state.visible) === pageId)
+        && (!view || frameViews.get(state.visible) === view)
         && frameComments.get(state.visible) !== comment.id) {
         request(comment, 'reuse');
         return;
@@ -140,7 +149,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       const { comment, homeOnly } = focus;
       const { position } = comment;
       if (focus.mountedOnly && pending && (!valid || data.hidden || data.locationKind !== 'exact')) {
-        recent.delete(pending);
+        forgetFrame(pending);
         request(comment);
         return false;
       }
@@ -161,7 +170,9 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       if (confirmed && sourceRevision && valid && !data.hidden && data.locationKind === 'exact') {
         frameSources.set(confirmed, sourceRevision);
         frameComments.set(confirmed, comment.id);
-        if (data.pageId) framePages.set(confirmed, data.pageId);
+        const view = viewKey(data.pageId, comment.position);
+        if (view) frameViews.set(confirmed, view);
+        else frameViews.delete(confirmed);
       }
       if (!native && confirmed && key && valid && !data.hidden && data.locationKind === 'exact') {
         // Opening a modal changes the usable branch even if the original DOM survives behind it.
@@ -169,13 +180,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         const keys = popup ? [] : recent.get(confirmed) ?? [];
         recent.delete(confirmed);
         recent.set(confirmed, [key, ...keys.filter(value => value !== key)].slice(0, 8));
-        if (recent.size > 4) {
-          const evicted = recent.keys().next().value!;
-          recent.delete(evicted);
-          frameSources.delete(evicted);
-          frameComments.delete(evicted);
-          framePages.delete(evicted);
-        }
+        if (recent.size > 4) forgetFrame(recent.keys().next().value!);
       }
       publish({ visible: confirmed, pending: null, focus: null });
       return true;
@@ -186,7 +191,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       recent.clear();
       frameSources.clear();
       frameComments.clear();
-      framePages.clear();
+      frameViews.clear();
       if (!keepFocus) stop();
       publish({ visible: null, pending: null, focus: keepFocus ? state.focus : null });
     },

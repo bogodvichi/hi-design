@@ -290,7 +290,7 @@ function expectCommentPin(comment: PreviewComment) {
   expect(time.textContent).toBe(time.querySelector('time')!.textContent);
 }
 
-async function focusSavedComment(trigger: Element, comment: PreviewComment) {
+async function focusSavedComment(trigger: Element, comment: PreviewComment, beforeResult?: () => Promise<void>) {
   const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
   const post = vi.spyOn(source, 'postMessage');
   const start = post.mock.calls.length;
@@ -301,6 +301,7 @@ async function focusSavedComment(trigger: Element, comment: PreviewComment) {
     expect(focus?.requestId).toBeTypeOf('string');
     return focus;
   });
+  await beforeResult?.();
   act(() => window.dispatchEvent(new MessageEvent('message', { source, data: {
     ...request, type: 'od:comment-focus-result', locationKind: 'exact', outcome: 'located', hidden: false,
   } })));
@@ -1760,6 +1761,11 @@ describe('FileViewer SVG artifacts', () => {
     const context = teamWorkspaceContext();
     const file = baseFile({ name: 'published.html', path: 'published.html', mime: 'text/html', kind: 'html' });
     const html = '<main><h1>Published preview heading</h1></main>';
+    const comment: PreviewComment = {
+      id: 'shared-comment', projectId: 'shared-task', conversationId: 'conversation-1', filePath: file.name,
+      elementId: 'heading', selector: 'h1', label: 'Heading', text: 'Published preview heading', htmlHint: '<h1>',
+      position: freePinPosition(40, 52), note: 'Check heading', status: 'open', createdAt: 1, updatedAt: 1,
+    };
     const scopedUrl = '/api/projects/shared-task/preview/published-scope/published.html';
     const overviewUrl = '/api/hdw/api/workspaces/ws-1/overview';
     const overview = { revision: 1, folderSequence: 0, role: 'member', canEdit: false,
@@ -1789,7 +1795,7 @@ describe('FileViewer SVG artifacts', () => {
     const renderSurface = (task: boolean) => <IframeKeepAliveProvider>
       <WorkspaceOverviewPanel active={!task} workspaceId={context.workspaceId} workspaceContext={context} onOpenSource={() => openTask()} />
       {task && <FileViewer projectId="shared-task" projectKind="prototype" file={file}
-        previewRunActive={false} onManualEditExitHandlerChange={() => {}} />}
+        previewComments={[comment]} previewRunActive={false} onManualEditExitHandlerChange={() => {}} />}
     </IframeKeepAliveProvider>;
     try {
       const view = renderWithProjectWorkspace(renderSurface(false), context);
@@ -1806,7 +1812,12 @@ describe('FileViewer SVG artifacts', () => {
       expect(view.container.querySelector('.viewer-body > .viewer-loading')).toBeNull();
       expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
       expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
-      await act(async () => finishSourceRead(new Response(html, { headers: { 'content-type': 'text/html' } })));
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      await focusSavedComment(await screen.findByTestId('comment-side-item'), comment, async () => {
+        await act(async () => finishSourceRead(new Response(html, { headers: { 'content-type': 'text/html' } })));
+      });
+      expect(screen.getByTestId('comment-popover')).toHaveTextContent(comment.note);
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
       await act(async () => finishValidation(Response.json(overview)));
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
       fireEvent.click(screen.getByRole('tab', { name: 'Code' }));

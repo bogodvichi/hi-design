@@ -10049,12 +10049,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const savedLayout = activePreviewCommentId
     ? previewComments.find((comment) => comment.id === activePreviewCommentId)?.position : undefined;
   const savedLayoutPoint = savedLayout?.contentPoint;
-  // Free points depend on the captured layout. Element offsets can follow
-  // a wider canvas, but keep the recorded layout when fitting a narrow one.
-  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay
+  // Only free points depend on the captured layout. Element anchors follow the current canvas.
+  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay?.kind === 'point'
     && savedLayoutPoint?.viewportWidth && savedLayoutPoint.viewportHeight
     && savedLayoutPoint.viewportWidth <= 8192 && savedLayoutPoint.viewportHeight <= 8192
-    && (savedLayout.replay.kind === 'point' || savedLayoutPoint.viewportWidth >= desktopCommentCanvasSize.width)
     ? { width: savedLayoutPoint.viewportWidth, height: savedLayoutPoint.viewportHeight } : null;
   const coordinateComment = Boolean(activeCommentTarget && !savedLayoutPoint && (
     isFreePreviewCommentId(activeCommentTarget.elementId)
@@ -11436,7 +11434,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
   const srcDocTransportGeneration = srcDocTransport.generation;
-  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, srcDocTransport.sourceFingerprint, reloadKey]);
+  // Resolving the local source must not cancel focus in an unchanged published document.
+  const commentDocumentKey = publishedSrcDoc ?? srcDocTransport.sourceFingerprint;
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, commentDocumentKey, reloadKey]);
   const srcDoc = srcDocTransport.srcDoc;
   const expectedSrcDocTransportGenerationRef = useRef(srcDocTransportGeneration);
   expectedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
@@ -12981,6 +12981,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     original?.postMessage({ type: 'od:comment-projection', paused: true }, '*');
     return () => original?.postMessage({ type: 'od:comment-projection', paused: false }, '*');
   }, [boardMode, commentsUseUrlFrame, inTabPresent, replayCoversPreview, workspaceActive]);
+
+  // Parked replays resize with the active canvas. Only the current frame
+  // needs to recompute its markers while a comment is being located.
+  useLayoutEffect(() => {
+    const target = commentReplayFrame?.contentWindow;
+    if (!target || !workspaceActive || !boardMode) return;
+    target.postMessage({ type: 'od:comment-projection', paused: false }, '*');
+    return () => target.postMessage({ type: 'od:comment-projection', paused: true }, '*');
+  }, [boardMode, commentReplayFrame, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
@@ -16474,9 +16483,9 @@ async function openReviewListModal() {
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !pendingPreviewCommentActivation) return;
-    // On the first visit the empty transport is replaced when the file
-    // arrives. Starting focus on that transport cancels it during reset.
-    if (applicationPending || previewSource === null && !applicationFailed) {
+    // A published frame has its own comment bridge and may never get an
+    // inlined source. For local previews, wait until the empty frame is replaced.
+    if (applicationPending || (!commentsUseUrlFrame && previewSource === null && !applicationFailed)) {
       setBoardMode(true);
       return;
     }
@@ -16490,7 +16499,7 @@ async function openReviewListModal() {
     }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, applicationFailed, applicationPending, inTabPresent, pendingPreviewCommentActivation,
+  }, [allSideComments, applicationFailed, applicationPending, commentsUseUrlFrame, inTabPresent, pendingPreviewCommentActivation,
     previewSource, projectResourceReadBlocked, workspaceActive]);
   const activeNestedComment = isNestedPreviewCommentId(activeCommentTarget?.elementId);
   const activeCommentTargetOnPage = (activeNestedComment || !activeCommentTarget?.position.pageId
