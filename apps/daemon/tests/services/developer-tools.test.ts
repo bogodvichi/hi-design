@@ -698,8 +698,11 @@ it('compiles a branch that can only start a local service through static templat
   // Static templates first; the running preview page only without a template.
   expect(service).toContain('路径一（存在静态模板）');
   expect(service).toContain('public、views、static、templates、client');
-  expect(service).toContain('路径二（确实没有静态模板，页面完全靠接口数据渲染）');
-  expect(service).toContain('capture-offline-page --file <preview-dist/xxx.html> [--path <页面路由>]');
+  expect(service).toContain('路径二（确实没有静态模板，页面靠服务运行时渲染）');
+  expect(service).toContain('功能串联（两条路径通用）：不要只产出一个页面就结束');
+  expect(service).toContain('URL 路由的（每个模块是独立路由）就逐页执行 capture-offline-page');
+  expect(service).toContain('登录模拟与业务页面获取（路径二，服务有登录/认证时必做）');
+  expect(service).toContain('登录页的账号、密码、验证码等输入框要预填 mock 要求的固定输入值');
   expect(service).toContain('预览服务已在运行时直接复用；未运行时该命令会自动启动托管预览服务');
   // The managed preview and a temporary data-fetching service must stay apart.
   expect(service).toContain('本流程有两类本地服务，必须严格区分：① 托管预览服务');

@@ -1,4 +1,5 @@
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from './artifact-output-dirs.js';
+import { TASK_TEMP_FILES_MANIFEST_NAME } from './task-temp-files.js';
 
 // Exact directory names that should not be listed or watched for folder-backed
 // projects. Dot-prefixed directories are handled separately where directory
@@ -38,6 +39,7 @@ const AGENT_SCRATCH_DIRECTORY_NAMES = ['tmp', 'temp', 'scratch', '.scratch'] as 
 
 /** Agent-facing namespaces that are daemon state, not repository content. */
 const PROJECT_GIT_PRIVATE_DIRECTORY_NAMES = new Set(['.od-skills', '.od-resources']);
+const PROJECT_GIT_PRIVATE_FILE_NAMES = new Set([TASK_TEMP_FILES_MANIFEST_NAME]);
 
 /**
  * Repository-level excludes written into `info/exclude` for every managed task
@@ -55,7 +57,8 @@ export const PROJECT_GIT_EXCLUDE_RULES: readonly string[] = [
   ]),
 ]
   .filter((name) => name !== '.git')
-  .map((name) => `/${name}/`);
+  .map((name) => `/${name}/`)
+  .concat([...PROJECT_GIT_PRIVATE_FILE_NAMES].map((name) => `/${name}`));
 
 /**
  * Pathspec shared by every managed Git staging operation. File-version
@@ -98,6 +101,7 @@ export function isProjectGitExcludedPath(relativePath: string): boolean {
   return segments.some((segment) => (
     segment === '.file-versions'
     || segment === '.od-process'
+    || PROJECT_GIT_PRIVATE_FILE_NAMES.has(segment)
     || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segment)
     || PROJECT_GIT_PRIVATE_DIRECTORY_NAMES.has(segment)
   ));

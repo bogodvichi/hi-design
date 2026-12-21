@@ -8073,14 +8073,13 @@ function HtmlViewer({
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const isVueProject = projectFramework === 'vue';
-  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file);
   const {
     state: vueShareCompileState,
     artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
-    enabled: shareCompileRequired,
+    enabled: isVueProject || isProjectHtmlFile(file),
     projectId,
     conversationId: previewConversationId,
     workspaceContext,
@@ -8088,6 +8087,8 @@ function HtmlViewer({
     onDevelopmentPrompt,
     onDevelopmentError,
   });
+  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
+    || vueShareCompileState === 'building';
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);

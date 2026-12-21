@@ -2374,6 +2374,11 @@ async function prepareProjectGitWorktreeUnlocked(
     );
   }
 
+  // Prepare the runner before any destructive worktree replacement. The call
+  // below still re-ensures after creation because only the new task root can
+  // establish the post-rebuild mirror and watcher.
+  await ensureProjectRuntimeRunnerForPreparation(input);
+
   // The nested layout is the only one that owns a `.worktree` to replace. A
   // legacy task root resolves to itself and must never be emptied or removed.
   if (nestedLayout && rootStat) {

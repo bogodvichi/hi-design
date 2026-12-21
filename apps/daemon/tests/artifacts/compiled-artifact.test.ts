@@ -203,6 +203,32 @@ it('derives compiled status from the task root preview-dist and source freshness
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it('ignores preview.config.json when deciding whether a compiled build is stale', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-preview-config-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><title>Compiled</title>');
+
+    const build = await beginCompiledArtifact(root, 'conversation', {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    });
+    expect((await completeCompiledArtifact(root, 'conversation', build.id, 'preview-dist/index.html')).status)
+      .toBe('ready');
+
+    const configUpdatedAt = Date.now() + 100;
+    await writeFile(path.join(root, 'preview.config.json'), '{"static":true}\n', 'utf8');
+    await utimes(path.join(root, 'preview.config.json'), new Date(configUpdatedAt), new Date(configUpdatedAt));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('ready');
+
+    const sourceUpdatedAt = configUpdatedAt + 100;
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 2', 'utf8');
+    await utimes(path.join(root, 'main.ts'), new Date(sourceUpdatedAt), new Date(sourceUpdatedAt));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it('delivers only a preview-dist output without a receipt and keeps it shareable once sources change', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'compiled-dynamic-delivery-'));
   const past = 1_700_000_000_000, built = 1_700_000_100_000, edited = 1_700_000_200_000;
@@ -219,6 +245,8 @@ it('delivers only a preview-dist output without a receipt and keeps it shareable
     await writeFile(path.join(root, 'preview-dist/index.html'), html);
     for (const file of ['package.json', 'index.html', 'main.ts', 'dist/index.html']) await utimes(path.join(root, file), new Date(past), new Date(past));
     await utimes(path.join(root, 'preview-dist/index.html'), new Date(built), new Date(built));
+    await writeFile(path.join(root, 'preview.config.json'), '{"static":true}\n', 'utf8');
+    await utimes(path.join(root, 'preview.config.json'), new Date(edited), new Date(edited));
     const delivery = await resolveCompiledDelivery(root, 'index.html');
     expect(delivery?.file).toBe('preview-dist/index.html');
     expect(delivery?.buffer.toString()).toBe(html);

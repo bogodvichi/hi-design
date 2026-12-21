@@ -2320,7 +2320,7 @@ export function ProjectView({
   // published head); the owner uploads (a local edit hasn't published yet).
   // The two are mutually exclusive — a project has exactly one writer — so at
   // most one of these is ever true.
-  const fileSyncBadge: 'downloading' | 'uploading' | null = projectCollab.downloadPending
+  const collabFileSyncBadge: 'downloading' | 'uploading' | null = projectCollab.downloadPending
     ? 'downloading'
     : projectCollab.enabled && projectCollab.isOwner && projectCollab.syncState === 'pending_upload'
       ? 'uploading'
@@ -3194,6 +3194,12 @@ export function ProjectView({
       && projectGitWorktreeInitialization.projectId === project.id
       && projectGitWorktreeInitialization.conversationId === activeConversationId,
   );
+  const gitRepositoryPreparing =
+    currentConversationGitWorktreeInitializing
+    || developerToolsStatusSnapshot.status?.capabilities?.checkoutPending === true;
+  const fileSyncBadge: 'downloading' | 'uploading' | null = gitRepositoryPreparing
+    ? 'downloading'
+    : collabFileSyncBadge;
   const currentConversationControlStreaming =
     currentConversationStreaming || currentConversationHasProgrammaticBrandExtractionRun;
   const currentConversationBusy = currentConversationLoading

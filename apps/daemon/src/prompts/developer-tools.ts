@@ -2,6 +2,7 @@ import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewL
 import path from 'node:path';
 import { redactSecrets } from '../redact.js';
 import { COMPILED_OUTPUT_FILE, isCompiledOutputFile } from '../artifacts/compiled-artifact.js';
+import { TASK_TEMP_FILES_MANIFEST_NAME, taskTempFilesManifestPath } from '../task-temp-files.js';
 
 export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN' : '"$OD_NODE_BIN" "$OD_BIN"';
@@ -33,6 +34,12 @@ const previewEntryConfirmRule = '候选里有多个非静态服务时，先让�
 // directory, so a single turn of parallel calls all failed before any real
 // work started. One turn should fail at most once.
 const shellRule = '执行 Shell 命令时使用平台默认 shell 的语法：Windows 上是 PowerShell，不要用 bash.exe -c 或 Git Bash 执行 PowerShell cmdlet（Get-Content、Get-ChildItem、Select-Object、ForEach-Object、Where-Object 等），Git Bash 里也没有 rg。命令的工作目录必须填写实际存在的目录，拼错会导致进程无法启动。';
+
+const taskTempFilesRule = (manifestPath: string, runtimeRoot?: string) => [
+  `如果确实必须在${runtimeRoot ? '任务目录' : '当前任务目录'}中创建预览或编译流程专用辅助文件，创建后把它登记到 ${JSON.stringify(manifestPath)}，格式为 {"files":["preview.config.json","export.config.js"]} 或 {"files":[{"path":"preview.config.json","reason":"preview-only"}]}。登记路径是任务相对路径；保留已有条目，不要写入凭据或重复登记仓库已有文件。`,
+  `preview.config.json 只有在本次新创建于任务目录时才可登记；仓库本来就有的 preview.config.json 不能登记。${TASK_TEMP_FILES_MANIFEST_NAME} 自身不要登记、不要展示为任务文件。`,
+  'preview-dist 绝对不要登记；它是编译成果物位置，必须保持可见。',
+].join('\n\n');
 
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
@@ -74,6 +81,7 @@ export function developerToolsPrompt(input: {
     '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
     '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
+  const sharedTaskTempFilesRule = taskTempFilesRule(taskTempFilesManifestPath(input.cwd), runtimeRoot);
   const validate = `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
@@ -106,6 +114,7 @@ export function developerToolsPrompt(input: {
       ? `本任务关联 Git 分支。任务目录为 ${JSON.stringify(input.cwd)}，任务专属运行目录为 ${JSON.stringify(runtimeRoot)}（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）。先检查文件再完成工作，不要只提供操作建议。`
       : `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
     '遵守工程已有约定，先检查 package.json、锁文件、入口、路由、环境变量和 API 调用；使用工程匹配的包管理器。保留源工程，避免改写生产配置。',
+    ...runtimeRoot ? [] : [sharedTaskTempFilesRule],
     installRule,
     ...runtimeRules,
     cliUsage,
@@ -150,8 +159,10 @@ export function developerToolsPrompt(input: {
       '适用范围自检：本流程只用于已关联 Git 分支、且该分支具备本地服务自启动能力的仓库。执行中发现当前分支已没有可启动的本地服务入口时立即停止并报告原因，不要生成或登记任何 preview-dist 成果物。',
       goal,
       '先分析页面来源，再在下面两条路径中只选一条执行。',
-      '路径一（存在静态模板）：public、views、static、templates、client 等目录或显式 HTML 入口中存在页面模板时，直接基于模板生成离线 HTML，写入运行目录根下的 preview-dist/xxx.html，并完成接口 mock、路径修正和渲染正确性验证。这条路径不需要启动任何服务。',
-      `路径二（确实没有静态模板，页面完全靠接口数据渲染）：先按下面的 mock 策略准备好数据，再执行 ${shortCli} capture-offline-page --file <preview-dist/xxx.html> [--path <页面路由>]，把托管预览服务渲染出的页面转换成离线页面并写入该文件。预览服务已在运行时直接复用；未运行时该命令会自动启动托管预览服务。自动启动失败时，先把可复用的启动配置写入 ${JSON.stringify(serviceConfigPath)} 并执行 ${shortCli} prompt-preview，再重试 capture-offline-page。`,
+      '路径一（存在静态模板）：public、views、static、templates、client 等目录或显式 HTML 入口中存在页面模板时，逐个模板生成离线 HTML，写入运行目录根下的 preview-dist/<页面名>.html，并完成接口 mock、路径修正和渲染正确性验证。这条路径不需要启动任何服务。',
+      `路径二（确实没有静态模板，页面靠服务运行时渲染）：先完成下面的功能串联和认证处理，再按 mock 策略准备数据，然后按页面结构执行 capture-offline-page 把托管预览服务渲染出的页面转换成离线 HTML。预览服务已在运行时直接复用；未运行时该命令会自动启动托管预览服务。自动启动失败时，先把可复用的启动配置写入 ${JSON.stringify(serviceConfigPath)} 并执行 ${shortCli} prompt-preview，再重试 capture-offline-page。`,
+      '功能串联（两条路径通用）：不要只产出一个页面就结束。先分析服务端路由定义（Express Router、路由注册文件、模板引擎 views/pages 目录）和前端路由表（React Router、Vue Router 配置），识别主要功能模块（首页、列表、详情、设置等），有登录页时也要包含。按页面结构选择产出方式：URL 路由的（每个模块是独立路由）就逐页执行 capture-offline-page，每个页面输出到 preview-dist/<页面名>.html（/ → index.html，/login → login.html，/dashboard → dashboard.html）；单页面内部切换视图的就捕获主要视图所在的入口路由，让一个离线 HTML 包含该页面的完整渲染结果。无论哪种方式，评审者打开成果物应该能看到多个功能模块的真实内容；有登录的服务还要能看到登录页。',
+      '登录模拟与业务页面获取（路径二，服务有登录/认证时必做）：登录页也是产出物的一部分，正常捕获 login.html 即可。登录页的账号、密码、验证码等输入框要预填 mock 要求的固定输入值；这些值可从仓库的 mock/dev 配置、fixtures、种子数据或测试脚本中查找。没有约定值时也预填任意非空值。预填必须写入表单控件的 value/defaultValue 或捕获前的 DOM 初始状态，不能只放在请求脚本或运行时变量里。登录用 mock 模拟绕过：优先用工程自带的 mock auth、开发/测试开关或环境变量（如 NODE_ENV=development、SKIP_AUTH、ALLOW_AUTH_BYPASS 等）让服务直接放行；没有现成开关时写临时 mock 中间件或启动脚本自动注入有效 session/token，使服务认为所有请求已登录。禁止把真实凭据或测试凭据写入 preview.config.json 或任何会被提交的文件。捕获业务页面时确认显示的是已登录后的真实内容而不是被重定向到登录页；如果仍然跳转到登录页，说明 mock 登录未生效，必须修复后重新捕获。完全无法绕过时如实报告原因，只产出能正常渲染的页面，不要产出空白或错误页的假成果物。',
       '本流程有两类本地服务，必须严格区分：① 托管预览服务——由「启动预览服务」启动，或由 capture-offline-page 自动启动，由平台托管并登记在开发工具面板；路径二的离线页面只从它渲染出的页面转换而来。② 临时取数服务——只在本轮子进程里临时启动、只为拿到本地接口真实响应作为 mock 数据的独立服务；它与托管预览服务完全隔离，用完即关。',
       '临时取数服务的隔离规则：不写 preview.config.json，不调用 prompt-preview、start、restart、stop 或 attach-preview，不复用托管预览服务的端口和地址，不登记为预览结果，不得停止、重启或替换托管预览服务。优先用一条前台命令完成「启动本地服务 → 请求需要的本地接口 → 把响应写成 mock 数据文件 → 进程自行退出」；确需后台启动时使用独立端口，并在本轮取完数据后结束该进程，不得留下残留进程。',
       'mock 数据按以下顺序准备：① 先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置，已有能力满足离线页面时不要另外模拟。② 仍然缺数据且仓库自带本地接口时，优先用临时取数服务拿到本地接口的真实响应作为 mock 数据，不要凭空编造与接口结构不一致的假数据。③ 临时取数服务无法启动、接口不可用或拿不到数据时，才手写最小、可剥离的 mock 数据兜底。',
@@ -159,7 +170,7 @@ export function developerToolsPrompt(input: {
       '路径一的产物必须自带数据：把 mock 数据直接写进最终 HTML（内联为页面可直接读取的静态数据，或在生成时渲染进 DOM），最终 HTML 不得依赖正在运行的服务、接口或预览地址。资源引用必须是 file:// 可用的相对路径（./assets/...）或 data: 内联；不得保留 /assets/...、/hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径，优先修路径而不是用内联掩盖。脚本使用浏览器可直接执行的 classic script，不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源；多页面导航使用兼容 file:// 的 hash 路由。',
       '路径二的产物是渲染快照：capture-offline-page 会移除脚本、把 CSS/图片/字体等资源内联进页面，并让链接和表单不再跳转，页面因此没有交互能力。这是预期结果，不要为了恢复交互去改写快照、重新注入脚本或另起服务。返回的 capture.skipped 列出没能内联的资源：先修复这些资源（补齐路径、鉴权或让服务返回它们）后重新捕获，确认无法修复时如实说明。',
       `输出位置固定为 ${JSON.stringify(outputFile)}，即运行目录根下的 preview-dist；build-complete 会把运行目录的 preview-dist 同步到任务目录。入口不是 ${COMPILED_OUTPUT_FILE} 时，先执行 ${shortCli} set-build-output --build-id ${buildId} --file ${JSON.stringify(outputFile)}，让面板显示实际输出位置。dist、build、output、.output 等目录只是普通文件，不要把成果物登记到这些目录，也不要使用嵌套的 preview-dist。`,
-      `执行顺序（保证成果物与当前源码版本一致）：① 先完成 mock 数据、临时取数服务（用完即关）和启动配置，并让托管预览服务稳定运行 → ② 执行 ${shortCli} begin-build --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <运行目录内实际存在、代表本次来源的入口文件相对路径：静态模板入口或服务入口脚本> 捕获输入 → ③ 生成（路径一）或捕获（路径二）离线页面 → ④ 用 file:// 验证 → ⑤ 登记。begin-build 之后不要再改动运行目录里的其他文件（写入运行目录的 preview-dist 除外）；需要改 mock、配置或模板时重新执行 begin-build。`,
+      `执行顺序（保证成果物与当前源码版本一致）：① 分析页面来源，识别主要功能模块，路径二先确定要捕获的路由（URL 路由的逐页列出，SPA 的确定入口路由）和认证绕过准备 → ② 完成 mock 数据、临时取数服务（用完即关）和启动配置，必要时配置认证绕过，并让托管预览服务稳定运行 → ③ 执行 ${shortCli} begin-build --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <运行目录内实际存在、代表本次来源的入口文件相对路径：静态模板入口或服务入口脚本> 捕获输入 → ④ 逐页生成（路径一）或逐页捕获（路径二）离线页面到 preview-dist → ⑤ 逐页用 file:// 验证，确认每个功能模块都能看到真实内容、没有空白页或错误页 → ⑥ 登记。begin-build 之后不要再改动运行目录里的其他文件（写入运行目录的 preview-dist 除外）；需要改 mock、配置或模板时重新执行 begin-build。`,
       `需要执行命令（渲染模板、拉取接口数据、生成离线 HTML）时，在运行目录内的实际工程目录执行 ${shortCli} run-logged --build-id ${buildId} --json -- <可执行文件> [参数...]，由平台托管进程并保留 stdout/stderr；同一时间只能有一条这样的命令，临时取数服务必须是一条能自行退出的前台命令。`,
       validate,
       `验证通过后执行 ${shortCli} build-complete --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <与 begin-build 相同的源码入口>；失败时执行 ${shortCli} build-failed --build-id ${buildId} --error <失败步骤及原因>。本流程没有构建命令，build-complete 不要传 --recipe-file。`,
