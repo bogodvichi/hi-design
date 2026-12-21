@@ -202,6 +202,49 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes("return c.status === 'open' && isTopLevelComment(c);"));
   });
 
+  it('keeps overview comment counts on the selected reference when file paths collide', () => {
+    const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
+    const template = fs.readFileSync(templatePath, 'utf8');
+    const start = template.indexOf('      function updateSidebarBadges()');
+    const end = template.indexOf('      window.addEventListener', start);
+    assert(start >= 0 && end > start, 'sidebar badge updater should have a stable boundary');
+
+    function sidebarItem(filePath, referenceId) {
+      let badge = null;
+      return {
+        getAttribute(name) {
+          if (name === 'data-filepath') return filePath;
+          if (name === 'data-referenceid') return referenceId;
+          return null;
+        },
+        querySelector() { return badge; },
+        appendChild(value) { badge = value; },
+        get badge() { return badge; },
+      };
+    }
+
+    const selected = sidebarItem('preview-dist/index.html', 'selected-reference');
+    const other = sidebarItem('preview-dist/index.html', 'other-reference');
+    const context = {
+      OVERVIEW: { title: 'Fixture' },
+      currentOverviewFile: { referenceId: 'selected-reference' },
+      sidebarList: { querySelectorAll: () => [ selected, other ] },
+      document: { createElement: () => ({ className: '', textContent: '' }) },
+      getCommentsForPage(filePath) {
+        return filePath === 'preview-dist/index.html'
+          ? [ { status: 'open', parentId: undefined } ]
+          : [];
+      },
+      isTopLevelComment: comment => !comment.parentId,
+    };
+    vm.runInNewContext(template.slice(start, end), context);
+
+    context.updateSidebarBadges();
+
+    assert.strictEqual(selected.badge && selected.badge.textContent, 1);
+    assert.strictEqual(other.badge, null);
+  });
+
   it('positions a unique visible mark using current geometry and rejects duplicate or legacy targets', () => {
     const template = fs.readFileSync(path.join(__dirname, '../../../app/data/preview_template.html'), 'utf8');
     const start = template.indexOf('// pin-point:start');

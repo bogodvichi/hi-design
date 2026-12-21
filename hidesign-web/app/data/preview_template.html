@@ -2153,7 +2153,10 @@
         var items = sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])');
         items.forEach(function(item) {
           var fp = item.getAttribute('data-filepath');
-          var count = fp ? getCommentsForPage(fp).filter(function(c) {
+          var referenceId = item.getAttribute('data-referenceid');
+          var currentReferenceId = currentOverviewFile && currentOverviewFile.referenceId;
+          var belongsToCurrentReference = !OVERVIEW || !currentReferenceId || referenceId === currentReferenceId;
+          var count = belongsToCurrentReference && fp ? getCommentsForPage(fp).filter(function(c) {
             return c.status === 'open' && isTopLevelComment(c);
           }).length : 0;
           var badge = item.querySelector('.comment-count-badge');
