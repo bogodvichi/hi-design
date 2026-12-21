@@ -52,7 +52,6 @@ import {
   fetchSkill,
   invalidateProjectFilesCache,
   patchPreviewCommentSortKey,
-  patchPreviewCommentRecovery,
   patchPreviewCommentStatus,
   projectRawUrl,
   uploadProjectFiles,
@@ -11824,13 +11823,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           tabsState={openTabsState}
           onTabsStateChange={persistTabsState}
           previewComments={previewComments}
-          onRecoverPreviewComment={async (id, recovery) => {
-            const conversationId = activeConversationId ?? routeConversationId;
-            if (!conversationId || projectCollab.materializationPending) return false;
-            const saved = await patchPreviewCommentRecovery(project.id, conversationId, id, recovery, projectRunWorkspaceContext);
-            if (saved) void refreshPreviewComments();
-            return Boolean(saved);
-          }}
           onSavePreviewComment={savePreviewComment}
           onReplyPreviewComment={replyPreviewComment}
           onRemovePreviewComment={removePreviewComment}

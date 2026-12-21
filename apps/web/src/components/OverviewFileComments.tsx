@@ -8,7 +8,7 @@ import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { countUnresolvedPreviewCommentThreads, targetFromSnapshot } from '../comments';
 import { useT } from '../i18n';
 import { useProjectFileEvents } from '../providers/project-events';
-import { deletePreviewComment, fetchPreviewComments, fetchProjectFiles, patchPreviewCommentSortKey, patchPreviewCommentRecovery, patchPreviewCommentStatus, upsertPreviewComment } from '../providers/registry';
+import { deletePreviewComment, fetchPreviewComments, fetchProjectFiles, patchPreviewCommentSortKey, patchPreviewCommentStatus, upsertPreviewComment } from '../providers/registry';
 import { getProject, listConversations } from '../state/projects';
 import { FileViewer } from './FileViewer';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
@@ -191,12 +191,6 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
             }
           : undefined}
         previewComments={comments} onSavePreviewComment={save}
-        onRecoverPreviewComment={async (id, recovery) => {
-          if (!conversationId) return false;
-          const saved = await patchPreviewCommentRecovery(taskId, conversationId, id, recovery, context);
-          if (saved) void refresh();
-          return Boolean(saved);
-        }}
         onReplyPreviewComment={(comment, note) => save({
           ...targetFromSnapshot(comment), anchoredVersion: comment.anchoredVersion,
         }, note, false, undefined, comment.id)}

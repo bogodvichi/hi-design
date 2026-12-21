@@ -10,6 +10,41 @@ const marker = {
   reference: { view, fingerprint: target, ancestorChain: [], viewportOffset: { x: 0.4, y: 0.7 } },
 };
 
+it('round trips observed transitions for both pins and controls and rejects partial paths', () => {
+  const node = { tag: 'button', path: '0123456789abcdef', identity: '1000000000000000' };
+  const step = { action: 'click', control: node, before: '2222222222222222', effect: '1111111111111111' };
+  const replay = { version: 1, sourceRevision, steps: [step], target: node, view: '1111111111111111',
+    offset: { x: 0.3, y: 0.2 }, kind: 'element' };
+  const read = (plan: unknown) => normalizePreviewCommentMarker({ replay: plan }).replay;
+  expect(read({ ...replay, script: 'ignored' })).toEqual(replay);
+  expect(read({ ...replay, kind: 'point', steps: [] })?.kind).toBe('point');
+  const pagination = { binding: node.path, page: 73, size: 8 };
+  const paged = (value: unknown) => read({ ...replay, steps: [{ ...step, pagination: value }] });
+  expect(paged({ ...pagination, selector: 'ignored' })?.steps[0]?.pagination).toEqual(pagination);
+  for (const invalid of [{ page: 0 }, { page: 1.5 }, { size: -1 }, { binding: '#table' }]) {
+    expect(paged({ ...pagination, ...invalid })).toBeUndefined();
+  }
+  expect(read({ ...replay, steps: [step, { ...step, action: 'submit' }] })).toBeUndefined();
+  expect(read({ ...replay, steps: Array(25).fill(step) })).toBeUndefined();
+  expect(read({ ...replay, offset: { x: 1.1, y: 0 } })).toBeUndefined();
+  expect(read({ ...replay, steps: [{ ...step, before: 'URL' }] })).toBeUndefined();
+  expect(read({ ...replay, hit: node.identity })?.hit).toBe(node.identity);
+  expect(read({ ...replay, kind: 'point', hit: node.identity })).toBeUndefined();
+});
+
+it('preserves panel and field evidence for live verification of per-mount IDs', () => {
+  const field = { selector: '#panel input', tag: 'input', key: { attribute: 'id', value: 'h-id-345-1' },
+    placeholder: 'Find a book', label: 'Search', attributes: { 'aria-label': 'Search', type: 'text' } };
+  const scope = { selector: '#panel', tag: 'div', key: { attribute: 'id', value: 'panel' }, attributes: { role: 'tabpanel' } };
+  const save = (target: unknown, panel: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, scope: panel, target },
+  }).artifactAnchor?.target;
+  expect(save(field, scope)?.key).toEqual(field.key);
+  expect(save(field, scope)).toMatchObject({ label: 'Search', placeholder: 'Find a book', attributes: field.attributes });
+  expect(save(field, undefined)?.key).toEqual(field.key);
+  expect(save({ ...field, key: { attribute: 'id', value: 'search' } }, scope)?.key?.value).toBe('search');
+});
+
 it('round trips field identity and required choices without persisting typed values', () => {
   const input = { ...marker, artifactAnchor: { ...marker.artifactAnchor, target: { ...target, value: 'private' } } };
   expect(normalizePreviewCommentMarker(normalizePreviewCommentMarker(input))).toEqual(marker);

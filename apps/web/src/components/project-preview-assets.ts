@@ -86,6 +86,12 @@ export async function inlineRelativeAssets(
           .replace(/^<script/i, '')
           .replace(/>$/i, '')
           .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
+        // Browsers ignore defer on inline classic scripts. Keep a source URL so
+        // handlers bind after parsing, in document order, including on replay.
+        if (/\sdefer(?:\s|=|$)/i.test(attrs) && !/\sasync(?:\s|=|$)/i.test(attrs)
+          && /^(?:(?:application|text)\/javascript)?$/i.test(readHtmlAttr(open, 'type') ?? '')) {
+          return { from: tag, to: `<script${attrs} src="data:text/javascript;charset=utf-8,${encodeURIComponent(js)}"></script>` };
+        }
         return {
           from: tag,
           to: `<script${attrs}>\n${js.replace(/<\/script/gi, '<\\/script')}\n</script>`,

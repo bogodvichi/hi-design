@@ -1,6 +1,6 @@
 import {
-  commentCapabilities, commentFocusLabel, commentTargetRecovery, createCommentPreviewLifecycle, formatCommentTime,
-  installCommentCardTooltips, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, formatCommentTime,
+  installCommentCardTooltips, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
 
@@ -902,12 +902,6 @@ export function buildPreviewCommentDocument(
     var cardTime = ${formatCommentTime.toString()};
     var createPreview = ${createCommentPreviewLifecycle.toString()};
     var focusLabel = ${commentFocusLabel.toString()};
-    var recoveryKey = ${recoveredCommentDisplayKey.toString()};
-    var recoverEvidence = ${recoveredCommentEvidence.toString()};
-    var targetRecovery = ${commentTargetRecovery.toString()};
-    var recoveryScope = null;
-    var sourceRevision = null;
-    var recoveredMarkers = new Map();
     var hostOrigin = window.origin;
     var app = document.getElementById("app");
     var stage = document.getElementById("stage");
@@ -1051,7 +1045,7 @@ export function buildPreviewCommentDocument(
         && new Set(path).size === path.length && path.every(function(key){ return typeof key === "string" && /^[a-zA-Z0-9_:.~-]{1,180}$/.test(key); })) {
         position.containerPath = path.slice();
       }
-      ["semantics", "presentation", "reference", "homePoint"].forEach(function(key) {
+      ["semantics", "presentation", "reference", "homePoint", "replay"].forEach(function(key) {
         var field = value[key];
         if (field && typeof field === "object" && JSON.stringify(field).length <= 36000) position[key] = field;
       });
@@ -1285,42 +1279,12 @@ export function buildPreviewCommentDocument(
       watchCommentAnchors();
       sendFrame("od:comment-mode", { enabled:commentMode, mode:"picker", altHint:CONFIG.labels.altHint });
     }
-    function recoveredPosition(comment, recovery) {
-      var position = comment.position;
-      if (!sourceRevision || comment.filePath !== CONFIG.filePath || comment.parentId
-        || (position.anchorId ? !position.artifactAnchor || position.artifactAnchor.display
-          : !position.homePoint || !position.reference)) return position;
-      var key = recoveryKey(recoveryScope, comment);
-      var cached = recoveredMarkers.get(key);
-      if (!recovery && cached) return Object.assign({}, position, cached);
-      try {
-        var evidence = recovery || JSON.parse(sessionStorage.getItem(key));
-        if (evidence?.sourceRevision !== sourceRevision) return position;
-        var marker = recoverEvidence(comment, evidence);
-        if (!marker) return position;
-        var restored = safePosition(Object.assign({}, position, marker));
-        if (!restored?.artifactAnchor?.display) return position;
-        recoveredMarkers.set(key, marker);
-        if (recovery) sessionStorage.setItem(key, JSON.stringify(evidence));
-        return restored;
-      } catch {
-        return Object.assign({}, position, recoveredMarkers.get(key));
-      }
-    }
     function watchCommentAnchors() {
       sendFrame("od:comment-watch-anchors", { targetScope:"watched", draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
         return !comment.parentId && comment.filePath === CONFIG.filePath;
       }).map(function(comment) {
-        var position = recoveredPosition(comment);
-        var anchor = position.artifactAnchor;
-        if (CONFIG.sharePreview && comment.canEdit && position !== comment.position && anchor?.display) {
-          postHost("recover-comment", { commentId:comment.id, filePath:comment.filePath, recovery:{
-            anchorId:position.anchorId, sourceRevision:anchor.sourceRevision,
-            imageRevision:anchor.imageRevision, display:anchor.display
-          } });
-        }
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint,
-          text:comment.text, position:position, contentPoint:comment.position.contentPoint };
+          text:comment.text, position:comment.position, contentPoint:comment.position.contentPoint };
       }) });
     }
     var replayFrames = new Map();
@@ -1369,7 +1333,7 @@ export function buildPreviewCommentDocument(
       if (replayLoading) return;
       sendFrame("od:comment-focus", {
         homeOnly:preview.focus.homeOnly, staged:frame !== visibleFrame, mountedOnly:preview.focus.mountedOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
-        position:recoveredPosition(comment),
+        position:comment.position,
       });
     }
     function focusComment(comment) {
@@ -1384,8 +1348,7 @@ export function buildPreviewCommentDocument(
         sendFrame("od:slide", { action:"go", index:comment.slideIndex });
       }
       if (!CONFIG.sharePreview || shareAnchorBridge || comment.position.anchorId || comment.position.reference || comment.position.homePoint) {
-        var position = recoveredPosition(comment);
-        preview.start(Object.assign({}, comment, { position:position }), { recovered:position !== comment.position });
+        preview.start(comment);
         sendCommentFocus(comment);
       }
       hideHover();
@@ -1409,7 +1372,7 @@ export function buildPreviewCommentDocument(
       pinsEl.hidden = !open;
       if (!open) {
         if (focusRequest) activeCommentId = null;
-        preview.reset();
+        preview.cancel();
         setCommentHover(null);
         sortMenuOpen = false;
         hoverBox.style.display = "none";
@@ -2136,7 +2099,7 @@ export function buildPreviewCommentDocument(
       var groups = new Map();
       visibleComments().forEach(function(comment) {
         if (!savedMarkerPoint(comment) && !(pinSession && verifiedCommentTargets[comment.id])) return;
-        var key = recoveredPosition(comment).anchorId || comment.id;
+        var key = comment.position.anchorId || comment.id;
         if (!groups.has(key) || comment.id === activeCommentId) groups.set(key, comment);
       });
       return Array.from(groups.values());
@@ -2464,16 +2427,6 @@ export function buildPreviewCommentDocument(
       if (CONFIG.sharePreview && (!shareAnchorBridge || event.origin !== "null")) return;
       var data = event.data;
       if (!data || typeof data.type !== "string") return;
-      if (data.type === "od:comment-display-recovered" && sourceRevision) {
-        var saved = comments.find(function(comment) {
-          return comment.filePath === CONFIG.filePath && !comment.parentId && (data.commentId
-            ? !comment.position.anchorId && comment.id === data.commentId : comment.position.anchorId === data.anchorId);
-        });
-        if (saved && recoveredPosition(saved, {
-          anchorId:data.anchorId, sourceRevision:data.sourceRevision, imageRevision:data.imageRevision, display:data.display
-        }) !== saved.position) watchCommentAnchors();
-        return;
-      }
       if (data.type === "od:comment-content-origins" && Array.isArray(data.origins)) {
         if (!CONFIG.sharePreview && typeof data.pinSession === "string" && data.pinSession !== pinSession) {
           pinSession = data.pinSession;
@@ -2544,14 +2497,6 @@ export function buildPreviewCommentDocument(
         showLocationNotice(focusLabel(focused ? data : Object.assign({}, data, {locationKind:"text"})));
         if (focused) {
           if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
-          if (CONFIG.sharePreview && sourceRevision && activeComment.canEdit && focused.locationKind === "exact"
-            && activeComment.filePath === CONFIG.filePath) {
-            var repair = targetRecovery(activeComment, focused.position);
-            if (repair && (!repair.sourceRevision || repair.sourceRevision === sourceRevision)) {
-              postHost("recover-comment", { commentId:activeComment.id, filePath:activeComment.filePath,
-                recovery:Object.assign({ sourceRevision:sourceRevision }, repair) });
-            }
-          }
           liveTargets[focused.elementId] = focused;
           verifiedCommentTargets[activeComment.id] = focused;
           // The bridge may deliver its next pin projection after the focus result.
@@ -2620,7 +2565,7 @@ export function buildPreviewCommentDocument(
             x:Math.max(0, documentPoint?.x ?? point.x + shareAnchorScroll.x),
             y:Math.max(0, documentPoint?.y ?? point.y + shareAnchorScroll.y),
             pageId:target.position.pageId, pagePoint:target.position.pagePoint,
-            contentPoint:contentPoint, homePoint:target.position.homePoint
+            contentPoint:contentPoint, homePoint:target.position.homePoint, replay:target.position.replay
           };
           target.elementId = (pin && (contentPoint || target.position.pagePoint) ? "pin-" : "share-") + crypto.randomUUID();
         }
@@ -2664,8 +2609,6 @@ export function buildPreviewCommentDocument(
           liveTargets = Object.create(null);
           verifiedCommentTargets = Object.create(null);
         }
-        sourceRevision = data.sourceRevision;
-        recoveryScope = JSON.stringify([data.recoveryScope, CONFIG.filePath, sourceRevision]);
         var anchorBridgeChanged = shareAnchorBridge !== (data.anchorBridge === true);
         shareAnchorBridge = data.anchorBridge === true;
         var memberId = data.memberId || null;
@@ -2684,7 +2627,7 @@ export function buildPreviewCommentDocument(
         if (shareAnchorBridge && focusRequest === data.payload.requestId) {
           var selected = findComment(data.payload.commentId);
           if (!selected || selected.filePath !== CONFIG.filePath) return;
-          var position = recoveredPosition(selected);
+          var position = selected.position;
           frame.contentWindow?.postMessage(Object.assign({ type:"od:comment-focus" }, data.payload, { position:position }), "*");
         }
         return;

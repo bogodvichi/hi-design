@@ -76,8 +76,8 @@ test('[P1] comments switch between a dropdown and a HUI confirmation without con
     <ul id="stations" role="listbox" hidden>
       <li role="option" onclick="this.setAttribute('aria-selected', 'true')">Research station</li>
     </ul>
-    <button type="button" onclick="document.querySelector('.el-message-box__wrapper').hidden = false">Remove device</button>
-    <div class="el-message-box__wrapper" role="alertdialog" aria-modal="true" hidden>
+    <button type="button" aria-controls="remove-device" onclick="document.querySelector('.el-message-box__wrapper').hidden = false">Remove device</button>
+    <div id="remove-device" class="el-message-box__wrapper" role="alertdialog" aria-modal="true" hidden>
       <h2>Confirm removal</h2>
       <div><div class="form-region" style="padding:24px"><form><label>Device name <input></label></form></div></div>
     </div>
@@ -106,7 +106,7 @@ test('[P1] comments switch between a dropdown and a HUI confirmation without con
       && new URL(response.url()).pathname === commentsPath);
     await page.getByTestId('comment-popover-save').click();
     const response = await saved;
-    expect(response.ok()).toBeTruthy();
+    expect(response.ok(), await response.text()).toBeTruthy();
     const { comment } = await response.json();
     expect(comment).toMatchObject({ position: {
       anchorId: expect.stringMatching(/^auto_/),
@@ -145,6 +145,12 @@ test('[P1] comments switch between a dropdown and a HUI confirmation without con
   await expect(replay.getByRole('option', { name: 'Research station' })).toHaveAttribute('data-comment-anchor', menuAnchor);
   await expect(replay.locator('.form-region')).toBeHidden();
   await expect(frame.locator('.el-message-box__wrapper')).not.toHaveAttribute('data-action', /.+/);
+  await expect(form.locator('input')).toHaveValue('Unsaved value');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  const restoredOption = replay.getByRole('option', { name: 'Research station' });
+  await restoredOption.click();
+  await expect(restoredOption).toHaveAttribute('aria-selected', 'true');
   await expect(form.locator('input')).toHaveValue('Unsaved value');
 });
 
@@ -298,8 +304,7 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
   await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
   await discussion.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(draft).toHaveValue('Keep this input');
-  await draft.press('Escape');
-  await frame.locator('#device-code').evaluate(node => node.remove());
+  await activeDocument.locator('#device-code').evaluate(node => node.remove());
   await openComment('Camera identity');
   await expect(page.locator('html')).toHaveAttribute('data-comment-reference-point',
     JSON.stringify({ x: device.homePoint.x, y: device.homePoint.y }));
@@ -307,8 +312,9 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
   await expect(activeDocument.getByTestId(`comment-saved-marker-${device.elementId}`)).toBeVisible();
   await discussion.getByRole('button', { name: 'Close', exact: true }).click();
 
-  await frame.getByRole('button', { name: 'Edit draft' }).click();
-  const dialogComment = await save('Draft field', draft);
+  await expect(draft).toHaveValue('Keep this input');
+  await activeDocument.getByRole('button', { name: 'Edit draft' }).click();
+  const dialogComment = await save('Draft field', activeDocument.getByRole('textbox', { name: 'Draft name' }));
   expect(dialogComment.artifactAnchor.display?.steps).toContainEqual(expect.objectContaining({ kind: 'dialog' }));
   await openComment('Draft field');
   await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Draft field');

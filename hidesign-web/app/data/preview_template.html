@@ -645,6 +645,9 @@
       }
 
       function commentPinPoint(comment, doc) {
+        // A script-disabled URL preview cannot attest an interactive state.
+        if (!sharedAnchorBridge && (comment.position?.artifactAnchor?.display
+          || comment.position?.reference?.unresolved || comment.position?.presentation)) return null;
         var target = markedCommentTarget(comment, doc);
         if (!target || target.closest('[inert], [hidden]')) return null;
         var view = doc.defaultView;
@@ -1545,8 +1548,7 @@
           memberId: reviewActor?.id, author: {
             authorDisplayName: reviewActor?.displayName, authorAvatarUrl: reviewActor?.avatarUrl
           },
-          anchorBridge: sharedAnchorBridge, sourceRevision: sharedSourceRevision,
-          recoveryScope: sharedSourceRevision && commentSourceRevision(location.pathname + '/' + (currentOverviewFile?.referenceId || ''))
+          anchorBridge: sharedAnchorBridge
         });
         openSharedOnReady = false;
         var snapshot = {
@@ -1649,32 +1651,6 @@
         });
       }
 
-      var recoveryWrites = new Set();
-      async function persistRecoveredComment(message) {
-        var endpoint = reviewEndpoint();
-        var recovery = message.recovery;
-        if (!endpoint || !reviewActor || !canReviewHere() || !sharedSourceRevision
-          || recovery?.sourceRevision !== sharedSourceRevision || message.filePath !== normalizePath(currentFilePath)) return;
-        var saved = allComments.find(function(comment) {
-          return comment.id === message.commentId && comment.live && comment.authoredByViewer && !comment.parentId
-            && normalizePath(comment.filePath) === message.filePath && !comment.position?.artifactAnchor?.display;
-        });
-        if (!saved) return;
-        var key = JSON.stringify([endpoint, saved.id, sharedSourceRevision, recovery.anchorId]);
-        if (recoveryWrites.has(key)) return;
-        recoveryWrites.add(key);
-        try {
-          var response = await fetch(endpoint, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'recover', id: saved.id, filePath: saved.filePath, recovery: recovery })
-          });
-          if (!response.ok) recoveryWrites.delete(key);
-          else if (endpoint === reviewEndpoint()) await refreshReview();
-        } catch (_) {
-          recoveryWrites.delete(key);
-        }
-      }
-
       async function submitSharedReview(operation) {
         if (operation.endpoint !== reviewEndpoint()) {
           postShared('operation-result', { requestId: operation.requestId, ok: false });
@@ -1756,7 +1732,6 @@
             postShared('ready-ack', {});
             return;
           }
-          if (message.type === 'recover-comment') return persistRecoveredComment(message);
           if (message.type === 'share-comments-state') {
             updateCommentToggle(message.open === true);
             updateCommentFabBadge(message.count);

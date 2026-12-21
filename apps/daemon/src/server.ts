@@ -1,5 +1,6 @@
 // @ts-nocheck
 import {
+  isDeferredProjectGitWorktreeState,
   isCommunityPublicationScope,
   LANZ_DEFAULT_MODEL,
   LANZ_OPENAI_BASE_URL,
@@ -126,6 +127,7 @@ import {
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   removeLegacySharedProjectGitContextCheckouts,
+  projectGitWorktreeNeedsRebuild,
   removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
@@ -3122,8 +3124,7 @@ export async function startServer({
     // best-effort: a fresh db with no library_tokens is fine
   }
   const isDeferredProjectGitWorktree = (metadata: ProjectMetadata | null | undefined) => {
-    const state = metadata?.defaultGitBranch?.worktreeState;
-    return state === 'pending' || state === 'switching';
+    return isDeferredProjectGitWorktreeState(metadata?.defaultGitBranch?.worktreeState);
   };
   const isSameProjectGitBranchBinding = (
     a: ProjectMetadata['defaultGitBranch'],
@@ -3143,17 +3144,31 @@ export async function startServer({
       await previousActivation.catch(() => null);
       // The latest metadata wins when a queued run was superseded by a new
       // branch/repository selection while an older activation was in flight.
-      const metadata = getProject(db, projectId)?.metadata ?? requestedMetadata;
-      if (!isDeferredProjectGitWorktree(metadata)) return metadata;
+      const project = getProject(db, projectId);
+      const metadata = project?.metadata ?? requestedMetadata;
+      const deferred = isDeferredProjectGitWorktree(metadata);
+      // An already-activated task is re-entered only when its directory shape
+      // broke: files stranded beside `.worktree`, or a `.worktree` that lost
+      // its `.git`. A task with no row left never owes a repair.
+      const repairing = !deferred && project != null && await projectGitWorktreeNeedsRebuild({
+        metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+      });
+      if (!deferred && !repairing) return metadata;
       const requestedBranch = metadata?.defaultGitBranch ?? null;
       // A long clone can outlive the selection that asked for it. Anything
       // that deletes or overwrites task-root content must first confirm the
       // task still owes this exact worktree.
-      const stillOwesThisWorktree = () => {
+      const stillOwesThisWorktree = async () => {
         try {
           const current = getProject(db, projectId)?.metadata ?? null;
-          return isDeferredProjectGitWorktree(current)
-            && isSameProjectGitBranchBinding(current?.defaultGitBranch, requestedBranch);
+          if (!isSameProjectGitBranchBinding(current?.defaultGitBranch, requestedBranch)) {
+            return false;
+          }
+          return deferred
+            ? isDeferredProjectGitWorktree(current)
+            : !isDeferredProjectGitWorktree(current);
         } catch {
           return false;
         }
@@ -3195,12 +3210,13 @@ export async function startServer({
         if (!current) return null;
         const currentMetadata = current.metadata ?? {};
         const currentBranch = currentMetadata.defaultGitBranch;
-        if (
-          !isDeferredProjectGitWorktree(currentMetadata)
-          || !isSameProjectGitBranchBinding(currentBranch, requestedBranch)
-        ) {
+        if (!isSameProjectGitBranchBinding(currentBranch, requestedBranch)) {
           return current;
         }
+        // A repair restores the directory shape around a selection that is
+        // already active, so it has nothing to persist.
+        if (!deferred) return current;
+        if (!isDeferredProjectGitWorktree(currentMetadata)) return current;
         return updateProject(db, projectId, {
           metadata: {
             ...currentMetadata,
@@ -3211,6 +3227,15 @@ export async function startServer({
       if (!updatedProject) {
         throw new Error('Project disappeared during Git worktree activation.');
       }
+      // The activation moved task files into `.worktree`, a dot-directory the
+      // outer watcher ignores, so an open view needs explicit signals to
+      // re-read the tree and the record.
+      emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
+      emitProjectEvent(projectId, {
+        type: 'project-metadata-changed',
+        projectId,
+        at: Date.now(),
+      });
       return updatedProject.metadata;
     })();
     pendingProjectGitWorktreeActivations.set(projectId, activation);
@@ -10180,7 +10205,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } else {
         source = typeof body.source === 'string' ? body.source : '';
         if (!source) return res.status(400).json({ error: 'source is required' });
-        const looksAbsolute = source.startsWith('/') || source.startsWith('./') || source.startsWith('~');
+        // Local folders must never fall through to the marketplace lookup.
+        // `path.isAbsolute` covers Windows drive-letter and UNC sources, which
+        // the POSIX-style prefixes below miss entirely.
+        const looksAbsolute = source.startsWith('/')
+          || source.startsWith('./')
+          || source.startsWith('../')
+          || source.startsWith('~')
+          || path.isAbsolute(source)
+          || path.win32.isAbsolute(source);
         const looksGithub = source.startsWith('github:');
         const looksHttps = /^https:\/\//i.test(source);
         if (!looksAbsolute && !looksGithub && !looksHttps) {
@@ -11980,11 +12013,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         if (
           projectGitWorkspaceIntent
           && chatMeta?.defaultGitBranch
-          && (chatMeta.defaultGitBranch.worktreeState === 'pending'
-            || chatMeta.defaultGitBranch.worktreeState === 'switching')
+          && isDeferredProjectGitWorktree(chatMeta)
         ) {
+          // A copied task owns the managed directory shape but not its
+          // repository yet, so its first run clones exactly like a freshly
+          // created task does.
           const shouldEmitInitializationDiagnostic =
-            chatMeta.defaultGitBranch.worktreeState === 'pending';
+            chatMeta.defaultGitBranch.worktreeState === 'pending'
+            || chatMeta.defaultGitBranch.worktreeState === 'unmaterialized';
           if (shouldEmitInitializationDiagnostic) {
             design.runs.emit(run, 'diagnostic', {
               type: 'project_git_worktree_initialization',
@@ -12540,7 +12576,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     const unavailableSelectedMcp = runMcpPlan.explicitTurnSelectionIds.filter((id) => !externalMcpSelection.enabledServers.some((server) => server.id === id)
       && !projectMcpServers.some((server) => server.id === id)
-      && !resolveManagedMcpBridgeServerIds(process.env).includes(id));
+      && !resolveManagedMcpBridgeServerIds(process.env).has(id));
     if (unavailableSelectedMcp.length > 0) return failRun('MCP_NOT_CONNECTED', `MCP is not connected for this account: ${unavailableSelectedMcp.join(', ')}. Connect it from Community before using it.`);
     const runtimeMcpServerIds = new Set(runMcpPlan.runtimeServerIds);
     enabledExternalMcp = enabledExternalMcp.filter((server) => runtimeMcpServerIds.has(server.id));

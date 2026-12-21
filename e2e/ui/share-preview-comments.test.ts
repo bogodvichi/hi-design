@@ -2,8 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
-import { recoveredCommentEvidence } from '../../packages/preview-comments/src/comment-runtime.ts';
-import { mergePreviewCommentRecovery, type PreviewCommentPosition } from '../../packages/contracts/src/api/comments.ts';
 import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
 const { makeShareCommentDocument, COMMENT_POINTER_FACTORY, COMMENT_ELEMENT_ANNOTATOR, COMMENT_SOURCE_REVISION } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
@@ -338,21 +336,13 @@ for (const overview of [false, true]) {
           actor = guest;
           return route.fulfill({ json: { ok: true } });
         }
-        if (body.action === 'recover') {
-          const saved = comments.find(comment => comment.id === body.id)!;
-          expect(saved.authoredByViewer).toBe(true);
-          expect(body.filePath).toBe(saved.filePath);
-          const position = saved.position as PreviewCommentPosition;
-          const evidence = recoveredCommentEvidence({ selector: String(saved.selector), position }, body.recovery);
-          const updated = mergePreviewCommentRecovery(position, evidence);
-          expect(updated?.artifactAnchor?.display?.steps.at(-1)?.kind).toBe('dialog');
-          saved.position = updated;
-          return route.fulfill({ json: { seq: comments.length } });
-        }
         expect(body.action).toBe('create');
         if (!actor) return route.fulfill({ status: 401 });
         writes.push(actor.id);
-        const id = actor.id + '-comment';
+        // The review API stores blank points with zero size and no DOM selector.
+        const point = body.elementId.startsWith('pin-');
+        if (point) Object.assign(body.position, { width: 0, height: 0 });
+        const id = actor.id + (point ? '-point' : body.note === 'Fresh image comment' ? '-image' : '-comment');
         comments.push({ ...body, id, memberId: actor.id, displayName: actor.displayName, status: 'open', createdAt: Date.now() });
         return route.fulfill({ json: { id, seq: comments.length } });
       }
@@ -439,28 +429,33 @@ for (const overview of [false, true]) {
     await expect(pin).not.toHaveText(/^#\d+$/);
     await expect(artifact.locator('body')).not.toHaveAttribute('data-selected');
     await page.getByRole('button', { name: '关闭评论', exact: true }).first().click();
-    await expect(artifact.locator('dialog[open] input')).toHaveValue('unsaved');
-    await artifact.locator('dialog[open]').evaluate(dialog => (dialog as HTMLDialogElement).close());
+    const original = surface.frameLocator('iframe#original-preview');
+    await expect(original.locator('dialog[open] input')).toHaveValue('unsaved');
+    await expect(artifact.getByText('Date range information')).toBeVisible();
+    await artifact.getByRole('link', { name: 'Go home' }).click();
+    await artifact.getByRole('button', { name: 'View image' }).click();
+    await expect(artifact.locator('#image-dialog')).toBeVisible();
+    await artifact.locator('#image-dialog').evaluate(dialog => (dialog as HTMLDialogElement).close());
+    await expect(original.locator('dialog[open] input')).toHaveValue('unsaved');
+    await page.reload();
     await open.click();
     await expect(cardFor('legacy-image')).toBeVisible();
     await artifact.getByRole('button', { name: 'View image' }).click();
-    await expect(artifact.locator('#image-dialog')).toBeVisible();
-    if (!overview) {
-      await expect.poll(() => comments.filter(comment =>
-        (comment.position as PreviewCommentPosition)?.artifactAnchor?.display).length).toBe(2);
-      await page.evaluate(() => sessionStorage.clear());
-    }
+    const image = artifact.locator('#image-dialog img');
+    await expect(image).toBeVisible();
+    await image.click({ modifiers: ['Alt'] });
+    await popover.getByRole('textbox').fill('Fresh image comment');
+    const savedImage = page.waitForResponse(response => response.url() === review && response.request().method() === 'POST');
+    await popover.getByRole('button', { name: '评论', exact: true }).click();
+    expect((await savedImage).ok()).toBe(true);
+    expect(comments.find(comment => comment.id === 'legacy-image')?.position).toMatchObject({ reference: { fingerprint, view } });
+    expect(comments.find(comment => comment.id === 'legacy-image')?.position).not.toHaveProperty('artifactAnchor');
+    expect(comments.find(comment => comment.id === 'legacy-child')?.position).not.toHaveProperty('artifactAnchor');
     await page.reload();
     await open.click();
-    await cardFor('legacy-image').click();
-    await expect(artifact.locator('#image-dialog')).toBeVisible();
-    await expect(popover).toContainText('Legacy image');
-    await artifact.locator('#image-dialog').evaluate(dialog => (dialog as HTMLDialogElement).close());
-    await expect(popover).toBeHidden();
-    await expect(cardFor('legacy-image')).not.toHaveAttribute('aria-current', 'true');
-    await cardFor('legacy-child').click();
-    await expect(artifact.locator('#image-dialog img')).toBeVisible();
-    await expect(surface.locator('button[data-comment-id="legacy-child"]')).toBeVisible();
+    await cardFor('member-image').click();
+    await expect(image).toBeVisible();
+    await expect(popover).toContainText('Fresh image comment');
 
     // Both categories reuse the same row key, DOM button and dialog contents.
     await artifact.locator('#image-dialog').evaluate(dialog => (dialog as HTMLDialogElement).close());
@@ -482,6 +477,39 @@ for (const overview of [false, true]) {
     await cardFor('member-comment').click();
     await expect(artifact.locator('#detail-dialog[open]')).toHaveAttribute('data-source', 'b2');
     await expect(surface.locator('button[data-comment-id="member-comment"]')).toBeVisible();
+
+    await test.step('return to a blank point after locating a comment on another page', async () => {
+      await page.reload();
+      await open.click();
+      await expect(artifact.locator('body')).toHaveAttribute('data-ready', 'true');
+      await artifact.getByRole('link', { name: 'Go to settings' }).click();
+      await expect(artifact.getByText('Review settings')).toBeVisible();
+      await artifact.getByRole('link', { name: 'Go home' }).click();
+      await expect(artifact.getByText('Review home')).toBeVisible();
+      await artifact.locator('html').click({ position: { x: 3, y: 380 }, modifiers: ['Alt'] });
+      await popover.getByRole('textbox').fill('5');
+      await popover.getByRole('button', { name: '评论', exact: true }).click();
+      await expect(cardFor('member-point')).toBeVisible();
+      expect(comments.at(-1)?.position).toMatchObject({ replay: { kind: 'point', steps: [expect.anything(), expect.anything()] } });
+      await page.reload();
+      await open.click();
+      const point = surface.locator('button[data-comment-id="member-point"]');
+      async function locatePoint() {
+        await cardFor('member-point').click();
+        await expect(artifact.getByText('Review home')).toBeVisible();
+        await expect(popover.getByText('5', { exact: true })).toBeVisible();
+        await expect(point).toBeVisible();
+        await expect(point).toHaveAttribute('data-comment-location', 'exact');
+        await expect(surface.getByText('评论无法确认位置')).toBeHidden();
+      }
+      await locatePoint();
+      await cardFor('member-comment').click();
+      await expect(artifact.locator('#detail-dialog[open]')).toHaveAttribute('data-source', 'b2');
+      await locatePoint();
+      await cardFor('marked-dates').click();
+      await expect(artifact.getByText('Date range information')).toBeVisible();
+      await locatePoint();
+    });
   });
 
   test(title + ' links comments and pins, saves replies, and stacks the narrow dock', async ({ page }) => {

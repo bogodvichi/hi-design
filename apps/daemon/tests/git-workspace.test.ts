@@ -15,6 +15,7 @@ import {
   ensureProjectGitRuntimeCheckout,
   fetchSelectedProjectGitBranch,
   prepareProjectGitWorktree,
+  projectGitWorktreeNeedsRebuild,
   renderProjectGitWorktreeHint,
   renderProjectGitWorktreeHintForRun,
   settlePulledProjectGitWorktree,
@@ -118,6 +119,17 @@ function pendingMetadata(branch: string, repositoryUrl: string): ProjectMetadata
       repositoryUrl,
       branch,
       worktreeState: 'pending',
+    },
+  } as unknown as ProjectMetadata;
+}
+
+function activeMetadata(branch: string, repositoryUrl: string): ProjectMetadata {
+  return {
+    kind: 'prototype',
+    defaultGitBranch: {
+      repositoryUrl,
+      branch,
+      worktreeState: 'active',
     },
   } as unknown as ProjectMetadata;
 }
@@ -1515,6 +1527,217 @@ describe('runner refresh outcome resilience', () => {
       },
     });
     warn.mockRestore();
+  });
+});
+
+describe('projectGitWorktreeNeedsRebuild', () => {
+  it('recognizes an intact managed task without spawning Git', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/intact');
+    const projectId = 'git-workspace-probe-intact';
+    const metadata = (await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/intact', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    }))!;
+    const commands: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args) commands.push([...args]);
+    };
+
+    // Task entry runs this probe for every Git task, so the healthy shape has
+    // to be recognized from the filesystem alone.
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toBe(false);
+    expect(commands).toEqual([]);
+  });
+
+  it('repairs a stranded active task on entry without losing files', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/stranded');
+    const projectId = 'git-workspace-probe-stranded';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    const metadata = (await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/stranded', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    }))!;
+
+    // An interrupted sync strands task output beside a `.worktree` that lost
+    // its Git metadata.
+    await rm(path.join(worktreeRoot, '.git'), { recursive: true, force: true });
+    await writeFile(path.join(worktreeRoot, 'output.md'), 'stranded inside\n', 'utf8');
+    await mkdir(path.join(outerRoot, 'preview-dist'), { recursive: true });
+    await writeFile(
+      path.join(outerRoot, 'preview-dist', 'index.html'),
+      '<p>stranded</p>\n',
+      'utf8',
+    );
+
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toBe(true);
+
+    const repaired = await activateProjectGitWorktreeSelection({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    // The selection was already active, so the repair has nothing to persist.
+    expect(repaired).toBe(metadata);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'output.md'), 'utf8'))
+      .toBe('stranded inside\n');
+    expect(await readFile(path.join(worktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
+      .toBe('<p>stranded</p>\n');
+    expect((await readdir(outerRoot)).sort()).toEqual(['.worktree']);
+    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/stranded');
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toBe(false);
+  });
+
+  it('rejects a strict preparation without touching a leftover worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-probe-strict';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(path.join(worktreeRoot, 'stranded'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'stranded', 'file.md'), 'stranded\n', 'utf8');
+    await mkdir(path.join(outerRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(outerRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+
+    await expect(prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+    })).rejects.toThrow('task directory already contains files outside Git metadata');
+
+    // The rejection happens before any mutation, so nothing was moved or lost.
+    expect(await readFile(path.join(worktreeRoot, 'stranded', 'file.md'), 'utf8'))
+      .toBe('stranded\n');
+    expect(await readFile(path.join(outerRoot, 'dist', 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    await expect(stat(path.join(worktreeRoot, '.git'))).rejects.toThrow();
+  });
+
+  it('keeps a worktree bound to another selection locked', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/first');
+    await pushBranch(seedDir, 'feature/next');
+    const projectId = 'git-workspace-probe-foreign';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/first', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    // Output stranded beside `.worktree` makes the shape suspicious, but the
+    // selection markers prove the worktree belongs to another binding.
+    await writeFile(path.join(outerRoot, 'stranded.md'), 'stranded\n', 'utf8');
+
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: activeMetadata('feature/next', remoteDir),
+      projectId,
+      projectsRoot,
+    })).resolves.toBe(false);
+    await expect(prepareProjectGitWorktree({
+      metadata: activeMetadata('feature/next', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).rejects.toThrow('managed git workspace selection is locked after creation');
+    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/first');
+    expect(await readFile(path.join(outerRoot, 'stranded.md'), 'utf8')).toBe('stranded\n');
+  });
+
+  it('leaves a legacy task root that owns .git alone', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const projectId = 'git-workspace-probe-legacy';
+    const outerRoot = path.join(projectsRoot, projectId);
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, '.git'), 'gitdir: somewhere-else\n', 'utf8');
+    await writeFile(path.join(outerRoot, 'index.html'), '<html></html>\n', 'utf8');
+    const commands: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args) commands.push([...args]);
+    };
+
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: activeMetadata('main', 'https://example.com/team/repo.git'),
+      projectId,
+      projectsRoot,
+    })).resolves.toBe(false);
+    expect(commands).toEqual([]);
+  });
+
+  it('reports the shapes task entry has to settle', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const repositoryUrl = 'https://example.com/team/repo.git';
+
+    // A task without a managed Git binding never owes a worktree.
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: { kind: 'prototype' } as unknown as ProjectMetadata,
+      projectId: 'git-workspace-probe-unbound',
+      projectsRoot,
+    })).resolves.toBe(false);
+    // A deferred selection has not built its worktree at all.
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: pendingMetadata('main', repositoryUrl),
+      projectId: 'git-workspace-probe-pending',
+      projectsRoot,
+    })).resolves.toBe(true);
+    // An active selection whose `.worktree` is missing has to be rebuilt.
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: activeMetadata('main', repositoryUrl),
+      projectId: 'git-workspace-probe-missing',
+      projectsRoot,
+    })).resolves.toBe(true);
+    // An unsafe task id never resolves to a directory.
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: activeMetadata('main', repositoryUrl),
+      projectId: '../escape',
+      projectsRoot,
+    })).resolves.toBe(false);
+    // A `.git` pointer whose admin directory is gone is a broken worktree.
+    const danglingRoot = path.join(projectsRoot, 'git-workspace-probe-dangling', '.worktree');
+    await mkdir(danglingRoot, { recursive: true });
+    await writeFile(path.join(danglingRoot, '.git'), 'gitdir: ../.git/worktrees/gone\n', 'utf8');
+    await expect(projectGitWorktreeNeedsRebuild({
+      metadata: activeMetadata('main', repositoryUrl),
+      projectId: 'git-workspace-probe-dangling',
+      projectsRoot,
+    })).resolves.toBe(true);
   });
 });
 

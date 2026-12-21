@@ -1620,6 +1620,7 @@ function injectSandboxShim(doc: string): string {
     if (href === null) return;
     var isAnchor = href.startsWith('#') || href === '';
     if (isAnchor) {
+      var handled = e.defaultPrevented;
       e.preventDefault();
       if (href === '' || href === '#') {
         window.scrollTo({ top: 0 });
@@ -1630,6 +1631,10 @@ function injectSandboxShim(doc: string): string {
         if (target) {
           target.scrollIntoView();
           location.hash === href && history.replaceState(null, '', ' ');
+          location.hash = href;
+        } else if (!handled && href.startsWith('#/') && !link.target) {
+          // A router fragment names a view, not an element. Keep the
+          // navigation inside srcdoc even when a base URL is present.
           location.hash = href;
         }
       }

@@ -32,6 +32,7 @@ export const HUI_ADAPTERS = String.raw`
       hovers:'.el-submenu__title, .el-dropdown-link, .el-tooltip, .el-popover__reference',
       options:'.el-select-dropdown__item, .el-dropdown-menu__item',
       dialogs:'.el-dialog__wrapper, .el-message-box__wrapper',
+      confirmation:'.el-message-box__wrapper',
     };
 
     // Production Vue 3 omits __vueParentComponent. Follow the mounted tree
@@ -51,6 +52,11 @@ export const HUI_ADAPTERS = String.raw`
       }
       var cached = vue3Instances.get(node);
       if (matches(cached)) return cached;
+      var instance = findVue3Node(node, function(vnode){ return matches(vnode.component); })?.component;
+      if (instance) vue3Instances.set(node, instance);
+      return instance || null;
+    }
+    function findVue3Node(node, matches){
       var stack = [];
       for (var ancestor = node; ancestor; ancestor = ancestor.parentElement) {
         if (ancestor._vnode) { mountedRoots.add(ancestor); stack.push(ancestor._vnode); }
@@ -72,10 +78,7 @@ export const HUI_ADAPTERS = String.raw`
         var vm = vnode.component;
         // Index sibling options on the same pass to avoid a tree walk for every item.
         if (vm?.vnode?.el && !vm.isUnmounted && optionBinding(vm, vm.vnode.el)) vue3Instances.set(vm.vnode.el, vm);
-        if (matches(vm)) {
-          vue3Instances.set(node, vm);
-          return vm;
-        }
+        if (matches(vnode)) return vnode;
         if (vm && !vm.isUnmounted) stack.push(vm.subTree);
         else if (Array.isArray(vnode.children)) {
           for (var child of vnode.children) stack.push(child);
@@ -190,6 +193,28 @@ export const HUI_ADAPTERS = String.raw`
       }
     }
 
+    // A category can mount a new tablist. Confirm the same Vue key-to-tab
+    // binding on the currently selected sibling before using the saved key.
+    function categoryForTab(id, label){
+      var active = activeCommentTabs();
+      if (active.length !== 1) return null;
+      var tab = document.getElementById(active[0]);
+      if (!tab?.matches('[role="tab"]')) return null;
+      function entry(tabId, title){
+        var items = Array.from(document.querySelectorAll('aside div[title]')).filter(function(el){
+          return el.title === title && commentTargetText(el) === title && commentElementRendered(el)
+            && !el.closest('form,a,button,[inert],[aria-disabled="true"]') && !owningDisplayPopup(el);
+        });
+        var item = items.length === 1 && items[0];
+        return item && findVue3Node(item, function(vnode){
+          return vnode.el === item && vnode.type === 'div' && 'tab-' + vnode.key === tabId
+            && typeof vnode.props?.onClick === 'function';
+        }) ? item : null;
+      }
+      var current = entry(tab.id, commentTargetText(tab));
+      var target = entry(id, label);
+      return current && target && current !== target && current.parentElement === target.parentElement ? target : null;
+    }
     function navigationPageKey(item){
       if (item.hasAttribute('data-od-page-link')) return item.getAttribute('data-od-page-link');
       var vm = item.__vue__;
@@ -355,6 +380,14 @@ export const HUI_ADAPTERS = String.raw`
         .filter(entry => entry.enumerable && labels.includes(entry.value));
       if (values.length === 1) return values[0].value;
     }
+    function displayedPage(root){
+      var vm = root.__vue__;
+      if (vm?.$el === root) return pageNumber(root, vm.$data || vm, vm.internalCurrentPage);
+      var active = Array.from(root.querySelectorAll('li.active, li.is-active, button.is-active')).filter(commentElementRendered);
+      if (active.length === 1 && /^[1-9][0-9]*$/.test(active[0].textContent.trim())) return Number(active[0].textContent);
+      var next = vue3Instance(root, function(instance){ return instance.vnode?.el === root && instance.props; });
+      if (next) return pageNumber(root, next.props, next.props.currentPage);
+    }
     function table(host){
       var vm = host.__vue__;
       if (vm?.$el === host && tableColumns(vm.store)) return {
@@ -370,7 +403,10 @@ export const HUI_ADAPTERS = String.raw`
             var page = node.__vue__;
             if (page?.$el !== node || typeof page.$nextTick !== 'function' || !page.$parent
               || page.$parent !== vm.$parent || commentElementHidden(node)) return null;
-            return { root:node, get page(){ return pageNumber(node, page.$data || page, page.internalCurrentPage); },
+            return { root:node, get pageCount(){ return page.internalPageCount; },
+              get size(){ return page.internalPageSize || page.pageSize; },
+              jump:typeof page.handleCurrentChange === 'function' ? n => page.handleCurrentChange(n) : undefined,
+              get page(){ return pageNumber(node, page.$data || page, page.internalCurrentPage); },
               afterChange:function(){ return new Promise(function(resolve){ page.$nextTick(resolve); }); } };
           }).filter(Boolean);
           return singlePager(matches);
@@ -391,7 +427,10 @@ export const HUI_ADAPTERS = String.raw`
                 && Number.isSafeInteger(pageNumber(node, instance.props, instance.props?.currentPage));
             });
             if (!page?.parent || page.parent !== next.parent || commentElementHidden(node)) return null;
-            return { root:node, get page(){ return pageNumber(node, page.props, page.props?.currentPage); } };
+            return { root:node, get size(){ return page.props?.pageSize; },
+              jump:typeof page.exposed?.handleCurrentChange === 'function' ? n => page.exposed.handleCurrentChange(n) : undefined,
+              get pageCount(){ return page.props?.pageCount || Math.ceil(page.props?.total / page.props?.pageSize); },
+              get page(){ return pageNumber(node, page.props, page.props?.currentPage); } };
           }).filter(Boolean);
           return singlePager(matches);
         }
@@ -494,7 +533,7 @@ export const HUI_ADAPTERS = String.raw`
     }
     return {
       control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey,
-      table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, pageControls, displayRowRegion, displayPrimaryRow, navigationPageKey,
+      table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, categoryForTab, pageControls, displayedPage, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,
     };
