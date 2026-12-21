@@ -2071,7 +2071,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.replace': string;
   'homeWorkingDir.recent': string;
   'homeWorkingDir.recentEmpty': string;
-  'homeWorkingDir.clear': string;
+  'homeWorkingDir.unlink': string;
   'homeWorkingDir.stopProject': string;
   'homeWorkingDir.switchProjectTitle': string;
   'homeWorkingDir.switchProjectDescription': string;

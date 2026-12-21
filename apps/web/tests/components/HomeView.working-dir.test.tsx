@@ -178,12 +178,14 @@ describe('HomeView working-dir picker host fallback', () => {
 
     fireEvent.click(await screen.findByText('web-folder'));
     expect(mockedOpenFolderDialog).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('menuitem', { name: 'Stop reading this folder' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Stop reading this folder' }));
+    expect(screen.getByRole('menuitem', { name: 'Unlink folder' })).toBeEnabled();
+    const unlinkButton = screen.getByRole('button', { name: 'Unlink folder' });
+    expect(unlinkButton).toHaveAttribute('data-tooltip', 'Unlink folder');
+    fireEvent.click(unlinkButton);
 
     expect(screen.queryByTestId('working-dir-panel')).toBeNull();
     expect(screen.queryByText('web-folder')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Stop reading this folder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Unlink folder' })).toBeNull();
     expect(mockedPickHostWorkingDir).not.toHaveBeenCalled();
   });
 
