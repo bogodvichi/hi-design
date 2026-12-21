@@ -113,7 +113,12 @@ function rewriteViteDependencyMap(source: string, asset: (url: string) => string
     /(__vite__mapDeps\b[\s\S]*?\bm\.f\s*=\s*\[)([\s\S]*?)(\])/g,
     (_match: string, prefix: string, dependencies: string, suffix: string) => `${prefix}${dependencies.replace(
       /(["'])((?:\.{1,2}\/|\/)[^"'\r\n]*)\1/g,
-      (_dependency: string, quote: string, ref: string) => `${quote}${asset(ref)}${quote}`,
+      (_dependency: string, quote: string, ref: string) => {
+        const url = asset(ref);
+        // Vite checks the entire URL for a .css suffix. A fragment keeps the signed request intact.
+        const cssFragment = ref.endsWith('.css') && !url.endsWith('.css') ? '#style.css' : '';
+        return `${quote}${url}${cssFragment}${quote}`;
+      },
     )}${suffix}`,
   );
 }
@@ -218,7 +223,7 @@ export function rewriteOverviewShareAssets(
     }).replace(/(@import\s+)(["'])(.*?)\2/gi, (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
   }
   if (type === 'html' || type === 'js') {
-    source = source.replace(/(\b(?:from\s+|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
+    source = source.replace(/(\b(?:from\s*|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
       (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
   }
   if (type === 'js') {
