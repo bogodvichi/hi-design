@@ -142,6 +142,33 @@ it('reuses a verified replay frame for another comment in the same source revisi
   expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: null }));
 });
 
+it('skips a different recorded view without a page ID and rechecks the matching frame on return', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string, view: string) => ({ id, position: { anchorId: id, homePoint: {},
+    replay: { view, steps: [{}] }, artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'input' } } } });
+  try {
+    const first = '0123456789abcdef';
+    const second = 'fedcba9876543210';
+    preview.start(target('a', first));
+    preview.result('1', 'a', { locationKind: 'exact' }, true);
+    preview.start(target('b', first));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: null }));
+    preview.result('2', 'b', { locationKind: 'exact' }, true);
+    preview.start(target('c', second));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: '3' }));
+    preview.result('3', 'c', { locationKind: 'exact' }, true);
+    preview.start(target('d', first));
+    expect(preview.focus?.mountedOnly).toBe(true);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '3', pending: '1' }));
+    preview.result('4', 'd', { hidden: true }, false);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '3', pending: '5' }));
+  } finally { preview.reset(); }
+});
+
 it('reuses a retained replay frame when returning to a cached page', () => {
   const render = vi.fn();
   let serial = 0;

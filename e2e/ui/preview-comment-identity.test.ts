@@ -496,6 +496,39 @@ for (const pager of ['HUI', 'native']) {
   });
 }
 
+test('[P1] reopens a verified destination without replaying a detour on the home page', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<nav><a aria-current="page" href="#events">Events</a><a href="#models">Models</a></nav>'
+    + '<button aria-pressed="false">Filter events</button><section hidden><input class="probe" placeholder="Model"></section>',
+    `<script>
+      const filter = document.querySelector('button');
+      filter.onclick = () => {
+        filter.dataset.clicked = 'yes';
+        filter.setAttribute('aria-pressed', String(filter.getAttribute('aria-pressed') !== 'true'));
+      };
+      const [events, models] = document.links;
+      models.onclick = event => {
+        event.preventDefault();
+        events.removeAttribute('aria-current');
+        models.setAttribute('aria-current', 'page');
+        document.querySelector('section').hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  const filter = ui.frame.getByText('Filter events');
+  await filter.click();
+  await filter.click();
+  await ui.frame.getByText('Models').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toHaveLength(3);
+  expect(saved.position.artifactAnchor?.display?.steps.at(-1)?.trigger.text).toBe('Models');
+  await render();
+  await ui.verify(saved, true);
+  expect(await filter.getAttribute('data-clicked')).toBeNull();
+});
+
 test('[P1] comment 9 keeps the route to a remounted input after an unobserved dismissal', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string, placeholder = 'Model name') => ui.render(

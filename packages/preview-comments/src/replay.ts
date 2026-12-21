@@ -336,6 +336,18 @@ export const REPLAY_OBSERVER = String.raw`
       if (matches.length === 1) return { next:matches[0] };
     });
     if (!start || start.mismatch) return null;
+    // A history can revisit the same selection several times before leaving
+    // home. Prefer the verified navigation path when its opener is already
+    // available. The normal display resolver still checks each step and hit.
+    var anchor = data.position.artifactAnchor, home = data.position.homePoint?.view;
+    var display = anchor?.display;
+    if (start.next === 0 && plan.kind === 'element' && data.position.anchorId
+      && home?.landmark && display?.view.landmark && home.landmark !== display.view.landmark
+      && anchor.sourceRevision === artifactSourceRevision && !anchor.row && !anchor.owner?.record && !anchor.owner?.itemKey
+      && !anchor.objectView && !anchor.view.choices && !plan.steps.some(step => step.reveals || step.pagination)
+      && display.steps.length < plan.steps.length && display.steps[0]?.kind === 'view'
+      && new Set(states.slice(1)).size < plan.steps.length + 1
+      && displayViewMatches(home) && resolveDisplayStep(display.steps[0], null)) return null;
     var replayed = { steps:plan.steps.slice(0, start.next), path:[] };
     for (var step of plan.steps.slice(start.next)) {
       if (step.reveals && reached(step, displayState(step.effect))) {
