@@ -11946,8 +11946,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!workspaceActive) return;
     function onMessage(ev: MessageEvent) {
-      if (ev.source !== srcDocPreviewIframeRef.current?.contentWindow) return;
-      const data = ev.data as { type?: string } | null;
+      const frame = srcDocPreviewIframeRef.current;
+      if (!frame || ev.source !== frame.contentWindow) return;
+      const data = ev.data as { type?: string; generation?: string } | null;
+      if (data?.type === 'od:srcdoc-transport-reset') {
+        if (data.generation !== srcDocTransportGeneration || applicationPreview) return;
+        // The sandbox cannot reload a parent-owned Blob URL itself. Navigate
+        // the same iframe to its trusted bootstrap and let ready replay the
+        // latest generation, including edits made while navigation is pending.
+        if (frame.getAttribute('srcdoc') === lazySrcDocTransport) {
+          frame.srcdoc = lazySrcDocTransport;
+        } else if (persistentSrcDocTransportUrl && frame.getAttribute('src') === persistentSrcDocTransportUrl) {
+          frame.src = persistentSrcDocTransportUrl;
+        } else return;
+        setSrcDocShellReady(false);
+        return;
+      }
       if (data?.type !== 'od:srcdoc-transport-ready') return;
       setSrcDocShellReady(true);
       // A persistent shell reloads itself when authored code calls
@@ -11962,7 +11976,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [workspaceActive]);
+  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, workspaceActive]);
   // A frame `load` only proves that some document finished loading. It cannot
   // distinguish the lazy shell from the real artifact written into that shell,
   // and a prewarmed real artifact may have loaded before Edit is activated.

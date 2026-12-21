@@ -2677,8 +2677,20 @@ describe('FileViewer SVG artifacts', () => {
       expect(activations()[2]?.html).toContain('version-fetched');
       expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
 
-      // When the shell reloads itself, it returns to the persistent bootstrap
-      // and posts ready again under the same transport generation.
+      // A stale reset must not interrupt the latest edit. Simulate navigation
+      // without replacing jsdom's Window so the message spy survives.
+      const navigate = vi.spyOn(frame, 'src', 'set').mockImplementation(() => {});
+      const reset = (generation?: string) => fireEvent(window, new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:srcdoc-transport-reset', generation },
+      }));
+      reset(activations()[1]?.generation);
+      expect(navigate).not.toHaveBeenCalled();
+      reset(activations()[2]?.generation);
+      expect(navigate).toHaveBeenCalledWith(frame.getAttribute('src'));
+      navigate.mockRestore();
+
+      // The fresh bootstrap posts ready again under the same generation.
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow,
         data: { type: 'od:srcdoc-transport-ready' },
