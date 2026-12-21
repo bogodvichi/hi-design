@@ -55,7 +55,6 @@ export const en: Dict = {
   'developerTools.build.building': 'Compiling',
   'developerTools.build.ready': 'Compiled',
   'developerTools.build.failed': 'Failed',
-  'developerTools.build.stop': 'Stop build operation',
   'developerTools.build.stopped': 'Build stopped',
   'developerTools.build.stale': 'Update available',
   'developerTools.buildOutput.updated': 'Updated',

@@ -55,7 +55,6 @@ export const zhCN: Dict = {
   'developerTools.build.building': '编译中',
   'developerTools.build.ready': '已编译',
   'developerTools.build.failed': '编译失败',
-  'developerTools.build.stop': '停止编译操作',
   'developerTools.build.stopped': '编译被停止',
   'developerTools.build.stale': '编译可更新',
   'developerTools.buildOutput.updated': '已更新',

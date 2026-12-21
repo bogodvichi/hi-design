@@ -67,7 +67,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.building': string;
   'developerTools.build.ready': string;
   'developerTools.build.failed': string;
-  'developerTools.build.stop': string;
   'developerTools.build.stopped': string;
   'developerTools.build.stale': string;
   'developerTools.buildOutput.updated': string;
