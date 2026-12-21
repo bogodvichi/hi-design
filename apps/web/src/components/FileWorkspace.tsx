@@ -241,6 +241,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  onSvgSelectionPrompt?: (prompt: string) => void;
   onDevelopmentPrompt?: (
     prompt: string,
     action: DevelopmentAction,
@@ -721,6 +722,7 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
+  onSvgSelectionPrompt,
   onDevelopmentPrompt,
   onDevelopmentError,
   developmentPreviewEditing,
@@ -1072,11 +1074,17 @@ export function FileWorkspace({
   useEffect(() => {
     if (protectedHtmlViewerFileNames.size === 0) return;
 
-    const unregisterNavigationGuard = registerNavigationGuard(settleProtectedManualEdits);
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
+    const unregisterNavigationGuard = registerNavigationGuard(async (intent) => {
+      const saved = await settleProtectedManualEdits();
+      // React may not have committed the edit-mode exit when Electron reloads.
+      // Only release this workspace's own guard after its saves have succeeded.
+      if (saved && intent === 'reload') window.removeEventListener('beforeunload', warnBeforeUnload);
+      return saved;
+    });
     window.addEventListener('beforeunload', warnBeforeUnload);
     return () => {
       unregisterNavigationGuard();
@@ -2954,6 +2962,7 @@ export function FileWorkspace({
       }
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
+      onSvgSelectionPrompt={onSvgSelectionPrompt}
       onDevelopmentPrompt={onDevelopmentPrompt}
       onDevelopmentError={onDevelopmentError}
       filesRefreshKey={filesRefreshKey}
@@ -3016,6 +3025,7 @@ export function FileWorkspace({
           : activeFileDownloadRequest.request
       }
       viewerOnly={viewerOnly}
+      mutationBlocked={mutationBlocked}
       slideNavRequest={
         activeFileSlideNavRequest.name === file.name
           ? activeFileSlideNavRequest.request

@@ -32,7 +32,14 @@ describe("Windows close to system tray", () => {
     restore: ReturnType<typeof vi.fn>;
     show: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
-    webContents: EventEmitter & { isDestroyed: () => boolean; focus: ReturnType<typeof vi.fn>; mainFrame: object };
+    webContents: EventEmitter & {
+      isDestroyed: () => boolean;
+      isCrashed: ReturnType<typeof vi.fn>;
+      send: ReturnType<typeof vi.fn>;
+      focus: ReturnType<typeof vi.fn>;
+      reloadIgnoringCache: ReturnType<typeof vi.fn>;
+      mainFrame: object;
+    };
   };
   let quit: ReturnType<typeof vi.fn<() => void>>;
   let openProject: ReturnType<typeof vi.fn<(id: string) => void>>;
@@ -60,7 +67,10 @@ describe("Windows close to system tray", () => {
       isDestroyed: vi.fn(() => false), isMinimized: vi.fn(() => true),
       isVisible: vi.fn(() => false), hide: vi.fn(), restore: vi.fn(),
       show: vi.fn(), focus: vi.fn(),
-      webContents: Object.assign(new EventEmitter(), { isDestroyed: () => false, focus: vi.fn(), mainFrame: {} }),
+      webContents: Object.assign(new EventEmitter(), {
+        isDestroyed: () => false, isCrashed: vi.fn(() => false), send: vi.fn(),
+        focus: vi.fn(), reloadIgnoringCache: vi.fn(), mainFrame: {},
+      }),
     });
     quit = vi.fn();
     openProject = vi.fn();
@@ -86,7 +96,7 @@ describe("Windows close to system tray", () => {
     expect(tray.setToolTip).toHaveBeenCalledWith("Hi Design Team");
     expect(mocks.createTray).toHaveBeenCalledWith("/app/app-icon.ico");
     expect(menu.map((item) => item.label ?? item.type)).toEqual([
-      "显示主窗口", "separator", "最近项目", "暂无最近项目", "separator", "退出程序",
+      "显示主窗口", "separator", "最近项目", "暂无最近项目", "separator", "强制刷新", "退出程序",
     ]);
   });
 
@@ -111,6 +121,43 @@ describe("Windows close to system tray", () => {
     expect(window.focus).toHaveBeenCalledOnce();
     expect(window.webContents.focus).toHaveBeenCalledOnce();
     expect(window.restore.mock.invocationCallOrder[0]).toBeLessThan(window.focus.mock.invocationCallOrder[0]);
+  });
+
+  test.each([
+    ["zh-CN", "强制刷新", "退出程序"],
+    ["en-US", "Force Reload", "Quit"],
+  ])("shows the hidden window and requests a guarded reload directly above Quit in %s", (locale, reloadLabel, quitLabel) => {
+    dispose = install(locale);
+    publish([{ id: "p1", name: "Project" }]);
+    window.emit("close", { preventDefault: vi.fn() });
+    expect(menu.slice(-2).map(item => item.label)).toEqual([reloadLabel, quitLabel]);
+    menu.at(-2)?.click?.(undefined!, undefined!, undefined!);
+    expect(window.webContents.send).not.toHaveBeenCalled();
+    vi.runOnlyPendingTimers();
+    expect(window.show).toHaveBeenCalledOnce();
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith("od:tray:force-reload");
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(quit).not.toHaveBeenCalled();
+  });
+
+  test("recovers a crashed renderer without waiting for an absent workbench", () => {
+    dispose = install();
+    window.webContents.isCrashed.mockReturnValue(true);
+    menu.at(-2)?.click?.(undefined!, undefined!, undefined!);
+    vi.runOnlyPendingTimers();
+    expect(window.webContents.send).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+  });
+
+  test("cancels a queued force reload when the user quits", () => {
+    dispose = install();
+    menu.at(-2)?.click?.(undefined!, undefined!, undefined!);
+    menu.at(-1)?.click?.(undefined!, undefined!, undefined!);
+    vi.runOnlyPendingTimers();
+    expect(quit).toHaveBeenCalledOnce();
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.webContents.send).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
   });
 
   test("routes Quit through application shutdown and removes the tray when closed", () => {
@@ -155,14 +202,14 @@ describe("Windows close to system tray", () => {
     expect(console.warn).toHaveBeenCalled();
   });
 
-  function publish(projects: unknown, sender = window.webContents, senderFrame = window.webContents.mainFrame) {
+  function publish(projects: unknown, sender: object = window.webContents, senderFrame = window.webContents.mainFrame) {
     ipc.emit("od:tray:recent-projects", { sender, senderFrame }, projects);
   }
 
   test("shows five current recent projects and opens the selected project's conversation", () => {
     dispose = install();
     publish(Array.from({ length: 7 }, (_, i) => ({ id: `p${i}`, name: `Project & ${i}` })));
-    expect(menu.slice(3, -2)).toHaveLength(5);
+    expect(menu.slice(3, -3)).toHaveLength(5);
     expect(menu[3].label).toBe("Project && 0");
     menu[4].click?.(undefined!, undefined!, undefined!);
     vi.runOnlyPendingTimers();
@@ -171,12 +218,12 @@ describe("Windows close to system tray", () => {
 
   test("rejects foreign senders and subframes, and filters invalid or duplicate entries", () => {
     dispose = install();
-    const other = Object.assign(new EventEmitter(), { isDestroyed: () => false, focus: vi.fn(), mainFrame: {} });
+    const other = {};
     publish([{ id: "foreign", name: "Foreign" }], other);
     publish([{ id: "frame", name: "Frame" }], window.webContents, {});
     expect(menu[3].enabled).toBe(false);
     publish([null, { id: "../bad", name: "bad" }, { id: "ok", name: "Valid" }, { id: "ok", name: "Duplicate" }]);
-    expect(menu.slice(3, -2).map((item) => item.label)).toEqual(["Valid"]);
+    expect(menu.slice(3, -3).map((item) => item.label)).toEqual(["Valid"]);
   });
 
   test("clears shortcuts on document navigation and ignores queued activation after shutdown", () => {

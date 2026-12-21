@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { colorText, parseColor } from '../edit-mode/color';
-import { clamp, degrees, gradientDefinition, gradientText, parseGradient, radialGeometry, rounded, stopOffsets, type Gradient } from '../edit-mode/fill';
+import { insertStop, moveStop } from '../edit-mode/gradient-stops';
+import { clamp, degrees, gradientDefinition, gradientText, parseGradient, radialGeometry, stopOffsets, type Gradient } from '../edit-mode/fill';
 import type { ManualEditStyles } from '../edit-mode/types';
 import { boundVariable, compatibleValue, type EditVariable } from '../edit-mode/variables';
 import { useT } from '../i18n';
@@ -12,7 +12,7 @@ import css from './ManualEditColor.module.css';
 
 type Paint = { value: string; image: string };
 type Mode = 'solid' | Gradient['kind'];
-type ModeMemory = Partial<Record<Mode, { raw: string; selected: number }>>;
+export type ModeMemory = Partial<Record<Mode, { raw: string; selected: number }>>;
 export const PaintPreview = createContext<{
   key: string;
   preview: (styles: Partial<ManualEditStyles> | null) => void;
@@ -130,7 +130,9 @@ export function ColorRow({ field, label, value: savedValue, placeholder, onChang
   </div>;
 }
 
-function FillEditor({ value, image, memory, onFill, onChange, gradient, resolve, choicesFrom, configure, close }: Pick<RowProps, 'value' | 'image' | 'onFill' | 'onChange'> & {
+export function FillEditor({ value, image, memory, onFill, onChange, onGradient, geometry, gradient, resolve, choicesFrom, configure, close }: Pick<RowProps, 'value' | 'image' | 'onFill' | 'onChange'> & {
+  onGradient?: (gradient: Gradient) => void;
+  geometry?: React.ReactNode;
   memory: ModeMemory; gradient: Gradient | null; resolve: (value: string) => string; choicesFrom?: EditVariable[]; configure?: (name: string) => void; close: () => void;
 }) {
   const t = useT();
@@ -143,6 +145,7 @@ function FillEditor({ value, image, memory, onFill, onChange, gradient, resolve,
   const choices = useMemo(() => choicesFrom?.filter(item => compatibleValue('color', item.value)) ?? [], [choicesFrom]);
 
   function update(next: Gradient) {
+    if (onGradient) return onGradient(next);
     onFill?.({ backgroundImage: gradientText(next) });
   }
   function editColor(next: string) {
@@ -198,6 +201,7 @@ function FillEditor({ value, image, memory, onFill, onChange, gradient, resolve,
     </div>
     {gradient && <>
       {image && boundVariable(image) && <small title={image}>{t('manualEdit.localFill')}</small>}
+      {geometry}
       <GradientStops gradient={gradient} index={index} resolve={resolve} update={update} select={select} />
     </>}
     {choicesFrom && (name || choices.length > 0) && <button type="button" className={css.binding}
@@ -223,8 +227,7 @@ function GradientStops({ gradient, index, resolve, update, select }: {
     update({ ...gradient, direction: (radial.shape ? radial.shape + ' ' : '') + 'at ' + x + '% ' + y + '%' });
   }
   function move(i: number, pos: number) {
-    const position = rounded(Math.max(positions[i - 1] ?? 0, Math.min(pos, positions[i + 1] ?? 100)));
-    update({ ...gradient, stops: stops.map((stop, j) => i === j ? { ...stop, position } : stop) });
+    update({ ...gradient, stops: moveStop(stops, i, pos) });
   }
   function drag(event: PointerEvent<HTMLButtonElement>, i: number) {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
@@ -232,27 +235,10 @@ function GradientStops({ gradient, index, resolve, update, select }: {
     move(i, clamp((event.clientX - rect.left) * 100 / rect.width));
   }
   function add(percent?: number) {
-    let i = index === stops.length - 1 ? index - 1 : index;
-    if (percent !== undefined) {
-      i = 0;
-      while (i < positions.length - 1 && positions[i + 1]! <= percent) i++;
-    }
-    const position = rounded(percent ?? (positions[i]! + positions[i + 1]!) / 2);
-    const at = position < positions[0]! ? 0 : i + 1;
-    const next = [...stops];
-    const from = stops[i]!.color;
-    const to = stops[i + 1]?.color;
-    let color = from;
-    if (to && from !== to && position > positions[i]!) {
-      // Sample the ramp at the insertion point, so adding a handle alone
-      // doesn't introduce a flat band between the existing stops.
-      const percent = rounded((position - positions[i]!) * 100 / (positions[i + 1]! - positions[i]!));
-      const mixed = parseColor('color-mix(in srgb, ' + resolve(from) + ', ' + resolve(to) + ' ' + percent + '%)');
-      if (mixed) color = colorText(mixed, 'HEX');
-    }
-    next.splice(at, 0, { color, position });
-    select(at);
-    update({ ...gradient, stops: next });
+    const i = Math.min(index, stops.length - 2);
+    const next = insertStop(stops, percent ?? (positions[i]! + positions[i + 1]!) / 2, resolve);
+    select(next.index);
+    update({ ...gradient, stops: next.stops });
   }
   return <>
     <div className={css.geometry}>

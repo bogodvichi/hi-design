@@ -406,6 +406,15 @@ const capture = {
   },
 };
 
+let trayForceReload: (() => void) | undefined;
+if (process.platform === 'win32' && process.isMainFrame) {
+  ipcRenderer.on('od:tray:force-reload', () => {
+    // Startup and login have no workbench or pending edits.
+    if (trayForceReload) trayForceReload();
+    else void browser.forceReload?.();
+  });
+}
+
 let latestPreviewNavigationFailure: OpenDesignHostPreviewNavigationFailure | null = null;
 const previewNavigationFailureListeners = new Set<OpenDesignHostPreviewNavigationFailureListener>();
 
@@ -519,6 +528,12 @@ const hostBridge = {
   } : {}),
   ...(process.platform === 'win32' ? {
     tray: {
+      subscribeForceReload: (listener: () => void): (() => void) => {
+        trayForceReload = listener;
+        return () => {
+          if (trayForceReload === listener) trayForceReload = undefined;
+        };
+      },
       setRecentProjects: (projects: OpenDesignHostRecentProject[]): void =>
         ipcRenderer.send('od:tray:recent-projects', projects),
       subscribeOpenProject: (listener: (projectId: string) => void): (() => void) => {

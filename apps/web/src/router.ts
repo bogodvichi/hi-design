@@ -387,7 +387,7 @@ interface HistoryState {
   odIndex: number;
 }
 
-export type NavigationGuard = () => boolean | Promise<boolean>;
+export type NavigationGuard = (intent?: 'reload') => boolean | Promise<boolean>;
 
 const navigationGuards = new Set<NavigationGuard>();
 let guardedNavigationSequence = 0;
@@ -418,15 +418,24 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
   };
 }
 
-async function navigationGuardsAllow(): Promise<boolean> {
+async function navigationGuardsAllow(intent?: 'reload'): Promise<boolean> {
   for (const guard of [...navigationGuards]) {
     try {
-      if (!(await guard())) return false;
+      if (!(await guard(intent))) return false;
     } catch {
       return false;
     }
   }
   return true;
+}
+
+/** A later route change supersedes a reload that is still waiting on a save. */
+export async function prepareForHostReload(): Promise<'ready' | 'blocked' | 'superseded'> {
+  const sequence = ++guardedNavigationSequence;
+  approvedHistoryTraversal = null;
+  const allowed = await navigationGuardsAllow('reload');
+  if (sequence !== guardedNavigationSequence) return 'superseded';
+  return allowed ? 'ready' : 'blocked';
 }
 
 function runGuardedNavigation(action: (sequence: number) => void): void {

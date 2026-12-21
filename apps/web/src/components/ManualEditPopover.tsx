@@ -14,7 +14,7 @@ export function ManualEditPopover({ anchor, button, label, alignRight, side, clo
   button: HTMLButtonElement | null;
   label: string;
   alignRight: boolean;
-  side?: boolean;
+  side?: boolean | 'right';
   close: () => void;
   children: ReactNode;
 }) {
@@ -55,7 +55,8 @@ export function ManualEditPopover({ anchor, button, label, alignRight, side, clo
   }, [anchor, button, alignRight, close]);
 
   const above = window.innerHeight - anchor.bottom < 300 && anchor.top > window.innerHeight / 2;
-  const left = side ? anchor.left - 298 : alignRight ? (anchor.right ?? anchor.left) - 288 : anchor.left;
+  const left = side === 'right' ? (anchor.right ?? anchor.left) + 10
+    : side ? anchor.left - 298 : alignRight ? (anchor.right ?? anchor.left) - 288 : anchor.left;
   return createPortal(
     <div ref={menu} className={css.menu} role="dialog" aria-label={label}
       style={{

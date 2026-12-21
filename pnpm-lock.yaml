@@ -417,6 +417,9 @@ importers:
       '@open-design/sidecar-proto':
         specifier: workspace:*
         version: link:../../packages/sidecar-proto
+      '@svgdotjs/svg.js':
+        specifier: 3.2.10
+        version: 3.2.10
       '@tinymce/tinymce-react':
         specifier: 6.3.1
         version: 6.3.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(tinymce@5.10.9)
@@ -3453,6 +3456,9 @@ packages:
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@svgdotjs/svg.js@3.2.10':
+    resolution: {integrity: sha512-FOyoxI7VVZGwy3o4nAatiCDx1Emh5NLrIG+T6O0zTDSaug8E9CEciBK86cMOkkQYHDb9TW6RnHpoqVkhnhMdoA==}
 
   '@swc/helpers@0.5.15':
     resolution: {integrity: sha512-JQ5TuMi45Owi4/BIMAJBoSQoOJu12oOk/gADqlcUL9JEdHB8vyjUSsxqeNXnmXHjYKMi2WcYtezGEEhqUI/E2g==}
@@ -10048,6 +10054,8 @@ snapshots:
       tslib: 2.8.1
 
   '@standard-schema/spec@1.1.0': {}
+
+  '@svgdotjs/svg.js@3.2.10': {}
 
   '@swc/helpers@0.5.15':
     dependencies:

@@ -252,7 +252,7 @@ import {
   type CollabContextValue,
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
-import { ChatPane } from './ChatPane';
+import { ChatPane, type ComposerDraftSignal } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import { normalizeBrowserAddress } from './DesignBrowserPanel';
 import type { FocusDevelopmentResult } from './DevelopmentResults';
@@ -10686,7 +10686,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [connectRepoNeeded]);
 
   // Signal that pushes a draft into the chat composer (the "Import repo" CTA).
-  const [composerDraftSignal, setComposerDraftSignal] = useState<{ text: string; nonce: number }>();
+  const [composerDraftSignal, setComposerDraftSignal] = useState<ComposerDraftSignal>();
   // One handler for both the review banner and the chat CTA. When GitHub is
   // not connected it opens Connectors; once connected it prefills the composer
   // with the import instruction so the user can review and send it.
@@ -10711,6 +10711,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
       nonce: Date.now(),
     });
   }, []);
+
+  const handleSvgSelectionPrompt = useCallback((text: string) => {
+    if (activeConversationId !== activeConversationIdRef.current) return;
+    setWorkspaceFocused(false);
+    const nonce = Date.now();
+    setComposerDraftSignal({ text, nonce, append: true,
+      onApplied: () => setComposerDraftSignal(current => current?.nonce === nonce ? undefined : current) });
+  }, [activeConversationId]);
 
   const isDeck = useMemo(
     () =>
@@ -11874,6 +11882,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
+          onSvgSelectionPrompt={!activeConversationId || projectViewerOnlyPresentation || projectMutationReadOnly ? undefined : handleSvgSelectionPrompt}
           onDevelopmentPrompt={handleDevelopmentPrompt}
           onDevelopmentError={message => setProjectActionsToast({
             message,

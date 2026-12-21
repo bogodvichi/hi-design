@@ -40,6 +40,7 @@
     "@open-design/preview-comments": "workspace:*",
     "@open-design/sidecar": "workspace:*",
     "@open-design/sidecar-proto": "workspace:*",
+    "@svgdotjs/svg.js": "3.2.10",
     "@tinymce/tinymce-react": "6.3.1",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0",
