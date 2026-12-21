@@ -14,8 +14,8 @@ export async function loadWorkspaceLibrary(workspaceId: string, query: string, s
   if (!Array.isArray(body.items)) throw new Error('UNAVAILABLE');
   return body.items;
 }
-export async function appendWorkspaceLibraryRevision(workspaceId: string, content: string): Promise<WorkspaceLibraryRevisionResponse> {
-  const request: WorkspaceLibraryRevisionRequest = { content };
+export async function appendWorkspaceLibraryRevision(workspaceId: string, content: string, taskId?: string): Promise<WorkspaceLibraryRevisionResponse> {
+  const request: WorkspaceLibraryRevisionRequest = { content, taskId };
   const result: WorkspaceLibraryRevisionResponse = await checked(await fetch(`${workspaceLibraryUrl(workspaceId)}/revisions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
   }));

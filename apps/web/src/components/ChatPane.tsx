@@ -852,8 +852,8 @@ export function ChatPane({
   config,
   topNotice,
 }: Props) {
-  const { workspaceContext } = useProjectCollabContext();
-  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, projectId && activeConversationId ? { taskId: projectId, conversationId: activeConversationId } : undefined);
+  const { workspaceContext, taskVisibility } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, taskVisibility, projectId && activeConversationId ? { taskId: projectId, conversationId: activeConversationId } : undefined);
   const { t, locale } = useI18n();
   const analytics = useAnalytics();
   const compactPendingRef = useRef(false);

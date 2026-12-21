@@ -1,9 +1,10 @@
+import { getSharedSpaceTeamId } from '../src/ids.js';
 import { EventEmitter } from 'node:events';
 import type { Express, Request, Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import { registerLibraryRevisionDraftRoutes, revisionConversationInput, type RegisterLibraryRevisionDraftRoutesDeps } from '../src/routes/project/library-revision-draft.js';
 
-function fixture() {
+function fixture(visibility = 'team', workspaceId = 'workspace') {
   let handler!: (req: Request, res: Response) => Promise<unknown>;
   const messages = [{ role: 'user', content: 'Adjust the navigation' }, { role: 'assistant', content: 'Navigation updated', producedFiles: [{ name: 'index.html', size: 100 }, { name: 'preview.png', size: 100 }] }];
   const generate = vi.fn(async (_input: string, _signal: AbortSignal) => '已调整导航布局');
@@ -16,7 +17,7 @@ function fixture() {
     db: {}, paths: { PROJECTS_DIR: '/test/tasks', RUNTIME_DATA_DIR: '/test/runtime' },
     http: { sendApiError: (res: Response, status: number, code: string) => res.status(status).json({ error: code }) },
     validation: { isSafeId: (value: string) => /^[\w-]+$/.test(value) },
-    projectStore: { getProject: () => ({ id: 'task', metadata: {} }), getWorkspaceProjectByProjectId: () => ({ workspaceId: 'workspace' }) },
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }), getWorkspaceProjectByProjectId: () => ({ workspaceId, visibility }) },
     conversations: { getConversation, listMessages }, projectFiles: { readProjectFile: read },
     authorizeProjectRequest: authorize, generateRevisionDraft: generate,
   } as unknown as RegisterLibraryRevisionDraftRoutesDeps;
@@ -32,6 +33,18 @@ function fixture() {
 }
 
 describe('library revision AI drafts', () => {
+  it('rejects personal tasks in a team workspace before reading private data', async () => {
+    const f = fixture('personal');
+    expect((await f.call()).statusCode).toBe(403);
+    expect(f.listMessages).not.toHaveBeenCalled();
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('rejects a team-visible binding in the default shared space', async () => {
+    const workspaceId = getSharedSpaceTeamId();
+    const f = fixture('team', workspaceId);
+    expect((await f.call({ workspaceId, conversationId: 'conversation' })).statusCode).toBe(403);
+    expect(f.listMessages).not.toHaveBeenCalled();
+  });
   it('uses only the selected conversation and its readable text outputs, returning an unsaved draft', async () => {
     const f = fixture();
     const res = await f.call();

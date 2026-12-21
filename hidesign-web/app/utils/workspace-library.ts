@@ -255,12 +255,17 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
     }
     return { results, items: await list(workspaceId, actor, query) };
   }
-  async function appendRevision(workspaceId: string, actor: LibraryActor, content: unknown): Promise<WorkspaceLibraryRevisionResponse> {
+  async function appendRevision(workspaceId: string, actor: LibraryActor, content: unknown, taskId?: unknown): Promise<WorkspaceLibraryRevisionResponse> {
     if (!writable(actor)) issue('FORBIDDEN', 403);
     if (typeof content !== 'string' || !content.trim()) issue('INVALID_REQUEST');
     if (content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS) issue('SIZE_LIMIT', 413);
     return k.transaction(async trx => {
       await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-library:${workspaceId}`]);
+      if (taskId !== undefined) {
+        if (typeof taskId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(taskId)) issue('INVALID_REQUEST');
+        const { tasks } = workspaceTaskFileCatalog(trx, workspaceId, blobs.readBlob);
+        if (!await tasks.where({ 't.project_id': taskId }).first()) issue('FORBIDDEN', 403);
+      }
       const items = await stored(trx, workspaceId);
       const existing = items.find(item => item.pinned);
       if (!existing && items.some(item => item.parentId === null && item.name.toLocaleLowerCase() === '修改记录.md')) issue('DUPLICATE_NAME', 409);
@@ -339,7 +344,7 @@ export function registerWorkspaceLibraryRoutes(app: Application, access: (domain
     ctx.body = await service().batch(ctx.params.workspaceId, actor, operations, files, String(ctx.query.q || ''));
   }));
   app.router.post(`${prefix}/revisions`, access('workspaceLibrary', 'write'), handle(async (ctx, actor) => {
-    ctx.body = await service().appendRevision(ctx.params.workspaceId, actor, ctx.request.body?.content);
+    ctx.body = await service().appendRevision(ctx.params.workspaceId, actor, ctx.request.body?.content, ctx.request.body?.taskId);
   }));
   app.router.get(`${prefix}/:itemId/content`, access('workspaceLibrary', 'preview'), handle(async (ctx, actor) => {
     const download = ctx.query.download === '1';

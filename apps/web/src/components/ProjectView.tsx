@@ -2530,15 +2530,18 @@ export function ProjectView({
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
+  const libraryTaskVisibility = resolvedProjectScope?.kind === 'team' ? resolvedProjectScope.visibility : undefined;
   const collabValue = useMemo<CollabContextValue>(
     () => ({
       ...projectCollab,
+      taskVisibility: libraryTaskVisibility,
       workspaceContext: projectRunWorkspaceContext,
       workspaceContextLoading: projectWorkspaceScopeState.loading,
       projectResourceAuthority,
     }),
     [
       projectCollab,
+      libraryTaskVisibility,
       projectRunWorkspaceContext,
       projectWorkspaceScopeState.loading,
       projectResourceAuthority,

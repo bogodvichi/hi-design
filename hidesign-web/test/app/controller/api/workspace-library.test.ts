@@ -181,6 +181,15 @@ test('folders and original file bytes persist across service instances and canno
   assert.equal(cross.results[0].error, 'INVALID_PARENT');
 });
 
+test('task revisions require a live project in the destination workspace', async () => {
+  const { service, tables } = setup();
+  tables['team_projects as t'].push({ 't.workspace_id': 'team', 't.project_id': 'task', 'r.kind': 'project' });
+  await assert.rejects(service.appendRevision('other', alice, 'private', 'task'), /FORBIDDEN/);
+  await assert.rejects(service.appendRevision('team', alice, 'private', 'personal'), /FORBIDDEN/);
+  assert.equal(tables.resources.length, 0);
+  assert.ok((await service.appendRevision('team', alice, 'ok', 'task')).item.pinned);
+});
+
 test('manual revisions append authoritative time and author to the pinned log without overwriting history', async () => {
   const { k, service } = setup();
   await initializeWorkspaceLibrary(k, 'workspace', alice, new Date('2026-11-23T00:00:00Z'));

@@ -8,7 +8,7 @@ import { loadWorkspaceLibrary, saveWorkspaceLibrary } from './workspace-library-
 import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from './workspace-library-model';
 
 /** Project-task shortcuts share the library's dialogs and account-scoped UI cache. */
-export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null, source?: { taskId: string; conversationId: string }) {
+export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null, taskVisibility: 'personal' | 'team' | undefined, source?: { taskId: string; conversationId: string }) {
   const t = useT();
   const account = getStoredUsername();
   const scope = JSON.stringify([account ?? '', context?.workspaceId]);
@@ -21,7 +21,11 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
   } | null>(null);
   const [importing, setImporting] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const available = Boolean(account && context?.workspaceType === 'team' && context.memberStatus === 'active' && context.lifecycleState === 'active' && ['owner', 'admin', 'member'].includes(context.role));
+  const available = Boolean(
+    account && taskVisibility === 'team' && context?.workspaceType === 'team'
+    && !context.isDefaultTeam && context.memberStatus === 'active'
+    && context.lifecycleState === 'active' && ['owner', 'admin', 'member'].includes(context.role),
+  );
   useEffect(() => {
     setCapture(null);
     setImporting(false);
