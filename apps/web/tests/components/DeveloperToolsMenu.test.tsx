@@ -161,8 +161,9 @@ it('disables repeat compilation while a registered build is in progress', async 
   state.build = { id: 'build', status: 'building', sourceFile: 'main.ts', outputFile: 'review.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  expect(screen.queryByRole('menuitem', { name: 'Start compilation' })).toBeNull();
-  expect(screen.getByRole('menuitem', { name: 'Stop build operation' })).toBeEnabled();
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  expect(build.queryByRole('menuitem', { name: 'Start compilation' })).toBeNull();
+  expect(build.getByRole('menuitem', { name: /^Stop$/ })).toBeEnabled();
 });
 
 it('opens an existing compiled artifact even when the last build failed', async () => {
@@ -195,17 +196,21 @@ it('shows an error icon and retry action when the build failed without producing
 });
 
 it('stops an active build directly without sending an AI message', async () => {
-  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/' });
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  const stop = screen.getByRole('menuitem', { name: 'Stop build operation' });
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  const stop = build.getByRole('menuitem', { name: /^Stop$/ });
   expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
   fireEvent.click(stop); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop-build' }, expect.any(AbortSignal));
   expect(onPrompt).not.toHaveBeenCalled();
   menu();
   expect(screen.getByRole('region', { name: 'Compiled delivery' })).toHaveTextContent('Build stopped');
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
+  expect(preview.getByRole('status')).toHaveTextContent('Running');
 });
 
 it.each([

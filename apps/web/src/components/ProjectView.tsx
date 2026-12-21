@@ -184,7 +184,7 @@ import {
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
 import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, requestTeamProjectSync, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
-import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, LinkedDirAccessDecision, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
   AgentInfo,
@@ -339,6 +339,7 @@ type ProjectChatSendMeta = ChatSendMeta & {
   /** Stable persisted row ids for a replayable handoff such as Home auto-send. */
   userMessageId?: string;
   assistantMessageId?: string;
+  linkedDirAccessRequestId?: string;
   queueOnly?: boolean;
   retryOfAssistantId?: string;
   sessionMode?: ChatSessionMode;
@@ -3221,7 +3222,7 @@ export function ProjectView({
 
   const currentConversationQueuedItems = activeConversationId
     ? queuedChatSends
-        .filter((item) => item.conversationId === activeConversationId)
+        .filter((item) => item.conversationId === activeConversationId && !item.meta?.linkedDirAccessRequestId)
         .map((item) => {
           const queuedItem = {
             id: item.id,
@@ -4788,6 +4789,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
             && reconciled.skillId === current.skillId
             && reconciled.designSystemId === current.designSystemId
             && isConfirmedVueProject(reconciled) === isConfirmedVueProject(current)
+            && JSON.stringify(reconciled.metadata?.linkedDirs ?? []) === JSON.stringify(current.metadata?.linkedDirs ?? [])
+            && JSON.stringify(reconciled.metadata?.linkedWritableDirs ?? []) === JSON.stringify(current.metadata?.linkedWritableDirs ?? [])
           ) {
             return;
           }
@@ -7245,13 +7248,37 @@ const coalescedCoverRefresh = useCoalescedCallback(
     commitQueuedChatSends(next);
   }, [commitQueuedChatSends]);
 
+  const handleLinkedDirAccessResolved = useCallback((updated: Project, request: LinkedDirAccessDecision) => {
+    if (updated.id !== project.id || request.projectId !== project.id) return;
+    onProjectChange(updated);
+    if (request.status !== 'approved' || request.source !== 'agent' || !request.conversationId) return;
+
+    // The previous run may still be closing. The conversation queue starts
+    // the continuation after it ends, and the new run reads the saved grant.
+    const clientRequestId = `${LINKED_DIR_ACCESS_CONTINUATION_PREFIX}${request.requestId}`;
+    const enqueued = enqueueChatSend({
+      id: clientRequestId,
+      conversationId: request.conversationId,
+      prompt: '',
+      attachments: [],
+      commentAttachments: [],
+      meta: {
+        clientRequestId,
+        assistantMessageId: `${clientRequestId}-assistant`,
+        linkedDirAccessRequestId: request.requestId,
+      },
+      createdAt: Date.now(),
+    });
+    if (enqueued) prioritizeQueuedChatSend(clientRequestId);
+  }, [enqueueChatSend, onProjectChange, prioritizeQueuedChatSend, project.id]);
+
   const reorderCurrentConversationQueuedChatSends = useCallback((orderedIds: string[]) => {
     if (!activeConversationId || orderedIds.length === 0) return;
     const order = new Map(orderedIds.map((id, index) => [id, index]));
     const current = queuedChatSendsRef.current;
-    const originalConversationItems = current.filter(
-      (item) => item.conversationId === activeConversationId,
-    );
+    const isReorderable = (item: QueuedChatSend) =>
+      item.conversationId === activeConversationId && !item.meta?.linkedDirAccessRequestId;
+    const originalConversationItems = current.filter(isReorderable);
     const sortedConversationItems = [...originalConversationItems].sort((a, b) => {
       const aOrder = order.get(a.id) ?? Number.MAX_SAFE_INTEGER;
       const bOrder = order.get(b.id) ?? Number.MAX_SAFE_INTEGER;
@@ -7264,7 +7291,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     }
     let cursor = 0;
     const next = current.map((item) => {
-      if (item.conversationId !== activeConversationId) return item;
+      if (!isReorderable(item)) return item;
       return sortedConversationItems[cursor++] ?? item;
     });
     commitQueuedChatSends(next);
@@ -7336,6 +7363,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
       if (!activeConversationId) return false;
       if (messagesConversationIdRef.current !== activeConversationId) return false;
       if (executionDetecting && !meta?.queueOnly) return false;
+      const linkedDirAccessRequestId = meta?.linkedDirAccessRequestId;
+      if (linkedDirAccessRequestId && config.mode !== 'daemon' && !usesByokOpenCode) return false;
       const clientRequestId = meta?.clientRequestId ?? randomUUID();
       meta = {
         ...(meta ?? {}),
@@ -7352,12 +7381,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
         commentAttachments.map((attachment) => attachment.id),
       ]);
       const pendingBlockedTask = blockedRunTaskRef.current;
-      const resumesBlockedTask = !meta?.taskAnalytics
+      const resumesBlockedTask = !linkedDirAccessRequestId && !meta?.taskAnalytics
         && !retryTarget
         && pendingBlockedTask?.conversationId === activeConversationId
         && pendingBlockedTask.requestKey === blockedRequestKey;
       if (
-        pendingBlockedTask?.conversationId === activeConversationId
+        !linkedDirAccessRequestId
+        && pendingBlockedTask?.conversationId === activeConversationId
         && pendingBlockedTask.requestKey !== blockedRequestKey
       ) {
         blockedRunTaskRef.current = null;
@@ -7376,6 +7406,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const historyBase = retryTarget ? retryTarget.priorMessages : baseMessages ?? messages;
       if (
         !retryTarget &&
+        !linkedDirAccessRequestId &&
         !prompt.trim() &&
         attachments.length === 0 &&
         commentAttachments.length === 0
@@ -7597,6 +7628,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         onboardingEntryRef.current &&
         !hasSentFirstOnboardingPrompt(project.id) &&
         !retryTarget &&
+        !linkedDirAccessRequestId &&
         historyBase.length === 0
       ) {
         markFirstOnboardingPromptSent(project.id);
@@ -7613,7 +7645,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         });
         recordFirstLoopStep(analytics.track, 'prompt_sent', project.id);
       }
-      setChatSeed(null);
+      if (!linkedDirAccessRequestId) setChatSeed(null);
       const runConversationId = activeConversationId;
       setError(null);
       const startedAt = Date.now();
@@ -7697,7 +7729,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       let daemonArtifactCount: number | undefined;
       const nextHistory = retryTarget
         ? [...retryTarget.priorMessages, userMsg]
-        : [...historyBase, userMsg];
+        : linkedDirAccessRequestId ? historyBase : [...historyBase, userMsg];
       const nextVisibleMessages = retryTarget
         ? [...nextHistory, ...retryTarget.preservedAttempts, assistantMsg]
         : [...nextHistory, assistantMsg];
@@ -7735,7 +7767,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       setArtifact(null);
       savedArtifactRef.current = null;
       onTouchProject();
-      if (!retryTarget) persistMessage(userMsg);
+      if (!retryTarget && !linkedDirAccessRequestId) persistMessage(userMsg);
       // Intentionally do NOT persist `assistantMsg` here. In daemon mode it
       // starts as runStatus='running' with no runId, which the source-level
       // guard treats as a phantom — the first DB write happens inside
@@ -7750,7 +7782,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           current.filter((comment) => !consumedCommentIds.has(comment.id)),
         );
       }
-      const isFirstTurn = !retryTarget && historyBase.length === 0;
+      const isFirstTurn = !retryTarget && !linkedDirAccessRequestId && historyBase.length === 0;
       const fallbackFirstTurnTitle = isDesignSystemWorkspacePrompt(prompt)
         ? DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE
         : summarizeProjectNameFromPrompt(prompt) || prompt.slice(0, 60).trim();
@@ -7889,10 +7921,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           const updated = updater(latestAssistantMsg);
           latestAssistantMsg = updated;
-          const userAlreadyPresent = curr.some((message) => message.id === userMsg.id);
+          const restoreUser = !linkedDirAccessRequestId && !curr.some((message) => message.id === userMsg.id);
           return [
             ...curr,
-            ...(userAlreadyPresent ? [] : [userMsg]),
+            ...(restoreUser ? [userMsg] : []),
             updated,
           ];
         });
@@ -8741,7 +8773,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
           handlers,
           projectId: project.id,
           conversationId: runConversationId,
-          userMessageId: userMsg.id,
+          userMessageId: linkedDirAccessRequestId ? null : userMsg.id,
+          linkedDirAccessRequestId,
           developmentAction: userMsg.developmentAction,
           actionCard: userMsg.actionCard,
           assistantMessageId: assistantId,
@@ -8958,7 +8991,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
           handlers,
           projectId: project.id,
           conversationId: runConversationId,
-          userMessageId: userMsg.id,
+          userMessageId: linkedDirAccessRequestId ? null : userMsg.id,
+          linkedDirAccessRequestId,
           assistantMessageId: assistantId,
           clientRequestId,
           ...projectSkill,
@@ -11670,6 +11704,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onChangeByokSpeechVoice={setByokSpeechVoiceOverride}
               projectMetadata={currentProject.metadata}
               onProjectMetadataChange={onProjectChange}
+              onLinkedDirAccessResolved={handleLinkedDirAccessResolved}
               activeWorkspaceContext={activeWorkspaceContext}
               activeFileContextActivation={activeFileContextActivation}
               initialWorkspaceContexts={initialWorkspaceContexts}
@@ -12284,6 +12319,7 @@ function textContentFromAgentEvents(events?: AgentEvent[]): string {
 }
 
 const QUEUED_CHAT_SENDS_STORAGE_VERSION = 1;
+const LINKED_DIR_ACCESS_CONTINUATION_PREFIX = 'linked-dir-access-';
 
 function queuedChatSendsStorageKey(projectId: string): string {
   return `od:chat-queued-sends:${projectId}:v${QUEUED_CHAT_SENDS_STORAGE_VERSION}`;
@@ -12303,7 +12339,21 @@ function loadQueuedChatSends(projectId: string): QueuedChatSend[] {
         seenIds.add(item.id);
         return true;
       })
-      .slice(0, 100);
+      .slice(0, 100)
+      .map((item) => {
+        if (!item.id.startsWith(LINKED_DIR_ACCESS_CONTINUATION_PREFIX)
+          || item.meta?.clientRequestId !== item.id
+          || item.meta.linkedDirAccessRequestId) return item;
+        return {
+          ...item,
+          prompt: '',
+          meta: {
+            ...item.meta,
+            assistantMessageId: `${item.id}-assistant`,
+            linkedDirAccessRequestId: item.id.slice(LINKED_DIR_ACCESS_CONTINUATION_PREFIX.length),
+          },
+        };
+      });
   } catch {
     return [];
   }

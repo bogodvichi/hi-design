@@ -373,7 +373,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       {building || canBuild ? <div className={styles.actions}>
         {building ? <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled}
           title={actionDisabledReason} onClick={() => void run({ action: 'stop-build' })}>
-          <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.build.stop')}
+          <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.stop')}
         </Button> : <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled || props.aiDisabled}
           title={actionDisabledReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
           onClick={() => void run({ action: 'prompt-build' })}>

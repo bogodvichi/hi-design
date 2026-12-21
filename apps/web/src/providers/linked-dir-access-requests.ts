@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LINKED_DIR_ACCESS_EVENTS } from '@open-design/contracts';
 import type {
+  LinkedDirAccessDecision,
   LinkedDirAccessRequest,
+  LinkedDirAccessRequestsResponse,
   Project,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
@@ -10,6 +12,8 @@ import {
   resolveLinkedDirAccessRequest,
 } from './registry';
 import { useProjectFileEvents, type ProjectEvent } from './project-events';
+
+const NO_DECISIONS: LinkedDirAccessDecision[] = [];
 
 // Write access to a linked directory is the user's decision, pressed as a
 // button in the chat. An agent (or the `od` CLI) can only park a request; this
@@ -24,6 +28,7 @@ import { useProjectFileEvents, type ProjectEvent } from './project-events';
 
 export interface LinkedDirAccessRequestsState {
   requests: LinkedDirAccessRequest[];
+  decisions: LinkedDirAccessDecision[];
   /** Request id currently being answered, or null. */
   busyId: string | null;
   /** The last answer did not land; the user can try again. */
@@ -34,8 +39,8 @@ export interface LinkedDirAccessRequestsState {
 
 export interface UseLinkedDirAccessRequestsOptions {
   enabled?: boolean;
-  /** Called with the project the daemon wrote after an approved answer. */
-  onResolved?: (project: Project) => void;
+  /** Called after the daemon records the user's decision. */
+  onResolved?: (project: Project, request: LinkedDirAccessDecision) => void;
 }
 
 export function useLinkedDirAccessRequests(
@@ -46,7 +51,7 @@ export function useLinkedDirAccessRequests(
   const enabled = options.enabled !== false
     && typeof projectId === 'string'
     && projectId.length > 0;
-  const [requests, setRequests] = useState<LinkedDirAccessRequest[]>([]);
+  const [access, setAccess] = useState<LinkedDirAccessRequestsResponse>({ requests: [] });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -68,7 +73,7 @@ export function useLinkedDirAccessRequests(
     const seq = ++refreshSeq.current;
     try {
       const result = await fetchLinkedDirAccessRequests(projectId, contextRef.current);
-      if (seq === refreshSeq.current) setRequests(result.requests);
+      if (seq === refreshSeq.current) setAccess(result);
     } catch {
       // Keep the current cards. The next signal, or the stream reconnecting,
       // reads the list again.
@@ -76,7 +81,7 @@ export function useLinkedDirAccessRequests(
   }, [projectId]);
 
   useEffect(() => {
-    setRequests([]);
+    setAccess({ requests: [] });
     setFailed(false);
     if (!enabled) return;
     void refresh();
@@ -101,14 +106,21 @@ export function useLinkedDirAccessRequests(
     setBusyId(requestId);
     setFailed(false);
     try {
-      const { project } = await resolveLinkedDirAccessRequest(
+      const { project, request } = await resolveLinkedDirAccessRequest(
         projectId,
         requestId,
         approve,
         contextRef.current,
       );
-      setRequests((current) => current.filter((item) => item.requestId !== requestId));
-      onResolvedRef.current?.(project);
+      setAccess((current) => ({
+        requests: current.requests.filter((item) => item.requestId !== requestId),
+        decisions: [
+          ...(current.decisions ?? []).filter((item) => item.requestId !== requestId),
+          request,
+        ],
+      }));
+      onResolvedRef.current?.(project, request);
+      void refresh();
     } catch {
       // The answer may not have landed (already answered in another tab, the
       // folder went away, the request expired). Re-read instead of guessing.
@@ -120,7 +132,8 @@ export function useLinkedDirAccessRequests(
   }, [projectId, refresh]);
 
   return {
-    requests,
+    requests: access.requests,
+    decisions: access.decisions ?? NO_DECISIONS,
     busyId,
     failed,
     approve: (requestId: string) => { void decide(requestId, true); },

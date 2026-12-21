@@ -1,6 +1,7 @@
 'use client';
 
 import { parseCompactCommand } from '@open-design/contracts';
+import { isMacPlatform } from '../utils/platform';
 import { userFacingError } from '../utils/userFacingError';
 import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
@@ -2411,8 +2412,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // primary folder, so selecting one replaces the primary `linkedDirs` entry
     // while preserving staged workspace-context dirs. It is a link for the
     // agent (→ `--add-dir`), not a Design Files import, and `baseDir` is never
-    // touched. The folder is linked read-only; write access follows only after
-    // the user confirms the prompt.
+    // touched. On macOS the agent requests write access in the chat when needed.
     async function setWorkingDirFolder(dir: string) {
       if (!projectId || selectedProjectUnavailable) return;
       const base = metadataForPatch();
@@ -2447,7 +2447,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       // A directory the user already authorized keeps its whitelist entry even
       // across unlink/relink, so it never asks again. Only revoking through
       // the picker's "read-only again" item removes the entry.
-      if (!hasWriteGrant(result.metadata, dir)) {
+      if (!isMacPlatform() && !hasWriteGrant(result.metadata, dir)) {
         requestWorkingDirWrite(dir);
       }
     }

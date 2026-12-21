@@ -73,6 +73,16 @@ describe('linked-dir access requests', () => {
     expect(getLinkedDirAccessRequest('project-2', base.request.requestId, T0)).toBeNull();
   });
 
+  it('keeps separate continuations when two conversations request the same directory', () => {
+    const first = ask({ conversationId: 'conversation-1' });
+    const repeated = ask({ conversationId: 'conversation-1' });
+    const second = ask({ conversationId: 'conversation-2' });
+
+    expect(repeated.request).toEqual(first.request);
+    expect(second.request.requestId).not.toBe(first.request.requestId);
+    expect(second.request.conversationId).toBe('conversation-2');
+  });
+
   it('resolves a pending request exactly once', () => {
     const { request } = ask();
 

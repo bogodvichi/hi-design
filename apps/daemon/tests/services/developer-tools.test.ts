@@ -653,7 +653,7 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(buildWithId).not.toContain('一次查询或等价交互');
   expect(buildWithId).toContain('run-logged --build-id "build-123" --json --');
   expect(buildWithId).toContain('实际编译和验证命令必须在');
-  expect(buildWithId).toContain('停止编译必须使用界面上的「停止编译操作」');
+  expect(buildWithId).toContain('停止编译时，请在开发工具的「编译交付」中点击「停止」');
   expect(buildWithId).not.toContain('没有任务过程存储时使用 2>&1');
   expect(build).toContain('build-complete --build-id');
   expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');

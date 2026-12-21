@@ -2416,8 +2416,19 @@ describe('project locations routes', () => {
         expect(resolvedBody.request.status).toBe('approved');
         expect(resolvedBody.project?.metadata?.linkedWritableDirs).toEqual([canonical]);
 
-        // An answered request leaves the list the chat renders.
         expect(await pendingRequests(projectId)).toEqual([]);
+
+        // The chat can load the decision even after the in-memory prompts are cleared.
+        resetLinkedDirAccessRequestsForTests();
+        const history = await fetch(requestsUrl(projectId));
+        expect(history.status).toBe(200);
+        expect(await history.json()).toEqual({
+          requests: [],
+          decisions: [expect.objectContaining({ requestId, status: 'approved', resolvedAt: expect.any(Number) })],
+        });
+        const recorded = await fetch(`${requestsUrl(projectId)}/${requestId}`);
+        expect(recorded.status).toBe(200);
+        expect((await recorded.json() as { request: RequestBody }).request.status).toBe('approved');
       });
 
       it('grants nothing when the user denies the request', async () => {

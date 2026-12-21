@@ -55,12 +55,14 @@ import { projectRawUrl } from '../providers/registry';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
-import { LinkedDirAccessApproval } from './LinkedDirAccessApproval';
+import { LinkedDirAccessApproval, LinkedDirAccessDecisionSummary } from './LinkedDirAccessApproval';
+import { useLinkedDirAccessRequests } from '../providers/linked-dir-access-requests';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
 import type {
   AppliedPluginSnapshot,
+  LinkedDirAccessDecision,
   RunContextSelection,
   WorkspaceContextItem,
 } from '@open-design/contracts';
@@ -504,6 +506,7 @@ interface Props {
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
+  onLinkedDirAccessResolved?: (project: Project, request: LinkedDirAccessDecision) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
   activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
@@ -813,6 +816,7 @@ export function ChatPane({
   composerDraftSignal,
   projectMetadata,
   onProjectMetadataChange,
+  onLinkedDirAccessResolved,
   activeWorkspaceContext,
   activeFileContextActivation,
   initialWorkspaceContexts = [],
@@ -878,6 +882,28 @@ export function ChatPane({
     ),
     [messages, projectMetadata],
   );
+  const linkedDirAccess = useLinkedDirAccessRequests(projectId, workspaceContext, {
+    enabled: !viewerOnly,
+    onResolved: onLinkedDirAccessResolved ?? onProjectMetadataChange,
+  });
+  const linkedDirDecisions = useMemo(() => {
+    const replies = displayMessages.filter(message => message.role === 'assistant').reverse();
+    const byMessageId = new Map<string, LinkedDirAccessDecision[]>();
+    const withoutReply: LinkedDirAccessDecision[] = [];
+    for (const decision of linkedDirAccess.decisions) {
+      if (decision.projectId !== projectId || (decision.conversationId && decision.conversationId !== activeConversationId)) continue;
+      const reply = replies.find(message => message.id === decision.assistantMessageId)
+        ?? replies.find(message => (message.startedAt ?? message.createdAt ?? 0) <= decision.requestedAt);
+      if (!reply) {
+        withoutReply.push(decision);
+        continue;
+      }
+      const records = byMessageId.get(reply.id) ?? [];
+      records.push(decision);
+      byMessageId.set(reply.id, records);
+    }
+    return { byMessageId, withoutReply };
+  }, [activeConversationId, displayMessages, linkedDirAccess.decisions, projectId]);
   const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
   const forkOrigin = activeConversation?.forkOrigin;
   const forkDividerBeforeId = useMemo(() => {
@@ -2584,6 +2610,7 @@ export function ChatPane({
                 questionFormSubmitDisabled={questionFormSubmitDisabled}
                 scrollContainerRef={logRef}
                 highlightedUserMessageId={chatRailHighlightedMessageId}
+                linkedDirDecisionsByMessageId={linkedDirDecisions.byMessageId}
               />
               {!streaming && !hasActiveRunMessage && !displayError && revisionReady && libraryCapture.available && !viewerOnly ? (
                 <Button className={styles.revisionAction} onClick={libraryCapture.createRevision}>
@@ -2851,6 +2878,9 @@ export function ChatPane({
                   status={compactState.error ?? compactState.message?.content}
                   testId="compact-command-status" />
               ) : null}
+              {linkedDirDecisions.withoutReply.map(decision => (
+                <LinkedDirAccessDecisionSummary key={decision.requestId} decision={decision} />
+              ))}
               {/* Dynamic spacer: when a turn is anchored to the top, this
                   grows just enough to let the user message reach the top of
                   the viewport, then shrinks as the reply streams in below. */}
@@ -2933,11 +2963,16 @@ export function ChatPane({
             <TaskFileDeleteApproval projectId={projectId} conversationId={activeConversationId}
               onDeleted={onProjectFilesChange} />
           )}
-          {/* A write-access question is not tied to a run: an agent or the CLI
-              can park one at any time, so it shows whenever one is waiting. */}
           {projectId && !viewerOnly && (
-            <LinkedDirAccessApproval projectId={projectId}
-              onResolved={onProjectMetadataChange} />
+            <LinkedDirAccessApproval
+              requests={linkedDirAccess.requests.filter(request =>
+                request.projectId === projectId && (!request.conversationId || request.conversationId === activeConversationId),
+              )}
+              busyId={linkedDirAccess.busyId}
+              failed={linkedDirAccess.failed}
+              approve={linkedDirAccess.approve}
+              deny={linkedDirAccess.deny}
+            />
           )}
           <div
             className="chat-composer-slot"
@@ -3318,6 +3353,7 @@ function ChatRows({
   questionFormSubmitDisabled,
   scrollContainerRef,
   highlightedUserMessageId,
+  linkedDirDecisionsByMessageId,
 }: {
   messages: ChatMessage[];
   forkDividerBeforeId?: string | null;
@@ -3362,6 +3398,7 @@ function ChatRows({
   questionFormSubmitDisabled: boolean;
   scrollContainerRef: MutableRefObject<HTMLDivElement | null>;
   highlightedUserMessageId?: string | null;
+  linkedDirDecisionsByMessageId: Map<string, LinkedDirAccessDecision[]>;
 }) {
   const items = useMemo(
     () => buildChatRenderItems(messages, forkDividerBeforeId),
@@ -3475,6 +3512,7 @@ function ChatRows({
     return (
       <AssistantMessage
         message={m}
+        linkedDirAccessDecisions={linkedDirDecisionsByMessageId.get(m.id)}
         inputPaths={item.inputPaths}
         streaming={messageStreaming}
         // Only the streaming row consumes live tool input. Non-streaming rows

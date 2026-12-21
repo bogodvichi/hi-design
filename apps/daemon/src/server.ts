@@ -12367,9 +12367,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         );
         sections.push(
           'If the task needs you to write in one of those folders, ask first: '
-          + `\`od project linked-dir-access ${projectRecord?.id ?? '<projectId>'} "<dir>" --writable --reason "<why>" [--wait]\`. `
-          + 'The user answers with a confirmation button in the chat. Until they do, '
-          + 'create, edit, and delete nothing there.',
+          + `\`od project linked-dir-access ${projectRecord?.id ?? '<projectId>'} "<dir>" --writable --reason "<why>"\`. `
+          + 'If the request is pending, finish this turn with a brief summary of the remaining work. '
+          + 'The user answers with a confirmation button in the chat. Approval starts a new turn with updated permissions. '
+          + 'Create, edit, and delete files there only when the current turn lists the folder as writable.',
         );
       }
       if (linkedWritableDirs.length > 0) {
@@ -13314,7 +13315,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const history = listMessages(db, run.conversationId);
       const assistantIndex = history.findIndex(turn => turn.id === run.assistantMessageId);
       const priorTurns = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
-      const userId = chatBody.userMessageId ?? priorTurns.findLast(turn => turn.role === 'user')?.id ?? null;
+      const userId = chatBody.linkedDirAccessRequestId
+        ? null
+        : chatBody.userMessageId ?? priorTurns.findLast(turn => turn.role === 'user')?.id ?? null;
       handoffMessage = buildConversationHandoff(priorTurns, userId, currentPrompt).message;
     }
     const userRequestPrompt = isOdNextRequestStage

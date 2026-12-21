@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
+import { isMacPlatform } from '../utils/platform';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { Icon } from './Icon';
 import styles from './WorkingDirPicker.module.css';
@@ -102,6 +103,7 @@ export function WorkingDirPicker({
 
   const label = t('homeWorkingDir.triggerShort');
   const selectedFolder = workingDir ? basename(workingDir) : null;
+  const showWriteActions = Boolean(workingDir) && !isMacPlatform();
   const iconOnly = compact && !selectedFolder;
   const title = invalid
     ? t('homeWorkingDir.missing')
@@ -223,7 +225,7 @@ export function WorkingDirPicker({
             ) : null}
           </div>
 
-          {workingDir && !writable && onAuthorizeWrite ? (
+          {showWriteActions && !writable && onAuthorizeWrite ? (
             <button
               type="button"
               role="menuitem"
@@ -239,7 +241,7 @@ export function WorkingDirPicker({
             </button>
           ) : null}
 
-          {workingDir && writable && onRevokeWrite ? (
+          {showWriteActions && writable && onRevokeWrite ? (
             <button
               type="button"
               role="menuitem"
