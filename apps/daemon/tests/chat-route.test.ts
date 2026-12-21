@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
-import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
+import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateLinkedDirAccessRequestResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
   composeLiveInstructionPrompt,
@@ -3965,6 +3965,88 @@ setInterval(() => {}, 1000);
         process.env.OD_CHAT_RUN_INACTIVITY_TIMEOUT_MS = previous;
       }
     }
+  });
+
+  it('continues with refreshed linked-dir permissions and keeps the original user turn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'od-chat-linked-dir-'));
+    tempDirs.push(dir);
+    const canonicalDir = await fsp.realpath(dir);
+    const projectId = `proj-${randomUUID()}`;
+    const requestPath = `/api/projects/${projectId}/linked-dir-access-requests`;
+    const projectResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Linked folder', metadata: { linkedDirs: [dir] } }),
+    });
+    expect(projectResponse.ok).toBe(true);
+    const { conversationId } = await projectResponse.json() as CreateProjectResponse;
+
+    await withFakeAgent('opencode', `
+const fs = require('node:fs');
+const input = fs.readFileSync(0, 'utf8');
+async function run() {
+  const writable = input.includes('Linked code folders the user authorized you to write to')
+    || input.includes('Linked directories (writable)');
+  if (!writable) {
+    const response = await fetch(process.env.OD_DAEMON_URL + ${JSON.stringify(requestPath)}, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + process.env.OD_TOOL_TOKEN },
+      body: JSON.stringify({ dir: ${JSON.stringify(dir)}, reason: 'Update the linked folder' }),
+    });
+    if (!response.ok) throw new Error('Write request was rejected: ' + response.status);
+  } else if (!input.includes('Update the linked folder') || !input.includes('read-only-folder') || !input.includes('Continue the work in progress')) {
+    throw new Error('The continuation lost the prior conversation');
+  }
+  console.log(JSON.stringify({ type: 'text', part: { text: writable ? 'writable-folder' : 'read-only-folder' } }));
+}
+if (process.argv[2] === 'run') run().catch(() => { process.exitCode = 1; });
+`, async () => {
+      const first = await conversationTurnFixture(projectId, { message: 'Update the linked folder' });
+      const firstRun = await first();
+      expect(firstRun.events).toContain('read-only-folder');
+
+      const messagesUrl = `${baseUrl}/api/projects/${projectId}/conversations/${conversationId}/messages`;
+      const readMessages = async () => {
+        const response = await fetch(messagesUrl);
+        expect(response.ok).toBe(true);
+        return (await response.json() as { messages: { id: string; role: string; content: string }[] }).messages;
+      };
+      const before = await readMessages();
+      const originalReply = before.find(message => message.role === 'assistant');
+      expect(originalReply?.content).toContain('read-only-folder');
+
+      const list = await fetch(`${baseUrl}${requestPath}`);
+      const { requests } = await list.json() as { requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[] };
+      expect(requests).toEqual([expect.objectContaining({
+        source: 'agent', conversationId, canonicalDir, assistantMessageId: originalReply?.id,
+      })]);
+
+      const approved = await fetch(`${baseUrl}${requestPath}/${requests[0]!.requestId}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approve: true }),
+      });
+      expect(approved.ok).toBe(true);
+
+      const continuation = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId,
+          conversationId,
+          executionSelection: { kind: 'cli', agentId: 'opencode' },
+          assistantMessageId: randomUUID(),
+          linkedDirAccessRequestId: requests[0]!.requestId,
+        }),
+      });
+      expect(continuation.status).toBe(202);
+      const { runId } = await continuation.json() as ChatRunCreateResponse;
+      const events = await fetch(`${baseUrl}/api/runs/${runId}/events`);
+      expect(await events.text()).toContain('writable-folder');
+      const after = await readMessages();
+      expect(after.filter(message => message.role === 'user')).toEqual(before.filter(message => message.role === 'user'));
+      expect(after.at(-1)).toMatchObject({ role: 'assistant', content: 'writable-folder' });
+    });
   });
 
   it('marks submitted discovery form answers as the active turn before the transcript', async () => {

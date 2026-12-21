@@ -1724,6 +1724,8 @@ export const en: Dict = {
   'linkedDirAccess.cliRequest': 'A command line request asks to write in this folder',
   'linkedDirAccess.reason': 'Reason: {reason}',
   'linkedDirAccess.failed': 'Couldn\'t send your answer — try again',
+  'linkedDirAccess.approved': 'Write access approved',
+  'linkedDirAccess.denied': 'Kept read-only',
   'homeGitBranch.trigger': 'Select repository branch',
   'homeGitBranch.change': 'Change repository branch',
   'homeGitBranch.clear': 'Clear default branch',

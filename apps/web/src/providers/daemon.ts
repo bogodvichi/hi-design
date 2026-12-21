@@ -350,6 +350,7 @@ export interface DaemonStreamOptions {
   conversationId?: string | null;
   sessionMode?: ChatSessionMode;
   userMessageId?: string | null;
+  linkedDirAccessRequestId?: string;
   developmentAction?: ChatRequest['developmentAction'];
   actionCard?: ChatRequest['actionCard'];
   assistantMessageId?: string | null;
@@ -762,6 +763,7 @@ export async function streamViaDaemon({
   conversationId,
   sessionMode,
   userMessageId,
+  linkedDirAccessRequestId,
   developmentAction,
   actionCard,
   assistantMessageId,
@@ -812,6 +814,7 @@ export async function streamViaDaemon({
     conversationId: conversationId ?? null,
     sessionMode,
     userMessageId: userMessageId ?? null,
+    ...(linkedDirAccessRequestId ? { linkedDirAccessRequestId } : {}),
     developmentAction,
     actionCard,
     assistantMessageId: assistantMessageId ?? null,

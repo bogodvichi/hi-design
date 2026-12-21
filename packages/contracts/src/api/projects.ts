@@ -1082,6 +1082,10 @@ export interface LinkedDirAccessRequest {
   /** Why the requester wants write access, shown next to the confirm button. */
   reason: string | null;
   source: LinkedDirAccessRequestSource;
+  /** The agent's conversation, derived from its run by the daemon. */
+  conversationId?: string;
+  /** The reply that requested access. */
+  assistantMessageId?: string;
   status: LinkedDirAccessRequestStatus;
   requestedAt: number;
   expiresAt: number;
@@ -1101,6 +1105,12 @@ export interface CreateLinkedDirAccessRequestResponse {
 
 export interface LinkedDirAccessRequestsResponse {
   requests: LinkedDirAccessRequest[];
+  decisions?: LinkedDirAccessDecision[];
+}
+
+export interface LinkedDirAccessDecision extends LinkedDirAccessRequest {
+  status: 'approved' | 'denied';
+  resolvedAt: number;
 }
 
 export interface LinkedDirAccessRequestResponse {
@@ -1112,7 +1122,7 @@ export interface ResolveLinkedDirAccessRequest {
 }
 
 export interface ResolveLinkedDirAccessRequestResponse {
-  request: LinkedDirAccessRequest;
+  request: LinkedDirAccessDecision;
   project: Project;
 }
 

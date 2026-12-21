@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import type { Brand } from '@open-design/contracts';
+import type { Brand, LinkedDirAccessDecision } from '@open-design/contracts';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,6 +26,7 @@ import {
   saveMessage,
 } from '../../src/state/projects';
 import { fetchPreviewComments, fetchProjectFiles } from '../../src/providers/registry';
+import { streamViaDaemon } from '../../src/providers/daemon';
 import { useProjectFileEvents } from '../../src/providers/project-events';
 import { resetSharedCancellableGet } from '../../src/lib/shared-cancellable-get';
 import {
@@ -60,6 +61,7 @@ type MockChatPaneProps = {
   initialDraft?: string;
   composerWorkingDirRowAccessory?: ReactNode;
   onContinueRemainingTasks?: (message: ChatMessage, todos: TodoItem[]) => Promise<boolean>;
+  onLinkedDirAccessResolved?: (project: Project, request: LinkedDirAccessDecision) => void;
 
 };
 
@@ -821,6 +823,69 @@ describe('ProjectView pending prompt seeding', () => {
     });
     expect(window.sessionStorage.getItem(`od:auto-send-first:${projectId}`)).toBeNull();
   });
+
+  it.each(['new approval', 'saved approval'])(
+    'continues from a %s without saving another user message', async (source) => {
+      const currentProject = project('linked-dir-approval');
+      const conversationId = `conv-${currentProject.id}`;
+      const dir = '/Users/me/linked';
+      const updated: Project = {
+        ...currentProject,
+        metadata: { kind: 'prototype', linkedDirs: [dir], linkedWritableDirs: [dir] },
+      };
+      const previousMessages: ChatMessage[] = [
+        { id: 'original-user', role: 'user', content: 'Update the linked folder' },
+        { id: 'requesting-reply', role: 'assistant', content: 'I need permission to update it.', runStatus: 'succeeded' },
+      ];
+      mockedListMessages.mockResolvedValue(previousMessages);
+      const onProjectChange = vi.fn();
+      if (source === 'saved approval') {
+        window.localStorage.setItem(`od:chat-queued-sends:${currentProject.id}:v1`, JSON.stringify([{
+          id: 'linked-dir-access-request-1',
+          conversationId,
+          prompt: '已批准目录写入权限，请从中断处继续当前任务。',
+          attachments: [],
+          commentAttachments: [],
+          meta: { clientRequestId: 'linked-dir-access-request-1' },
+          createdAt: 2,
+        }]));
+      }
+      renderProjectView(currentProject, vi.fn(), {
+        onProjectChange,
+        config: { ...config, mode: 'daemon', agentId: 'opencode' },
+      });
+      if (source === 'new approval') {
+        await waitFor(() => expect(latestChatPaneProps().messages).toEqual(previousMessages));
+        await act(async () => {
+          latestChatPaneProps().onLinkedDirAccessResolved?.(updated, {
+            requestId: 'request-1',
+            projectId: currentProject.id,
+            conversationId,
+            assistantMessageId: 'requesting-reply',
+            dir,
+            canonicalDir: dir,
+            reason: 'Continue the task',
+            source: 'agent',
+            status: 'approved',
+            requestedAt: 1,
+            expiresAt: 2,
+            resolvedAt: 2,
+          });
+        });
+        expect(onProjectChange).toHaveBeenCalledWith(updated);
+      }
+
+      await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: currentProject.id,
+        conversationId,
+        userMessageId: null,
+        linkedDirAccessRequestId: 'request-1',
+        history: previousMessages,
+      })));
+      expect(latestChatPaneProps().messages?.filter(message => message.role === 'user')).toEqual([previousMessages[0]]);
+      expect(mockedSaveMessage.mock.calls.some(([, , message]) => message.role === 'user')).toBe(false);
+    },
+  );
 
   it('does not prefill when re-entering a project after the pending prompt was cleared', async () => {
     renderProjectView(project('cleared'));

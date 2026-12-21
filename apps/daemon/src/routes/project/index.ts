@@ -52,6 +52,7 @@ import {
   LINKED_DIR_ACCESS_REQUEST_EVENT,
   LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
   type CreateLinkedDirAccessRequestResponse,
+  type LinkedDirAccessDecision,
   type LinkedDirAccessRequestResponse,
   type LinkedDirAccessRequestsResponse,
   type LinkedDirAccessSsePayload,
@@ -59,9 +60,12 @@ import {
 } from '@open-design/contracts';
 import {
   createLinkedDirAccessRequest,
+  getLinkedDirAccessDecision,
   getLinkedDirAccessRequest,
+  listLinkedDirAccessDecisions,
   listPendingLinkedDirAccessRequests,
   normalizeLinkedDirAccessReason,
+  recordLinkedDirAccessDecision,
   resolveLinkedDirAccessRequest,
 } from '../../services/linked-dir-access-requests.js';
 import { isLikelyBlankCover, normalizeProjectCover, renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
@@ -7664,16 +7668,26 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     req: Request,
     res: Response,
     projectId: string,
-  ): Promise<'agent' | 'cli' | null> {
+  ): Promise<{ source: 'agent' | 'cli'; conversationId?: string; assistantMessageId?: string } | null> {
     const grant = ctx.auth?.optionalToolGrantFromRequest?.(req);
     if (grant) {
       if (ctx.auth?.requestProjectOverride?.(projectId, grant.projectId)) {
         sendApiError(res, 403, 'FORBIDDEN', 'the run token is scoped to another project');
         return null;
       }
-      return 'agent';
+      const run = design.runs.get(grant.runId);
+      if (run?.projectId === projectId && typeof run.conversationId === 'string' && run.conversationId) {
+        return {
+          source: 'agent',
+          conversationId: run.conversationId,
+          ...(typeof run.assistantMessageId === 'string' && run.assistantMessageId
+            ? { assistantMessageId: run.assistantMessageId }
+            : {}),
+        };
+      }
+      return { source: 'agent' };
     }
-    if (await authorizeProjectReadWithShare(req, res, projectId)) return 'cli';
+    if (await authorizeProjectReadWithShare(req, res, projectId)) return { source: 'cli' };
     return null;
   }
 
@@ -7765,8 +7779,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if (!existing) {
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
-      const source = await authorizeLinkedDirAccessRequester(req, res, projectId);
-      if (!source) return;
+      const requester = await authorizeLinkedDirAccessRequester(req, res, projectId);
+      if (!requester) return;
       const rawDir = req.body?.dir;
       if (typeof rawDir !== 'string' || !rawDir.trim()) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'dir required');
@@ -7787,7 +7801,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         dir: rawDir.trim(),
         canonicalDir: resolved.canonical,
         reason,
-        source,
+        ...requester,
       });
       if (created) {
         emitLinkedDirAccessEvent(projectId, {
@@ -7810,10 +7824,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if (!getProject(db, projectId)) {
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
-      if (!await authorizeLinkedDirAccessRequester(req, res, projectId)) return;
+      const requester = await authorizeLinkedDirAccessRequester(req, res, projectId);
+      if (!requester) return;
       res.setHeader('Cache-Control', 'no-store');
       const body: LinkedDirAccessRequestsResponse = {
         requests: listPendingLinkedDirAccessRequests(projectId),
+        ...(requester.source === 'cli' ? { decisions: listLinkedDirAccessDecisions(db, projectId) } : {}),
       };
       return res.json(body);
     } catch (err: any) {
@@ -7828,7 +7844,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
       if (!await authorizeLinkedDirAccessRequester(req, res, projectId)) return;
-      const request = getLinkedDirAccessRequest(projectId, req.params.requestId);
+      const request = getLinkedDirAccessRequest(projectId, req.params.requestId)
+        ?? getLinkedDirAccessDecision(db, projectId, req.params.requestId);
       if (!request) {
         return sendApiError(res, 404, 'NOT_FOUND', 'request not found');
       }
@@ -7871,8 +7888,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if (typeof approve !== 'boolean') {
         return sendApiError(res, 400, 'BAD_REQUEST', 'approve must be a boolean');
       }
-      const pending = getLinkedDirAccessRequest(projectId, req.params.requestId);
+      const resolvedAt = Date.now();
+      const pending = getLinkedDirAccessRequest(projectId, req.params.requestId, resolvedAt);
       if (!pending) {
+        if (getLinkedDirAccessDecision(db, projectId, req.params.requestId)) {
+          return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
+        }
         return sendApiError(res, 404, 'NOT_FOUND', 'request not found');
       }
       if (pending.status !== 'pending') {
@@ -7880,16 +7901,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       }
 
       if (!approve) {
-        const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'denied');
-        if (!request) {
-          return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
-        }
+        const request: LinkedDirAccessDecision = { ...pending, status: 'denied', resolvedAt };
+        recordLinkedDirAccessDecision(db, request);
+        resolveLinkedDirAccessRequest(projectId, pending.requestId, 'denied', resolvedAt);
         emitLinkedDirAccessEvent(projectId, {
           type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
           projectId,
           requestId: request.requestId,
           approved: false,
-          at: Date.now(),
+          at: resolvedAt,
         });
         const body: ResolveLinkedDirAccessRequestResponse = { request, project: existing };
         return res.json(body);
@@ -7898,38 +7918,41 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // Re-validate at decision time: the folder may have been deleted,
       // replaced, or moved under daemon data while the request was waiting.
       const resolved = resolveWritableLinkedDir(pending.dir);
-      if ('error' in resolved) {
-        const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'failed');
+      if ('error' in resolved || resolved.canonical !== pending.canonicalDir) {
+        const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'failed', resolvedAt);
         if (request) {
           emitLinkedDirAccessEvent(projectId, {
             type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
             projectId,
             requestId: request.requestId,
             approved: false,
-            at: Date.now(),
+            at: resolvedAt,
           });
         }
         return sendApiError(
           res,
           409,
           'CONFLICT',
-          request ? resolved.error : 'This request is no longer pending',
+          'error' in resolved ? resolved.error : 'The linked directory target changed while approval was pending',
         );
       }
-      const project = grantLinkedDirWrite(projectId, resolved.canonical);
+      const request: LinkedDirAccessDecision = { ...pending, status: 'approved', resolvedAt };
+      const project = db.transaction(() => {
+        const updated = grantLinkedDirWrite(projectId, resolved.canonical);
+        if (updated) recordLinkedDirAccessDecision(db, request);
+        return updated;
+      })();
       if (!project) {
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
-      const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'approved');
-      if (!request) {
-        return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
-      }
+      resolveLinkedDirAccessRequest(projectId, pending.requestId, 'approved', resolvedAt);
+      ctx.notifyProjectMetadataChanged?.(projectId);
       emitLinkedDirAccessEvent(projectId, {
         type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
         projectId,
         requestId: request.requestId,
         approved: true,
-        at: Date.now(),
+        at: resolvedAt,
       });
       const body: ResolveLinkedDirAccessRequestResponse = { request, project };
       return res.json(body);

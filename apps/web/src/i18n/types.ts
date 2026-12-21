@@ -2097,6 +2097,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'linkedDirAccess.cliRequest': string;
   'linkedDirAccess.reason': string;
   'linkedDirAccess.failed': string;
+  'linkedDirAccess.approved': string;
+  'linkedDirAccess.denied': string;
   'homeGitBranch.trigger': string;
   'homeGitBranch.change': string;
   'homeGitBranch.clear': string;

@@ -1733,6 +1733,8 @@ export const zhCN: Dict = {
   "linkedDirAccess.cliRequest": "命令行请求读写此目录",
   "linkedDirAccess.reason": "原因：{reason}",
   "linkedDirAccess.failed": "提交确认失败，请重试",
+  "linkedDirAccess.approved": "已确认授权",
+  "linkedDirAccess.denied": "已确认保持只读",
   "homeGitBranch.trigger": "选择仓库分支",
   "homeGitBranch.change": "更改仓库分支",
   "homeGitBranch.clear": "清除默认分支",

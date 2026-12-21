@@ -86,6 +86,7 @@ import {
   type InternalRunCreateInput,
   type InternalRunCreationService,
 } from '../services/internal-run-service.js';
+import { getLinkedDirAccessDecision } from '../services/linked-dir-access-requests.js';
 import {
   projectStrategyTask,
   projectStrategyTaskByRunId,
@@ -1757,6 +1758,35 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
         requestBody.conversationId = first.id;
       }
     }
+    const linkedDirAccessRequestId = requestBody.linkedDirAccessRequestId;
+    const continuesLinkedDirAccess = linkedDirAccessRequestId !== undefined;
+    if (continuesLinkedDirAccess) {
+      if (typeof linkedDirAccessRequestId !== 'string'
+        || typeof requestBody.projectId !== 'string'
+        || typeof requestBody.conversationId !== 'string'
+        || typeof requestBody.assistantMessageId !== 'string'
+        || !requestBody.assistantMessageId) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid linked-directory continuation');
+      }
+      const decision = getLinkedDirAccessDecision(db, requestBody.projectId, linkedDirAccessRequestId);
+      const metadata = getProject(db, requestBody.projectId)?.metadata;
+      const linkedDirs = metadata?.linkedDirs;
+      const writableDirs = metadata?.linkedWritableDirs;
+      if (decision?.status !== 'approved'
+        || decision.source !== 'agent'
+        || decision.conversationId !== requestBody.conversationId
+        || !Array.isArray(linkedDirs) || !linkedDirs.includes(decision.canonicalDir)
+        || !Array.isArray(writableDirs) || !writableDirs.includes(decision.canonicalDir)) {
+        return sendApiError(res, 409, 'CONFLICT', 'There is no approved directory access for this continuation');
+      }
+      const instruction = 'Continue the work in progress using the updated linked-directory permissions and the existing conversation context.';
+      const transcript = typeof requestBody.message === 'string' ? requestBody.message : '';
+      requestBody.message = [transcript, `## Task continuation\n${instruction}`].filter(Boolean).join('\n\n');
+      requestBody.currentPrompt = instruction;
+      requestBody.priorTranscript = transcript;
+      requestBody.clientRequestId = `linked-dir-access-${decision.requestId}`;
+      delete requestBody.userMessageId;
+    }
     const savedSelection = typeof requestBody.conversationId === 'string' ? getConversation(db, requestBody.conversationId)?.executionSelection : null;
     const rawSelection = requestBody.executionSelection ?? (!requestBody.agentId ? savedSelection : null);
     let assistantAgentName: string | null = null;
@@ -2618,6 +2648,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       turnMetadata: ReturnType<typeof seededUserMessageTurnMetadataFields>;
     } | null = null;
     if (
+      !continuesLinkedDirAccess &&
       typeof meta.conversationId === 'string' &&
       meta.conversationId &&
       (clientUserMessageId || missingClientPin || conversationFallbackBound)
