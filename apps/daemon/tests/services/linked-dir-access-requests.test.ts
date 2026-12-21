@@ -83,6 +83,13 @@ describe('linked-dir access requests', () => {
     expect(second.request.conversationId).toBe('conversation-2');
   });
 
+  it('keeps a new user action independent of a pending request in the same conversation', () => {
+    const first = ask({ conversationId: 'conversation', turnId: 'turn-a' });
+    const second = ask({ conversationId: 'conversation', turnId: 'turn-b' });
+    expect(second.request.requestId).not.toBe(first.request.requestId);
+    expect(ask({ conversationId: 'conversation', turnId: 'turn-b' }).request).toEqual(second.request);
+  });
+
   it('resolves a pending request exactly once', () => {
     const { request } = ask();
 

@@ -1,7 +1,6 @@
 'use client';
 
 import { parseCompactCommand } from '@open-design/contracts';
-import { isMacPlatform } from '../utils/platform';
 import { userFacingError } from '../utils/userFacingError';
 import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
@@ -39,7 +38,7 @@ import type {
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
-import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, setProjectLinkedDirAccess } from "../providers/registry";
+import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
 import { patchProject, listPlugins } from "../state/projects";
 import { navigate } from '../router';
 import { fetchMcpServers } from "../state/mcp";
@@ -54,7 +53,6 @@ import {
   type ProjectReferenceSelection,
 } from './ProjectReferenceModal';
 import { WorkingDirPicker } from './WorkingDirPicker';
-import { Modal } from './Modal';
 import { GitBranchPicker } from './GitBranchPicker';
 import { GitCommitDialog } from './GitCommitDialog';
 import { skillMatchesQuery } from '../runtime/skill-search';
@@ -315,6 +313,7 @@ interface Props {
 // push text into the composer without owning its draft state.
 export interface ChatComposerDraftOptions {
   entryFrom?: ChatAnalyticsEntryFrom;
+  append?: boolean;
 }
 
 /** Which of the two standalone quick-pill popovers is open, if either. */
@@ -882,8 +881,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // Write access to a linked directory is the user's explicit decision, so
     // selecting a folder only links it read-only and this prompt names the
     // exact directory before any grant is spent.
-    const [writeGrantPrompt, setWriteGrantPrompt] = useState<{ dir: string } | null>(null);
-    const [writeGrantBusy, setWriteGrantBusy] = useState(false);
     const visibleWorkspaceContext =
       activeWorkspaceContext && activeWorkspaceContext.id !== dismissedWorkspaceContextId
         // Explicit file attachments take precedence over the inferred file-list context.
@@ -933,16 +930,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const workingDir = selectedProjectUnavailable
       ? null
       : linkedDirs.find((dir) => !workspaceContextLinkedDirSet.has(dir)) ?? null;
-    // Whether the user authorized the agent to write inside the working
-    // directory. Linked dirs are read-only reference code until the user
-    // designates one as the working directory and the daemon records the
-    // grant in `linkedWritableDirs`.
-    const workingDirWritable = useMemo(() => (
-      workingDir
-        ? (projectMetadata?.linkedWritableDirs ?? [])
-          .some((dir) => dir.trim() === workingDir.trim())
-        : false
-    ), [projectMetadata, workingDir]);
     // Live-check whether the selected working directory still exists, so a
     // folder deleted from disk turns the picker red without a page reload.
     // Re-checked when the dir changes, when the window/tab regains focus
@@ -1292,6 +1279,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       ref,
       () => ({
         setDraft: (text: string, options?: ChatComposerDraftOptions) => {
+          if (options?.append && draftRef.current) text = draftRef.current + '\n' + text;
+          draftRef.current = text;
           pendingEntryFromRef.current = options?.entryFrom ?? null;
           setDraft(text);
           editorRef.current?.setText(text);
@@ -2342,77 +2331,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       ]));
     }
 
-    // Spends the write grant for one directory, on the user's confirmation.
-    // The daemon can still refuse (the folder is gone, or it is a system or
-    // credential directory): the folder stays read-only and the toast says so.
-    async function authorizeWorkingDirWrite(dir: string): Promise<boolean> {
-      if (!projectId || selectedProjectUnavailable) return false;
-      try {
-        const { project } = await setProjectLinkedDirAccess(
-          projectId,
-          { dir: dir.trim(), writable: true },
-          workspaceContext,
-        );
-        onProjectMetadataChange?.(project);
-        return true;
-      } catch {
-        onShowToast?.(t('homeWorkingDir.writeFailed'));
-        return false;
-      }
-    }
-
-    async function revokeWorkingDirWrite() {
-      if (!projectId || selectedProjectUnavailable || !workingDir) return;
-      try {
-        const { project } = await setProjectLinkedDirAccess(
-          projectId,
-          { dir: workingDir, writable: false },
-          workspaceContext,
-        );
-        onProjectMetadataChange?.(project);
-      } catch {
-        onShowToast?.(t('homeWorkingDir.writeRevokeFailed'));
-      }
-    }
-
-    function hasWriteGrant(metadata: ProjectMetadata | undefined, dir: string): boolean {
-      const target = dir.trim();
-      if (!target) return false;
-      const grants = (metadata?.linkedWritableDirs ?? []).map((entry) => entry.trim());
-      if (grants.includes(target)) return true;
-      // The daemon records grants against the canonical path it resolved
-      // itself, so a picker path that differs from its realpath (`/tmp` →
-      // `/private/tmp` on macOS, a case or 8.3 difference on Windows) would
-      // otherwise read as unauthorized on every later pick. The directory
-      // being linked leads the patched `linkedDirs`, so the daemon's own
-      // spelling of it is the first entry it returns.
-      const canonical = metadata?.linkedDirs?.[0]?.trim();
-      return canonical != null && canonical.length > 0 && grants.includes(canonical);
-    }
-
-    // Linking a folder is read-only; writes stay behind this prompt so the
-    // grant is only ever spent on a directory the user named and confirmed.
-    function requestWorkingDirWrite(dir: string) {
-      setWriteGrantPrompt({ dir: dir.trim() });
-    }
-
-    async function confirmWorkingDirWrite() {
-      const prompt = writeGrantPrompt;
-      if (!prompt || writeGrantBusy) return;
-      setWriteGrantBusy(true);
-      try {
-        await authorizeWorkingDirWrite(prompt.dir);
-      } finally {
-        setWriteGrantBusy(false);
-        setWriteGrantPrompt(null);
-      }
-    }
-
     // The WorkingDirPicker treats the project's working directory as a single
     // primary folder, so selecting one replaces the primary `linkedDirs` entry
     // while preserving staged workspace-context dirs. It is a link for the
     // agent (→ `--add-dir`), not a Design Files import, and `baseDir` is never
-    // touched. On macOS the agent requests write access in the chat when needed.
+    // touched. The agent requests write access in the chat when needed.
     async function setWorkingDirFolder(dir: string) {
       if (!projectId || selectedProjectUnavailable) return;
       const base = metadataForPatch();
@@ -2444,12 +2367,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
           : Object.fromEntries(nextEntries);
       });
       void rememberRecentDir(dir);
-      // A directory the user already authorized keeps its whitelist entry even
-      // across unlink/relink, so it never asks again. Only revoking through
-      // the picker's "read-only again" item removes the entry.
-      if (!isMacPlatform() && !hasWriteGrant(result.metadata, dir)) {
-        requestWorkingDirWrite(dir);
-      }
     }
     async function handlePickWorkingDir() {
       const selected = await openFolderDialog();
@@ -3413,7 +3330,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               recentDirs={recentDirs}
               placement="up"
               invalid={workingDirMissing}
-              writable={workingDirWritable}
               onOpen={() => void checkWorkingDir()}
               onPickDirectory={() => {
                 trackComposerBar({ element: 'plus_pick', resource_kind: 'workspace', resource_id: 'working-dir' });
@@ -3422,16 +3338,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onSelectRecent={(dir) => {
                 trackComposerBar({ element: 'plus_pick', resource_kind: 'workspace', resource_id: 'working-dir-recent' });
                 void setWorkingDirFolder(dir);
-              }}
-              onAuthorizeWrite={() => {
-                trackComposerBar({ element: 'plus_pick', resource_kind: 'workspace', resource_id: 'working-dir-write-allow' });
-                // The directory is already chosen; this only asks whether the
-                // agent may write in it.
-                if (workingDir) void requestWorkingDirWrite(workingDir);
-              }}
-              onRevokeWrite={() => {
-                trackComposerBar({ element: 'plus_pick', resource_kind: 'workspace', resource_id: 'working-dir-write-revoke' });
-                void revokeWorkingDirWrite();
               }}
               onClear={() => {
                 trackComposerBar({ element: 'plus_pick', resource_kind: 'workspace', resource_id: 'working-dir-clear' });
@@ -3501,22 +3407,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               setProjectReferenceOpen(false);
             }}
             onSelect={(items) => void handleReferenceProjects(items)}
-          />
-        ) : null}
-        {writeGrantPrompt ? (
-          <Modal
-            alert
-            title={t('homeWorkingDir.writeConfirmTitle')}
-            description={t('homeWorkingDir.writeConfirmDescription', { dir: writeGrantPrompt.dir })}
-            cancelLabel={t('homeWorkingDir.writeConfirmCancel')}
-            confirmLabel={t('homeWorkingDir.writeConfirmAllow')}
-            busy={writeGrantBusy}
-            busyLabel={t('homeWorkingDir.writeConfirmBusy')}
-            testId="working-dir-write-confirm"
-            cancelTestId="working-dir-write-confirm-cancel"
-            confirmTestId="working-dir-write-confirm-allow"
-            onCancel={() => setWriteGrantPrompt(null)}
-            onConfirm={() => void confirmWorkingDirWrite()}
           />
         ) : null}
       </div>

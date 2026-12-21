@@ -333,6 +333,13 @@ function pickStarters(
   }));
 }
 
+export interface ComposerDraftSignal {
+  text: string;
+  nonce: number;
+  append?: boolean;
+  onApplied?: () => void;
+}
+
 interface Props {
   messages: ChatMessage[];
   workspaceName?: string;
@@ -501,7 +508,7 @@ interface Props {
   onConnectRepo?: () => void;
   // Bumped by the parent to push a draft into the composer (used by the
   // "Import repo" CTA). The nonce lets the same text fire more than once.
-  composerDraftSignal?: { text: string; nonce: number };
+  composerDraftSignal?: ComposerDraftSignal;
   projectMetadata?: ProjectMetadata;
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
@@ -712,6 +719,8 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
     case 'live_artifact_refresh':
     case 'plugin_candidate':
       return true;
+    case 'linked_files_changed':
+      return event.files.length > 0;
     case 'tool_result':
       return false;
     case 'raw':
@@ -886,6 +895,9 @@ export function ChatPane({
     enabled: !viewerOnly,
     onResolved: onLinkedDirAccessResolved ?? onProjectMetadataChange,
   });
+  const latestUserMessageId = linkedDirAccess.requests.length
+    ? [...messages].reverse().find(message => message.role === 'user')?.id
+    : undefined;
   const linkedDirDecisions = useMemo(() => {
     const replies = displayMessages.filter(message => message.role === 'assistant').reverse();
     const byMessageId = new Map<string, LinkedDirAccessDecision[]>();
@@ -1582,11 +1594,13 @@ export function ChatPane({
   // re-applying the same signal on unrelated re-renders.
   const lastDraftSignalNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!composerDraftSignal) return;
+    if (!composerDraftSignal || !composerRef.current || (composerDraftSignal.append && !composerVisible)) return;
     if (lastDraftSignalNonceRef.current === composerDraftSignal.nonce) return;
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
-    composerRef.current?.setDraft(composerDraftSignal.text);
-  }, [composerDraftSignal]);
+    if (composerDraftSignal.append) composerRef.current.setDraft(composerDraftSignal.text, { append: true });
+    else composerRef.current.setDraft(composerDraftSignal.text);
+    composerDraftSignal.onApplied?.();
+  }, [composerDraftSignal, composerVisible]);
 
   useEffect(() => {
     if (!editingQueuedSendId) return;
@@ -2966,7 +2980,8 @@ export function ChatPane({
           {projectId && !viewerOnly && (
             <LinkedDirAccessApproval
               requests={linkedDirAccess.requests.filter(request =>
-                request.projectId === projectId && (!request.conversationId || request.conversationId === activeConversationId),
+                request.projectId === projectId && (!request.conversationId || request.conversationId === activeConversationId)
+                && (!request.userMessageId || request.userMessageId === latestUserMessageId),
               )}
               busyId={linkedDirAccess.busyId}
               failed={linkedDirAccess.failed}

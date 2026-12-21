@@ -38,67 +38,22 @@ function openPanel() {
   fireEvent.click(screen.getByTestId('working-dir-trigger'));
 }
 
-describe('WorkingDirPicker write access', () => {
-  it('offers to allow writes only for a linked folder that is still read-only', () => {
-    renderPicker({ onAuthorizeWrite: vi.fn(), onRevokeWrite: vi.fn() });
-    openPanel();
-    expect(screen.getByTestId('working-dir-write-allow')).toHaveTextContent(
-      'Let the agent write in this folder',
-    );
-    expect(screen.queryByTestId('working-dir-write-revoke')).toBeNull();
-    expect(screen.getByTestId('working-dir-picker')).not.toHaveAttribute('data-writable');
-  });
-
-  it('offers to return a writable linked folder to read-only on Windows', () => {
-    renderPicker({ writable: true, onAuthorizeWrite: vi.fn(), onRevokeWrite: vi.fn() });
-    openPanel();
-    expect(screen.getByTestId('working-dir-write-revoke')).toHaveTextContent(
-      'Make this folder read-only again',
-    );
-    expect(screen.queryByTestId('working-dir-write-allow')).toBeNull();
-    expect(screen.getByTestId('working-dir-picker')).toHaveAttribute('data-writable', 'true');
-  });
-
-  it.each([false, true])('hides write actions on macOS when writable is %s', (writable) => {
-    renderPicker({ writable, onAuthorizeWrite: vi.fn(), onRevokeWrite: vi.fn(), onClear: vi.fn() }, 'MacIntel');
+describe('WorkingDirPicker menu', () => {
+  it.each(['MacIntel', 'Win32', 'Linux x86_64'])('only offers folder actions on %s', (platform) => {
+    renderPicker({ onClear: vi.fn() }, platform);
     openPanel();
 
-    expect(screen.queryByTestId('working-dir-write-allow')).toBeNull();
-    expect(screen.queryByTestId('working-dir-write-revoke')).toBeNull();
+    expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(screen.getByTestId('working-dir-pick')).toBeVisible();
     expect(screen.getByTestId('working-dir-recent')).toBeVisible();
     expect(screen.getByTestId('working-dir-clear')).toBeVisible();
   });
 
-  it('asks the host to authorize writes and closes the panel', () => {
-    const onAuthorizeWrite = vi.fn();
-    renderPicker({ onAuthorizeWrite });
+  it('only offers choosing a folder or using recents when no folder is linked', () => {
+    renderPicker({ workingDir: null, onClear: vi.fn() });
     openPanel();
-    fireEvent.click(screen.getByTestId('working-dir-write-allow'));
-    expect(onAuthorizeWrite).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('working-dir-panel')).toBeNull();
-  });
-
-  it('asks the host to revoke writes and closes the panel', () => {
-    const onRevokeWrite = vi.fn();
-    renderPicker({ writable: true, onRevokeWrite });
-    openPanel();
-    fireEvent.click(screen.getByTestId('working-dir-write-revoke'));
-    expect(onRevokeWrite).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('working-dir-panel')).toBeNull();
-  });
-
-  it('offers no access rows when the host cannot change access', () => {
-    renderPicker();
-    openPanel();
-    expect(screen.queryByTestId('working-dir-write-allow')).toBeNull();
-    expect(screen.queryByTestId('working-dir-write-revoke')).toBeNull();
-  });
-
-  it('offers no access rows when no folder is linked', () => {
-    renderPicker({ workingDir: null, onAuthorizeWrite: vi.fn(), onRevokeWrite: vi.fn() });
-    openPanel();
-    expect(screen.queryByTestId('working-dir-write-allow')).toBeNull();
-    expect(screen.queryByTestId('working-dir-write-revoke')).toBeNull();
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+    expect(screen.getByTestId('working-dir-pick')).toBeVisible();
+    expect(screen.getByTestId('working-dir-recent')).toBeVisible();
   });
 });

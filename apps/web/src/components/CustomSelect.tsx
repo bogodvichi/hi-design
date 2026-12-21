@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 
 export interface CustomSelectOption {
   value: string;
   label: string;
+  icon?: ReactNode;
+  description?: string;
   disabled?: boolean;
 }
 
@@ -25,6 +27,7 @@ interface Props {
   className?: string;
   triggerClassName?: string;
   menuClassName?: string;
+  menuMinWidth?: number;
   disabled?: boolean;
   placeholder?: string;
   portal?: boolean;
@@ -37,7 +40,8 @@ interface FlatOption extends CustomSelectOption {
 }
 
 interface MenuPosition {
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   width: number;
   maxHeight: number;
@@ -64,6 +68,7 @@ export function CustomSelect({
   className,
   triggerClassName,
   menuClassName,
+  menuMinWidth = 0,
   disabled = false,
   placeholder,
   portal = true,
@@ -104,18 +109,15 @@ export function CustomSelect({
     const viewportPad = 12;
     const below = window.innerHeight - rect.bottom - viewportPad;
     const above = rect.top - viewportPad;
-    const maxHeight = Math.max(160, Math.min(300, Math.max(below, above) - gap));
     const openAbove = below < 180 && above > below;
+    const width = Math.min(Math.max(rect.width, menuMinWidth), window.innerWidth - 2 * viewportPad);
     setPosition({
-      top: openAbove ? Math.max(viewportPad, rect.top - maxHeight - gap) : rect.bottom + gap,
-      left: Math.min(
-        Math.max(viewportPad, rect.left),
-        Math.max(viewportPad, window.innerWidth - rect.width - viewportPad),
-      ),
-      width: rect.width,
-      maxHeight,
+      ...(openAbove ? { bottom: window.innerHeight - rect.top + gap } : { top: rect.bottom + gap }),
+      left: Math.max(viewportPad, Math.min(rect.right - width, window.innerWidth - width - viewportPad)),
+      width,
+      maxHeight: Math.max(0, Math.min(300, (openAbove ? above : below) - gap)),
     });
-  }, []);
+  }, [menuMinWidth]);
 
   useEffect(() => {
     if (!portal) return;
@@ -157,7 +159,7 @@ export function CustomSelect({
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
-  }, [open, portal]);
+  }, [open, portal, updatePosition]);
 
   const choose = (nextValue: string) => {
     const next = flatOptions.find((option) => option.value === nextValue);
@@ -214,16 +216,7 @@ export function CustomSelect({
       ].filter(Boolean).join(' ')}
       role="listbox"
       aria-label={ariaLabel}
-      style={
-        portal && position
-          ? {
-              top: position.top,
-              left: position.left,
-              width: position.width,
-              maxHeight: position.maxHeight,
-            }
-          : undefined
-      }
+      style={portal && position ? position : undefined}
     >
       {options.map((item) => {
         if (isGroup(item)) {
@@ -316,13 +309,21 @@ function SelectOptionButton({
         active ? 'active' : '',
       ].filter(Boolean).join(' ')}
       role="option"
+      aria-label={option.description ? option.label : undefined}
+      aria-describedby={option.description && id ? `${id}-description` : undefined}
       aria-selected={selected}
       tabIndex={-1}
       disabled={option.disabled}
       onMouseEnter={() => onActive(option.value)}
       onClick={() => onChoose(option.value)}
     >
-      <span className="od-select-option-label">{option.label}</span>
+      <span className="od-select-option-label">
+        {option.icon}
+        {option.description ? <span>
+          {option.label}
+          <small id={id ? `${id}-description` : undefined}>{option.description}</small>
+        </span> : option.label}
+      </span>
       <span className="od-select-option-check" aria-hidden>
         <Icon name="check" size={14} />
       </span>

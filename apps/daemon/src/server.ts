@@ -303,7 +303,7 @@ import {
 } from './skills/workspace-team-binding.js';
 import { listTeamSkillCatalog } from './skills/team-catalog.js';
 import { uninstallCloudSkillFromWorkspace, uninstallCloudSkillFromAccount } from './skills/cloud-uninstall.js';
-import { validateLinkedDirs } from './linked-dirs.js';
+import { isBlockedWriteGrantDir, isInsideDirectory, validateLinkedDirs } from './linked-dirs.js';
 import { uninstallById } from './library-install.js';
 import {
   buildWindowsFolderDialogCommand,
@@ -500,6 +500,7 @@ import {
 } from './run-analytics-observability.js';
 import {
   createRunArtifactBaselines,
+  diffLinkedFiles,
   diffRunArtifacts,
   snapshotProjectArtifacts,
   snapshotProjectArtifactsAsync,
@@ -809,10 +810,24 @@ import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
 import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
+import { registerLinkedFilePreviewRoutes } from './routes/linked-file-preview.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
 import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
+import { selectProjectCoverEntry } from './artifacts/project-cover.js';
+import { LINKED_DIR_ACCESS_REQUEST_EVENT } from '@open-design/contracts';
+import {
+  createLinkedDirAccessRequest,
+  deniedWriteDirectory,
+  existingWriteDirectory,
+  previousWriteTargets,
+  getRunLinkedDirAccess,
+  resolveWritableLinkedDir,
+  setRunLinkedDirAccess,
+} from './services/linked-dir-access-requests.js';
+import { continuesPreviousWrite, matchesConversationOutput, rememberConversationOutputFiles, requestsLinkedFolderWrite, resolveConversationOutputTargets } from './artifacts/conversation-output-folders.js';
+import { OFFLINE_EXTERNAL_OUTPUT_PROMPT } from './prompts/offline-external-output.js';
 import { captureOfflinePage } from './browser/offline-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
@@ -1685,6 +1700,9 @@ const critiqueCfg = loadCritiqueConfigFromEnv();
 // must not trust the whole-tree diff (it would cross-attribute writes) and fall
 // back to the per-run tool-stream count.
 const runArtifactBaselines = createRunArtifactBaselines();
+const linkedFileBaselines = createRunArtifactBaselines(2000, (a, b) =>
+  a === b || isInsideDirectory(a, b) || isInsideDirectory(b, a),
+);
 // Tracks adapter streamFormat values that have already received a one-time
 // warning explaining why the Critique Theater orchestrator was bypassed.
 // Adapter denylist for orchestrator routing is implicit: anything that is
@@ -9321,6 +9339,13 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     projectFiles: projectFileDeps,
     authorizeProjectRequest,
   });
+  const openLinkedHtmlForCapture = registerLinkedFilePreviewRoutes(app, {
+    db,
+    http: httpDeps,
+    daemonUrlRef,
+    projectStore: projectStoreDeps,
+    authorizeProjectRequest,
+  });
   // OD Library — global asset registry (clipper ingest, grid, pairing, apply).
   registerLibraryRoutes(app, {
     db,
@@ -9864,7 +9889,7 @@ const projectRouteResult = registerProjectRoutes(app, {
       try { handle?.noteAgentActivity?.(); } catch { /* activity is best-effort */ }
     },
     observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
-    capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
+    capturePreviewPage: (url, options) => capturePreviewCover(browserSessionService, url, options),
     captureOfflinePage: url => captureOfflinePage(browserSessionService, url),
     syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
     notifyPreviewCoverChanged: (projectId, coverDigest) => {
@@ -12334,19 +12359,84 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let runContextPrompt = nativePromptCore
       ? renderSelectedMcpRunContextPrompt(context, projectRecord?.metadata)
       : renderRunContextPrompt(context, projectRecord?.metadata);
-   const linkedDirs = (() => {
+    const linkedDirs = (() => {
       if (!Array.isArray(projectRecord?.metadata?.linkedDirs)) return [];
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
-    // The subset of linked directories the user explicitly authorized the
-    // agent to write to. A grant only counts while its directory is still
-    // linked, so a stale entry can never widen the agent's reach.
-    const linkedWritableDirs = (() => {
-      if (!Array.isArray(projectRecord?.metadata?.linkedWritableDirs)) return [];
-      const v = validateLinkedDirs(projectRecord.metadata.linkedWritableDirs);
-      return (v.dirs ?? []).filter((dir) => linkedDirs.includes(dir));
-    })();
+    const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
+      ? resolveProjectWorktreeRoot(
+        PROJECTS_DIR,
+        projectRecord.id,
+        projectRecord.metadata,
+      )
+      : null;
+    const internalOutputRoots = [cwd, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean)
+      .flatMap(root => [root, ...(validateLinkedDirs([root]).dirs ?? [])]);
+    const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
+      root === location || isInsideDirectory(root, location),
+    );
+    // Each user action starts read-only, including projects with legacy grants.
+    // Only the continuation validated by the runs route carries approvals.
+    const directoryAction = getRunLinkedDirAccess(run) ?? {
+      turnId: run.id, userMessageId: chatBody.userMessageId, writableDirs: [],
+    };
+    setRunLinkedDirAccess(run, directoryAction);
+    const linkedWritableDirs = directoryAction.writableDirs;
+    for (const dir of linkedWritableDirs) {
+      const target = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      if ('error' in target || target.canonical !== dir) {
+        return failRun('INVALID_LINKED_DIR', 'The approved directory is no longer available.');
+      }
+    }
+    const linkedUserTurn = run.conversationId && directoryAction.userMessageId
+      ? getMessage(db, directoryAction.userMessageId, run.conversationId) : null;
+    const outputInstruction = linkedUserTurn?.role === 'user' && typeof linkedUserTurn.content === 'string'
+      ? linkedUserTurn.content
+      : typeof currentPrompt === 'string' && currentPrompt.trim() ? currentPrompt
+        : typeof message === 'string' ? message : '';
+    let outputTargets = run.projectId && run.conversationId
+      ? await resolveConversationOutputTargets(outputInstruction, cwd) : [];
+    if (outputTargets.length === 0 && linkedDirs.length === 1 && requestsLinkedFolderWrite(outputInstruction)) {
+      outputTargets = [{ root: linkedDirs[0] }];
+    }
+    if (!outputTargets.length && run.projectId && run.conversationId && directoryAction.userMessageId
+      && continuesPreviousWrite(outputInstruction)) {
+      outputTargets = previousWriteTargets(db, run.projectId, run.conversationId, directoryAction.userMessageId)
+        .filter(({ root }) => fs.existsSync(root));
+    }
+    const requiresDirectoryApproval = (dir: string) => !isInternalOutput(dir)
+      && !linkedWritableDirs.some(root => root === dir || isInsideDirectory(root, dir));
+    const canAskForWrite = cwd && run.projectId && run.conversationId && run.assistantMessageId
+      && !run.cancelRequested && titleGeneration !== true && runSessionMode !== 'plan';
+    const waitingForAccess = { type: 'text_delta', delta: String(locale).startsWith('zh')
+      ? '等待确认目录写入权限。' : 'Waiting for directory write approval.' };
+    const askForDirectoryWrite = (target: string) => {
+      const dir = existingWriteDirectory(target);
+      const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      if ('error' in resolved || !requiresDirectoryApproval(resolved.canonical)) return false;
+      const { request, created } = createLinkedDirAccessRequest({
+        projectId: run.projectId, conversationId: run.conversationId, assistantMessageId: run.assistantMessageId,
+        turnId: directoryAction.turnId, userMessageId: directoryAction.userMessageId,
+        source: 'agent', dir, canonicalDir: resolved.canonical, reason: null,
+      });
+      if (created) emitProjectEvent(run.projectId, {
+        type: LINKED_DIR_ACCESS_REQUEST_EVENT, projectId: run.projectId, requestId: request.requestId, at: Date.now(),
+      });
+      return true;
+    };
+    // Ask one directory at a time. On approval the same user message is
+    // evaluated again, skipping only directories approved for this action.
+    if (canAskForWrite && !strategyTaskAtStart) {
+      for (const { root } of outputTargets) {
+        if (!requiresDirectoryApproval(root)) continue;
+        if (!askForDirectoryWrite(root)) continue;
+        persistRunEventToAssistantMessage(db, run, 'agent', waitingForAccess);
+        design.runs.emit(run, 'agent', waitingForAccess);
+        finalizeRunMessageEvents(db, run);
+        return design.runs.finish(run, 'succeeded', 0, null);
+      }
+    }
     const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
       (def.id === 'opencode' || def.id === 'byok-opencode');
     const cwdHint = [
@@ -12355,8 +12445,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : '',
       windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
     ].filter(Boolean).join('\n\n');
-    const readOnlyLinkedDirs = linkedDirs.filter((d) => !linkedWritableDirs.includes(d));
-   const linkedDirsHint = (() => {
+    const readOnlyLinkedDirs = linkedDirs.filter(requiresDirectoryApproval);
+    const linkedDirsHint = (() => {
       const sections: string[] = [];
       if (readOnlyLinkedDirs.length > 0) {
         sections.push(
@@ -12366,8 +12456,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             readOnlyLinkedDirs.map((d) => `- \`${d}\``).join('\n')
           }`,
         );
+      }
+      if (canAskForWrite) {
         sections.push(
-          'If the task needs you to write in one of those folders, ask first: '
+          'For every user request, check all intended write destinations before using any tool, including shell commands. '
+          + 'Before creating, editing, moving or deleting anything in a linked or other external directory outside the task workspace and its repository, '
+          + 'request approval for each required directory unless it is listed as writable for this action. Previous actions do not grant access. Use '
           + `\`od project linked-dir-access ${projectRecord?.id ?? '<projectId>'} "<dir>" --writable --reason "<why>"\`. `
           + 'If the request is pending, finish this turn with a brief summary of the remaining work. '
           + 'The user answers with a confirmation button in the chat. Approval starts a new turn with updated permissions. '
@@ -12385,14 +12479,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       return sections.length > 0 ? `\n\n${sections.join('\n\n')}` : '';
     })();
-   const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
-      ? resolveProjectWorktreeRoot(
-        PROJECTS_DIR,
-        projectRecord.id,
-        projectRecord.metadata,
-      )
-      : null;
-   const linkedDirectoryReferences = linkedDirsHint;
+    const linkedDirectoryReferences = cwd
+      ? `${linkedDirsHint}\n\n${OFFLINE_EXTERNAL_OUTPUT_PROMPT}\n\n`
+      : linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -12919,11 +13008,41 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             .then((before) => ({ cwd, before }))
             .catch(() => null)
         : Promise.resolve(null);
+    if (outputTargets.length === 0 && run.projectId && run.conversationId
+      && (chatBody.linkedDirAccessRequestId || /^\s*(?:继续|接着|修改|更新|continue\b|resume\b|update\b|revise\b)/i.test(outputInstruction))) {
+      const recentUserTurns = db.prepare(`
+        SELECT content FROM messages WHERE conversation_id = ? AND role = 'user'
+        ORDER BY position DESC LIMIT 8
+      `).all(run.conversationId);
+      for (const turn of recentUserTurns) {
+        if (typeof turn.content !== 'string' || turn.content === outputInstruction) continue;
+        outputTargets = await resolveConversationOutputTargets(turn.content, cwd);
+        if (outputTargets.length > 0) break;
+      }
+    }
+    const trackableLinkedDirs = [...new Set([...linkedWritableDirs, ...outputTargets.map(target => target.root)])].filter(dir =>
+      !isBlockedWriteGrantDir(dir) && !isInternalOutput(dir),
+    );
+    const linkedFileRoots = trackableLinkedDirs.filter((dir) =>
+      !trackableLinkedDirs.some((other) => other !== dir && isInsideDirectory(other, dir)),
+    );
+    const linkedFileBaselineKey = (dir: string) => `${run.id}\0${dir}`;
+    const linkedFileBaselinePromise = Promise.all(linkedFileRoots.map(async (dir) => {
+      const key = linkedFileBaselineKey(dir);
+      if (linkedFileBaselines.peek(key)) return;
+      // Reserve the root before scanning so overlapping runs are marked
+      // contended even if one of them finishes while this scan is in flight.
+      const before = new Map();
+      linkedFileBaselines.remember(key, dir, before);
+      const snapshot = await snapshotProjectArtifactsAsync(dir, { statOnly: true });
+      for (const [file, fingerprint] of snapshot) before.set(file, fingerprint);
+    }));
     let artifactBaselineRegistered = false;
+    let linkedFileTrackingStarted = false;
     const registerArtifactBaselineBeforeAgentStart = async () => {
       if (artifactBaselineRegistered) return;
       artifactBaselineRegistered = true;
-      const baseline = await artifactBaselinePromise;
+      const [baseline] = await Promise.all([artifactBaselinePromise, linkedFileBaselinePromise]);
       if (
         baseline
         && !run.artifactOutcome
@@ -12931,6 +13050,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ) {
         runArtifactBaselines.remember(run.id, baseline.cwd, baseline.before);
       }
+      linkedFileTrackingStarted = !design.runs.isTerminal(run.status) && !run.cancelRequested;
     };
     const latestRunPromptForHtmlVersionSnapshot = () => {
       if (run.conversationId) {
@@ -13077,7 +13197,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // their filesystem baseline before the terminal SSE frame is published.
     const previousOnFinalize = run.onFinalize;
     run.onFinalize = null;
-    run.onPreFinish = async () => {
+    run.onPreFinish = async (status) => {
       try {
         await previousOnFinalize?.();
       } catch (error) {
@@ -13102,12 +13222,71 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch (error) {
         console.warn('[runs] artifact outcome resolution failed:', error);
       }
+      const linkedChanges = await Promise.all(linkedFileRoots.map(async (dir) => {
+        const key = linkedFileBaselineKey(dir);
+        const baseline = linkedFileBaselines.peek(key);
+        if (!baseline) return [];
+        try {
+          if (!linkedFileTrackingStarted || baseline.contended) return [];
+          const after = await snapshotProjectArtifactsAsync(dir, { statOnly: true });
+          const files = await diffLinkedFiles(dir, cwd, baseline.before, after, run.createdAt);
+          return baseline.contended ? [] : files;
+        } finally {
+          linkedFileBaselines.take(key);
+        }
+      }));
+      const files = linkedChanges.flat().filter(file => !isInternalOutput(file.path) && (
+        linkedWritableDirs.some(dir => isInsideDirectory(dir, file.path))
+        || outputTargets.some(target => matchesConversationOutput(target, file.path))),
+      );
+      if (files.length > 0) {
+        if (run.projectId && run.conversationId) {
+          rememberConversationOutputFiles(db, run.projectId, run.conversationId, [
+            ...outputTargets,
+            ...linkedWritableDirs.filter(root => !linkedDirs.includes(root)).map(root => ({ root })),
+          ], files);
+        }
+        const payload = { type: 'linked_files_changed', files };
+        persistRunEventToAssistantMessage(db, run, 'agent', payload);
+        finalizeRunMessageEvents(db, run);
+        design.runs.emit(run, 'agent', payload);
+      }
+      if (status === 'succeeded' && cwd && run.projectId && run.conversationId) {
+        const htmlFiles = files.filter(file => /\.html?$/i.test(file.path));
+        const entry = htmlFiles.find(file => path.basename(file.path).toLowerCase() === 'index.html') ?? htmlFiles[0];
+        if (entry) {
+          const projectIdForCover = run.projectId;
+          void developerToolsRoutes.captureLinkedFileCoverFallback({
+            projectId: projectIdForCover,
+            conversationId: run.conversationId,
+            projectDir: cwd,
+            metadata: projectRecord?.metadata,
+            tryTaskOutput: async () => {
+              const currentProject = getProject(db, projectIdForCover);
+              if (!currentProject || currentProject.metadata?.teamMirrorRevokedAt) return true;
+              const taskFiles = await listFiles(PROJECTS_DIR, projectIdForCover, { metadata: currentProject.metadata });
+              const coverable = taskFiles.filter(file =>
+                ['html', 'image', 'pdf', 'document', 'presentation', 'spreadsheet', 'video', 'sketch'].includes(file.kind),
+              );
+              const name = selectProjectCoverEntry(coverable, currentProject.metadata?.entryFile);
+              if (!name) return false;
+              try {
+                const output = await readProjectFile(PROJECTS_DIR, projectIdForCover, name, currentProject.metadata);
+                await projectRouteResult.coverHelpers.generateProjectCover(projectIdForCover, name, output.buffer, currentProject);
+              } catch { /* The preview service can still provide the cover. */ }
+              return true;
+            },
+            openLinkedPreview: () => openLinkedHtmlForCapture(projectIdForCover, entry.path, daemonUrl),
+          }).catch((error) => {
+            console.warn('[project-cover] linked preview fallback failed:', error instanceof Error ? error.message : String(error));
+          });
+        }
+      }
     };
    const extraAllowedDirs = [
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
-        linkedDirs,
         linkedWritableDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
@@ -13516,7 +13695,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       browserUnavailableGuard: browserUsePromptGuard,
       titleGenerationDirective: titleGenerationPrompt,
       clientSystemPrompt: includeStableForPayload && !nativePromptCore ? systemPrompt : '',
-     cwdReference: cwdHint,
+      cwdReference: cwdHint,
       linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
       requestOrStageText: requestWithProcessContext,
@@ -14467,7 +14646,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           {
             allowedDirectories: [effectiveCwd, ...extraAllowedDirs],
             workingDirectory: effectiveCwd,
-            readOnlyExternalDirectories: [path.dirname(OD_BIN)],
+            readOnlyExternalDirectories: [path.dirname(OD_BIN), ...readOnlyLinkedDirs],
+            writableSubdirectories: linkedWritableDirs.filter(dir =>
+              readOnlyLinkedDirs.some(root => isInsideDirectory(root, dir))),
             ...(byokOpenCodeProvider
               ? { extraConfig: byokOpenCodeProvider.config }
               : {}),
@@ -16395,7 +16576,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             ev,
             projectOutputContainmentRoot,
             effectiveCwd,
-            projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [],
+            [...linkedWritableDirs, ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [])],
           )
         : null;
       if (containmentViolation) {
@@ -17344,12 +17525,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         const recovered = recoverExplicitChoiceForm(visibleAssistantText);
         if (recovered) send('agent', { type: 'text_delta', delta: recovered });
       }
+      const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
+          .exec(agentStderrTail)?.[1]
+          ?.replace(/[\\/]\*+$/u, '');
+      if (canAskForWrite && !strategyTaskAtStart && !run.cancelRequested) {
+        const target = deniedWriteDirectory(run.events, effectiveCwd, deniedDirectory);
+        if (target && classifyOpenCodeExternalDirectoryDenial({
+          deniedDirectory: target, runtimeDataDir: RUNTIME_DATA_DIR, daemonRuntimeRoot: path.dirname(OD_BIN),
+        }) === 'external' && askForDirectoryWrite(target)) {
+          send('agent', waitingForAccess);
+          return finishWithRetryDecision('succeeded', 0, null);
+        }
+      }
       if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
         /permission requested:\s*external_directory\b[^\r\n]*auto-rejecting/i.test(agentStderrTail) &&
         !emittedRenderableQuestionForm(clarifyingQuestionText)) {
-        const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
-          .exec(agentStderrTail)?.[1]
-          ?.replace(/[\\/]\*+$/u, '');
         const denialKind = classifyOpenCodeExternalDirectoryDenial({
           deniedDirectory,
           runtimeDataDir: RUNTIME_DATA_DIR,

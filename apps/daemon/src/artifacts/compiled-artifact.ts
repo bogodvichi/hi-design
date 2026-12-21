@@ -10,6 +10,7 @@ import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, TaskBrow
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, COMPILED_ARTIFACT_RECEIPT_FILE as RECEIPT } from '../artifact-output-dirs.js';
+import { isTaskTempFilePath, readTaskTempFilePaths } from '../task-temp-files.js';
 
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
@@ -305,9 +306,12 @@ export async function previousBuildRecipe(root: string, conversationId: string, 
  * that keeps both size and mtime stays as invisible here as it is to Git's index.
  */
 const statFingerprint = (name: string, info: { size: number; mtimeMs: number }) => `${name}\0${info.size}\0${info.mtimeMs}\0`;
+/** Preview launch setup is runtime state, not evidence that a compiled deliverable changed. */
+const isIgnoredBuildSourceFile = (name: string) => path.basename(name) === 'preview.config.json';
 
 async function sourceDigest(root: string, outputFile: string): Promise<string> {
   const hash = createHash('sha256');
+  const tempFilePaths = await readTaskTempFilePaths(root);
   async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const name = prefix ? `${prefix}/${item.name}` : item.name;
@@ -317,7 +321,7 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
           || item.name === 'coverage')) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) await walk(full, name);
-      else if (item.isFile()) hash.update(statFingerprint(name, await lstat(full)));
+      else if (item.isFile() && !isIgnoredBuildSourceFile(name) && !isTaskTempFilePath(name, tempFilePaths)) hash.update(statFingerprint(name, await lstat(full)));
     }
   }
   await walk(root, ''); return hash.digest('hex');
@@ -374,6 +378,7 @@ function sourceIsNewer(
 
 async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string): Promise<number | null> {
   let latest = 0;
+  const tempFilePaths = await readTaskTempFilePaths(sourceRoot);
   async function walk(dir: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.isSymbolicLink()) continue;
@@ -386,8 +391,11 @@ async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string)
         continue;
       }
       if (!item.isFile() || item.name.startsWith('.') && !item.name.startsWith('.env')
-        || item.name.endsWith('.artifact.json') || item.name === RECEIPT) continue;
-      if (item.name !== excludeSourceFile) latest = Math.max(latest, (await lstat(full)).mtimeMs);
+        || item.name.endsWith('.artifact.json') || item.name === RECEIPT
+        || isIgnoredBuildSourceFile(item.name)) continue;
+      const relativeName = path.relative(sourceRoot, full).split(path.sep).join('/');
+      if (isTaskTempFilePath(relativeName, tempFilePaths)) continue;
+      if (relativeName !== excludeSourceFile) latest = Math.max(latest, (await lstat(full)).mtimeMs);
     }
   }
   try { await walk(sourceRoot); } catch (error) {
@@ -407,6 +415,7 @@ export async function inspectCompiledArtifactInventory(
   type Candidate = { file: string; mtime: number; depth: number; index: boolean; html: boolean };
   const outputs: Candidate[] = [];
   let maxSourceMtime = 0;
+  const tempFilePaths = await readTaskTempFilePaths(root);
   async function collectOutput(dir: string, prefix: string, depth: number) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.isSymbolicLink()) continue;
@@ -433,7 +442,9 @@ export async function inspectCompiledArtifactInventory(
       }
       if (!item.isFile() || item.name.startsWith('.') && !item.name.startsWith('.env')
         || PLATFORM_COVER_FILE_NAMES.has(item.name)
-        || item.name.endsWith('.artifact.json') || item.name === RECEIPT) continue;
+        || item.name.endsWith('.artifact.json') || item.name === RECEIPT
+        || isIgnoredBuildSourceFile(item.name)) continue;
+      if (isTaskTempFilePath(name, tempFilePaths)) continue;
       if (name !== options?.excludeSourceFile) maxSourceMtime = Math.max(maxSourceMtime, (await lstat(full)).mtimeMs);
     }
   }

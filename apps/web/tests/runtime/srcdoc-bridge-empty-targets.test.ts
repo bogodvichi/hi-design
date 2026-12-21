@@ -552,6 +552,30 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { original.win.close(); replay.win.close(); }
   });
 
+  it('keeps an input comment exact when dynamic list text changes in its ancestor', async () => {
+    const html = '<main data-od-page-id="checkin" data-od-page-active><section><label>Search'
+      + '<input type="text" placeholder="Search students"><span class="dynamic-options"></span></label><div class="results">'
+      + 'Alice 2024-09-01 active Bob 2024-09-02 inactive</div></section></main>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['main', 'section', 'label', 'input'], html);
+    try {
+      const input = win.document.querySelector('input')!;
+      input.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.anchorId).toBeDefined();
+
+      win.document.querySelector('.results')!.textContent = 'Chen 2025-01-03 active Lin 2025-01-04 inactive';
+      win.document.querySelector('.dynamic-options')!.textContent = ' Options Alice Bob Chen Lin';
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'dynamic-list', position, readOnly: true,
+      } }));
+
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact' });
+    } finally { win.close(); }
+  });
+
   it.each(['section', 'div'])('checks the selected record before locating a reused form inside a %s', async container => {
     const html = '<div id="orders"><button type="button" data-key="ref1" aria-current="true" aria-controls="details">First</button>'
       + '<button type="button" data-key="ref2" aria-current="false" aria-controls="details">Second</button></div>'

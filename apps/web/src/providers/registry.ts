@@ -50,8 +50,6 @@ import type {
   RestoreProjectFileVersionResponse,
   SocialShareRequest,
   SocialShareResponse,
-  SetProjectLinkedDirAccessRequest,
-  SetProjectLinkedDirAccessResponse,
   SkillCategory,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
@@ -3503,35 +3501,6 @@ export async function replaceProjectWorkingDir(
   return (await resp.json()) as ReplaceProjectWorkingDirResponse;
 }
 
-// Grant or revoke the agent's write access to one linked directory. Linked
-// directories are read-only reference code by default. This route is the
-// user's own decision, made from the web UI: a browser request authorizes,
-// while an agent run is refused and has to ask through
-// `createLinkedDirAccessRequest` below. Revoking only removes authority.
-export async function setProjectLinkedDirAccess(
-  projectId: string,
-  request: SetProjectLinkedDirAccessRequest,
-  workspaceContext?: WorkspaceCollabContext | null,
-): Promise<SetProjectLinkedDirAccessResponse> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (workspaceContext) {
-    Object.assign(headers, workspaceProjectHeaders(workspaceContext));
-  }
-  const resp = await fetch(
-    `/api/projects/${encodeURIComponent(projectId)}/linked-dir-access`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(request),
-    },
-  );
-  if (!resp.ok) {
-    const body = await readApiErrorBody(resp);
-    throw new Error(body.message);
-  }
-  return (await resp.json()) as SetProjectLinkedDirAccessResponse;
-}
-
 // Ask for write access to one linked directory. Nothing is granted here: the
 // request waits in the chat until the user presses the confirmation button.
 // `alreadyGranted` means the directory is already whitelisted, so there is
@@ -3663,6 +3632,62 @@ export async function openLocalSpreadsheet(
   });
   if (!response.ok) throw new Error((await readApiErrorBody(response)).message);
   return await response.json() as import('@open-design/contracts').OpenLocalSpreadsheetResponse;
+}
+
+export class LinkedPreviewFileMissingError extends Error {}
+
+async function requestLinkedFilePreview(
+  projectId: string,
+  body: import('@open-design/contracts').LinkedFilePreviewRequest,
+  workspaceContext: WorkspaceCollabContext | null,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/linked-file-preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}) },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    const error = await readApiErrorBody(response);
+    if (response.status === 404 && error.code === 'FILE_NOT_FOUND') {
+      throw new LinkedPreviewFileMissingError(error.message);
+    }
+    throw new Error(error.message);
+  }
+  return response;
+}
+
+export async function openLinkedFileInBrowser(
+  projectId: string,
+  filePath: string,
+  workspaceContext: WorkspaceCollabContext | null,
+): Promise<void> {
+  await requestLinkedFilePreview(projectId, { filePath, openInBrowser: true }, workspaceContext);
+}
+
+export async function checkOfflinePreviewFileExists(
+  projectId: string,
+  fileUrl: string,
+  workspaceContext: WorkspaceCollabContext | null,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return checkPreviewFile({ fileUrl, checkOnly: true }, projectId, workspaceContext, signal);
+}
+
+async function checkPreviewFile(
+  body: import('@open-design/contracts').LinkedFilePreviewRequest,
+  projectId: string,
+  workspaceContext: WorkspaceCollabContext | null,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    await requestLinkedFilePreview(projectId, body, workspaceContext, signal);
+    return true;
+  } catch (error) {
+    if (error instanceof LinkedPreviewFileMissingError) return false;
+    throw error;
+  }
 }
 
 export async function fetchDesignSystemPreview(

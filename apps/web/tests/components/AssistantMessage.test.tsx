@@ -1587,6 +1587,51 @@ describe('AssistantMessage recovered produced files', () => {
     expect(screen.queryByTestId('file-ops-row-logo.svg')).toBeNull();
   });
 
+  it('opens external HTML and resources in the browser only on request, keeping task files distinct', () => {
+    const openInProject = vi.fn();
+    const openExternal = vi.spyOn(registry, 'openLinkedFileInBrowser').mockResolvedValue(undefined);
+    const linkedPath = '/linked/package/index.html';
+    const externalResources = ['/linked/package/theme.css', '/delivery/交付 #1.js', '/delivery/图片.jpg'];
+    const page = producedFile('index.html');
+    render(
+      <AssistantMessage
+        message={baseMessage({
+          events: [
+            { kind: 'tool_use', id: 'write', name: 'Edit', input: { file_path: linkedPath } },
+            { kind: 'tool_result', toolUseId: 'write', content: '', isError: false },
+            { kind: 'linked_files_changed', files: [
+              { path: linkedPath, change: 'updated' },
+              ...externalResources.map(path => ({ path, change: 'created' as const })),
+            ] },
+          ],
+          producedFiles: [page],
+        })}
+        streaming={false}
+        projectId="proj-1"
+        projectMetadata={{ kind: 'prototype', linkedDirs: ['/linked/package'] }}
+        projectFiles={[page]}
+        onRequestOpenFile={openInProject}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('file-ops-toggle'));
+    const rows = screen.getAllByTestId('file-ops-row-index.html');
+    expect(rows).toHaveLength(2);
+    const externalRow = rows.find((row) => row.querySelector('[aria-label="File in an external folder"]'))!;
+    expect(externalRow.querySelector('a[download]')).toBeNull();
+    expect(openInProject).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
+    fireEvent.click(within(externalRow).getByRole('button', { name: 'Open index.html in the browser' }));
+    for (const filePath of externalResources) {
+      const name = filePath.split('/').at(-1);
+      fireEvent.click(screen.getByRole('button', { name: `Open ${name} in the browser` }));
+    }
+    expect(openExternal.mock.calls).toEqual([linkedPath, ...externalResources].map(path => ['proj-1', path, null]));
+    expect(openInProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'index.html' }));
+    expect(openInProject).toHaveBeenCalledWith('index.html');
+  });
+
   it('lists recorded operations and script outputs together without counting an output twice', () => {
     const page = producedFile('src/index.html');
     const builtPage = producedFile('index.html');

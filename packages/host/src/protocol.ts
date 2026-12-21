@@ -399,6 +399,8 @@ export type OpenDesignHostBridge = {
   tray?: {
     setRecentProjects(projects: OpenDesignHostRecentProject[]): void;
     subscribeOpenProject(listener: (projectId: string) => void): () => void;
+    /** Let the workbench settle edits before a tray-initiated reload. */
+    subscribeForceReload?(listener: () => void): () => void;
   };
   // Optional so older host builds still satisfy the bridge shape; callers
   // must feature-detect before invoking.

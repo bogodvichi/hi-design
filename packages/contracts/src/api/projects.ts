@@ -1086,6 +1086,10 @@ export interface LinkedDirAccessRequest {
   conversationId?: string;
   /** The reply that requested access. */
   assistantMessageId?: string;
+  /** Server-owned scope shared only by continuations of this action. */
+  turnId?: string;
+  /** The original user message, when the client persists one. */
+  userMessageId?: string;
   status: LinkedDirAccessRequestStatus;
   requestedAt: number;
   expiresAt: number;

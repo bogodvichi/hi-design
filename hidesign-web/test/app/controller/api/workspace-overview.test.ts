@@ -111,7 +111,9 @@ test('overview and its public link resolve the latest directory and references, 
     const baseCss = '@import "https://styles.example/layout.css";\n@import "https://fonts.googleapis.com/css2?family=Other" print;\np { color: red; }';
     const originalCss = `@import url("${fontUrl}");\n${baseCss}`;
     const css = await digest(originalCss);
-    const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
+    const app = await digest(`import { title } from './art.js'; import './scripts/hui-data.js';
+      const __vite__mapDeps = (i, m = __vite__mapDeps, d = (m.f || (m.f = ["./art.js", "./scripts/hui-data.js", "./pages/style.css"]))) => i.map(i => d[i]);
+      document.body.textContent = title;`);
     const artSource = "export const title = 'Module loaded';";
     const art = await digest(artSource);
     const imagePath = 'pages/hui-media/icon.svg';
@@ -128,7 +130,7 @@ test('overview and its public link resolve the latest directory and references, 
       <script type="module" src="./src/app.js"></script>`);
     const prototypeJs = await digest("import { template } from 'vue'; document.querySelector('#app').textContent = new Function(template)();");
     const vue = await digest('export const template = "return 42";');
-    const huiData = await digest(`export const assets = [
+    const huiData = await digest(`import{title}from"../art.js";export const assets = [
       {"src":"hui-media/icon.svg"}, {src:'hui-media/missing.svg'}, {src:'https://example.test/icon.svg'},
       {label:'hui-media/icon.svg'},
     ];`);
@@ -377,7 +379,16 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
     const dataKey = /\.\/scripts\/hui-data\.js\?asset_key=([\w-]+)/.exec(sharedApp.body)?.[1];
     assert.ok(dataKey);
+    assert.match(sharedApp.body, new RegExp(`"\\./art\\.js\\?asset_key=${artKey}"`));
+    assert.match(sharedApp.body, new RegExp(`"\\./scripts/hui-data\\.js\\?asset_key=${dataKey}"`));
+    const preload = /"([^"]*style\.css[^"]*)"/.exec(sharedApp.body);
+    assert.ok(preload);
+    const styleUrl = new URL(preload[1]!, 'https://example.test/content/app.js');
+    assert.equal(styleUrl.pathname, '/content/pages/style.css');
+    assert.equal(styleUrl.searchParams.get('asset_key'), assetKey);
+    assert.ok(styleUrl.href.endsWith('.css'), 'Vite must load the signed URL as a stylesheet');
     const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
+    assert.ok(sharedData.body.includes(`from"../art.js?asset_key=${artKey}"`), 'minified imports must authorize the same module');
     const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
     assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');
     assert.match(sharedData.body, /"src":"\.\.\/pages\/hui-media\/icon\.svg\?asset_key=/);

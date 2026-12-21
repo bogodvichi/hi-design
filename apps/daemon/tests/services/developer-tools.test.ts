@@ -698,9 +698,23 @@ it('compiles a branch that can only start a local service through static templat
   // Static templates first; the running preview page only without a template.
   expect(service).toContain('路径一（存在静态模板）');
   expect(service).toContain('public、views、static、templates、client');
-  expect(service).toContain('路径二（确实没有静态模板，页面完全靠接口数据渲染）');
-  expect(service).toContain('capture-offline-page --file <preview-dist/xxx.html> [--path <页面路由>]');
-  expect(service).toContain('预览服务已在运行时直接复用；未运行时该命令会自动启动托管预览服务');
+  expect(service).toContain('路径二（确实没有静态模板，页面靠服务运行时渲染）');
+  expect(service).toContain('功能串联（两条路径通用）：不要只产出一个页面就结束');
+  expect(service).toContain('URL 路由的（每个模块是独立路由）就逐页执行 capture-offline-page');
+  expect(service).toContain('登录模拟与业务页面获取（路径二，服务有登录/认证时必做）');
+  expect(service).toContain('登录页的账号、密码、验证码等输入框要预填 mock 要求的固定输入值');
+  expect(service).toContain('预览服务已经启动时必须直接复用当前预览');
+  expect(service).toContain('不要 prompt-preview/start/restart/stop，也不要为编译另起或替换预览服务');
+  expect(service).toContain('只有确认没有可用预览服务且路径二仍需要运行时页面时，才按下面的「编译内嵌启动预览服务」检测并启动');
+  expect(service).toContain('编译内嵌启动预览服务（仅路径二且确认无可用预览时执行）');
+  expect(service).toContain('不要在对话记录里另发一条预览提示词');
+  expect(service).toContain('先按预览入口规则只读检测仓库');
+  expect(service).toContain('把可复用启动配置写入 "runtime-root\\\\preview.config.json"');
+  expect(service).toContain('& $env:OD_NODE_BIN $env:OD_BIN dev-tools --json prompt-preview 托管启动');
+  expect(service).toContain('不要使用 start --config-file、Shell 后台命令或脱离托管的方式');
+  expect(service).toContain('无论是主动「启动预览服务」，还是编译流程自动启动，都必须通过这个面板状态体现');
+  expect(service).toContain('仓库里有多个目录都能启动服务时');
+  expect(service).toContain('候选里有多个非静态服务时，先让用户确认预览入口');
   // The managed preview and a temporary data-fetching service must stay apart.
   expect(service).toContain('本流程有两类本地服务，必须严格区分：① 托管预览服务');
   expect(service).toContain('② 临时取数服务');

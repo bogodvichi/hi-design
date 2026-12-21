@@ -65,6 +65,18 @@ function sourceHtmlFile(): ProjectFile {
   };
 }
 
+function previewDistHtmlFile(): ProjectFile {
+  return {
+    name: 'index.html',
+    path: 'preview-dist/index.html',
+    type: 'file',
+    size: 512,
+    mtime: 1710000000,
+    kind: 'html',
+    mime: 'text/html',
+  };
+}
+
 function stubProjectFetch() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -227,5 +239,73 @@ describe('FileViewer source HTML sharing', () => {
     await waitFor(() => {
       expect(dialog).toHaveAttribute('data-vue-state', 'stale');
     });
+  });
+
+  it('blocks sharing while a compiled output build is in progress', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({
+      status: { build: { status: 'building' }, artifactPresent: true },
+    });
+    stubProjectFetch();
+
+    const props: ComponentProps<typeof FileViewer> = {
+      projectId: 'project-compiled-html',
+      projectKind: 'prototype',
+      projectFramework: 'other',
+      file: previewDistHtmlFile(),
+      liveHtml: '<html><body><h1>Compiled page</h1></body></html>',
+      previewConversationId: 'conversation-compiled-html',
+    };
+
+    render(
+      <I18nProvider initial="en">
+        <FileViewer {...props} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+        'data-vue-state',
+        'building',
+      );
+    });
+    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+      'data-vue-required',
+      'true',
+    );
+  });
+
+  it('still shares a compiled output when no build is running', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({
+      status: { build: { status: 'stale' }, artifactPresent: true },
+    });
+    stubProjectFetch();
+
+    const props: ComponentProps<typeof FileViewer> = {
+      projectId: 'project-compiled-html-stale',
+      projectKind: 'prototype',
+      projectFramework: 'other',
+      file: previewDistHtmlFile(),
+      liveHtml: '<html><body><h1>Compiled page</h1></body></html>',
+      previewConversationId: 'conversation-compiled-html-stale',
+    };
+
+    render(
+      <I18nProvider initial="en">
+        <FileViewer {...props} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+        'data-vue-state',
+        'stale',
+      );
+    });
+    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+      'data-vue-required',
+      'false',
+    );
   });
 });

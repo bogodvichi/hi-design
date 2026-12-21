@@ -874,6 +874,11 @@ describe('connected project overview', () => {
     expect(previewDocument.querySelector('link[href="../styles.css"]')?.getAttribute('crossorigin')).toBe('anonymous');
     expect(previewDocument.querySelector('link[href="https://example.test/external.css"]')?.hasAttribute('crossorigin')).toBe(false);
     expect(previewDocument.querySelector('link[href="./authored.css"]')?.getAttribute('crossorigin')).toBe('use-credentials');
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.click(panel.getByText('Existing task comment'));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:comment-focus', commentId: comments[0]!.id,
+    }), '*'));
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow,

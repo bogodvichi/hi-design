@@ -161,6 +161,7 @@ describe('OD Next initial prompt bundle service', () => {
     expect(prepared.text).toContain('prompt-build');
     expect(prepared.text).not.toContain('begin-build');
     expect(prepared.text).toContain('Your current working directory is the task repository root for project "project-1".');
+    expect(prepared.text).toContain('Offline HTML deliverables outside the task directory');
     expect(prepared.text).not.toContain(JSON.stringify(
       path.join(dataRoot, 'gitlabs', 'e356d5ed-1c14-4bc6-a755-30e090d96ea5'),
     ));

@@ -852,6 +852,11 @@ export interface ToolLoopWarning {
   count: number;
 }
 
+export interface LinkedFileChange {
+  path: string;
+  change: 'created' | 'updated';
+}
+
 export type PersistedAgentEvent =
   // `code` carries the structured API error code for `label: 'error'`
   // status events (e.g. AGENT_AUTH_REQUIRED, RATE_LIMITED). Clients use it to
@@ -871,6 +876,7 @@ export type PersistedAgentEvent =
   | { kind: 'text'; text: string }
   | { kind: 'conversation_title'; title: string }
   | { kind: 'thinking'; text: string }
+  | { kind: 'linked_files_changed'; files: LinkedFileChange[] }
   | ({ kind: 'context_compaction' } & ContextCompactionUpdate)
   | {
       kind: 'live_artifact';

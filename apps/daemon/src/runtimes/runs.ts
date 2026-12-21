@@ -1409,7 +1409,7 @@ export function createChatRunService({
     const preFinish = run.onPreFinish;
     run.onPreFinish = null;
     run.finishPromise = Promise.resolve()
-      .then(() => preFinish())
+      .then(() => preFinish(status))
       .catch((error) => {
         console.warn('[runs] pre-finish hook failed:', error);
       })

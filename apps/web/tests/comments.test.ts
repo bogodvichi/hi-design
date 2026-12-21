@@ -107,7 +107,7 @@ it('rechecks a retained replay before repeating actions and starts fresh on a mi
     requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
   });
   const target = (id: string) => ({ id, position: { anchorId: id, homePoint: {}, replay: { steps: [{}] },
-    artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'p' } } } });
+    artifactAnchor: { sourceRevision: id === 'b' ? '2:efgh' : '1:abcd', target: { tag: 'p' } } } });
   try {
     for (const id of ['a', 'b']) {
       preview.start(target(id));
@@ -120,6 +120,80 @@ it('rechecks a retained replay before repeating actions and starts fresh on a mi
     expect(preview.focus?.homeOnly).toBe(true);
     expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: preview.focus?.id, visible: '2' }));
   } finally { preview.reset(); }
+});
+
+it('reuses a verified replay frame for another comment in the same source revision', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: { anchorId: id, homePoint: {},
+    replay: { steps: [{}] }, artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'input' } } } });
+  const first = target('first');
+  preview.start(first);
+  preview.result(preview.focus!.id, first.id, { locationKind: 'exact' }, true);
+
+  const second = target('second');
+  preview.start(second);
+
+  expect(preview.focus?.id).toBe('2');
+  expect(preview.focus?.mountedOnly).toBeUndefined();
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: null }));
+});
+
+it('skips a different recorded view without a page ID and rechecks the matching frame on return', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string, view: string) => ({ id, position: { anchorId: id, homePoint: {},
+    replay: { view, steps: [{}] }, artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'input' } } } });
+  try {
+    const first = '0123456789abcdef';
+    const second = 'fedcba9876543210';
+    preview.start(target('a', first));
+    preview.result('1', 'a', { locationKind: 'exact' }, true);
+    preview.start(target('b', first));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: null }));
+    preview.result('2', 'b', { locationKind: 'exact' }, true);
+    preview.start(target('c', second));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: '3' }));
+    preview.result('3', 'c', { locationKind: 'exact' }, true);
+    preview.start(target('d', first));
+    expect(preview.focus?.mountedOnly).toBe(true);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '3', pending: '1' }));
+    preview.result('4', 'd', { hidden: true }, false);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '3', pending: '5' }));
+  } finally { preview.reset(); }
+});
+
+it('reuses a retained replay frame when returning to a cached page', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string, pageId: string) => ({ id, position: { anchorId: id, pageId,
+    replay: { steps: [{}] }, artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'p' } } } });
+  const locate = (id: string, pageId: string) => {
+    const comment = target(id, pageId);
+    preview.start(comment);
+    const request = preview.focus!.id;
+    preview.result(request, id, { locationKind: 'exact', pageId }, true);
+    return request;
+  };
+  const checkin = locate('checkin-1', 'checkin');
+  const assets = locate('assets-1', 'assets');
+  expect(assets).toBe('2');
+  expect(preview.focus).toBeNull();
+
+  preview.start(target('checkin-2', 'checkin'));
+
+  expect(preview.focus?.id).toBe('3');
+  expect(preview.focus?.mountedOnly).toBe(true);
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: assets, pending: checkin }));
 });
 
 it('uses one task number for the same marked target within an artifact', () => {

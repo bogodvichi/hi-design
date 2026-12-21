@@ -108,6 +108,21 @@ function rewriteImportMaps(html: string, asset: (url: string) => string): string
   return html;
 }
 
+function rewriteViteDependencyMap(source: string, asset: (url: string) => string): string {
+  return source.replace(
+    /(__vite__mapDeps\b[\s\S]*?\bm\.f\s*=\s*\[)([\s\S]*?)(\])/g,
+    (_match: string, prefix: string, dependencies: string, suffix: string) => `${prefix}${dependencies.replace(
+      /(["'])((?:\.{1,2}\/|\/)[^"'\r\n]*)\1/g,
+      (_dependency: string, quote: string, ref: string) => {
+        const url = asset(ref);
+        // Vite checks the entire URL for a .css suffix. A fragment keeps the signed request intact.
+        const cssFragment = ref.endsWith('.css') && !url.endsWith('.css') ? '#style.css' : '';
+        return `${quote}${url}${cssFragment}${quote}`;
+      },
+    )}${suffix}`,
+  );
+}
+
 // Keep layout rules, conditional imports and cascade layers in the original sheet.
 export function splitOverviewFonts(css: string) {
   const fonts: string[] = [];
@@ -208,7 +223,7 @@ export function rewriteOverviewShareAssets(
     }).replace(/(@import\s+)(["'])(.*?)\2/gi, (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
   }
   if (type === 'html' || type === 'js') {
-    source = source.replace(/(\b(?:from\s+|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
+    source = source.replace(/(\b(?:from\s*|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
       (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
   }
   if (type === 'js') {
@@ -218,6 +233,7 @@ export function rewriteOverviewShareAssets(
         if (!/\.(?:svg|png|jpe?g|webp|gif|ico|avif|bmp)(?:[?#]|$)/i.test(ref)) return match;
         return `${prefix}${quote}${asset(ref, documentPath)}${quote}`;
       });
+    source = rewriteViteDependencyMap(source, asset);
   }
   return type === 'html' ? rewriteImportMaps(source, asset) : source;
 }

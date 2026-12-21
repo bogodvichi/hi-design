@@ -41,6 +41,7 @@ import {
   projectUsesPersonalWorkspacePresentation,
 } from '../../src/components/ProjectView';
 import {
+  checkOfflinePreviewFileExists,
   fetchProjectFileText,
   uploadProjectFiles,
   writeProjectTextFile,
@@ -54,7 +55,7 @@ import {
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
 import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
-import { navigate } from '../../src/router';
+import { navigate, prepareForHostReload } from '../../src/router';
 
 describe('settleManualEditExit', () => {
   it.each([
@@ -84,6 +85,7 @@ vi.mock('../../src/providers/registry', async () => {
   );
   return {
     ...actual,
+    checkOfflinePreviewFileExists: vi.fn().mockResolvedValue(true),
     fetchProjectFileText: vi.fn(),
     uploadProjectFiles: vi.fn(),
     writeProjectBase64File: vi.fn(),
@@ -1056,6 +1058,36 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  it('closes missing file URL previews while retaining web and ordinary file tab state', async () => {
+    const onTabsStateChange = vi.fn();
+    function Harness({ generation }: { generation: number }) {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['ordinary.html'],
+        active: '__browser__:1',
+        browserTabs: [
+          { id: '__browser__:1', label: 'Offline HTML', url: 'file:///tmp/offline%20missing.html' },
+          { id: '__browser__:2', label: 'Web preview', url: 'https://example.test/' },
+        ],
+      });
+      return <FileWorkspace projectId="restored-offline-file-tabs" projectKind="prototype"
+        files={generation > 0 ? [workspaceFile('ordinary.html')] : []} liveArtifacts={[]} isDeck={false}
+        onRefreshFiles={vi.fn()} tabsState={state} onTabsStateChange={next => {
+          setState(next);
+          onTabsStateChange(next);
+        }} filesGeneration={generation} />;
+    }
+    vi.mocked(checkOfflinePreviewFileExists).mockResolvedValue(false);
+    render(<Harness generation={1} />);
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'], active: '__browser__:2',
+      browserTabs: [{ id: '__browser__:2', label: 'Web preview', url: 'https://example.test/' }],
+    }));
+    expect(checkOfflinePreviewFileExists).toHaveBeenCalledExactlyOnceWith(
+      'restored-offline-file-tabs', 'file:///tmp/offline%20missing.html', null, expect.any(AbortSignal),
+    );
+    expect(screen.queryByRole('tab', { name: 'file:///tmp/offline%20missing.html' })).toBeNull();
+  });
+
   function TabInteractionHarness() {
     const [state, setState] = useState<OpenTabsState>({ tabs: ['a.html', 'b.html', 'c.html'], active: 'b.html' });
     return <FileWorkspace projectId="tab-interaction-test" projectKind="prototype"
@@ -2204,7 +2236,7 @@ describe('FileWorkspace launcher tab creation', () => {
     )).toHaveLength(1);
   });
 
-  it('waits for the active inline edit before navigating away from the project', async () => {
+  it.each(['navigate', 'reload'])('waits for the active inline edit before leaving the project via %s', async (action) => {
     const alpha = workspaceFile('alpha.html');
     mockedFetchProjectFileText.mockResolvedValue(
       '<html><body><p data-od-id="copy">alpha.html</p></body></html>',
@@ -2246,8 +2278,10 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(window.dispatchEvent(beforeUnload)).toBe(false);
     expect(beforeUnload.defaultPrevented).toBe(true);
 
-    navigate({ kind: 'home', view: 'projects' });
+    const reload = action === 'reload' ? prepareForHostReload() : null;
+    if (!reload) navigate({ kind: 'home', view: 'projects' });
     expect(window.location.pathname).toBe('/projects/project-1');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
 
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -2261,7 +2295,15 @@ describe('FileWorkspace launcher tab creation', () => {
         },
       }));
     });
-    await waitFor(() => expect(window.location.pathname).toBe('/projects'));
+    if (reload) {
+      await act(async () => {
+        expect(await reload).toBe('ready');
+        expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+      });
+      expect(window.location.pathname).toBe('/projects/project-1');
+    } else {
+      await waitFor(() => expect(window.location.pathname).toBe('/projects'));
+    }
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
   });
 

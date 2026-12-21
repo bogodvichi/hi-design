@@ -571,6 +571,21 @@ describe('buildOpenCodeMcpConfigContent', () => {
     });
   });
 
+  it('allows an approved child while keeping other files in the linked directory read-only', () => {
+    const root = path.resolve('linked');
+    const child = path.join(root, 'output');
+    const raw = buildOpenCodeMcpConfigContent([], {}, {
+      readOnlyExternalDirectories: [root],
+      writableSubdirectories: [child],
+    });
+    const { permission } = JSON.parse(raw as string);
+    const parentRule = path.join(root, '**');
+    const childRule = path.join(child, '**');
+    expect(permission.edit[parentRule]).toBe('deny');
+    expect(permission.edit[childRule]).toBe('allow');
+    expect(Object.keys(permission.edit).indexOf(childRule)).toBeGreaterThan(Object.keys(permission.edit).indexOf(parentRule));
+  });
+
   it('matches read-only paths relative to the Git worktree when OpenCode starts in a subdirectory', async () => {
     const fixtureDir = await mkdtemp(path.join(tmpdir(), 'od-mcp-permission-'));
     try {

@@ -15,7 +15,7 @@ import { ToolTokenRegistry } from '../../src/tool-tokens.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { closeDatabase, insertProject, insertConversation, openDatabase, upsertMessage, listMessages } from '../../src/db.js';
+import { closeDatabase, getProject, insertProject, insertConversation, openDatabase, upsertMessage, listMessages, updateProject } from '../../src/db.js';
 import type { DeveloperToolsResponse } from '@open-design/contracts';
 import sharp from 'sharp';
 import { normalizeProjectCover } from '../../src/artifacts/project-cover.js';
@@ -31,6 +31,71 @@ async function variedPngBase64(phase: 0 | 1 | 2 = 0): Promise<string> {
   }
   return (await sharp(raw, { raw: { width: 8, height: 8, channels: 3 } }).png().toBuffer()).toString('base64');
 }
+
+it.each(['existing cover', 'registered cover', 'task output', 'preview service', 'unusable preview', 'no primary source'])(
+  'uses linked HTML only as a fallback for %s',
+  async (source) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'linked-cover-priority-'));
+    const db = openDatabase(root, { dataDir: path.join(root, '.database') });
+    const now = Date.now();
+    insertProject(db, { id: 'task', name: 'Task', createdAt: now, updatedAt: now });
+    const metadata = { kind: 'prototype' as const, baseDir: root };
+    const coverFile = path.join(root, '.cover.png');
+    const previewUrl = 'http://127.0.0.1:9010/';
+    const linkedUrl = 'http://127.0.0.1:7456/linked/index.html';
+    const existingImage = await normalizeProjectCover(Buffer.from(await variedPngBase64(0), 'base64'));
+    const serviceImage = await variedPngBase64(1);
+    const linkedImage = await variedPngBase64(2);
+    if (source === 'existing cover') await writeFile(coverFile, existingImage);
+    if (source === 'registered cover') updateProject(db, 'task', { coverDigest: 'known-cover' });
+    const previewRunning = source === 'preview service' || source === 'unusable preview';
+    const previewStatus = vi.fn(() => previewRunning
+      ? { state: 'running', url: previewUrl, instanceId: 'preview', generation: 1 }
+      : { state: 'stopped' });
+    const capturePreviewPage = vi.fn(async (url: string) =>
+      url === linkedUrl ? linkedImage : source === 'preview service' ? serviceImage : null,
+    );
+    const tryTaskOutput = vi.fn().mockResolvedValue(source === 'task output');
+    const close = vi.fn();
+    const openLinkedPreview = vi.fn().mockResolvedValue({ url: linkedUrl, close });
+    const syncPreviewCoverToHdw = vi.fn().mockResolvedValue(undefined);
+    const routes = registerDeveloperToolsRoutes(express(), {
+      db, paths: { PROJECTS_DIR: root }, projectStore: { getProject }, developerTools: { previewStatus },
+      observePreviewPage: async () => ({ state: 'observed' }),
+      capturePreviewPage, syncPreviewCoverToHdw,
+    } as unknown as RegisterDeveloperToolsRoutesDeps);
+
+    try {
+      await routes.captureLinkedFileCoverFallback({
+        projectId: 'task', conversationId: 'conversation', projectDir: root,
+        metadata, tryTaskOutput, openLinkedPreview,
+      });
+      if (source === 'existing cover' || source === 'registered cover') {
+        expect(tryTaskOutput).not.toHaveBeenCalled();
+        expect(capturePreviewPage).not.toHaveBeenCalled();
+        expect(openLinkedPreview).not.toHaveBeenCalled();
+        if (source === 'existing cover') expect(await readFile(coverFile)).toEqual(existingImage);
+      } else if (source === 'task output') {
+        expect(capturePreviewPage).not.toHaveBeenCalled();
+        expect(openLinkedPreview).not.toHaveBeenCalled();
+      } else if (source === 'preview service') {
+        expect(capturePreviewPage.mock.calls.map(([url]) => url)).toEqual([previewUrl]);
+        expect(openLinkedPreview).not.toHaveBeenCalled();
+        expect(await readFile(coverFile)).toEqual(await normalizeProjectCover(Buffer.from(serviceImage, 'base64')));
+      } else {
+        expect(capturePreviewPage.mock.calls.map(([url]) => url)).toEqual(
+          source === 'unusable preview' ? [previewUrl, linkedUrl] : [linkedUrl],
+        );
+        expect(close).toHaveBeenCalledOnce();
+        expect(syncPreviewCoverToHdw).not.toHaveBeenCalled();
+        expect(await readFile(coverFile)).toEqual(await normalizeProjectCover(Buffer.from(linkedImage, 'base64')));
+      }
+    } finally {
+      closeDatabase();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it('registers a user-started build on the originating Run and invalidates changed files', async () => {
   const fixture = await mkdtemp(path.join(tmpdir(), 'development-route-'));

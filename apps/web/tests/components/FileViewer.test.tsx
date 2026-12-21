@@ -290,7 +290,7 @@ function expectCommentPin(comment: PreviewComment) {
   expect(time.textContent).toBe(time.querySelector('time')!.textContent);
 }
 
-async function focusSavedComment(trigger: Element, comment: PreviewComment) {
+async function focusSavedComment(trigger: Element, comment: PreviewComment, beforeResult?: () => Promise<void>) {
   const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
   const post = vi.spyOn(source, 'postMessage');
   const start = post.mock.calls.length;
@@ -301,6 +301,7 @@ async function focusSavedComment(trigger: Element, comment: PreviewComment) {
     expect(focus?.requestId).toBeTypeOf('string');
     return focus;
   });
+  await beforeResult?.();
   act(() => window.dispatchEvent(new MessageEvent('message', { source, data: {
     ...request, type: 'od:comment-focus-result', locationKind: 'exact', outcome: 'located', hidden: false,
   } })));
@@ -1760,6 +1761,11 @@ describe('FileViewer SVG artifacts', () => {
     const context = teamWorkspaceContext();
     const file = baseFile({ name: 'published.html', path: 'published.html', mime: 'text/html', kind: 'html' });
     const html = '<main><h1>Published preview heading</h1></main>';
+    const comment: PreviewComment = {
+      id: 'shared-comment', projectId: 'shared-task', conversationId: 'conversation-1', filePath: file.name,
+      elementId: 'heading', selector: 'h1', label: 'Heading', text: 'Published preview heading', htmlHint: '<h1>',
+      position: freePinPosition(40, 52), note: 'Check heading', status: 'open', createdAt: 1, updatedAt: 1,
+    };
     const scopedUrl = '/api/projects/shared-task/preview/published-scope/published.html';
     const overviewUrl = '/api/hdw/api/workspaces/ws-1/overview';
     const overview = { revision: 1, folderSequence: 0, role: 'member', canEdit: false,
@@ -1789,7 +1795,7 @@ describe('FileViewer SVG artifacts', () => {
     const renderSurface = (task: boolean) => <IframeKeepAliveProvider>
       <WorkspaceOverviewPanel active={!task} workspaceId={context.workspaceId} workspaceContext={context} onOpenSource={() => openTask()} />
       {task && <FileViewer projectId="shared-task" projectKind="prototype" file={file}
-        previewRunActive={false} onManualEditExitHandlerChange={() => {}} />}
+        previewComments={[comment]} previewRunActive={false} onManualEditExitHandlerChange={() => {}} />}
     </IframeKeepAliveProvider>;
     try {
       const view = renderWithProjectWorkspace(renderSurface(false), context);
@@ -1806,7 +1812,12 @@ describe('FileViewer SVG artifacts', () => {
       expect(view.container.querySelector('.viewer-body > .viewer-loading')).toBeNull();
       expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
       expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
-      await act(async () => finishSourceRead(new Response(html, { headers: { 'content-type': 'text/html' } })));
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      await focusSavedComment(await screen.findByTestId('comment-side-item'), comment, async () => {
+        await act(async () => finishSourceRead(new Response(html, { headers: { 'content-type': 'text/html' } })));
+      });
+      expect(screen.getByTestId('comment-popover')).toHaveTextContent(comment.note);
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
       await act(async () => finishValidation(Response.json(overview)));
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
       fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
@@ -11836,6 +11847,39 @@ describe('FileViewer tweaks toolbar', () => {
     } finally {
       fetchAvatar.mockImplementation(originalFetch!);
     }
+  });
+
+  it.each(['clipped', 'hidden'])('hides and restores the discussion with its %s pin on scroll', async (state) => {
+    const comment: PreviewComment = {
+      id: 'comment-hero', projectId: 'project-1', conversationId: 'conversation-1', filePath: 'preview.html',
+      elementId: 'hero', selector: '[data-od-id="hero"]', label: 'Hero', text: 'Hero', htmlHint: '',
+      position: { anchorId: 'hero', x: 48, y: 64, width: 24, height: 24, contentPoint: { x: 60, y: 76 } },
+      note: 'Review this section', status: 'open', createdAt: 10, updatedAt: 10,
+    };
+    render(<FileViewer projectId={comment.projectId} projectKind="prototype" file={htmlPreviewFile()}
+      liveHtml='<main data-od-id="hero">Hero</main>' previewComments={[comment]} onReplyPreviewComment={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(comment);
+    const marker = 'comment-saved-marker-hero';
+    await focusSavedComment(within(screen.getByTestId(marker)).getByRole('button'), comment);
+    expect(screen.getByTestId('comment-target-overlay')).toBeVisible();
+    fireEvent.change(screen.getByTestId('comment-popover-reply-input'), { target: { value: 'Pending reply' } });
+
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    fireEvent(window, new MessageEvent('message', { source, data: state === 'clipped' ? {
+      type: 'od:comment-content-origins',
+      origins: [{ selector: '', x: 0, y: -200, scaleX: 1, scaleY: 1, clip: { x: 0, y: 200, width: 900, height: 600 } }],
+    } : { type: 'od:comment-visibility', hiddenCommentIds: [comment.id] } }));
+    expect(screen.queryByTestId(marker)).toBeNull();
+    expect(screen.queryByTestId('comment-target-overlay')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Annotation' })).toBeNull();
+
+    reportCommentTargets(comment);
+    expect(screen.getByTestId(marker)).toBeVisible();
+    expect(screen.getByTestId('comment-target-overlay')).toBeVisible();
+    const panel = screen.getByRole('dialog', { name: 'Annotation' });
+    expect(panel).not.toHaveClass('comment-popover-docked');
+    expect(within(panel).getByTestId('comment-popover-reply-input')).toHaveValue('Pending reply');
   });
 
   it.each(['scrolling', 'zooming'])('projects saved HTML comment points while %s the preview', async (interaction) => {

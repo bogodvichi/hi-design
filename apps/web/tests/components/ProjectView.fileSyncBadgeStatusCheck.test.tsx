@@ -5,10 +5,12 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildWorkspacePermissions } from '@open-design/contracts';
 import type { ProjectWorkspaceScope } from '@open-design/contracts';
+import type { DeveloperToolsStatus } from '@open-design/contracts';
 import { ProjectView } from '../../src/components/ProjectView';
 import { useIframeKeepAlivePool } from '../../src/components/IframeKeepAlivePool';
 import { useProjectCollab, type ProjectCollab } from '../../src/collab/useProjectCollab';
 import { useProjectFileEvents, type ProjectEvent } from '../../src/providers/project-events';
+import { useDeveloperToolsStatus } from '../../src/providers/developer-tools-status';
 import type {
   AgentInfo,
   AppConfig,
@@ -63,6 +65,10 @@ vi.mock('../../src/providers/daemon', () => ({
 
 vi.mock('../../src/providers/project-events', () => ({
   useProjectFileEvents: vi.fn(),
+}));
+
+vi.mock('../../src/providers/developer-tools-status', () => ({
+  useDeveloperToolsStatus: vi.fn(),
 }));
 
 vi.mock('../../src/collab/useProjectCollab', async () => {
@@ -122,7 +128,9 @@ vi.mock('../../src/components/InlineModelSwitcher', () => ({
 
 vi.mock('../../src/components/FileWorkspace', () => ({
   DESIGN_SYSTEM_TAB: '__design_system__',
-  FileWorkspace: () => <div data-testid="file-workspace" />,
+  FileWorkspace: ({ fileSyncBadge }: { fileSyncBadge?: string | null }) => (
+    <div data-testid="file-workspace" data-file-sync-badge={fileSyncBadge ?? ''} />
+  ),
 }));
 
 vi.mock('../../src/components/Loading', () => ({
@@ -149,6 +157,7 @@ vi.mock('../../src/components/ChatPane', () => ({
 const mockedUseIframeKeepAlivePool = vi.mocked(useIframeKeepAlivePool);
 const mockedUseProjectCollab = vi.mocked(useProjectCollab);
 const mockedUseProjectFileEvents = vi.mocked(useProjectFileEvents);
+const mockedUseDeveloperToolsStatus = vi.mocked(useDeveloperToolsStatus);
 const mockedListConversations = vi.mocked(listConversations);
 const mockedCreateConversation = vi.mocked(createConversation);
 const mockedListMessages = vi.mocked(listMessages);
@@ -300,6 +309,7 @@ describe('ProjectView Team sync-failed notice', () => {
   };
 
   beforeEach(() => {
+    mockedUseDeveloperToolsStatus.mockReturnValue({ status: null, unavailable: false });
     mockedUseIframeKeepAlivePool.mockReturnValue({
       attach: vi.fn(),
       release: vi.fn(),
@@ -362,6 +372,7 @@ describe('ProjectView Team sync-failed notice', () => {
 
 describe('ProjectView file-sync badge — status check on local file change', () => {
   beforeEach(() => {
+    mockedUseDeveloperToolsStatus.mockReturnValue({ status: null, unavailable: false });
     mockedUseIframeKeepAlivePool.mockReturnValue({
       attach: vi.fn(),
       release: vi.fn(),
@@ -382,6 +393,21 @@ describe('ProjectView file-sync badge — status check on local file change', ()
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it('shows the syncing state while Git repository checkout is pending', async () => {
+    mockedUseDeveloperToolsStatus.mockReturnValue({
+      status: {
+        preview: { state: 'stopped', url: null },
+        capabilities: { checkoutPending: true },
+      } as DeveloperToolsStatus,
+      unavailable: false,
+    });
+
+    renderProjectView();
+
+    await waitFor(() => expect(screen.getByTestId('file-workspace'))
+      .toHaveAttribute('data-file-sync-badge', 'downloading'));
   });
 
   // recvqghymxqQQq: the owner's own edit lands on disk, the daemon's

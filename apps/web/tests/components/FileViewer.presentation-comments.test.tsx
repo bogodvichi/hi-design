@@ -526,8 +526,10 @@ describe('FileViewer presentation comments', () => {
     expect(screen.queryByTestId('comment-popover-reply-bar')).toBeNull();
     expect(screen.queryByTestId('comment-popover-edit')).toBeNull();
     const next = await focusIn(replay(), category, true);
+    const projection = vi.spyOn(visible.contentWindow!, 'postMessage').mockClear();
     next.reply(blocked);
     const retryFrame = replay();
+    expect(projection).toHaveBeenCalledWith({ type: 'od:comment-projection', paused: true }, '*');
     expect(visible.isConnected).toBe(true);
     expect(visible.style.maskImage).toBe('');
     expect(retryFrame.style.opacity).not.toBe('0');
@@ -545,8 +547,13 @@ describe('FileViewer presentation comments', () => {
       expect(visible.style.maskImage).toBe('');
       home.reply({ hidden: true });
     }
+    const discussion = screen.getByTestId('comment-popover');
+    expect(discussion).toBeVisible();
+    expect(discussion).toHaveClass('comment-popover-docked');
+    expect(discussion).toHaveTextContent(category.note);
     expect(retryFrame.isConnected).toBe(false);
     expect(replay()).toBe(visible);
+    expect(projection).toHaveBeenCalledWith({ type: 'od:comment-projection', paused: false }, '*');
     expect(visible.style.maskImage).toBe('');
   });
 
@@ -574,21 +581,67 @@ describe('FileViewer presentation comments', () => {
     expect(panel.style.left).toBe('66px');
   });
 
-  it.each([
-    { kind: 'element', canvasWidth: 1181, expectedWidth: 1181 },
-    { kind: 'element', canvasWidth: 900, expectedWidth: 1066 },
-    { kind: 'point', canvasWidth: 1181, expectedWidth: 1066 },
-  ] as const)('sizes a replayed $kind comment on a $canvasWidth px canvas', async ({ kind, canvasWidth, expectedWidth }) => {
+  function replayComment(kind: 'point' | 'element', viewportWidth: number): PreviewComment {
     const comment = savedComment();
-    comment.position.contentPoint = { x: 60, y: 50, viewportWidth: 1066, viewportHeight: 700 };
+    comment.position.contentPoint = { x: 60, y: 50, viewportWidth, viewportHeight: 700 };
     comment.position.replay = {
       version: 1, kind, sourceRevision: previewCommentSourceRevision(PAGE_HTML),
       target: { tag: 'main', path: '0123456789abcdef', identity: 'abcdef0123456789' },
       offset: { x: 0.1, y: 0.2 }, view: '0123456789abcdef', steps: [],
     };
+    return comment;
+  }
+
+  it('preserves the current canvas and manual zoom when switching and closing element comments', async () => {
+    const projectId = 'project-comment-manual-zoom';
+    const comments = [1340, 1181].map((viewportWidth, index) => {
+      return {
+        ...replayComment('element', viewportWidth), projectId, id: `comment-${index}`,
+        elementId: `element-${index}`, note: `Review element ${index}`,
+      };
+    });
+    installFetchMock(projectId);
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(950);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(726);
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={comments} />
+      </Wrap>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const zoom = screen.getByRole('textbox', { name: 'Zoom', hidden: true });
+    fireEvent.change(zoom, { target: { value: '125%' } });
+    fireEvent.blur(zoom);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    const panel = within(screen.getByTestId('comment-side-panel'));
+    const expectCurrentCanvas = () => {
+      const layout = frame.closest<HTMLElement>('.comment-frame-clip > div')!;
+      expect(layout).toHaveStyle({ width: '950px', height: '726px' });
+      expect(Number(layout.style.zoom)).toBe(1.25);
+    };
+    expectCurrentCanvas();
+    for (const comment of comments) {
+      const thread = await openAnchoredComment(panel.getByText(comment.note), frame, comment);
+      expect(thread).toHaveTextContent(comment.note);
+      expectCurrentCanvas();
+    }
+    fireEvent.click(within(screen.getByTestId('comment-popover')).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expectCurrentCanvas();
+  });
+
+  it.each([
+    { kind: 'element', canvasWidth: 1181, expectedWidth: 1181 },
+    { kind: 'element', canvasWidth: 900, expectedWidth: 900 },
+    { kind: 'point', canvasWidth: 1181, expectedWidth: 1066 },
+    { kind: 'point', canvasWidth: 900, expectedWidth: 1066 },
+  ] as const)('sizes a replayed $kind comment on a $canvasWidth px canvas', async ({ kind, canvasWidth, expectedWidth }) => {
+    const comment = replayComment(kind, 1066);
     installFetchMock(comment.projectId);
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(canvasWidth);
-    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(700);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(640);
     render(
       <Wrap>
         <FileViewer projectId={comment.projectId} projectKind="prototype" file={pageFile()}
@@ -598,7 +651,9 @@ describe('FileViewer presentation comments', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
     await openAnchoredComment(screen.getByTestId('comment-side-item'), frame, comment);
-    expect(frame.closest('.comment-frame-clip > div')).toHaveStyle({ width: `${expectedWidth}px` });
+    const layout = frame.closest<HTMLElement>('.comment-frame-clip > div')!;
+    expect(layout).toHaveStyle({ width: `${expectedWidth}px`, height: kind === 'point' ? '700px' : '640px' });
+    expect(Number(layout.style.zoom)).toBeCloseTo(kind === 'point' && canvasWidth === 900 ? 900 / 1066 : 1);
   });
 
   it('keeps the comments dock fixed and stacks it on narrow previews', () => {

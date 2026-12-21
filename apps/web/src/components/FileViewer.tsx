@@ -205,6 +205,7 @@ import type {
 } from '../types';
 import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
+import { SvgViewerPanel, type SvgViewerProps } from './svg-editor/SvgViewerPanel';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
@@ -1593,6 +1594,7 @@ interface Props {
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  onSvgSelectionPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
@@ -1624,6 +1626,7 @@ interface Props {
   // Read-only viewer of a team-shared project: the viewer can comment but not
   // edit, export, share, download, or send changes to Chat.
   viewerOnly?: boolean;
+  mutationBlocked?: boolean;
   projectName?: string;
   projectDir?: string | null;
   agents?: AgentInfo[];
@@ -1682,6 +1685,7 @@ function FileViewerContent({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  onSvgSelectionPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
@@ -1699,6 +1703,7 @@ function FileViewerContent({
   downloadRequest,
   slideNavRequest,
   viewerOnly = false,
+  mutationBlocked = false,
   projectName,
   projectDir,
   agents,
@@ -1849,7 +1854,10 @@ function FileViewerContent({
     );
   }
   if (rendererMatch?.renderer.id === 'svg') {
-    return <SvgViewer projectId={projectId} file={file} />;
+    return <SvgViewer projectId={projectId} file={file} onFileSaved={onFileSaved}
+      onSvgSelectionPrompt={onSvgSelectionPrompt}
+      viewerOnly={viewerOnly || mutationBlocked || !manualEditEntryAllowed || file.artifactManifest?.status === 'streaming'}
+      onRetainActivityChange={onRetainActivityChange} onManualEditExitHandlerChange={onManualEditExitHandlerChange} />;
   }
   if (file.kind === 'image') {
     return <ImageViewer projectId={projectId} file={file} />;
@@ -5881,7 +5889,7 @@ function CommentPreviewOverlays({
   activeExistingCommentId = null,
   boardTool,
   showActivePin = false,
-  draftPinClipped,
+  activePinHidden,
   pinBridge,
   contentOrigins,
   scale,
@@ -5903,7 +5911,7 @@ function CommentPreviewOverlays({
   activeExistingCommentId?: string | null;
   boardTool: BoardTool;
   showActivePin?: boolean;
-  draftPinClipped: boolean;
+  activePinHidden: boolean;
   pinBridge: CommentPinBridge | null;
   contentOrigins: readonly CommentContentOrigin[];
   scale: number;
@@ -6072,7 +6080,7 @@ function CommentPreviewOverlays({
       }),
      [visibleComments, pinBridge, contentOrigins, scale, overlayOffset, activeExistingCommentId, hoveredCommentId, onCommentHover],
   );
-  const targetOverlay = activeTarget ?? hoveredTarget;
+  const targetOverlay = activePinHidden ? null : activeTarget ?? hoveredTarget;
   return (
     <div className="comment-overlay-layer" aria-hidden={false}>
       {savedMarkers}
@@ -6085,7 +6093,7 @@ function CommentPreviewOverlays({
           hoveredMemberId={hoveredPodMemberId}
         />
       ) : null}
-     {showActivePin && activeTarget && !activeExistingCommentId && !draftPinClipped
+     {showActivePin && activeTarget && !activeExistingCommentId && !activePinHidden
        && !embeddedDraft ? (
        <div
          className="comment-active-pin"
@@ -8073,14 +8081,13 @@ function HtmlViewer({
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const isVueProject = projectFramework === 'vue';
-  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file);
   const {
     state: vueShareCompileState,
     artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
-    enabled: shareCompileRequired,
+    enabled: isVueProject || isProjectHtmlFile(file),
     projectId,
     conversationId: previewConversationId,
     workspaceContext,
@@ -8088,6 +8095,8 @@ function HtmlViewer({
     onDevelopmentPrompt,
     onDevelopmentError,
   });
+  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
+    || vueShareCompileState === 'building';
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
@@ -10048,12 +10057,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const savedLayout = activePreviewCommentId
     ? previewComments.find((comment) => comment.id === activePreviewCommentId)?.position : undefined;
   const savedLayoutPoint = savedLayout?.contentPoint;
-  // Free points depend on the captured layout. Element offsets can follow
-  // a wider canvas, but keep the recorded layout when fitting a narrow one.
-  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay
+  // Only free points depend on the captured layout. Element anchors follow the current canvas.
+  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay?.kind === 'point'
     && savedLayoutPoint?.viewportWidth && savedLayoutPoint.viewportHeight
     && savedLayoutPoint.viewportWidth <= 8192 && savedLayoutPoint.viewportHeight <= 8192
-    && (savedLayout.replay.kind === 'point' || savedLayoutPoint.viewportWidth >= desktopCommentCanvasSize.width)
     ? { width: savedLayoutPoint.viewportWidth, height: savedLayoutPoint.viewportHeight } : null;
   const coordinateComment = Boolean(activeCommentTarget && !savedLayoutPoint && (
     isFreePreviewCommentId(activeCommentTarget.elementId)
@@ -11435,7 +11442,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
   const srcDocTransportGeneration = srcDocTransport.generation;
-  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, srcDocTransport.sourceFingerprint, reloadKey]);
+  // Resolving the local source must not cancel focus in an unchanged published document.
+  const commentDocumentKey = publishedSrcDoc ?? srcDocTransport.sourceFingerprint;
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey, commentDocumentKey, reloadKey]);
   const srcDoc = srcDocTransport.srcDoc;
   const expectedSrcDocTransportGenerationRef = useRef(srcDocTransportGeneration);
   expectedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
@@ -12994,6 +13003,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     original?.postMessage({ type: 'od:comment-projection', paused: true }, '*');
     return () => original?.postMessage({ type: 'od:comment-projection', paused: false }, '*');
   }, [boardMode, commentsUseUrlFrame, inTabPresent, replayCoversPreview, workspaceActive]);
+
+  // Parked replays resize with the active canvas. Only the current frame
+  // needs to recompute its markers while a comment is being located.
+  useLayoutEffect(() => {
+    const target = commentReplayFrame?.contentWindow;
+    if (!target || !workspaceActive || !boardMode) return;
+    target.postMessage({ type: 'od:comment-projection', paused: false }, '*');
+    return () => target.postMessage({ type: 'od:comment-projection', paused: true }, '*');
+  }, [boardMode, commentReplayFrame, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
@@ -16487,9 +16505,9 @@ async function openReviewListModal() {
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !pendingPreviewCommentActivation) return;
-    // On the first visit the empty transport is replaced when the file
-    // arrives. Starting focus on that transport cancels it during reset.
-    if (applicationPending || previewSource === null && !applicationFailed) {
+    // A published frame has its own comment bridge and may never get an
+    // inlined source. For local previews, wait until the empty frame is replaced.
+    if (applicationPending || (!commentsUseUrlFrame && previewSource === null && !applicationFailed)) {
       setBoardMode(true);
       return;
     }
@@ -16503,7 +16521,7 @@ async function openReviewListModal() {
     }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, applicationFailed, applicationPending, inTabPresent, pendingPreviewCommentActivation,
+  }, [allSideComments, applicationFailed, applicationPending, commentsUseUrlFrame, inTabPresent, pendingPreviewCommentActivation,
     previewSource, projectResourceReadBlocked, workspaceActive]);
   const activeNestedComment = isNestedPreviewCommentId(activeCommentTarget?.elementId);
   const activeCommentTargetOnPage = (activeNestedComment || !activeCommentTarget?.position.pageId
@@ -16818,10 +16836,10 @@ async function openReviewListModal() {
       },
     };
   })();
-  const dockedComment = activeComposerComment && (activeComposerComment.id === unlocatedCommentId
-    || !activeCommentTargetVisible)
-    ? activeComposerComment : null;
-  const composerTarget = commentFocus ? null : dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
+  const dockedComment = activeComposerComment?.id === unlocatedCommentId ? activeComposerComment : null;
+  const visibleTarget = dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
+  // Keep the thread mounted while its pin is offscreen so unsent replies survive scrolling.
+  const composerTarget = commentFocus ? null : visibleTarget ?? activeComposerComment;
   const commentComposerNode = boardMode && composerTarget ? (
     <BoardComposerPopover
       target={composerTarget}
@@ -16902,6 +16920,7 @@ async function openReviewListModal() {
       }
       bounds={commentComposerPortalMetrics?.bounds ?? commentOverlayBounds}
       docked={Boolean(dockedComment)}
+      hidden={!visibleTarget}
       commenting
     />
   ) : null;
@@ -17034,7 +17053,7 @@ async function openReviewListModal() {
       activeExistingCommentId={activeCommentTarget && activeCommentTargetVisible ? activeComposerComment?.id ?? null : null}
       boardTool={boardTool}
       showActivePin={commentCreateMode && !activeComposerComment}
-      draftPinClipped={Boolean(activePinClipped)}
+      activePinHidden={Boolean(activeCommentTarget && !activeCommentTargetVisible)}
       pinBridge={overlayPinBridge}
       contentOrigins={commentContentOrigins}
       scale={commentOverlayScale}
@@ -18628,91 +18647,12 @@ function AudioViewer({
   );
 }
 
-type SvgViewerMode = 'preview' | 'source';
-
-interface SvgViewerProps {
-  projectId: string;
-  file: ProjectFile;
-  initialMode?: SvgViewerMode;
-  initialSource?: string | null | undefined;
-}
-
-export function SvgViewer({
-  projectId,
-  file,
-  initialMode = 'preview',
-  initialSource,
-}: SvgViewerProps) {
-  const t = useT();
+export function SvgViewer(props: SvgViewerProps) {
   const { workspaceContext } = useProjectCollabContext();
-  const [mode, setMode] = useState<SvgViewerMode>(initialMode);
-  const [source, setSource] = useState<string | null>(initialSource ?? null);
-  const [loadingSource, setLoadingSource] = useState(false);
-  const [sourceError, setSourceError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const url = appendResourceQuery(
-    projectFileUrl(projectId, file.name, workspaceContext),
-    `v=${Math.round(file.mtime)}&r=${reloadKey}`,
-  );
-
-  useEffect(() => {
-    if (mode !== 'source') return;
-    if (initialSource !== undefined && reloadKey === 0) return;
-    let cancelled = false;
-    setLoadingSource(true);
-    setSourceError(false);
-    void fetchProjectFileText(projectId, file.name, {
-      cache: 'no-store',
-      cacheBustKey: `${Math.round(file.mtime)}-${reloadKey}`,
-      workspaceContext,
-    }).then((next) => {
-      if (cancelled) return;
-      if (next === null) {
-        setSource('');
-        setSourceError(true);
-      } else {
-        setSource(next);
-      }
-      setLoadingSource(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    projectId,
-    file.name,
-    file.mtime,
-    initialSource,
-    mode,
-    reloadKey,
-    workspaceContext,
-  ]);
-
-  return (
-    <div className="viewer svg-viewer">
-      <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
-        <div className="viewer-toolbar-left">
-          <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode} onChange={setMode}
-            options={[
-              { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
-              { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
-            ]} />
-        </div>
-        <FileActions projectId={projectId} file={file} />
-      </div>
-      <div className={`viewer-body ${mode === 'preview' ? 'image-body' : ''}`}>
-        {mode === 'preview' ? (
-          <img alt={file.name} src={url} />
-        ) : loadingSource ? (
-          <div className="viewer-empty">{t('fileViewer.loading')}</div>
-        ) : sourceError ? (
-          <div className="viewer-empty">{t('fileViewer.previewUnavailable')}</div>
-        ) : (
-          <pre className="viewer-source">{source ?? ''}</pre>
-        )}
-      </div>
-    </div>
-  );
+  const readOnly = props.viewerOnly || workspaceContext?.role === 'guest';
+  return <SvgViewerPanel {...props} viewerOnly={readOnly}
+    key={JSON.stringify([props.projectId, props.file.name, workspaceIdentityCacheKey(workspaceContext)])}
+    actions={!readOnly && <FileActions projectId={props.projectId} file={props.file} />} />;
 }
 
 // Read-only fallback viewer for `text` / `code` files (JSON tokens, configs,

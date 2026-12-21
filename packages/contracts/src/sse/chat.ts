@@ -1,5 +1,5 @@
 import type { LiveArtifactRefreshStatus } from '../api/live-artifacts.js';
-import type { ContextCompactionUpdate, PersistedAgentEvent, RunFailureCategory, RunFailureDetail, ToolLoopWarning } from '../api/chat.js';
+import type { ContextCompactionUpdate, LinkedFileChange, PersistedAgentEvent, RunFailureCategory, RunFailureDetail, ToolLoopWarning } from '../api/chat.js';
 import type { StrategyTaskProjectionV2 } from '../plugins/strategy-v2.js';
 import type { SseErrorPayload } from '../errors.js';
 import type { SseTransportEvent } from './common.js';
@@ -145,6 +145,7 @@ export type DaemonAgentPayload =
    */
   | { type: 'tool_input_delta'; id: string; name: string; delta: string }
   | { type: 'tool_result'; toolUseId: string; content: string; isError?: boolean }
+  | { type: 'linked_files_changed'; files: LinkedFileChange[] }
   | { type: 'usage'; usage?: { input_tokens?: number; output_tokens?: number }; costUsd?: number; durationMs?: number; stopReason?: string | null }
   | { type: 'fabricated_role_marker'; marker: string; messageId?: string }
   // The agent is stuck repeating failing tool calls (see tool-loop-guard.ts).
