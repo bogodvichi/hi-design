@@ -111,7 +111,9 @@ test('overview and its public link resolve the latest directory and references, 
     const baseCss = '@import "https://styles.example/layout.css";\n@import "https://fonts.googleapis.com/css2?family=Other" print;\np { color: red; }';
     const originalCss = `@import url("${fontUrl}");\n${baseCss}`;
     const css = await digest(originalCss);
-    const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
+    const app = await digest(`import { title } from './art.js'; import './scripts/hui-data.js';
+      const __vite__mapDeps = (i, m = __vite__mapDeps, d = (m.f || (m.f = ["./art.js", "./scripts/hui-data.js"]))) => i.map(i => d[i]);
+      document.body.textContent = title;`);
     const artSource = "export const title = 'Module loaded';";
     const art = await digest(artSource);
     const imagePath = 'pages/hui-media/icon.svg';
@@ -377,6 +379,8 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
     const dataKey = /\.\/scripts\/hui-data\.js\?asset_key=([\w-]+)/.exec(sharedApp.body)?.[1];
     assert.ok(dataKey);
+    assert.match(sharedApp.body, new RegExp(`"\\./art\\.js\\?asset_key=${artKey}"`));
+    assert.match(sharedApp.body, new RegExp(`"\\./scripts/hui-data\\.js\\?asset_key=${dataKey}"`));
     const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
     const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
     assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');

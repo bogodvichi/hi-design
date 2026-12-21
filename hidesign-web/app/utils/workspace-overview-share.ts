@@ -108,6 +108,16 @@ function rewriteImportMaps(html: string, asset: (url: string) => string): string
   return html;
 }
 
+function rewriteViteDependencyMap(source: string, asset: (url: string) => string): string {
+  return source.replace(
+    /(__vite__mapDeps\b[\s\S]*?\bm\.f\s*=\s*\[)([\s\S]*?)(\])/g,
+    (_match: string, prefix: string, dependencies: string, suffix: string) => `${prefix}${dependencies.replace(
+      /(["'])((?:\.{1,2}\/|\/)[^"'\r\n]*)\1/g,
+      (_dependency: string, quote: string, ref: string) => `${quote}${asset(ref)}${quote}`,
+    )}${suffix}`,
+  );
+}
+
 // Keep layout rules, conditional imports and cascade layers in the original sheet.
 export function splitOverviewFonts(css: string) {
   const fonts: string[] = [];
@@ -218,6 +228,7 @@ export function rewriteOverviewShareAssets(
         if (!/\.(?:svg|png|jpe?g|webp|gif|ico|avif|bmp)(?:[?#]|$)/i.test(ref)) return match;
         return `${prefix}${quote}${asset(ref, documentPath)}${quote}`;
       });
+    source = rewriteViteDependencyMap(source, asset);
   }
   return type === 'html' ? rewriteImportMaps(source, asset) : source;
 }
