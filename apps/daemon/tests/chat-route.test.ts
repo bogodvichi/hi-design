@@ -3972,6 +3972,110 @@ setInterval(() => {}, 1000);
     }
   });
 
+  it('automatically asks for directory write access on each user turn', async () => {
+    const folder = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-turn-dir-approval-')));
+    tempDirs.push(folder);
+    const projectId = `proj-${randomUUID()}`;
+    const projectUrl = `${baseUrl}/api/projects/${projectId}`;
+    const post = (url: string, body: object) => fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const project = await post(`${baseUrl}/api/projects`, { id: projectId, name: 'Turn directory approval', metadata: { linkedDirs: [folder] } });
+    expect(project.ok).toBe(true);
+    const { conversationId } = await project.json() as CreateProjectResponse;
+    expect((await post(`${projectUrl}/linked-dir-access`, { dir: folder, writable: true })).ok).toBe(true);
+
+    await withFakeAgent('opencode', `
+const input = require('node:fs').readFileSync(0, 'utf8');
+if (process.argv[2] === 'run') {
+  const canWrite = input.includes('Linked directories (writable)') || input.includes('Linked code folders the user authorized you to write to');
+  console.log(JSON.stringify({ type: 'text', part: { text: canWrite ? 'agent-launched-with-write' : 'agent-launched-for-read' } }));
+}
+`, async () => {
+      const pending = async () => {
+        const response = await fetch(`${projectUrl}/linked-dir-access-requests`);
+        expect(response.ok).toBe(true);
+        return (await response.json() as { requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[] }).requests;
+      };
+      const readTurn = await conversationTurnFixture(projectId, { message: `Read the files in \`${folder}\`` });
+      expect((await readTurn()).events).toContain('agent-launched-for-read');
+      expect(await pending()).toEqual([]);
+
+      const writeTurn = await conversationTurnFixture(projectId, { message: `生成页面并输出到 \`${folder}\`` });
+      expect((await writeTurn()).events).not.toContain('agent-launched');
+      const [request] = await pending();
+      expect(request).toMatchObject({ conversationId, canonicalDir: folder, status: 'pending' });
+      expect((await post(`${projectUrl}/linked-dir-access-requests/${request!.requestId}/resolve`, { approve: true })).ok).toBe(true);
+
+      const resume = (requestId: string) => post(`${baseUrl}/api/runs`, {
+        projectId, conversationId, agentId: 'opencode', assistantMessageId: randomUUID(), linkedDirAccessRequestId: requestId,
+      });
+      const continueAfterApproval = async (requestId: string) => {
+        const continuation = await resume(requestId);
+        expect(continuation.status).toBe(202);
+        const { runId } = await continuation.json() as ChatRunCreateResponse;
+        return fetch(`${baseUrl}/api/runs/${runId}/events`).then(response => response.text());
+      };
+      expect(await continueAfterApproval(request!.requestId)).toContain('agent-launched-with-write');
+
+      const followUp = await conversationTurnFixture(projectId, { message: '继续修改刚才的页面' });
+      expect((await followUp()).events).not.toContain('agent-launched');
+      expect(await pending()).toEqual([expect.objectContaining({ canonicalDir: folder })]);
+
+      const nextTurn = await conversationTurnFixture(projectId, { message: `更新 \`${join(folder, 'index.html')}\`` });
+      expect((await nextTurn()).events).not.toContain('agent-launched');
+      expect(await pending()).toEqual([expect.objectContaining({
+        requestId: expect.not.stringMatching(request!.requestId), conversationId, canonicalDir: folder, status: 'pending',
+      })]);
+      expect((await resume(request!.requestId)).status).toBe(409);
+      const [previous] = await pending();
+
+      const other = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-extra-dir-approval-')));
+      tempDirs.push(other);
+      const multiple = await conversationTurnFixture(projectId, { message: `把文件分别保存到 \`${other}\` 和 \`${folder}\`` });
+      expect((await multiple()).events).not.toContain('agent-launched');
+      expect((await post(`${projectUrl}/linked-dir-access-requests/${previous!.requestId}/resolve`, { approve: true })).status).toBe(409);
+      for (const dir of [other, folder]) {
+        const requests = await pending();
+        expect(requests).toEqual([expect.objectContaining({ canonicalDir: dir })]);
+        const id = requests[0]!.requestId;
+        expect((await post(`${projectUrl}/linked-dir-access-requests/${id}/resolve`, { approve: true })).ok).toBe(true);
+        const events = await continueAfterApproval(id);
+        if (dir === other) expect(events).not.toContain('agent-launched');
+        else expect(events).toContain('agent-launched-with-write');
+      }
+      expect(await pending()).toEqual([]);
+    });
+  });
+
+  it('asks for a separate external folder discovered from a denied file write', async () => {
+    const folder = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-denied-write-')));
+    tempDirs.push(folder);
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Discovered destination' }),
+    });
+    expect(project.ok).toBe(true);
+    await withFakeAgent('opencode', `
+require('node:fs').readFileSync(0, 'utf8');
+if (process.argv[2] === 'run') {
+  console.log(JSON.stringify({ type: 'tool_use', sessionID: 'root', part: {
+    tool: 'write', callID: 'write-file', state: {
+      status: 'error', input: { filePath: ${JSON.stringify(join(folder, 'page.html'))} },
+      error: 'The user rejected permission to use this specific tool call.'
+    }
+  }}));
+}
+`, async () => {
+      const start = await conversationTurnFixture(projectId, { message: 'Publish to the configured destination' });
+      const { events } = await start();
+      expect(events).not.toContain('AGENT_EXECUTION_FAILED');
+      const pending = await fetch(`${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`);
+      expect(await pending.json()).toMatchObject({ requests: [{ canonicalDir: folder, status: 'pending' }] });
+    });
+  });
+
   it('continues with refreshed linked-dir permissions and keeps the original user turn', async ({ onTestFinished }) => {
     const coverPng = await sharp({
       create: { width: 426, height: 284, channels: 3, background: 'darkblue' },
@@ -4016,7 +4120,7 @@ async function run() {
       body: JSON.stringify({ dir: ${JSON.stringify(dir)}, reason: 'Update the linked folder' }),
     });
     if (!response.ok) throw new Error('Write request was rejected: ' + response.status);
-  } else if (!input.includes('Update the linked folder') || !input.includes('read-only-folder') || !input.includes('Continue the work in progress')) {
+  } else if (!input.includes('Run the linked folder workflow') || !input.includes('read-only-folder') || !input.includes('Continue the work in progress')) {
     throw new Error('The continuation lost the prior conversation');
   } else {
     fs.writeFileSync(${JSON.stringify(createdPath)}, '<!doctype html>');
@@ -4026,7 +4130,7 @@ async function run() {
 }
 if (process.argv[2] === 'run') run().catch(() => { process.exitCode = 1; });
 `, async () => {
-      const first = await conversationTurnFixture(projectId, { message: 'Update the linked folder' });
+      const first = await conversationTurnFixture(projectId, { message: 'Run the linked folder workflow' });
       const firstRun = await first();
       expect(firstRun.events).toContain('read-only-folder');
 
@@ -4165,10 +4269,30 @@ if (process.argv[2] === 'run') {
 }
 `, async () => {
       const start = await conversationTurnFixture(projectId, { message: `生成页面并输出到 \`${folder}\`` });
-      const run = await start();
-      expect(run.events).toContain('linked_files_changed');
-      expect(run.events).toContain('交付 #1.html');
-      expect(run.events).not.toContain('existing.md');
+      expect((await start()).events).not.toContain('Output ready');
+      const requestsUrl = `${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`;
+      const { requests } = await fetch(requestsUrl).then(response => response.json()) as {
+        requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[];
+      };
+      expect(requests).toEqual([expect.objectContaining({ canonicalDir: folder })]);
+      const approved = await fetch(`${requestsUrl}/${requests[0]!.requestId}/resolve`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approve: true }),
+      });
+      expect(approved.ok).toBe(true);
+      expect(await approved.json()).not.toHaveProperty('project.metadata.linkedDirs');
+      const resumed = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId, conversationId: requests[0]!.conversationId, agentId: 'opencode',
+          assistantMessageId: randomUUID(), linkedDirAccessRequestId: requests[0]!.requestId,
+        }),
+      });
+      expect(resumed.status).toBe(202);
+      const { runId } = await resumed.json() as ChatRunCreateResponse;
+      const events = await fetch(`${baseUrl}/api/runs/${runId}/events`).then(response => response.text());
+      expect(events).toContain('linked_files_changed');
+      expect(events).toContain('交付 #1.html');
+      expect(events).not.toContain('existing.md');
 
       const requestPreview = (body: object) => fetch(`${baseUrl}/api/projects/${projectId}/linked-file-preview`, {
         method: 'POST',

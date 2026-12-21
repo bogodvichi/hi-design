@@ -128,6 +128,7 @@ function renderCard(conversationId = 'conversation-1') {
     <I18nProvider initial={'en' as Locale}>
       <ChatPane
         messages={[
+          { id: 'current-user', role: 'user', content: 'Save the files.' },
           { id: 'requesting-reply', role: 'assistant', content: 'I need access to update the files.', createdAt: 1 },
           { id: 'later-reply', role: 'assistant', content: 'A later reply.', createdAt: 2 },
         ]}
@@ -155,6 +156,16 @@ describe('LinkedDirAccessApproval', () => {
     renderCard();
     await waitFor(() => expect(listCalls).toBe(1));
     expect(screen.queryByTestId('linked-dir-access-requests')).toBeNull();
+  });
+
+  it('shows only the current user action while a previous prompt is still cached', async () => {
+    pending = [
+      makeRequest({ userMessageId: 'previous-user', dir: '/old' }),
+      makeRequest({ userMessageId: 'current-user', requestId: 'current', dir: '/current' }),
+    ];
+    renderCard();
+    expect(await screen.findByTestId('linked-dir-access-request')).toHaveTextContent('/current');
+    expect(screen.queryByText('/old')).toBeNull();
   });
 
   it('shows the directory and the reason an agent gave, and approves it', async () => {

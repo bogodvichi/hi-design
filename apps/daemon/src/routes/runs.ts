@@ -1,4 +1,6 @@
 import { isChatActionCard, parseConversationExecutionSelection } from '@open-design/contracts';
+import { continuesPreviousWrite, requestsLinkedFolderWrite, resolveConversationOutputTargets } from '../artifacts/conversation-output-folders.js';
+import { isInsideDirectory } from '../linked-dirs.js';
 import { ModelConnectionStore } from '../storage/model-connections.js';
 import { LanzAccountService } from '../integrations/lanz-account.js';
 import { activeClaudeCompactions } from '../runtimes/claude-compact.js';
@@ -86,7 +88,14 @@ import {
   type InternalRunCreateInput,
   type InternalRunCreationService,
 } from '../services/internal-run-service.js';
-import { getLinkedDirAccessDecision } from '../services/linked-dir-access-requests.js';
+import {
+  approvedLinkedDirsForTurn,
+  getLinkedDirAccessDecision,
+  isCurrentDirectoryAction,
+  latestDirectoryAction,
+  previousWriteTargets,
+  setRunLinkedDirAccess,
+} from '../services/linked-dir-access-requests.js';
 import {
   projectStrategyTask,
   projectStrategyTaskByRunId,
@@ -1759,6 +1768,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       }
     }
     const linkedDirAccessRequestId = requestBody.linkedDirAccessRequestId;
+    let approvedDirectoryAction: ReturnType<typeof getLinkedDirAccessDecision> = null;
     const continuesLinkedDirAccess = linkedDirAccessRequestId !== undefined;
     if (continuesLinkedDirAccess) {
       if (typeof linkedDirAccessRequestId !== 'string'
@@ -1769,17 +1779,25 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid linked-directory continuation');
       }
       const decision = getLinkedDirAccessDecision(db, requestBody.projectId, linkedDirAccessRequestId);
-      const metadata = getProject(db, requestBody.projectId)?.metadata;
-      const linkedDirs = metadata?.linkedDirs;
-      const writableDirs = metadata?.linkedWritableDirs;
       if (decision?.status !== 'approved'
         || decision.source !== 'agent'
         || decision.conversationId !== requestBody.conversationId
-        || !Array.isArray(linkedDirs) || !linkedDirs.includes(decision.canonicalDir)
-        || !Array.isArray(writableDirs) || !writableDirs.includes(decision.canonicalDir)) {
+        || !isCurrentDirectoryAction(db, decision)) {
         return sendApiError(res, 409, 'CONFLICT', 'There is no approved directory access for this continuation');
       }
-      const instruction = 'Continue the work in progress using the updated linked-directory permissions and the existing conversation context.';
+      if (!decision.turnId) {
+        const metadata = getProject(db, requestBody.projectId)?.metadata;
+        if (!metadata?.linkedDirs?.includes(decision.canonicalDir)
+          || !metadata.linkedWritableDirs?.includes(decision.canonicalDir)) {
+          return sendApiError(res, 409, 'CONFLICT', 'Directory access is no longer available');
+        }
+      }
+      approvedDirectoryAction = decision;
+      const original = decision.userMessageId ? latestDirectoryAction(db, requestBody.conversationId) : null;
+      const instruction = [
+        'Continue the work in progress using the updated linked-directory permissions and the existing conversation context.',
+        original?.content,
+      ].filter(Boolean).join('\n\n');
       const transcript = typeof requestBody.message === 'string' ? requestBody.message : '';
       requestBody.message = [transcript, `## Task continuation\n${instruction}`].filter(Boolean).join('\n\n');
       requestBody.currentPrompt = instruction;
@@ -2053,9 +2071,26 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       const rolloutTaskType = odNextTaskTypeForProjectScenarioBinding(
         verifiedStrategyBinding ?? verifiedScenarioBinding,
       );
+      // A frozen strategy cannot pause to update its filesystem permissions.
+      // Keep external writes and their continuations on the interactive route.
+      let needsDirectoryApproval = continuesLinkedDirAccess;
+      if (rolloutTaskType && rolloutProject && !explicitUserPlugin && !needsDirectoryApproval
+        && rolloutPolicy.requestedMode === 'active') {
+        const prompt = String(requestBody.currentPrompt ?? requestBody.message ?? '');
+        const taskDir = resolveProjectDir(PROJECTS_DIR, rolloutProject.id, rolloutProject.metadata, {
+          allowUnavailableSandboxImportedProject: true,
+        });
+        const canonicalTask = fs.existsSync(taskDir) ? fs.realpathSync.native(taskDir) : taskDir;
+        const targets = await resolveConversationOutputTargets(prompt, canonicalTask);
+        needsDirectoryApproval = targets.some(({ root }) => root !== canonicalTask && !isInsideDirectory(canonicalTask, root))
+          || (Boolean(rolloutProject.metadata?.linkedDirs?.length) && requestsLinkedFolderWrite(prompt))
+          || (!!snapshotConversationId && continuesPreviousWrite(prompt) && previousWriteTargets(
+            db, rolloutProject.id, snapshotConversationId, String(requestBody.userMessageId ?? ''),
+          ).length > 0);
+      }
       const routeApplicability = explicitUserPlugin
         ? 'explicit_user' as const
-        : rolloutTaskType
+        : rolloutTaskType && !needsDirectoryApproval
           ? 'eligible' as const
           : 'not_applicable' as const;
       const rolloutMayObserve = routeApplicability === 'eligible'
@@ -3272,6 +3307,13 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
         ? { byokProvider: requestBody.byokProvider }
         : {}),
     };
+    // Only this verified continuation can carry grants across run boundaries.
+    const originUserId = approvedDirectoryAction?.userMessageId ?? runUserSeed?.id;
+    setRunLinkedDirAccess(run, {
+      turnId: approvedDirectoryAction?.turnId ?? run.id,
+      ...(originUserId ? { userMessageId: originUserId } : {}),
+      writableDirs: approvedDirectoryAction ? approvedLinkedDirsForTurn(db, approvedDirectoryAction) : [],
+    });
     internalRuns.start(run, () => startChatRun(executionMeta, run));
 
     const reqBody = requestBody;
