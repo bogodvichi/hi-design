@@ -9,7 +9,6 @@ import {
 } from '@open-design/contracts';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { readFile, rm } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { isBlocked as isBlockedSystemDir } from './linked-dirs.js';
 import type { RouteDeps } from './server-context.js';
@@ -68,6 +67,7 @@ import {
   renderProjectCover,
   selectProjectCoverEntry,
 } from './artifacts/project-cover.js';
+import { readProjectCover } from './artifacts/project-cover-storage.js';
 import { kindFor, mimeFor } from './projects.js';
 import { sendDependencyAccessFailure } from './routes/project/dependencies.js';
 import { restoreTaskRuntimeArchive } from './artifacts/task-dependency-archive.js';
@@ -2241,17 +2241,17 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         // The task cover is authoritative once it exists: upload it instead
         // of re-rendering an entry and overwriting the user-visible thumbnail.
         let coverDigest: string | null = null;
-        const taskCoverPath = path.join(
-          resolveProjectDir(PROJECTS_DIR, req.params.id, project.metadata),
-          '.cover.png',
+        const taskCover = await readProjectCover(
+          PROJECTS_DIR,
+          req.params.id,
+          project.metadata,
         );
-        const taskCoverBuffer = await fs.promises.readFile(taskCoverPath).catch(() => null);
-        const hasUsableTaskCover = Boolean(taskCoverBuffer?.length)
-          && !await isLikelyBlankCover(taskCoverBuffer!);
-        if (hasUsableTaskCover) {
+        if (taskCover
+          && taskCover.buffer.length > 0
+          && !await isLikelyBlankCover(taskCover.buffer)) {
           try {
             const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
-            const coverBuffer = await normalizeProjectCover(taskCoverBuffer);
+            const coverBuffer = await normalizeProjectCover(taskCover.buffer);
             const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
             try {
               await fs.promises.writeFile(tmpCoverPath, coverBuffer);

@@ -9,6 +9,7 @@ import panelControls from './WorkspacePanelControls.module.css';
 import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import { createPortal } from 'react-dom';
 import type { DesignSystemEditClickProps, TrackingArtifactKind, TrackingProjectKind } from '@open-design/contracts/analytics';
+import type { ProjectGitContextFile } from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import {
   trackFileManagerClick,
@@ -25,7 +26,7 @@ import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useModalConfirmation } from './useModalConfirmation';
 import { isMacPlatform } from '../utils/platform';
-import { deleteProjectFile, fetchProjectFileText, fetchProjectFolders, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
+import { deleteProjectFile, fetchProjectFileText, fetchProjectFolders, fetchProjectGitContextFiles, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
 import type { Dict } from '../i18n/types';
 import { STAGE_ATTACHMENT_EVENT, type StageAttachmentEventDetail } from './ChatComposer';
 import { registerNavigationGuard } from '../router';
@@ -92,6 +93,11 @@ import {
 } from './DesignBrowserPanel';
 import { DEVELOPMENT_PREVIEW_TAB_ID, type DevelopmentPreviewEditing } from './design-browser-tools';
 import { designFileNameParts } from './design-files/fileName';
+import {
+  isGitContextFile,
+  mergeGitContextFiles,
+  workspaceFileSourceKey,
+} from './design-files/gitContextFiles';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -170,6 +176,8 @@ interface Props {
   projectKind: TrackingProjectKind;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
+  /** True when this task owns a Git runner whose repository pages are shown. */
+  gitContextEnabled?: boolean;
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
   // default-storage projects.
@@ -461,6 +469,19 @@ const SKETCH_AUTOSAVE_DELAY_MS = 800;
 // Stable empty folder list so the render-phase project-switch reset is
 // idempotent (passing a fresh `[]` each render would re-trigger the reset).
 const EMPTY_PROJECT_FOLDERS: ProjectFolder[] = [];
+const GIT_CONTEXT_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * Compatibility fallback for daemons that predate `caseInsensitivePaths`.
+ * New daemons report their own filesystem semantics and always take priority.
+ */
+function browserPathsAreCaseInsensitive(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const platform = (navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  }).userAgentData?.platform || navigator.platform || '';
+  return /win/i.test(platform);
+}
 type TabDropEdge = 'before' | 'after';
 type BrowserWorkspaceTab = ProjectBrowserWorkspaceTab;
 export interface WorkspaceOpenRequest {
@@ -662,6 +683,7 @@ export function FileWorkspace({
   projectKind,
   projectName,
   projectFramework,
+  gitContextEnabled = false,
   rootDirName,
   previewServiceUrl,
   reloading,
@@ -838,6 +860,77 @@ export function FileWorkspace({
   const flushPendingSketchAutosavesRef = useRef<() => void>(() => {});
   const sketchPreloadInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const [projectFolders, setProjectFolders] = useState<ProjectFolder[]>(EMPTY_PROJECT_FOLDERS);
+  // Repository pages are listed from this task's Git runner. They stay
+  // virtual workspace entries until an edit materializes a task-directory
+  // copy, so this state must never be folded into task mutation helpers.
+  const [gitContextFiles, setGitContextFiles] = useState<ProjectGitContextFile[]>([]);
+  const [gitContextAssetPaths, setGitContextAssetPaths] = useState<string[]>([]);
+  const [gitContextCaseInsensitivePaths, setGitContextCaseInsensitivePaths] = useState<
+    boolean | undefined
+  >(undefined);
+  const [gitContextRefreshKey, setGitContextRefreshKey] = useState(0);
+  const workspaceContextRef = useRef(workspaceContext);
+  workspaceContextRef.current = workspaceContext;
+  const workspaceScopeKey = workspaceIdentityCacheKey(workspaceContext);
+  const gitContextProjectIdRef = useRef(projectId);
+  if (gitContextProjectIdRef.current !== projectId) {
+    gitContextProjectIdRef.current = projectId;
+    setGitContextFiles([]);
+    setGitContextAssetPaths([]);
+    setGitContextCaseInsensitivePaths(undefined);
+  }
+
+  const refreshWorkspaceFiles = useCallback(async () => {
+    try {
+      await onRefreshFiles();
+    } finally {
+      // A runner save writes both sources. Re-list both even when the task
+      // refresh fails so a transient task-list error cannot leave a stale
+      // runner card (or a missing Git badge) on screen.
+      if (gitContextEnabled) setGitContextRefreshKey((key) => key + 1);
+    }
+  }, [gitContextEnabled, onRefreshFiles]);
+
+  useEffect(() => {
+    if (!gitContextEnabled) {
+      setGitContextFiles([]);
+      setGitContextAssetPaths([]);
+      setGitContextCaseInsensitivePaths(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const response = await fetchProjectGitContextFiles(projectId, {
+          signal: controller.signal,
+          workspaceContext: workspaceContextRef.current,
+        });
+        if (cancelled) return;
+        setGitContextFiles(response.files);
+        // Older daemons omit runner resource discovery. Treat that exactly
+        // like an empty asset list so a runner page still opens through the
+        // ordinary viewer instead of crashing the workspace.
+        setGitContextAssetPaths(response.assetPaths ?? []);
+        setGitContextCaseInsensitivePaths(response.caseInsensitivePaths);
+        // Runner activation is asynchronous. Keep the ordinary file surface
+        // usable and poll only while the daemon explicitly reports pending.
+        if (response.state === 'pending') {
+          timer = setTimeout(() => { void load(); }, GIT_CONTEXT_POLL_INTERVAL_MS);
+        }
+      } catch {
+        // Aborted by cleanup. A non-abort failure is normalized by the
+        // provider to `unavailable`, which intentionally clears the list.
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [gitContextEnabled, projectId, filesRefreshKey, gitContextRefreshKey, workspaceScopeKey]);
   // Reset the folder list during render — NOT in an effect — when the project
   // changes. DesignFilesPanel is keyed by `projectId`, so an effect-based reset
   // would let the new panel mount once with the previous project's folders and
@@ -1027,15 +1120,25 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
+  // The workspace surface merges virtual runner pages after task files.
+  // Task-only operations continue to use `visibleFiles` so they can never
+  // mutate a path that exists only in the runner.
+  const workspaceFiles = useMemo(
+    () => mergeGitContextFiles(visibleFiles, gitContextFiles, {
+      caseInsensitivePaths: gitContextCaseInsensitivePaths
+        ?? browserPathsAreCaseInsensitive(),
+    }),
+    [gitContextCaseInsensitivePaths, gitContextFiles, visibleFiles],
+  );
   const commentPagePaths = useMemo(() => {
     const paths = new Set<string>();
-    for (const file of visibleFiles) {
+    for (const file of workspaceFiles) {
       if (file.type === 'dir') continue;
       const renderer = artifactRendererRegistry.resolve({ file, isDeckHint: Boolean(isDeck) })?.renderer.id;
       if (renderer === 'html' || renderer === 'deck-html') paths.add(file.name);
     }
     return paths;
-  }, [visibleFiles, isDeck]);
+  }, [workspaceFiles, isDeck]);
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
@@ -1121,7 +1224,7 @@ export function FileWorkspace({
   // when the tab is actually empty. Reused below to suppress the auto-attached
   // workspace context for a brand-new/empty project.
   const designFilesTabIsEmpty =
-    visibleFiles.length === 0
+    workspaceFiles.length === 0
     && liveArtifactEntries.length === 0
     && projectFolders.length === 0;
 
@@ -1532,7 +1635,7 @@ export function FileWorkspace({
       // cannot be overwritten by the activation that was waiting on it.
       const currentTabs = tabsStateRef.current.tabs;
       const shouldPersistTab =
-        options?.forcePersist === true || isPrimaryWorkspaceTab(name, visibleFiles, liveArtifactEntries, sketches);
+        options?.forcePersist === true || isPrimaryWorkspaceTab(name, workspaceFiles, liveArtifactEntries, sketches);
       const isNewTab = shouldPersistTab && !currentTabs.includes(name);
       const nextBrowserTabs = isNewTab
         ? reanchorBrowserTabsToCurrentOrder(orderedWorkspaceTabs, browserTabs)
@@ -1606,7 +1709,7 @@ export function FileWorkspace({
   }
 
   function activateWorkspaceTab(tabId: string) {
-    const file = visibleFiles.find(file => file.name === tabId);
+    const file = workspaceFiles.find(file => file.name === tabId);
     if (file) onFileContextActivate?.(file.path ?? file.name);
     const sketchEntry = sketches[tabId];
     if (sketchEntry && !sketchEntry.persisted) {
@@ -1793,7 +1896,7 @@ export function FileWorkspace({
         const next = current.includes(closed.id) ? current : [...current.slice(0, closed.index), closed.id, ...current.slice(closed.index)];
         commitTabsState(workspaceTabsState(next, closed.id));
         setActiveTab(closed.id);
-        const file = visibleFiles.find(file => file.name === closed.id);
+        const file = workspaceFiles.find(file => file.name === closed.id);
         if (file) onFileContextActivate?.(file.path ?? file.name);
       }
     });
@@ -2448,7 +2551,7 @@ export function FileWorkspace({
       || activeTab === DESIGN_SYSTEM_TAB
       || isBrowserTabId(activeTab)
     ) return null;
-    const onDisk = visibleFiles.find((f) => f.name === activeTab);
+    const onDisk = workspaceFiles.find((f) => f.name === activeTab);
     if (onDisk) return onDisk;
     const activeSketch = sketches[activeTab];
     if (isSketchName(activeTab) && activeSketch && !activeSketch.persisted) {
@@ -2463,7 +2566,7 @@ export function FileWorkspace({
       };
     }
     return null;
-  }, [activeTab, visibleFiles, sketches]);
+  }, [activeTab, workspaceFiles, sketches]);
   const activeViewerFile =
     activeFile && !(activeFile.kind === 'sketch' && isSketchName(activeFile.name))
       ? activeFile
@@ -2488,8 +2591,8 @@ export function FileWorkspace({
     }
   }, [presentationHost, presentedFile, presentedName]);
   const presentationFiles = useMemo(
-    () => visibleFiles.filter((file) => file.kind === 'html' && file.type !== 'dir'),
-    [visibleFiles],
+    () => workspaceFiles.filter((file) => file.kind === 'html' && file.type !== 'dir'),
+    [workspaceFiles],
   );
   const htmlViewerFileSnapshotsRef = useRef<{
     projectId: string;
@@ -2499,7 +2602,7 @@ export function FileWorkspace({
     htmlViewerFileSnapshotsRef.current = { projectId, files: new Map() };
   }
   const htmlViewerFileSnapshots = htmlViewerFileSnapshotsRef.current.files;
-  for (const candidate of visibleFiles) {
+  for (const candidate of workspaceFiles) {
     if (candidate.kind !== 'html') continue;
     // Retained viewers stay mounted at the real viewport size, so let them
     // consume file revisions while inactive. They can finish the one required
@@ -2534,8 +2637,8 @@ export function FileWorkspace({
     }
   }, [persistedTabs]);
   const committedHtmlFileNames = useMemo(
-    () => new Set(visibleFiles.filter((file) => file.kind === 'html').map((file) => file.name)),
-    [visibleFiles],
+    () => new Set(workspaceFiles.filter((file) => file.kind === 'html').map((file) => file.name)),
+    [workspaceFiles],
   );
   const effectiveFilesGeneration = filesGeneration ?? 0;
   const pendingDeletedManualEditRef = useRef<Map<string, {
@@ -2702,7 +2805,7 @@ export function FileWorkspace({
       .filter((name) => retainedNames.has(name))
       .map((name) => htmlViewerFileSnapshots.get(name))
       .filter((file): file is ProjectFile => file != null);
-  }, [activeHtmlViewerFile, liveHtmlViewerFileNames, persistedTabs, protectedHtmlViewerFileNames, visibleFiles]);
+  }, [activeHtmlViewerFile, liveHtmlViewerFileNames, persistedTabs, protectedHtmlViewerFileNames, workspaceFiles]);
   const mountedHtmlViewerNames = mountedHtmlViewerFiles.map((file) => file.name);
   const previousMountedHtmlViewersRef = useRef({ projectId, names: new Set<string>() });
   useEffect(() => {
@@ -2739,7 +2842,7 @@ export function FileWorkspace({
   }
   const retainedNonHtmlViewerFile =
     activeTab === DESIGN_FILES_TAB && retainedNonHtmlViewerFileRef.current?.projectId === projectId
-      ? visibleFiles.find((file) => file.name === retainedNonHtmlViewerFileRef.current?.fileName) ?? null
+      ? workspaceFiles.find((file) => file.name === retainedNonHtmlViewerFileRef.current?.fileName) ?? null
       : null;
   const viewerFile = activeViewerFile?.kind === 'html'
     ? null
@@ -2804,6 +2907,10 @@ export function FileWorkspace({
       projectKind={projectKind}
       projectFramework={projectFramework}
       file={file}
+      gitContextAssetPaths={gitContextAssetPaths}
+      gitContextCaseInsensitivePaths={
+        gitContextCaseInsensitivePaths ?? browserPathsAreCaseInsensitive()
+      }
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
       onDevelopmentPrompt={onDevelopmentPrompt}
@@ -2825,7 +2932,7 @@ export function FileWorkspace({
       onBrandExtractionStopRequest={
         file.name === 'brand.html' ? onBrandExtractionStopRequest : undefined
       }
-      onFileSaved={refreshFilesWithoutResult}
+      onFileSaved={refreshWorkspaceFiles}
       onOpenFile={stableOpenFileForPreviewComment}
       onOpenFileReplacing={stableOpenFileReplacing}
       presentation={presentationHost && file.kind === 'html' ? {
@@ -3006,9 +3113,9 @@ export function FileWorkspace({
     () =>
       orderedWorkspaceTabs.filter((entry) => {
         if (entry.kind === 'browser') return true;
-        return isPrimaryWorkspaceTab(entry.name, visibleFiles, liveArtifactEntries, sketches);
+        return isPrimaryWorkspaceTab(entry.name, workspaceFiles, liveArtifactEntries, sketches);
       }),
-    [liveArtifactEntries, orderedWorkspaceTabs, sketches, visibleFiles],
+    [liveArtifactEntries, orderedWorkspaceTabs, sketches, workspaceFiles],
   );
 
   const workspaceTabIds = useMemo(() => {
@@ -3028,7 +3135,7 @@ export function FileWorkspace({
   // contract) so they always execute against the latest committed state.
   const tabItemActions = {
     activate(key: string) {
-      const file = visibleFiles.find(file => file.name === key);
+      const file = workspaceFiles.find(file => file.name === key);
       if (file) onFileContextActivate?.(file.path ?? file.name);
       if (isBrowserTabId(key)) {
         setPersistedActive(key);
@@ -3137,7 +3244,7 @@ export function FileWorkspace({
       ...(resolvedDir ? { absolutePath: joinDisplayPath(resolvedDir, trimmedDir) } : {}),
     });
 
-    const filesByName = new Map(visibleFiles.map((file) => [file.name, file] as const));
+    const filesByName = new Map(workspaceFiles.map((file) => [file.name, file] as const));
     const liveByTabId = new Map(liveArtifactEntries.map((entry) => [entry.tabId, entry] as const));
     const terminalTabNames = tabNames.filter(isTerminalTabId);
 
@@ -3203,7 +3310,9 @@ export function FileWorkspace({
           label: filePath.split('/').filter(Boolean).pop() || filePath,
           tabId: name,
           path: filePath,
-          ...(resolvedDir ? { absolutePath: joinDisplayPath(resolvedDir, filePath) } : {}),
+          ...(resolvedDir && file && !isGitContextFile(file)
+            ? { absolutePath: joinDisplayPath(resolvedDir, filePath) }
+            : {}),
         });
       }
     }
@@ -3220,7 +3329,7 @@ export function FileWorkspace({
     t,
     tabNames,
     uploadDir,
-    visibleFiles,
+    workspaceFiles,
   ]);
 
   useEffect(() => {
@@ -3578,7 +3687,7 @@ export function FileWorkspace({
             const sketchEntry = sketches[name];
             const dirtyMark =
               sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted) ? ' •' : '';
-            const onDisk = visibleFiles.find((f) => f.name === name);
+            const onDisk = workspaceFiles.find((f) => f.name === name);
             const liveArtifact = liveArtifactEntries.find((entry) => entry.tabId === name);
             const kind = liveArtifact ? 'live-artifact' : onDisk?.kind ?? (isSketchName(name) ? 'sketch' : 'text');
             const isTerminal = isTerminalTabId(name);
@@ -3696,7 +3805,7 @@ export function FileWorkspace({
       {!collapsed && !initialMaterializationPending && launcherOpen ? (
         <TabLauncherMenu
           anchor={launcherBtnRef.current}
-          files={visibleFiles}
+          files={workspaceFiles}
           openTabNames={tabNames}
           actions={launcherActions}
           launcherContext={launcherContext}
@@ -3884,10 +3993,10 @@ export function FileWorkspace({
             rootDirName={rootDirName}
             reloading={reloading}
             running={Boolean(streaming)}
-            files={visibleFiles}
+            files={workspaceFiles}
             folders={projectFolders}
             liveArtifacts={liveArtifactEntries}
-            onRefreshFiles={refreshFilesWithoutResult}
+            onRefreshFiles={refreshWorkspaceFiles}
             onCurrentDirChange={setUploadDir}
             navState={designFilesNavRef.current}
             onNavStateChange={onDesignFilesNavStateChange}
@@ -4076,7 +4185,7 @@ export function FileWorkspace({
           const workspaceActive = activeHtmlViewerFile?.name === file.name;
           return (
             <div
-              key={`${projectId}:${file.name}`}
+              key={`${projectId}:${workspaceFileSourceKey(file)}`}
               ref={(element) => {
                 syncInertAttribute(element, !workspaceActive);
               }}
@@ -4099,6 +4208,7 @@ export function FileWorkspace({
         }) : null}
         {!initialMaterializationPending && viewerFile ? (
           <div
+            key={`${projectId}:${workspaceFileSourceKey(viewerFile)}`}
             ref={(element) => {
               syncInertAttribute(element, !viewerFileActive);
             }}

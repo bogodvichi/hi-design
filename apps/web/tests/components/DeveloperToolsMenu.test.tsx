@@ -75,6 +75,31 @@ it('shows tool detection while the checkout is pending', async () => {
   expect(trigger.disabled).toBe(true);
 });
 
+it('disables the trigger while detection is pending even when actions are already known', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: true };
+  view(); await settle();
+  const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.title).toContain('Git checkout');
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('region', { name: 'Live preview' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Compiled delivery' })).toBeNull();
+});
+
+it('closes an open menu when detection starts', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  view(); await settle(); menu();
+  expect(screen.getByRole('region', { name: 'Live preview' })).toBeTruthy();
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: true };
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
+  expect(trigger.disabled).toBe(true);
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('region', { name: 'Live preview' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Compiled delivery' })).toBeNull();
+});
+
 it('serializes preparations so a second prompt cannot overtake the first', async () => {
   state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
   view(); await settle(); menu();
@@ -103,11 +128,12 @@ it('serializes preparations so a second prompt cannot overtake the first', async
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
   state.capabilities = { preview: false, build: true, service: false, checkoutPending: true };
   view(); await settle();
-  fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
+  const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.title).toContain('Git checkout');
+  fireEvent.click(trigger);
   expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
-  const build = screen.getByRole('menuitem', { name: /^Start compilation/ }) as HTMLButtonElement;
-  expect(build.disabled).toBe(true);
-  expect(build.title).toContain('Git checkout');
+  expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
 });
 
 it('keeps an active preview and ready artifact accessible when discovery finds no sources', async () => {

@@ -2,24 +2,22 @@ import http from 'node:http';
 import express from 'express';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import {
-  ensureProjectGitRuntimeCheckout,
-  prepareProjectGitWorktree,
-} from '../../src/git-workspace.js';
+import { prepareProjectGitWorktree } from '../../src/git-workspace.js';
 import { registerProjectConversationRoutes } from '../../src/routes/project/conversations.js';
 
 vi.mock('../../src/git-workspace.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/git-workspace.js')>(),
   prepareProjectGitWorktree: vi.fn(),
-  ensureProjectGitRuntimeCheckout: vi.fn(),
 }));
 
 const prepareProjectGitWorktreeMock = vi.mocked(prepareProjectGitWorktree);
-const ensureProjectGitRuntimeCheckoutMock = vi.mocked(ensureProjectGitRuntimeCheckout);
 
 let server: http.Server | null = null;
 
-function createApp(projectId: string) {
+function createApp(
+  projectId: string,
+  ensureGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>,
+) {
   const conversations: Array<{ id: string; projectId: string }> = [];
   const app = express();
   app.use(express.json());
@@ -58,6 +56,7 @@ function createApp(projectId: string) {
     ids: { randomId: () => `conversation-${conversations.length + 1}` },
     authorizeProjectRequest: async () => true,
     runtimeDataDir: '/tmp/unused-runtime-data',
+    ...(ensureGitRuntimeMirror ? { ensureGitRuntimeMirror } : {}),
   } as never);
   return app;
 }
@@ -72,7 +71,6 @@ async function listen(app: express.Express): Promise<string> {
 
 afterEach(async () => {
   prepareProjectGitWorktreeMock.mockReset();
-  ensureProjectGitRuntimeCheckoutMock.mockReset();
   if (!server) return;
   const current = server;
   server = null;
@@ -80,30 +78,43 @@ afterEach(async () => {
 });
 
 it('prepares the Git workspace in the background after the first conversation', async () => {
-  prepareProjectGitWorktreeMock.mockResolvedValue({
-    gitDir: '/tmp/unused-projects/task/.git',
-    worktreeRoot: '/tmp/unused-projects/task',
-    targetDir: '/tmp/unused-projects/task',
-    branch: 'main',
-    selectedBranch: 'main',
-    contextCheckoutPath: '/tmp/unused-cache/git-context',
-    worktreeCreated: true,
+  const runnerRoot = '/tmp/unused-cache/git-context-cache/repo/runners/main/task';
+  prepareProjectGitWorktreeMock.mockImplementation(async (input) => {
+    await input.onRuntimeRunnerReady?.(runnerRoot, '/tmp/unused-projects/task');
+    return {
+      gitDir: '/tmp/unused-projects/task/.git',
+      worktreeRoot: '/tmp/unused-projects/task',
+      targetDir: '/tmp/unused-projects/task',
+      branch: 'main',
+      selectedBranch: 'main',
+      contextRoot: runnerRoot,
+      worktreeCreated: true,
+    };
   });
-  ensureProjectGitRuntimeCheckoutMock.mockResolvedValue('/tmp/unused-cache/runtime-runner');
+  const mirrored: Array<[string, string]> = [];
 
-  const baseUrl = await listen(createApp('task'));
+  const baseUrl = await listen(createApp('task', async (taskRoot, runtimeRoot) => {
+    mirrored.push([taskRoot, runtimeRoot]);
+  }));
   const response = await fetch(`${baseUrl}/api/projects/task/conversations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title: 'First' }),
   });
   expect(response.ok).toBe(true);
-  await vi.waitFor(() => expect(ensureProjectGitRuntimeCheckoutMock).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(prepareProjectGitWorktreeMock).toHaveBeenCalledTimes(1));
+  // Preparation creates the runner itself and hands the mirror callbacks over,
+  // so there is no second checkout to warm afterwards.
   expect(prepareProjectGitWorktreeMock).toHaveBeenCalledWith(expect.objectContaining({
     projectId: 'task',
     preferLocalReference: true,
     preserveExistingFiles: true,
+    onRuntimeRunnerReady: expect.any(Function),
   }));
+  expect(mirrored).toEqual([[
+    '/tmp/unused-projects/task',
+    '/tmp/unused-cache/git-context-cache/repo/runners/main/task',
+  ]]);
 
   await fetch(`${baseUrl}/api/projects/task/conversations`, {
     method: 'POST',
@@ -111,5 +122,4 @@ it('prepares the Git workspace in the background after the first conversation', 
     body: JSON.stringify({ title: 'Second' }),
   });
   expect(prepareProjectGitWorktreeMock).toHaveBeenCalledTimes(1);
-  expect(ensureProjectGitRuntimeCheckoutMock).toHaveBeenCalledTimes(1);
 });

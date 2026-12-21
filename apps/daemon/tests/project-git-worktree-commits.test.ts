@@ -392,10 +392,10 @@ describe('project file persistence and git worktrees', () => {
       'rev-parse',
       `refs/heads/${branch}`,
     ], root)).toBe(committed.commit);
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath))
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot))
       .toBe(committed.commit);
     expect((await readFile(
-      path.join(prepared!.contextCheckoutPath, 'workspace-notes.txt'),
+      path.join(prepared!.contextRoot, 'workspace-notes.txt'),
       'utf8',
     )).trim()).toBe('captured from the task workspace');
     expect(await git([
@@ -590,7 +590,7 @@ describe('project file persistence and git worktrees', () => {
       all: true,
       dataDir,
     });
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath)).not.toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot)).not.toBe(committed.commit);
 
     const pushed = await pushProjectGitBranch({
       projectId, metadata, projectsRoot, dataDir,
@@ -604,7 +604,7 @@ describe('project file persistence and git worktrees', () => {
       '--git-dir', objectCachePath, 'rev-parse',
       `refs/heads/${branch}`, `refs/remotes/origin/${branch}`,
     ], root)).toBe(`${committed.commit}\n${committed.commit}`);
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath)).toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot)).toBe(committed.commit);
     expect(await git(['rev-parse', 'HEAD'], runner!)).toBe(committed.commit);
     expect(await readFile(path.join(runner!, 'index.html'), 'utf8')).toContain('push me');
     expect(await git([

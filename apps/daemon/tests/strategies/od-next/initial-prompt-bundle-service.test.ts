@@ -43,7 +43,7 @@ vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
         targetDir: '/mock-task',
         branch: 'release/1.2',
         selectedBranch: 'release/1.2',
-        contextCheckoutPath: '/mock-git-context',
+        contextRoot: '/mock-git-context',
         worktreeCreated: true,
       }),
     ),

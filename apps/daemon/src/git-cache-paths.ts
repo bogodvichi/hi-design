@@ -61,10 +61,6 @@ export function gitContextRepositoryDir(dataDir: string, repositoryUrl: string):
   return path.join(dataDir, GIT_CONTEXT_CACHE_DIR_NAME, repositoryCacheKey(repositoryUrl));
 }
 
-export function gitContextCheckoutPath(dataDir: string, repositoryUrl: string, branch: string): string {
-  return path.join(gitContextRepositoryDir(dataDir, repositoryUrl), branchCacheKey(branch));
-}
-
 export function gitContextRunnersDir(dataDir: string, repositoryUrl: string, branch: string): string {
   return path.join(
     gitContextRepositoryDir(dataDir, repositoryUrl),
@@ -80,7 +76,11 @@ function assertRunnerProjectId(projectId: string): void {
   }
 }
 
-/** Writable per-task runtime runner below the read-only shared branch checkout. */
+/**
+ * Writable per-task runner. It is both the runtime environment (install,
+ * build, preview) and the repository context source for the task; there is no
+ * separate shared read-only checkout.
+ */
 export function gitContextRunnerPath(
   dataDir: string,
   repositoryUrl: string,

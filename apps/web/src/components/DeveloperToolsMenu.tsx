@@ -283,7 +283,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
   const showBuild = canBuild || building || Boolean(artifactFile);
   const hasActions = showPreview || showBuild;
-  useEffect(() => { if (!hasActions) setOpen(false); }, [hasActions]);
+  useEffect(() => {
+    if (!hasActions || detecting) setOpen(false);
+  }, [detecting, hasActions]);
   if (!hasActions && !capabilities?.checkoutPending) return null;
 
   const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
@@ -364,7 +366,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   return <span className={styles.root}>
     {/* A pending preparation locks the entries, never the popup itself. */}
     <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      disabled={!hasActions} aria-label={triggerLabel}
+      disabled={!hasActions || detecting} aria-label={triggerLabel}
       title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{triggerLabel}</span>

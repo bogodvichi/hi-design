@@ -5,10 +5,7 @@ import { agentCliEnvForAgent } from '../../app-config.js';
 import { getAgentSessionRecord, upsertAgentSession } from '../../db.js';
 import { resolveAgentResumeContext } from '../../agent-session-resume.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
-import {
-  ensureProjectGitRuntimeCheckout,
-  prepareProjectGitWorktree,
-} from '../../git-workspace.js';
+import { prepareProjectGitWorktree } from '../../git-workspace.js';
 import { loadMmdRouteLaunchEnv } from '../../runtimes/mmd-routes.js';
 import { activeClaudeCompactions, runClaudeCompact } from '../../runtimes/claude-compact.js';
 import type { CompactConversationResponse } from '@open-design/contracts';
@@ -55,6 +52,8 @@ export interface RegisterProjectConversationRoutesDeps extends RouteDeps<'db' | 
   runtimeDataDir?: string;
   /** The first Git-backed conversation can warm the task workspace off the request path. */
   releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+  /** Starts mirroring task-directory changes into this task's runner. */
+  ensureGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
 }
 
 function normalizeChatSessionMode(value: unknown): ChatSessionMode {
@@ -113,17 +112,22 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
         projectsRoot: PROJECTS_DIR,
         dataDir: runtimeDataDir,
         preserveExistingFiles: true,
-      });
-      if (!prepared?.contextCheckoutPath) return;
-      await ensureProjectGitRuntimeCheckout({
-        metadata: project.metadata,
-        projectId: project.id,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: runtimeDataDir,
+        // Preparation creates this task's runner directly; there is no
+        // separate shared checkout to warm afterwards.
+        ...(ctx.ensureGitRuntimeMirror
+          ? {
+            onRuntimeRunnerReady: (runnerRoot: string, taskRoot: string) =>
+              ctx.ensureGitRuntimeMirror!(taskRoot, runnerRoot),
+          }
+          : {}),
         ...(ctx.releaseGitRuntimeRoot
-          ? { onStale: runtimeRoot => ctx.releaseGitRuntimeRoot!(runtimeRoot) }
+          ? {
+            onRuntimeRunnerStale: (runnerRoot: string) =>
+              ctx.releaseGitRuntimeRoot!(runnerRoot),
+          }
           : {}),
       });
+      if (!prepared?.contextRoot) return;
     })().catch((error: unknown) => {
       console.warn(
         '[project-git-worktree] first conversation preparation failed:',

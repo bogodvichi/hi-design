@@ -11,7 +11,7 @@ import {
 } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
@@ -66,6 +66,13 @@ import {
 } from '../../services/linked-dir-access-requests.js';
 import { isLikelyBlankCover, normalizeProjectCover, renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
+import {
+  type ProjectCoverMetadata,
+  readProjectCover,
+  resolveProjectCoverTempPath,
+  resolveProjectCoverWritePath,
+  resolveReadableProjectCoverPath,
+} from '../../artifacts/project-cover-storage.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
 import { ArtifactRegressionError } from '../../artifacts/stub-guard.js';
 import {
@@ -345,6 +352,8 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   isProjectUnmaterializedPlaceholder?: (projectId: string) => boolean;
   /** Stop previews and runtime mirroring before a task's Git runner is deleted. */
   releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+  /** Start mirroring task-directory changes into a usable runner. */
+  ensureGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
   /**
    * Force-stop every process this daemon runs for a task before it is deleted:
    * managed previews, daemon-owned compile/logged commands, in-flight
@@ -537,7 +546,7 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
   async function syncCoverToHdw(
     projectId: string,
     coverBuffer: Buffer,
-    projectDir: string,
+    metadata?: ProjectMetadata | null,
   ) {
    const wp = getWorkspaceProjectByProjectId(db, projectId);
    if (!wp || wp.visibility !== 'team' || !wp.resourceHubResourceId) return;
@@ -545,7 +554,8 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
     try {
       const { uploadHdwCommunityBlob } = await import('../../http/hdw.js');
       const { promises: fsp } = await import('node:fs');
-      const tmpPath = path.join(projectDir, '.cover.tmp.png');
+      const tmpPath = resolveProjectCoverTempPath(projectsDir, projectId, metadata);
+      await fsp.mkdir(path.dirname(tmpPath), { recursive: true });
       await fsp.writeFile(tmpPath, coverBuffer);
       const blob = await uploadHdwCommunityBlob(tmpPath, runtimeDataDir);
       try {
@@ -654,12 +664,17 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
         if (!isLatest()) return null;
         const { promises: fsp } = await import('node:fs');
         const digest = createHash('sha256').update(coverBuffer).digest('hex');
-        const dir = await ensureProject(projectsDir, projectId, projectMeta?.metadata);
+        await ensureProject(projectsDir, projectId, projectMeta?.metadata);
         if (!isLatest()) return null;
-        const coverFile = path.join(dir, '.cover.png');
+        const coverFile = resolveProjectCoverWritePath(
+          projectsDir,
+          projectId,
+          metadata,
+        );
+        await fsp.mkdir(path.dirname(coverFile), { recursive: true });
         await fsp.writeFile(coverFile, coverBuffer);
         updateProject(db, projectId, { coverDigest: digest });
-        await syncCoverToHdw(projectId, coverBuffer, dir);
+        await syncCoverToHdw(projectId, coverBuffer, metadata);
         const wp = getWorkspaceProjectByProjectId(db, projectId);
         if (wp?.workspaceId) {
           notifyProjectCoverChanged?.(wp.workspaceId, projectId, digest);
@@ -2476,7 +2491,8 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
 
   async function copySourceCover(
     source: NonNullable<ReturnType<typeof getProject>>,
-    targetDir: string,
+    targetProjectId: string,
+    targetMetadata: ProjectCoverMetadata,
     sharedCoverDigest?: string | null,
   ): Promise<{ digest: string | null; availableOnHdw: boolean }> {
     const binding = getWorkspaceProjectByProjectId(db, source.id);
@@ -2485,11 +2501,7 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       : binding?.visibility === 'team'
         ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id))?.coverDigest
         : null;
-    const sourceDir = resolveProjectDir(PROJECTS_DIR, source.id, sourceMetadataForCopyRead(source));
-    let cover = await readFile(path.join(sourceDir, '.cover.png')).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    let cover = (await readProjectCover(PROJECTS_DIR, source.id, source.metadata))?.buffer ?? null;
     let digest = cover ? createHash('sha256').update(cover).digest('hex') : null;
 
     // A team card can display a different cover than this device's local PNG.
@@ -2505,7 +2517,15 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       if (digest !== catalogDigest) throw new Error('Source task cover digest does not match');
     }
 
-    if (cover) await writeFile(path.join(targetDir, '.cover.png'), cover);
+    if (cover) {
+      const targetCoverPath = resolveProjectCoverWritePath(
+        PROJECTS_DIR,
+        targetProjectId,
+        targetMetadata,
+      );
+      await mkdir(path.dirname(targetCoverPath), { recursive: true });
+      await writeFile(targetCoverPath, cover);
+    }
     return { digest, availableOnHdw: Boolean(catalogDigest) };
   }
 
@@ -4342,8 +4362,12 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
     if (visibility === 'team' && effectiveCoverDigest) {
       try {
         const coverProject = getProject(db, projectId);
-        const coverDir = await ensureProject(PROJECTS_DIR, projectId, coverProject?.metadata);
-        const coverPath = path.join(coverDir, '.cover.png');
+        const coverPath = await resolveReadableProjectCoverPath(
+          PROJECTS_DIR,
+          projectId,
+          coverProject?.metadata,
+        );
+        if (!coverPath) throw new Error('project cover is missing');
         const { uploadHdwCommunityBlob } = await import('../../http/hdw.js');
         await uploadHdwCommunityBlob(coverPath, RUNTIME_DATA_DIR);
       } catch { /* best-effort: blob may already exist or cover may be absent */ }
@@ -4899,8 +4923,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           const cd = proj?.coverDigest ?? null;
           if (cd) {
             try {
-              const coverDir = await ensureProject(PROJECTS_DIR, project.id, proj?.metadata);
-              const coverPath = path.join(coverDir, '.cover.png');
+              const coverPath = await resolveReadableProjectCoverPath(
+                PROJECTS_DIR,
+                project.id,
+                proj?.metadata,
+              );
+              if (!coverPath) throw new Error('project cover is missing');
               await uploadHdwCommunityBlob(coverPath, dataDir);
               coverDigests.push({ project_id: project.id, cover_digest: cd });
             } catch { /* best-effort cover upload */ }
@@ -5190,8 +5218,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               const cd = proj?.coverDigest ?? null;
               if (cd) {
                 try {
-                  const coverDir = await ensureProject(PROJECTS_DIR, id, proj?.metadata);
-                  const coverPath = path.join(coverDir, '.cover.png');
+                  const coverPath = await resolveReadableProjectCoverPath(
+                    PROJECTS_DIR,
+                    id,
+                    proj?.metadata,
+                  );
+                  if (!coverPath) throw new Error('project cover is missing');
                   await uploadHdwCommunityBlob(coverPath, dataDir);
                   coverDigests.push({ project_id: id, cover_digest: cd });
                 } catch { /* best-effort cover upload */ }
@@ -5902,8 +5934,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
              const cd = proj?.coverDigest ?? null;
              if (cd) {
                try {
-                 const coverDir = await ensureProject(PROJECTS_DIR, id, proj?.metadata);
-                 const coverPath = path.join(coverDir, '.cover.png');
+                 const coverPath = await resolveReadableProjectCoverPath(
+                   PROJECTS_DIR,
+                   id,
+                   proj?.metadata,
+                 );
+                 if (!coverPath) throw new Error('project cover is missing');
                  await uploadHdwCommunityBlob(coverPath, dataDir);
                  coverDigests.push({ project_id: id, cover_digest: cd });
                } catch { /* best-effort cover upload */ }
@@ -6319,7 +6355,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               getWorkspaceProject, getWorkspaceProjectByProjectId }));
         }
 
-        const { digest: coverDigest, availableOnHdw } = await copySourceCover(sourceProject, targetDir);
+        const { digest: coverDigest, availableOnHdw } = await copySourceCover(
+          sourceProject,
+          targetProjectId,
+          metadata,
+        );
         const now = Date.now();
         const project = insertProject(db, {
           id: targetProjectId,
@@ -6363,9 +6403,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           try {
             if (coverDigest && !availableOnHdw && hdwCloudClient) {
               const { uploadHdwCommunityBlob } = await import('../../http/hdw.js');
-              // The copy keeps its cover inside `.worktree`.
-              const coverDir = await ensureProject(PROJECTS_DIR, targetProjectId, copiedProject.metadata);
-              const uploaded = await uploadHdwCommunityBlob(path.join(coverDir, '.cover.png'), RUNTIME_DATA_DIR);
+              const uploaded = await uploadHdwCommunityBlob(
+                resolveProjectCoverWritePath(PROJECTS_DIR, targetProjectId, metadata),
+                RUNTIME_DATA_DIR,
+              );
               if (!uploaded) throw new Error('Copied task cover could not be published');
             }
             const published = await collabSync.requestTeamShare(
@@ -6613,7 +6654,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               getWorkspaceProject, getWorkspaceProjectByProjectId }));
         }
 
-        const { digest: coverDigest } = await copySourceCover(sourceProject, targetDir, sharedRecipientAccess?.coverDigest);
+        const { digest: coverDigest } = await copySourceCover(
+          sourceProject,
+          targetProjectId,
+          metadata,
+          sharedRecipientAccess?.coverDigest,
+        );
         const now = Date.now();
         const project = insertProject(db, {
           id: targetProjectId,
@@ -6681,9 +6727,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
            const cd = proj?.coverDigest ?? null;
            if (cd) {
              try {
-            const coverDir = await ensureProject(PROJECTS_DIR, targetProjectId, proj?.metadata);
-           const coverPath = path.join(coverDir, '.cover.png');
-           await uploadHdwCommunityBlob(coverPath, dataDir);
+            const coverPath = await resolveReadableProjectCoverPath(
+              PROJECTS_DIR,
+              targetProjectId,
+              proj?.metadata,
+            );
+            if (!coverPath) throw new Error('project cover is missing');
+            await uploadHdwCommunityBlob(coverPath, dataDir);
             coverDigests.push({ project_id: targetProjectId, cover_digest: cd });
            } catch { /* best-effort cover upload */ }
          }
@@ -9303,7 +9353,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             dataDir: RUNTIME_DATA_DIR,
             preferLocalReference: true,
           });
-          contextRoot = preparedGitWorktree?.contextCheckoutPath;
+          contextRoot = preparedGitWorktree?.contextRoot;
         } catch (error) {
           console.warn(
             `[project-cover] Git Vue classification continues without the context checkout (${project.id}):`,
@@ -9370,19 +9420,18 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
       }
       if (!await authorizeProjectReadWithShare(req, res, project.id, { allowNavigationQuery: true })) return;
-      const dir = await ensureProject(PROJECTS_DIR, req.params.id, project?.metadata);
-      const coverFile = path.join(dir, '.cover.png');
-      let digest = project.coverDigest;
+      const storedCover = await readProjectCover(PROJECTS_DIR, req.params.id, project.metadata);
       let data: Buffer | undefined;
-      try {
-        if (digest) data = await fs.promises.readFile(coverFile);
-      } catch (err: any) {
-        if (err?.code !== 'ENOENT') throw err;
-      }
-      if (!data) {
+      let digest: string | null | undefined;
+      if (storedCover && storedCover.buffer.length > 0) {
+        data = storedCover.buffer;
+        digest = createHash('sha256').update(data).digest('hex');
+      } else {
         digest = await repairProjectCover(project);
         if (!digest) return sendApiError(res, 404, 'NOT_FOUND', 'project has no cover source');
-        data = await fs.promises.readFile(coverFile);
+        data = await fs.promises.readFile(
+          resolveProjectCoverWritePath(PROJECTS_DIR, req.params.id, project.metadata),
+        );
       }
       res.set('content-type', 'image/png');
       res.set('cache-control', 'private, max-age=86400');
@@ -9422,15 +9471,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           : storedProject;
         const classificationChanged = refreshVueClassification
           && projectCoverClassification(project) !== classificationBefore;
-        const dir = await ensureProject(PROJECTS_DIR, projectId, project.metadata);
-        const coverFile = path.join(dir, '.cover.png');
-        let cover: Buffer;
-        try {
-          cover = await fs.promises.readFile(coverFile);
-        } catch (err: any) {
-          if (err?.code !== 'ENOENT') throw err;
-          cover = Buffer.alloc(0);
-        }
+        const cover = (await readProjectCover(PROJECTS_DIR, projectId, project.metadata))?.buffer
+          ?? Buffer.alloc(0);
         if (cover.length > 0 && !classificationChanged && !await isLikelyBlankCover(cover)) continue;
         const digest = await repairProjectCover(project);
         if (!digest) continue;
@@ -9443,7 +9485,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   });
 
   // POST /api/projects/:id/cover — accepts a PNG screenshot, stores it as
-  // .cover.png in the project directory, computes the SHA-256 digest, and
+  // .cover.png in the task root, computes the SHA-256 digest, and
   // updates projects.cover_digest.  The web client calls this after saving
   // an HTML file and capturing a rendered screenshot.
   app.post('/api/projects/:id/cover', async (req, res) => {
@@ -9488,13 +9530,17 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         return sendApiError(res, 400, 'INVALID_COVER', 'cover must be a decodable image');
       }
       const digest = createHash('sha256').update(buf).digest('hex');
-      const dir = await ensureProject(PROJECTS_DIR, req.params.id, project?.metadata);
-      const coverFile = path.join(dir, '.cover.png');
+      const coverFile = resolveProjectCoverWritePath(
+        PROJECTS_DIR,
+        req.params.id,
+        project.metadata,
+      );
+      await mkdir(path.dirname(coverFile), { recursive: true });
       await fs.promises.writeFile(coverFile, buf);
       updateProject(db, req.params.id, { coverDigest: digest });
       // Sync to HDW cloud for team projects so the team catalog card
       // stays in sync with the latest entry screenshot.
-      void syncCoverToHdw(req.params.id, buf, dir).catch(() => {});
+      void syncCoverToHdw(req.params.id, buf, project.metadata).catch(() => {});
       const wp = getWorkspaceProjectByProjectId(db, req.params.id);
       if (wp?.workspaceId) {
         ctx.notifyProjectCoverChanged?.(wp.workspaceId, req.params.id, digest);

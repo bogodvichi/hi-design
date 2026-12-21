@@ -80,7 +80,8 @@ it('registers a user-started build on the originating Run and invalidates change
     const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'preview-dist/review.html', sourceFile: 'source.html', runId: 'run', recipe });
     expect(complete.ok, await complete.text()).toBe(true);
     expect(listMessages(db, 'conversation')[0]!.developmentResults[0].build.outputFile).toBe('preview-dist/review.html');
-    expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
+    const reusedResponse = await post({ action: 'use-build', runId: 'reuse' });
+    expect(reusedResponse.ok, await reusedResponse.clone().text()).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
     expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: true, build: false, service: false, checkoutPending: false });
@@ -228,10 +229,11 @@ it('captures a running preview cover only when the existing cover is unhealthy',
   }));
   const screenshot = await variedPngBase64();
   const capturePreviewPage = vi.fn(async () => screenshot);
-  const syncPreviewCoverToHdw = vi.fn(async (_projectId: string, _cover: Buffer, _projectDir: string) => {});
+  const projectMetadata = { kind: 'other' as const, baseDir: root };
+  const syncPreviewCoverToHdw = vi.fn(async (_projectId: string, _cover: Buffer, _metadata: unknown) => {});
   const notifyPreviewCoverChanged = vi.fn();
   registerDeveloperToolsRoutes(app, {
-    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: projectMetadata }) },
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
     projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
     http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
@@ -257,7 +259,7 @@ it('captures a running preview cover only when the existing cover is unhealthy',
     expect(observePreviewPage).toHaveBeenCalledOnce();
     expect(capturePreviewPage).toHaveBeenCalledOnce();
     expect((await sharp(coverFile).metadata()).width).toBe(426);
-    expect(syncPreviewCoverToHdw).toHaveBeenCalledExactlyOnceWith('task', expect.any(Buffer), root);
+    expect(syncPreviewCoverToHdw).toHaveBeenCalledExactlyOnceWith('task', expect.any(Buffer), projectMetadata);
     expect(notifyPreviewCoverChanged).toHaveBeenCalledExactlyOnceWith('task', expect.any(String));
 
     const healthyCover = await sharp(coverFile).toBuffer();
@@ -270,7 +272,7 @@ it('captures a running preview cover only when the existing cover is unhealthy',
     await vi.waitFor(() => {
       expect(syncPreviewCoverToHdw).toHaveBeenCalledTimes(2);
     }, { timeout: 1000, interval: 20 });
-    expect(syncPreviewCoverToHdw).toHaveBeenNthCalledWith(2, 'task', healthyCover, root);
+    expect(syncPreviewCoverToHdw).toHaveBeenNthCalledWith(2, 'task', healthyCover, projectMetadata);
     await post({ action: 'stop' });
   } finally {
     await new Promise<void>(resolve => httpServer.close(() => resolve()));
@@ -421,8 +423,9 @@ it('keeps historical preview cards usable and re-captures the cover on restart',
   }));
   let screenshotIndex = 1;
   const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  const projectMetadata = { kind: 'other' as const, baseDir: root };
   registerDeveloperToolsRoutes(app, {
-    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: projectMetadata }) },
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
     projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
     http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
@@ -495,9 +498,10 @@ it('forces a fresh preview cover for explicit capture-cover requests', async () 
   }));
   let screenshotIndex = 1;
   const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  const projectMetadata = { kind: 'other' as const, baseDir: root };
   const notifyPreviewCoverChanged = vi.fn((_projectId: string, digest: string) => coverChanges.emit('cover', digest));
   registerDeveloperToolsRoutes(app, {
-    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: projectMetadata }) },
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
     projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
     http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },

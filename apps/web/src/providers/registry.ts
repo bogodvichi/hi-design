@@ -1,10 +1,17 @@
 import type { CloudSkillUploadResponse } from '@open-design/contracts';
 import {
+  buildProjectGitContextDirUrl,
+  buildProjectGitContextFileUrl,
+  buildProjectGitContextRawUrl,
   linkedDirAccessRequestApiPath,
   linkedDirAccessRequestResolveApiPath,
   linkedDirAccessRequestsApiPath,
   PUBLIC_FILE_MANUAL_REVOKE_REQUIRED,
   workspaceContextHasTeamIdentity,
+  type ProjectGitContextFile,
+  type ProjectGitContextFilesResponse,
+  type ProjectGitContextFileWriteRequest,
+  type ProjectGitContextFileWriteResponse,
   type PublicFileManualRevokeRequiredData,
   type PublicProjectFilePublication,
 } from '@open-design/contracts';
@@ -3132,6 +3139,194 @@ export function projectRawUrl(
     .map((seg) => encodeURIComponent(seg))
     .join('/');
   return `/api/projects/${encodeURIComponent(projectId)}/raw/${safePath}`;
+}
+
+/**
+ * URL of a repository page that lives in this task's Git runner. The daemon
+ * serves the runner's own bytes; nothing is copied into the task directory.
+ */
+export function projectGitContextRawUrl(
+  projectId: string,
+  relativePath: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+): string | null {
+  const url = buildProjectGitContextRawUrl('', projectId, relativePath);
+  return url ? workspaceResourceUrl(url, workspaceContext) : null;
+}
+
+/**
+ * Directory URL inside the task's Git runner, always ending in `/`, used as a
+ * srcDoc `<base href>` so a runner page's relative assets resolve against the
+ * runner rather than the hosting document. Browser-owned asset navigations
+ * cannot attach Workspace headers, so the optional context is encoded in the
+ * URL exactly for those navigation surfaces.
+ */
+export function projectGitContextDirUrl(
+  projectId: string,
+  relativeDir: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+): string {
+  return workspaceResourceUrl(
+    buildProjectGitContextDirUrl('', projectId, relativeDir),
+    workspaceContext,
+  );
+}
+
+const EMPTY_GIT_CONTEXT_FILES: ProjectGitContextFile[] = [];
+
+export interface ProjectGitContextFileRead {
+  content: string;
+  /** Null only when talking to a daemon that predates revision headers. */
+  revision: string | null;
+}
+
+export type ProjectGitContextFileWriteResult =
+  | { state: 'saved'; file: ProjectGitContextFileWriteResponse }
+  | { state: 'conflict'; latest: ProjectGitContextFileRead | null; code: string }
+  | { state: 'failed'; code: string | null };
+
+function gitContextRevision(response: Response): string | null {
+  const revision = response.headers.get('X-OD-Git-Context-Revision')?.trim();
+  if (revision) return revision;
+  const etag = response.headers.get('ETag')?.trim().replace(/^"|"$/gu, '');
+  return etag || null;
+}
+
+async function gitContextErrorCode(response: Response): Promise<string | null> {
+  try {
+    const json = await response.json() as { error?: { code?: unknown } };
+    return typeof json.error?.code === 'string' ? json.error.code : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every HTML page the task's Git runner holds. `state` is `pending` while the
+ * runner is still being prepared asynchronously — callers poll until it turns
+ * `ready`. `unavailable` means the task has no Git branch, so there is no
+ * runner to read.
+ */
+export async function fetchProjectGitContextFiles(
+  projectId: string,
+  options?: {
+    signal?: AbortSignal;
+    workspaceContext?: WorkspaceCollabContext | null;
+  },
+): Promise<ProjectGitContextFilesResponse> {
+  try {
+    const resp = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/git-context/files`,
+      {
+        signal: options?.signal,
+        cache: 'no-store',
+        ...(options?.workspaceContext
+          ? { headers: workspaceProjectHeaders(options.workspaceContext) }
+          : {}),
+      },
+    );
+    if (!resp.ok) {
+      return { state: 'unavailable', files: EMPTY_GIT_CONTEXT_FILES, assetPaths: [] };
+    }
+    const json = (await resp.json()) as Partial<ProjectGitContextFilesResponse>;
+    const files = Array.isArray(json.files) ? json.files : EMPTY_GIT_CONTEXT_FILES;
+    const assetPaths = Array.isArray(json.assetPaths)
+      ? json.assetPaths.filter((entry): entry is string => typeof entry === 'string')
+      : [];
+    return {
+      state: json.state === 'ready' || json.state === 'pending' ? json.state : 'unavailable',
+      files,
+      assetPaths,
+      ...(typeof json.caseInsensitivePaths === 'boolean'
+        ? { caseInsensitivePaths: json.caseInsensitivePaths }
+        : {}),
+    };
+  } catch (error) {
+    if (
+      options?.signal?.aborted
+      && error instanceof DOMException
+      && error.name === 'AbortError'
+    ) {
+      throw error;
+    }
+    return { state: 'unavailable', files: EMPTY_GIT_CONTEXT_FILES, assetPaths: [] };
+  }
+}
+
+/** Read one runner page together with the revision a save must be based on. */
+export async function readProjectGitContextFile(
+  projectId: string,
+  relativePath: string,
+  options?: {
+    signal?: AbortSignal;
+    workspaceContext?: WorkspaceCollabContext | null;
+  },
+): Promise<ProjectGitContextFileRead | null> {
+  const url = buildProjectGitContextRawUrl('', projectId, relativePath);
+  if (!url) return null;
+  const response = await fetch(url, {
+    signal: options?.signal,
+    cache: 'no-store',
+    ...(options?.workspaceContext
+      ? { headers: workspaceProjectHeaders(options.workspaceContext) }
+      : {}),
+  });
+  if (!response.ok) return null;
+  return {
+    content: await response.text(),
+    revision: gitContextRevision(response),
+  };
+}
+
+/**
+ * Save an edited repository page. The daemon writes the runner file and keeps
+ * a task-directory copy at the same relative path, so both stay consistent.
+ */
+export async function writeProjectGitContextFile(
+  projectId: string,
+  relativePath: string,
+  content: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+  options?: {
+    expectedRevision?: string | null;
+    overwrite?: boolean;
+  },
+): Promise<ProjectGitContextFileWriteResult> {
+  const url = buildProjectGitContextFileUrl('', projectId, relativePath);
+  if (!url) return { state: 'failed', code: 'INVALID_REQUEST' };
+  const request: ProjectGitContextFileWriteRequest = {
+    content,
+    ...(options?.expectedRevision ? { expectedRevision: options.expectedRevision } : {}),
+    ...(options?.overwrite ? { overwrite: true } : {}),
+  };
+  try {
+    const resp = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}),
+      },
+      body: JSON.stringify(request),
+    });
+    if (resp.ok) {
+      return {
+        state: 'saved',
+        file: (await resp.json()) as ProjectGitContextFileWriteResponse,
+      };
+    }
+    const code = await gitContextErrorCode(resp);
+    // A pending runner is a transient failure, not an edit conflict. Only the
+    // explicit revision-conflict code may preserve the user's draft.
+    if (resp.status === 409 && code === 'GIT_CONTEXT_FILE_CHANGED') {
+      const latest = await readProjectGitContextFile(projectId, relativePath, {
+        workspaceContext,
+      }).catch(() => null);
+      return { state: 'conflict', latest, code };
+    }
+    return { state: 'failed', code };
+  } catch {
+    return { state: 'failed', code: null };
+  }
 }
 
 export function designSystemStaticUrl(

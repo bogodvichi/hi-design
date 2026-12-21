@@ -256,6 +256,41 @@ export interface ProjectGitPullResponse {
   selectedBranch: string;
   upstreamCommit: string;
   fetchedAt: string;
+  /**
+   * Legacy runner-change field kept for older clients. New clients should
+   * prefer `runnerRefresh`, which also distinguishes a completed no-op refresh
+   * from a refresh that failed after the branch fetch succeeded.
+   */
+  runner?: ProjectGitRunnerChange;
+  /** Outcome of the daemon-owned runner refresh after the branch fetch. */
+  runnerRefresh?: ProjectGitRunnerRefreshResult;
+}
+
+/**
+ * Outcome of bringing one task runner up to the fetched origin tip. The pull
+ * itself remains successful when the runner refresh fails.
+ */
+export interface ProjectGitRunnerRefreshResult {
+  state: 'refreshed' | 'failed';
+  /** Repository-relative changes; absent when the refresh failed. */
+  runner?: ProjectGitRunnerChange;
+  /** Safe public failure summary. It never contains the runner absolute path. */
+  error?: string;
+}
+
+/**
+ * Repository-relative paths changed while a task runner caught up with
+ * origin. The daemon never exposes the runner's absolute directory here.
+ */
+export interface ProjectGitRunnerChange {
+  /** Paths whose runner content was replaced with newer repository content. */
+  updatedPaths: string[];
+  /** Paths three-way merged with this task's uncommitted content. */
+  mergedPaths: string[];
+  /** Paths that still need the current agent to resolve a conflict. */
+  conflictedPaths: string[];
+  /** Paths removed from the runner because the repository deleted them. */
+  removedPaths: string[];
 }
 
 export interface ProjectGitCommitRequest {

@@ -29,7 +29,6 @@ import { developmentResultMessage, recordDevelopmentResult } from '../storage/de
 import { assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import {
   developerToolsGitContext,
-  getSharedProjectGitContextCheckout,
   ensureProjectGitRuntimeCheckout,
   projectWorktreePreparationState,
   projectWorktreePreparations,
@@ -43,14 +42,19 @@ import type { RepresentativePageObservation } from '@open-design/contracts';
 import { makeIgnored } from '../project-watchers.js';
 import { isArtifactOutputPath } from '../artifact-output-dirs.js';
 import { isLikelyBlankCover, normalizeProjectCover } from '../artifacts/project-cover.js';
+import {
+  readProjectCover,
+  resolveProjectCoverTempPath,
+  resolveProjectCoverWritePath,
+} from '../artifacts/project-cover-storage.js';
 import { SYNC_KEEPS_UPDATED_AT, updateProject } from '../db.js';
 
 const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
 /** Keep the Run watchdog fed while a daemon-owned compile command owns the turn. */
 const BUILD_COMMAND_KEEPALIVE_INTERVAL_MS = 60_000;
-const sharedCapabilityCheckouts = new Map<string, Promise<void>>();
-const failedCapabilityCheckouts = new Set<string>();
-const completedCapabilityCheckouts = new Set<string>();
+const warmingCapabilityRunners = new Map<string, Promise<void>>();
+const failedCapabilityRunners = new Set<string>();
+const completedCapabilityRunners = new Set<string>();
 /** Debounce before a burst of runtime file events becomes one refresh signal. */
 const PREVIEW_REFRESH_DEBOUNCE_MS = 750;
 
@@ -138,42 +142,57 @@ function persistFrontendCapabilities(
   }
 }
 
-/** Warm a read-only branch checkout without blocking a capability status read. */
-function warmSharedCapabilityCheckout(input: {
-  repositoryUrl: string;
-  branch: string;
+/** Warm this task's runner without blocking a capability status read. */
+function warmCapabilityRunnerCheckout(input: {
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  projectsRoot: string;
   dataDir: string;
+  /** Stop managed previews before a stale runner is rebuilt. */
+  releaseRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+  /** Start mirroring task-directory changes into the warmed runner. */
+  ensureMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
   afterCheckout?: (checkoutPath: string) => Promise<unknown>;
 }): boolean {
-  const cacheKey = `${input.repositoryUrl}\0${input.branch}`;
-  if (sharedCapabilityCheckouts.has(cacheKey) || completedCapabilityCheckouts.has(cacheKey)) {
-    return sharedCapabilityCheckouts.has(cacheKey);
+  const selection = selectedCapabilityBranch(input.metadata);
+  if (!selection) return false;
+  // The runner is per task, so one task's warm-up never satisfies another's.
+  const cacheKey = `${input.projectId}\0${selection.repositoryUrl}\0${selection.branch}`;
+  if (warmingCapabilityRunners.has(cacheKey) || completedCapabilityRunners.has(cacheKey)) {
+    return warmingCapabilityRunners.has(cacheKey);
   }
-  if (failedCapabilityCheckouts.has(cacheKey)) return false;
+  if (failedCapabilityRunners.has(cacheKey)) return false;
 
-  const operation = getSharedProjectGitContextCheckout({
-    repositoryUrl: input.repositoryUrl,
-    branch: input.branch,
+  const operation = ensureProjectGitRuntimeCheckout({
+    metadata: input.metadata,
+    projectId: input.projectId,
+    projectsRoot: input.projectsRoot,
     dataDir: input.dataDir,
-    preferLocalReference: true,
-  }).then(async checkoutPath => {
-    completedCapabilityCheckouts.add(cacheKey);
+    ...(input.releaseRuntimeRoot
+      ? { onStale: (runtimeRoot: string) => input.releaseRuntimeRoot!(runtimeRoot) }
+      : {}),
+    ...(input.ensureMirror
+      ? { onReady: (runnerRoot: string, taskRoot: string) => input.ensureMirror!(taskRoot, runnerRoot) }
+      : {}),
+  }).then(async runnerPath => {
+    if (!runnerPath) return;
+    completedCapabilityRunners.add(cacheKey);
     try {
-      await input.afterCheckout?.(checkoutPath);
+      await input.afterCheckout?.(runnerPath);
     } catch (error) {
       console.warn('[developer-tools] capability scan failed:',
         error instanceof Error ? error.message : error);
     }
   }).catch((error: unknown) => {
-    console.warn('[developer-tools] capability checkout failed:',
+    console.warn('[developer-tools] capability runner warm-up failed:',
       error instanceof Error ? error.message : error);
-    failedCapabilityCheckouts.add(cacheKey);
+    failedCapabilityRunners.add(cacheKey);
   }).finally(() => {
-    if (sharedCapabilityCheckouts.get(cacheKey) === operation) {
-      sharedCapabilityCheckouts.delete(cacheKey);
+    if (warmingCapabilityRunners.get(cacheKey) === operation) {
+      warmingCapabilityRunners.delete(cacheKey);
     }
   });
-  sharedCapabilityCheckouts.set(cacheKey, operation);
+  warmingCapabilityRunners.set(cacheKey, operation);
   return true;
 }
 
@@ -226,7 +245,11 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
    * directories, so file events alone are not a reliable trigger.
    */
   /** Reuse the manual project-cover HDW upload path for preview covers. */
-  syncPreviewCoverToHdw?: (projectId: string, coverBuffer: Buffer, projectDir: string) => Promise<void>;
+  syncPreviewCoverToHdw?: (
+    projectId: string,
+    coverBuffer: Buffer,
+    metadata?: ProjectMetadata | null,
+  ) => Promise<void>;
   /** Notify mounted task lists after a local preview cover digest changes. */
   notifyPreviewCoverChanged?: (projectId: string, coverDigest: string) => void;
   /**
@@ -243,37 +266,50 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   const coverJobs = new Map<string, Promise<void>>();
   const coverForceRequested = new Map<string, boolean>();
+  const coverForcedFollowUps = new Map<string, Promise<void>>();
   const previewWatchers = new Map<string, PreviewWatcherEntry>();
   /** Best-effort preview cover: only replaces a blank or missing cover so a
    * good static-file cover is not overwritten by an unverified screenshot. */
-  async function storePreviewCover(projectId: string, projectDir: string, screenshotBase64: string,
+  async function storePreviewCover(projectId: string, screenshotBase64: string,
+    metadata: ProjectMetadata | null | undefined,
     options: { force?: boolean } = {}): Promise<void> {
-    const coverFile = path.join(projectDir, '.cover.png');
-    let existing: Buffer | undefined;
-    try {
-      existing = await readFile(coverFile);
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-    }
+    const existing = (await readProjectCover(
+      ctx.paths.PROJECTS_DIR,
+      projectId,
+      metadata,
+    ))?.buffer;
     if (!options.force && existing && existing.length > 0 && !await isLikelyBlankCover(existing)) return;
     const buffer = Buffer.from(screenshotBase64, 'base64');
     const normalized = await normalizeProjectCover(buffer);
     if (await isLikelyBlankCover(normalized)) return;
     const digest = createHash('sha256').update(normalized).digest('hex');
-    const tempCoverFile = path.join(projectDir, '.cover.tmp.png');
+    const coverFile = resolveProjectCoverWritePath(
+      ctx.paths.PROJECTS_DIR,
+      projectId,
+      metadata,
+    );
+    const tempCoverFile = resolveProjectCoverTempPath(
+      ctx.paths.PROJECTS_DIR,
+      projectId,
+      metadata,
+    );
+    await mkdir(path.dirname(coverFile), { recursive: true });
     await writeFile(tempCoverFile, normalized);
     await rename(tempCoverFile, coverFile);
     updateProject(ctx.db, projectId, { coverDigest: digest });
-    void ctx.syncPreviewCoverToHdw?.(projectId, normalized, projectDir).catch(() => {});
+    void ctx.syncPreviewCoverToHdw?.(projectId, normalized, metadata).catch(() => {});
     ctx.notifyPreviewCoverChanged?.(projectId, digest);
   }
-  async function hasHealthyCover(projectId: string, projectDir: string): Promise<boolean> {
-    try {
-      const existing = await readFile(path.join(projectDir, '.cover.png'));
-      if (existing.length > 0 && !await isLikelyBlankCover(existing)) return true;
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-    }
+  async function hasHealthyCover(
+    projectId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<boolean> {
+    const existing = (await readProjectCover(
+      ctx.paths.PROJECTS_DIR,
+      projectId,
+      metadata,
+    ))?.buffer;
+    if (existing && existing.length > 0 && !await isLikelyBlankCover(existing)) return true;
     return false;
   }
   /**
@@ -281,17 +317,23 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
    * response. Jobs are conversation-scoped and never delay the API response.
    */
   async function captureCover(projectId: string, key: string, projectDir: string,
+    metadata: ProjectMetadata | null | undefined,
     options: { force?: boolean } = {}): Promise<void> {
     const jobKey = `${projectId}:${key}`;
     const running = coverJobs.get(jobKey);
     if (running) {
-      if (options.force) coverForceRequested.set(jobKey, true);
-      return running;
+      if (!options.force) return running;
+      // An explicit capture must not resolve before its fresh cover lands, so
+      // wait for the forced follow-up the running job schedules.
+      coverForceRequested.set(jobKey, true);
+      return running.catch(() => undefined).then(async () => {
+        await coverForcedFollowUps.get(jobKey);
+      });
     }
     const job = (async () => {
       const started = ctx.developerTools.previewStatus(key, projectDir);
       if (started.state !== 'running' || !started.url) return;
-      if (!options.force && await hasHealthyCover(projectId, projectDir)) return;
+      if (!options.force && await hasHealthyCover(projectId, metadata)) return;
       const observed = await ctx.observePreviewPage(started.url);
       if (observed.state !== 'observed') return;
       const beforeCapture = ctx.developerTools.previewStatus(key, projectDir);
@@ -304,24 +346,38 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       if (afterCapture.state !== 'running' || afterCapture.url !== started.url
         || afterCapture.instanceId !== started.instanceId
         || afterCapture.generation !== started.generation) return;
-      await storePreviewCover(projectId, projectDir, screenshot, options);
+      await storePreviewCover(projectId, screenshot, metadata, options);
     })();
     coverJobs.set(jobKey, job);
     void job.finally(() => {
       if (coverJobs.get(jobKey) === job) coverJobs.delete(jobKey);
       if (coverForceRequested.get(jobKey) === true) {
+        if (coverJobs.has(jobKey)) {
+          // Another job already took over this key; its own completion owns
+          // the forced follow-up, so keep the request pending for it.
+          return;
+        }
         coverForceRequested.delete(jobKey);
-        void captureCover(projectId, key, projectDir, { force: true }).catch(() => {});
+        const followUp = captureCover(projectId, key, projectDir, metadata, { force: true })
+          .catch(() => undefined);
+        coverForcedFollowUps.set(jobKey, followUp);
+        void followUp.finally(() => {
+          if (coverForcedFollowUps.get(jobKey) === followUp) {
+            coverForcedFollowUps.delete(jobKey);
+          }
+        });
       }
     }).catch(() => {});
     return job;
   }
   function schedulePreviewCover(projectId: string, key: string, projectDir: string,
+    metadata: ProjectMetadata | null | undefined,
     options: { force?: boolean } = {}): void {
-    void captureCover(projectId, key, projectDir, options).catch(() => {});
+    void captureCover(projectId, key, projectDir, metadata, options).catch(() => {});
   }
   /** Preview changes happen in the runtime checkout, not the sparse task root. */
-  function watchPreviewFiles(projectId: string, key: string, projectDir: string, runtimeRoot?: string) {
+  function watchPreviewFiles(projectId: string, key: string, projectDir: string,
+    metadata: ProjectMetadata | null | undefined, runtimeRoot?: string) {
     const watchRoot = path.resolve(runtimeRoot ?? projectDir);
     const existing = previewWatchers.get(key);
     if (existing?.runtimeRoot === watchRoot) return;
@@ -346,7 +402,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       // A stopped preview (or a re-pointed watcher) already replaced this
       // entry; the service it was watching is no longer the current one.
       if (previewWatchers.get(key) !== entry) return;
-      schedulePreviewCover(projectId, key, projectDir, { force: true });
+      schedulePreviewCover(projectId, key, projectDir, metadata, { force: true });
       // Refresh is a linked-branch fallback only: a project without a Git
       // branch, or one whose preview is not running, never signals. This
       // path never starts or restarts a service the user stopped.
@@ -476,6 +532,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             projectsRoot: ctx.paths.PROJECTS_DIR,
             dataDir: ctx.paths.RUNTIME_DATA_DIR,
             allowRecreate: false,
+            onStale: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
             onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
           })
         : gitContext?.runtimeRoot ?? null;
@@ -540,27 +597,30 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
                 detectedAt: Date.now(),
               });
             }
-            // The first capability read has no runner yet. Kick off a read-only
-            // shared checkout in the background; the next poll can inspect it.
+            // The first capability read has no runner yet. Warm this task's
+            // runner in the background; the next poll can inspect it.
             if (!runtimeRoot && git && !(status.capabilities.preview && status.capabilities.build)) {
-              if (selection) {
-                const warming = warmSharedCapabilityCheckout({
-                  ...selection,
-                  dataDir: ctx.paths.RUNTIME_DATA_DIR,
-                  afterCheckout: checkoutPath => frontendCapabilities(root, {
-                    directory: checkoutPath,
-                    preparing: false,
-                  }),
-                });
-                status.capabilities.checkoutPending ||= warming;
-              }
+              const warming = warmCapabilityRunnerCheckout({
+                projectId: project.id,
+                metadata: project.metadata,
+                projectsRoot: ctx.paths.PROJECTS_DIR,
+                dataDir: ctx.paths.RUNTIME_DATA_DIR,
+                releaseRuntimeRoot: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
+                ensureMirror: (taskRoot, runnerRoot) =>
+                  ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
+                afterCheckout: runnerPath => frontendCapabilities(root, {
+                  directory: runnerPath,
+                  preparing: false,
+                }),
+              });
+              status.capabilities.checkoutPending ||= warming;
             }
           }
           // Entering a conversation is cheap: keep a healthy existing cover.
           if (status.preview.state === 'running' && status.preview.url) {
             mirrorTaskRootIntoRuntime(root, runtimeRoot);
-            schedulePreviewCover(project.id, key, root);
-            watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
+            schedulePreviewCover(project.id, key, root, project.metadata);
+            watchPreviewFiles(project.id, key, root, project.metadata, runtimeRoot ?? undefined);
           } else {
             void closePreviewWatcher(key);
           }
@@ -595,8 +655,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
           mirrorTaskRootIntoRuntime(root, runtimeRoot);
-          schedulePreviewCover(project.id, key, root, { force: true });
-          watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
+          schedulePreviewCover(project.id, key, root, project.metadata, { force: true });
+          watchPreviewFiles(project.id, key, root, project.metadata, runtimeRoot ?? undefined);
         }
         return res.json({ status });
       };
@@ -713,7 +773,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           key, root, body.instanceId, runtimeRoot ?? undefined,
         ), 'preview');
         case 'capture-cover': {
-          await captureCover(project.id, key, root, { force: true }).catch(() => {});
+          await captureCover(project.id, key, root, project.metadata, { force: true }).catch(() => {});
           return res.json({
             status: await ctx.developerTools.status(key, root, runtimeRoot ?? undefined),
           });

@@ -35,6 +35,27 @@ describe('rootRelativeProjectAssetPath', () => {
     expect(rootRelativeProjectAssetPath('/missing.css', files)).toBeNull();
   });
 
+  it('never guesses that the app route is a project path while the list is unknown', () => {
+    const colliding = new Set([
+      'api/projects/p1/raw/x.css',
+      'artifacts/generated.js',
+      'frames/frame.html',
+    ]);
+    // A repository that really owns these paths stays a project asset: the
+    // file list, not the path shape, decides.
+    expect(rootRelativeProjectAssetPath('/api/projects/p1/raw/x.css', colliding)).toBe(
+      'api/projects/p1/raw/x.css',
+    );
+    expect(rootRelativeProjectAssetPath('/artifacts/generated.js', colliding)).toBe(
+      'artifacts/generated.js',
+    );
+    expect(rootRelativeProjectAssetPath('/frames/frame.html', colliding)).toBe('frames/frame.html');
+    // Without a list the app's own endpoint must not be wrapped a second time.
+    expect(rootRelativeProjectAssetPath('/api/projects/p1/raw/x.css', null)).toBeNull();
+    expect(rootRelativeProjectAssetPath('/artifacts/generated.js', null)).toBe('artifacts/generated.js');
+    expect(rootRelativeProjectAssetPath('/frames/frame.html', null)).toBe('frames/frame.html');
+  });
+
   it('rejects non-root-relative and traversal refs', () => {
     expect(rootRelativeProjectAssetPath('//cdn.example.com/a.css', files)).toBeNull();
     expect(rootRelativeProjectAssetPath('https://x.test/a.css', files)).toBeNull();
@@ -276,6 +297,15 @@ describe('rewriteInlinedCssAssetRefs', () => {
       'b { background: url(data:image/png;base64,xx); } ' +
       'c { background: url(/missing.png); }';
     expect(rewriteInlinedCssAssetRefs(css, 'reference-assets/main.css', files, toRawUrl)).toBe(css);
+  });
+
+  it('leaves unconfirmed refs untouched when membership is required', () => {
+    const css = 'a { background: url("fonts/missing.otf"); }';
+    expect(
+      rewriteInlinedCssAssetRefs(css, 'reference-assets/main.css', files, toRawUrl, {
+        requireMembership: true,
+      }),
+    ).toBe(css);
   });
 
   it('does not touch root-relative refs while the file list is unknown', () => {

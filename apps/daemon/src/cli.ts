@@ -7501,6 +7501,22 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       if (action === 'pull') {
         console.log(`[project] fetched ${data.selectedBranch} at ${data.upstreamCommit} for ${projectId}`);
+        // `runnerRefresh` distinguishes a completed no-op / failed refresh;
+        // `runner` keeps older daemons and clients compatible.
+        const runner = data.runnerRefresh?.runner ?? data.runner;
+        const conflictedPaths = Array.isArray(runner?.conflictedPaths)
+          ? runner.conflictedPaths.filter((value: unknown): value is string => (
+            typeof value === 'string' && value.length > 0
+          ))
+          : [];
+        if (conflictedPaths.length > 0) {
+          console.log(`[project] runner conflicts need resolution: ${conflictedPaths.join(', ')}`);
+        }
+        if (data.runnerRefresh?.state === 'failed') {
+          console.warn(
+            '[project] runner refresh failed after the branch fetch; retry the managed pull',
+          );
+        }
       } else if (action === 'commit') {
         console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
       } else if (action === 'push') {

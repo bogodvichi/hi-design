@@ -82,6 +82,154 @@ describe('file project cover generation', () => {
     }
   });
 
+  it('keeps a Git task cover in the outer root and reads a legacy worktree cover', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-git-manual-cover-'));
+    const projectsDir = path.join(root, 'projects');
+    const id = 'git-manual-cover-project';
+    const outerRoot = path.join(projectsDir, id);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<h1>Git page</h1>');
+    const legacyCover = await coverPng();
+    await writeFile(path.join(worktreeRoot, '.cover.png'), legacyCover);
+    const rawCover = await sharp(Buffer.alloc(16 * 24 * 3, 128), {
+      raw: { width: 16, height: 24, channels: 3 },
+    }).png().toBuffer();
+    const normalizedCover = await normalizeProjectCover(rawCover);
+    const project = {
+      id,
+      name: 'Git manual cover',
+      metadata: {
+        kind: 'other',
+        defaultGitBranch: {
+          repositoryUrl: 'https://example.com/team/repository.git',
+          branch: 'main',
+          worktreeState: 'active',
+        },
+      },
+      coverDigest: null as string | null,
+    };
+    const updateProject = vi.fn((_db: unknown, _id: string, patch: Record<string, unknown>) => Object.assign(project, patch));
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: { sendApiError: (res: express.Response, status: number, code: string, message: string) => res.status(status).json({ code, message }) },
+      paths: { PROJECTS_DIR: projectsDir, RUNTIME_DATA_DIR: root, DESIGN_SYSTEMS_DIR: '', USER_DESIGN_SYSTEMS_DIR: '' },
+      uploads: { upload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() } }, node: { fs },
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => null,
+        updateProject,
+      },
+      projectFiles, documents: {}, artifacts: {},
+      authorizeProjectRequest: async () => true,
+      desktopArtifactExporter: vi.fn(),
+      daemonUrlRef: { current: 'http://127.0.0.1:1234' },
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const base = `http://127.0.0.1:${address.port}/api/projects/${id}`;
+
+      const legacyResponse = await fetch(`${base}/cover`);
+      expect(legacyResponse.status, await legacyResponse.clone().text()).toBe(200);
+      expect(Buffer.from(await legacyResponse.arrayBuffer())).toEqual(legacyCover);
+      await expect(readFile(path.join(outerRoot, '.cover.png'))).rejects.toThrow();
+
+      const response = await fetch(`${base}/cover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: rawCover.toString('base64') }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await readFile(path.join(outerRoot, '.cover.png'))).toEqual(normalizedCover);
+      expect(await readFile(path.join(worktreeRoot, '.cover.png'))).toEqual(legacyCover);
+
+      const outerResponse = await fetch(`${base}/cover`);
+      expect(outerResponse.status, await outerResponse.clone().text()).toBe(200);
+      expect(Buffer.from(await outerResponse.arrayBuffer())).toEqual(normalizedCover);
+
+      const filesResponse = await fetch(`${base}/files`);
+      expect(filesResponse.status, await filesResponse.clone().text()).toBe(200);
+      const { files } = await filesResponse.json() as { files: Array<{ name: string }> };
+      expect(files.map((file) => file.name)).toEqual(['index.html']);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('writes an automatically generated Git task cover outside the worktree', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-git-generated-cover-'));
+    const projectsDir = path.join(root, 'projects');
+    const id = 'git-generated-cover-project';
+    const outerRoot = path.join(projectsDir, id);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<h1>Git page</h1>');
+    const png = await coverPng();
+    const project = {
+      id,
+      name: 'Git generated cover',
+      metadata: {
+        kind: 'other',
+        defaultGitBranch: {
+          repositoryUrl: 'https://example.com/team/repository.git',
+          branch: 'main',
+          worktreeState: 'active',
+        },
+      },
+      coverDigest: null as string | null,
+    };
+    const updateProject = vi.fn((_db: unknown, _id: string, patch: Record<string, unknown>) => Object.assign(project, patch));
+    const exporter = vi.fn(async () => {
+      const output = path.join(root, 'rendered.png');
+      await writeFile(output, png);
+      return { ok: true, path: output };
+    });
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: { sendApiError: (res: express.Response, status: number, code: string, message: string) => res.status(status).json({ code, message }) },
+      paths: { PROJECTS_DIR: projectsDir, RUNTIME_DATA_DIR: root, DESIGN_SYSTEMS_DIR: '', USER_DESIGN_SYSTEMS_DIR: '' },
+      uploads: { upload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() } }, node: { fs },
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => null,
+        updateProject,
+      },
+      projectFiles, documents: {}, artifacts: {},
+      authorizeProjectRequest: async () => true,
+      desktopArtifactExporter: exporter,
+      daemonUrlRef: { current: 'http://127.0.0.1:1234' },
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/${id}/cover/generate?file=index.html`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(project.coverDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(await readFile(path.join(outerRoot, '.cover.png'))).toEqual(png);
+      await expect(readFile(path.join(worktreeRoot, '.cover.png'))).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['text', 'image', 'empty', 'existing', 'missing-file', 'denied'])('repairs a historical cover on read: %s', async (kind) => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-historical-cover-'));
     const projectsDir = path.join(root, 'projects');
