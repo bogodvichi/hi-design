@@ -473,6 +473,7 @@ export function BoardComposerPopover({
   bounds,
   offset,
   docked = false,
+  hidden = false,
   commenting = true,
   initialDraft,
   draftReaderRef,
@@ -551,6 +552,7 @@ export function BoardComposerPopover({
   bounds?: PopoverBounds;
   offset?: PopoverOffset;
   docked?: boolean;
+  hidden?: boolean;
   commenting?: boolean;
   initialDraft?: BoardComposerDraft;
   draftReaderRef?: Ref<() => BoardComposerDraft>;
@@ -624,12 +626,11 @@ export function BoardComposerPopover({
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-    // Key only on `commenting` (which mounts/unmounts the compose section, so
-    // the observed node identity can change). Content-driven size changes —
+    // Reconnect when the popover or its compose section remounts. Content-driven size changes —
     // typing in the textarea, adding images/notes — are reported by the
     // ResizeObserver itself, so listing draft/images/notes here only churned a
     // teardown + re-observe + synchronous getBoundingClientRect on every keystroke.
-  }, [commenting]);
+  }, [commenting, hidden]);
   const measuredPopover = popoverSizeForPositioning(commenting, popoverSize, bounds?.height);
   const maxWidth = bounds?.width ? Math.max(1, bounds.width - POPOVER_PAD * 2) : undefined;
   if (maxWidth !== undefined) measuredPopover.width = Math.min(measuredPopover.width, maxWidth);
@@ -754,7 +755,7 @@ export function BoardComposerPopover({
     return () => document.removeEventListener('pointerdown', handler);
   }, [moreMenuOpen]);
   useEffect(() => {
-    if (!isExistingComment || !editingExistingComment) return;
+    if (hidden || !isExistingComment || !editingExistingComment) return;
     const handler = (event: PointerEvent) => {
       const active = event.target instanceof Node ? event.target : null;
       if (!active) return;
@@ -772,7 +773,8 @@ export function BoardComposerPopover({
     };
     document.addEventListener('pointerdown', handler);
     return () => document.removeEventListener('pointerdown', handler);
-  }, [isExistingComment, editingExistingComment, canEditComment]);
+  }, [hidden, isExistingComment, editingExistingComment, canEditComment]);
+  if (hidden) return null;
   return (
     <div
       ref={popoverRef}

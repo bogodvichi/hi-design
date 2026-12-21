@@ -11837,6 +11837,39 @@ describe('FileViewer tweaks toolbar', () => {
     }
   });
 
+  it.each(['clipped', 'hidden'])('hides and restores the discussion with its %s pin on scroll', async (state) => {
+    const comment: PreviewComment = {
+      id: 'comment-hero', projectId: 'project-1', conversationId: 'conversation-1', filePath: 'preview.html',
+      elementId: 'hero', selector: '[data-od-id="hero"]', label: 'Hero', text: 'Hero', htmlHint: '',
+      position: { anchorId: 'hero', x: 48, y: 64, width: 24, height: 24, contentPoint: { x: 60, y: 76 } },
+      note: 'Review this section', status: 'open', createdAt: 10, updatedAt: 10,
+    };
+    render(<FileViewer projectId={comment.projectId} projectKind="prototype" file={htmlPreviewFile()}
+      liveHtml='<main data-od-id="hero">Hero</main>' previewComments={[comment]} onReplyPreviewComment={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(comment);
+    const marker = 'comment-saved-marker-hero';
+    await focusSavedComment(within(screen.getByTestId(marker)).getByRole('button'), comment);
+    expect(screen.getByTestId('comment-target-overlay')).toBeVisible();
+    fireEvent.change(screen.getByTestId('comment-popover-reply-input'), { target: { value: 'Pending reply' } });
+
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    fireEvent(window, new MessageEvent('message', { source, data: state === 'clipped' ? {
+      type: 'od:comment-content-origins',
+      origins: [{ selector: '', x: 0, y: -200, scaleX: 1, scaleY: 1, clip: { x: 0, y: 200, width: 900, height: 600 } }],
+    } : { type: 'od:comment-visibility', hiddenCommentIds: [comment.id] } }));
+    expect(screen.queryByTestId(marker)).toBeNull();
+    expect(screen.queryByTestId('comment-target-overlay')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Annotation' })).toBeNull();
+
+    reportCommentTargets(comment);
+    expect(screen.getByTestId(marker)).toBeVisible();
+    expect(screen.getByTestId('comment-target-overlay')).toBeVisible();
+    const panel = screen.getByRole('dialog', { name: 'Annotation' });
+    expect(panel).not.toHaveClass('comment-popover-docked');
+    expect(within(panel).getByTestId('comment-popover-reply-input')).toHaveValue('Pending reply');
+  });
+
   it.each(['scrolling', 'zooming'])('projects saved HTML comment points while %s the preview', async (interaction) => {
     const projectId = `saved-comment-point-${interaction}`;
     const target = {

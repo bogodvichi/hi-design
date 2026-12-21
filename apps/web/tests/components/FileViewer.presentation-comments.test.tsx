@@ -547,6 +547,10 @@ describe('FileViewer presentation comments', () => {
       expect(visible.style.maskImage).toBe('');
       home.reply({ hidden: true });
     }
+    const discussion = screen.getByTestId('comment-popover');
+    expect(discussion).toBeVisible();
+    expect(discussion).toHaveClass('comment-popover-docked');
+    expect(discussion).toHaveTextContent(category.note);
     expect(retryFrame.isConnected).toBe(false);
     expect(replay()).toBe(visible);
     expect(projection).toHaveBeenCalledWith({ type: 'od:comment-projection', paused: false }, '*');

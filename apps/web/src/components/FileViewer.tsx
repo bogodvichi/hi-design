@@ -5881,7 +5881,7 @@ function CommentPreviewOverlays({
   activeExistingCommentId = null,
   boardTool,
   showActivePin = false,
-  draftPinClipped,
+  activePinHidden,
   pinBridge,
   contentOrigins,
   scale,
@@ -5903,7 +5903,7 @@ function CommentPreviewOverlays({
   activeExistingCommentId?: string | null;
   boardTool: BoardTool;
   showActivePin?: boolean;
-  draftPinClipped: boolean;
+  activePinHidden: boolean;
   pinBridge: CommentPinBridge | null;
   contentOrigins: readonly CommentContentOrigin[];
   scale: number;
@@ -6072,7 +6072,7 @@ function CommentPreviewOverlays({
       }),
      [visibleComments, pinBridge, contentOrigins, scale, overlayOffset, activeExistingCommentId, hoveredCommentId, onCommentHover],
   );
-  const targetOverlay = activeTarget ?? hoveredTarget;
+  const targetOverlay = activePinHidden ? null : activeTarget ?? hoveredTarget;
   return (
     <div className="comment-overlay-layer" aria-hidden={false}>
       {savedMarkers}
@@ -6085,7 +6085,7 @@ function CommentPreviewOverlays({
           hoveredMemberId={hoveredPodMemberId}
         />
       ) : null}
-     {showActivePin && activeTarget && !activeExistingCommentId && !draftPinClipped
+     {showActivePin && activeTarget && !activeExistingCommentId && !activePinHidden
        && !embeddedDraft ? (
        <div
          className="comment-active-pin"
@@ -16814,10 +16814,10 @@ async function openReviewListModal() {
       },
     };
   })();
-  const dockedComment = activeComposerComment && (activeComposerComment.id === unlocatedCommentId
-    || !activeCommentTargetVisible)
-    ? activeComposerComment : null;
-  const composerTarget = commentFocus ? null : dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
+  const dockedComment = activeComposerComment?.id === unlocatedCommentId ? activeComposerComment : null;
+  const visibleTarget = dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
+  // Keep the thread mounted while its pin is offscreen so unsent replies survive scrolling.
+  const composerTarget = commentFocus ? null : visibleTarget ?? activeComposerComment;
   const commentComposerNode = boardMode && composerTarget ? (
     <BoardComposerPopover
       target={composerTarget}
@@ -16898,6 +16898,7 @@ async function openReviewListModal() {
       }
       bounds={commentComposerPortalMetrics?.bounds ?? commentOverlayBounds}
       docked={Boolean(dockedComment)}
+      hidden={!visibleTarget}
       commenting
     />
   ) : null;
@@ -17030,7 +17031,7 @@ async function openReviewListModal() {
       activeExistingCommentId={activeCommentTarget && activeCommentTargetVisible ? activeComposerComment?.id ?? null : null}
       boardTool={boardTool}
       showActivePin={commentCreateMode && !activeComposerComment}
-      draftPinClipped={Boolean(activePinClipped)}
+      activePinHidden={Boolean(activeCommentTarget && !activeCommentTargetVisible)}
       pinBridge={overlayPinBridge}
       contentOrigins={commentContentOrigins}
       scale={commentOverlayScale}
