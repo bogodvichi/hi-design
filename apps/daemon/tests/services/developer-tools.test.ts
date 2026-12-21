@@ -720,6 +720,7 @@ it('compiles a branch that can only start a local service through static templat
 
   const serviceRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', service: true, buildId: 'build-123',
     existingBuildFile: 'preview-dist/orders.html' });
+  expect(serviceRecompile).toContain('"kind":"runner-file","buildId":"build-123","file":"preview-dist/orders.html"');
   expect(serviceRecompile).toContain('用户通过开发工具发起了「重新编译」');
   expect(serviceRecompile).toContain('任务目录已有成果物 "preview-dist/orders.html"：本次必须实际重新生成并覆盖该文件');
   expect(serviceRecompile).toContain('set-build-output --build-id "build-123" --file "preview-dist/orders.html"');
@@ -738,7 +739,7 @@ it('compiles a branch that can only start a local service through static templat
     expect(prompt).not.toContain('托管预览服务');
     expect(prompt).not.toContain('路径一（存在静态模板）');
   }
-  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('编译成果物统一输出到运行目录根下的 preview-dist/index.html');
   expect(recompile).not.toContain('use-build');
 });
 
@@ -947,7 +948,7 @@ it('routes Git-backed development commands through the task runtime runner', () 
   expect(build).toContain('任务目录只接收编译产出物');
   expect(build).toContain('新增辅助文件必须放在任务专属运行目录内');
   expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
-  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('编译成果物统一输出到运行目录根下的 preview-dist/index.html');
   expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
   expect(build).toContain('begin-build 的 --file 是任务目录内 preview-dist 下的输出相对路径');
   expect(build).toContain('set-build-output --build-id');

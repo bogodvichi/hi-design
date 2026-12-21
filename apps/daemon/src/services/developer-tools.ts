@@ -17,7 +17,7 @@ import { closeStaticPreviewServer, startStaticPreviewServer } from './static-pre
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
-  failCompiledArtifact, resolveCompiledArtifactStatus, syncCompiledArtifactOutputs
+  failCompiledArtifact, resolveCompiledArtifactStatus,
 } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
@@ -463,7 +463,7 @@ export function createDeveloperToolsService(
     async beginBuild(
       key: string,
       root: string,
-      input?: { file: string; sourceFile: string; buildId?: string },
+      input?: { file: string; sourceFile: string; buildId?: string; runId?: string },
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
@@ -585,11 +585,11 @@ export function createDeveloperToolsService(
       sourceFile?: string,
       recipe?: BuildRecipe,
       sourceRoot?: string,
+      runId?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
       if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
-      if (sourceRoot) await syncCompiledArtifactOutputs(sourceRoot, root);
-      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot);
+      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot, { runId });
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {

@@ -1,4 +1,7 @@
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { compiledArtifactPath, COMPILED_OUTPUT_DIRECTORY, assertCompiledOutputFile } from '../artifacts/compiled-artifact.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { TASK_BROWSER_KEYS, type TaskBrowserCommand, type TaskBrowserErrorCode, type TaskBrowserKey,
   type TaskBrowserResponse, type TaskBrowserTarget } from '@open-design/contracts';
@@ -36,6 +39,10 @@ export function parseTaskBrowserCommand(value: unknown): TaskBrowserCommand {
     case 'open': {
       const target = input.target as Record<string, unknown> | undefined;
       if (target?.kind === 'preview') return { operation, target: { kind: target.kind } };
+      if (target?.kind === 'runner-file' && text(target.file, 1024) && text(target.buildId, 128)
+        && target.file === assertCompiledOutputFile(target.file) && !target.file.includes(':')) {
+        return { operation, target: { kind: target.kind, file: target.file, buildId: target.buildId } };
+      }
       if ((target?.kind === 'file' || target?.kind === 'iframe') && text(target.file, 1024)) {
         return { operation, target: { kind: target.kind, file: target.file } };
       }
@@ -88,7 +95,7 @@ function record(session: Session, level: string, message: unknown) {
 function isTargetDocument(session: Session, href: string): boolean {
   const url = URL.parse(href);
   if (!url || !session.url) return false;
-  if (session.target.kind === 'file') {
+  if (isOffline(session.target)) {
     url.hash = '';
     return url.href === session.url.href;
   }
@@ -169,7 +176,7 @@ async function evaluate(session: Session, page: LivePage, frame: TaskFrame, expr
     if (!uniqueContextId) throw new Error('The task document JavaScript context is not ready');
     context = { uniqueContextId };
   }
-  const scope = session.target.kind === 'file'
+  const scope = isOffline(session.target)
     ? `location.href.split('#')[0] === ${JSON.stringify(session.url?.href)}`
     : `new URL(location.href).origin === ${JSON.stringify(session.url?.origin)}`;
   const outcome = await frame.command<{ result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>(
@@ -271,6 +278,26 @@ const failureCodes: Partial<Record<TaskBrowserCommand['operation'], TaskBrowserE
   click: 'INTERACTION_FAILED', hover: 'INTERACTION_FAILED', fill: 'INTERACTION_FAILED', press: 'INTERACTION_FAILED', screenshot: 'SCREENSHOT_FAILED',
 };
 
+function isOffline(target: TaskBrowserTarget): target is { kind: 'file'; file: string } | Extract<TaskBrowserTarget, { kind: 'runner-file' }> {
+  return target.kind === 'file' || target.kind === 'runner-file';
+}
+
+async function restrictRunnerFiles(page: LivePage, directory: string) {
+  // The HTTP proxy cannot mediate file:// subresources or document redirects.
+  page.events.on('Fetch.requestPaused', async ({ requestId, request }) => {
+    let allowed = false;
+    try {
+      const file = fileURLToPath(request.url);
+      const relative = path.relative(directory, file);
+      allowed = !relative.includes(':') && await compiledArtifactPath(directory, relative) === file
+        && (await lstat(file)).isFile();
+    } catch { /* Deny missing files and paths outside the output directory. */ }
+    await page.command(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+      allowed ? { requestId } : { requestId, errorReason: 'AccessDenied' }).catch(() => {});
+  });
+  await page.command('Fetch.enable', { patterns: [{ urlPattern: 'file:*' }] });
+}
+
 export function createTaskBrowserService(profileRoot: string) {
   const sessions = new Map<string, Session>();
 
@@ -297,19 +324,28 @@ export function createTaskBrowserService(profileRoot: string) {
           throw new TaskBrowserError('PREVIEW_NOT_READY', 'Start this conversation’s managed preview before opening the browser');
         }
         session.url = url;
-      } else if (target.kind === 'file') {
-        session.url = pathToFileURL(await taskBrowserHtml(root, target.file));
+      } else if (isOffline(target)) {
+        const file = await taskBrowserHtml(root, target.file);
+        if (target.kind === 'runner-file' && file !== path.join(await realpath(root), assertCompiledOutputFile(target.file))) {
+          throw new Error('Runner HTML must be inside preview-dist without symbolic links');
+        }
+        session.url = pathToFileURL(file);
       } else {
         const frame = await startTaskBrowserFrame(root, target.file);
         session.url = frame.url;
         session.entry = frame.entry;
         teardown = session.closeNetwork = frame.close;
       }
-      const proxy = await startTaskBrowserProxy(target.kind === 'file' ? undefined : session.url);
+      const proxy = await startTaskBrowserProxy(isOffline(target) ? undefined : session.url);
       session.closeNetwork = () => { proxy.close(); teardown?.(); };
       const signal = session.controller.signal;
       signal.throwIfAborted();
       const page = session.page = await openPrivateBrowser(profileRoot, proxy.port, signal);
+      if (target.kind === 'runner-file') {
+        const directory = path.join(await realpath(root), COMPILED_OUTPUT_DIRECTORY);
+        if (!(await lstat(directory)).isDirectory()) throw new Error('Expected a real preview-dist directory');
+        await restrictRunnerFiles(page, directory);
+      }
       page.events.on('Runtime.consoleAPICalled', event => {
         const args: Array<{ value?: unknown; description?: string }> = Array.isArray(event?.args) ? event.args.slice(0, 4) : [];
         record(session, typeof event?.type === 'string' ? event.type : 'log',

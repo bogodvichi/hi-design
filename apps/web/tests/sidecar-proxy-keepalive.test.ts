@@ -122,6 +122,45 @@ async function startProxy(daemonPort: number): Promise<number> {
 }
 
 describe('sidecar daemon proxy keep-alive resilience', () => {
+  it.each(['pending', 'streaming'])('releases %s upstream requests when clients disconnect', async (phase) => {
+    const count = 8;
+    let opened = 0;
+    let closed = 0;
+    const daemon = createHttpServer((_req, res) => {
+      opened++;
+      res.once('close', () => { closed++; });
+      if (phase === 'streaming') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: ready\n\n');
+      }
+    });
+    await new Promise<void>((resolve) => daemon.listen(0, '127.0.0.1', resolve));
+    cleanups.push(async () => {
+      daemon.closeAllConnections();
+      await new Promise<void>((resolve) => daemon.close(() => resolve()));
+    });
+    const port = await startProxy((daemon.address() as AddressInfo).port);
+    const controller = new AbortController();
+    const requests = Array.from({ length: count }, async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: controller.signal });
+        return (await response.body!.getReader().read()).done;
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return undefined;
+      }
+    });
+    try {
+      await expect.poll(() => opened, { timeout: 3000 }).toBe(count);
+      if (phase === 'streaming') expect(await Promise.all(requests)).toEqual(Array(count).fill(false));
+      expect(closed).toBe(0);
+    } finally {
+      controller.abort();
+      await Promise.allSettled(requests);
+    }
+    await expect.poll(() => closed, { timeout: 1500 }).toBe(count);
+  });
+
   it('replays an idempotent request once when the daemon resets a reused pooled socket', async () => {
     const daemon = await startFlakyDaemon();
     cleanups.push(daemon.close);

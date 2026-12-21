@@ -1,3 +1,11 @@
+/** The task-local build record and its temporary writes never belong in the runner. */
+export const COMPILED_ARTIFACT_RECEIPT_FILE = '.od-compiled-artifacts.json';
+
+export function isCompiledArtifactReceiptFile(name: string): boolean {
+  return name === COMPILED_ARTIFACT_RECEIPT_FILE
+    || (name.startsWith(`${COMPILED_ARTIFACT_RECEIPT_FILE}.`) && name.endsWith('.tmp'));
+}
+
 /**
  * Directory names that may hold compiled, deliverable artifacts at any depth
  * under a task root. Shared by artifact discovery and compiled-status reads.

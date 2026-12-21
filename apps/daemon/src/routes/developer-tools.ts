@@ -26,7 +26,7 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { checkRunnerOutput, assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import {
   developerToolsGitContext,
   ensureProjectGitRuntimeCheckout,
@@ -634,6 +634,17 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         const url = preview.state === 'running' ? preview.url ?? undefined : undefined;
         // Workspace authorization awaited I/O. Recheck the grant before creating a browser lease.
         if (!ctx.auth.authorizeToolRequest(req, res, 'developer-tools:execute', { endpoint: DEVELOPER_TOOLS_TOOL_ENDPOINT })) return;
+        if (command.operation === 'open' && command.target.kind === 'runner-file') {
+          if (!runtimeRoot) throw new Error('Runner verification requires a linked Git task');
+          const runner = runtimeRoot;
+          const result = await checkRunnerOutput(root, key, runner, toolGrant.runId, command.target.buildId, command.target.file, async () => {
+            if (!ctx.auth.authorizeToolRequest(req, res, 'developer-tools:execute', { endpoint: DEVELOPER_TOOLS_TOOL_ENDPOINT })) {
+              throw new Error('Run token expired');
+            }
+            return ctx.taskBrowser.execute(toolGrant.runId, runner, command, url);
+          });
+          return res.json(result);
+        }
         const result = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
         return res.json(result);
       }
@@ -751,6 +762,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
           return await finish(await ctx.developerTools.beginBuild(key, root, {
             file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
+            ...(runtimeRoot && toolGrant ? { runId: toolGrant.runId } : {}),
           }, runtimeRoot ?? undefined), 'build');
         case 'set-build-output':
           if (typeof body.buildId !== 'string' || typeof body.file !== 'string') throw new Error('buildId and file are required');
@@ -848,7 +860,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           }
           if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
           const status = await ctx.developerTools.completeBuild(
-            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
+            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined, toolGrant?.runId,
           );
           const completedBuild = status.build;
           if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
@@ -861,6 +873,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }
     } catch (error) {
+      if (res.headersSent) return;
       if (error instanceof TaskBrowserError) {
         return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error.message, { details: { browserCode: error.code } });
       }

@@ -55,7 +55,10 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
-export type TaskBrowserTarget = { kind: 'preview' } | { kind: 'file' | 'iframe'; file: string };
+export type TaskBrowserTarget =
+  | { kind: 'preview' }
+  | { kind: 'file' | 'iframe'; file: string }
+  | { kind: 'runner-file'; file: string; buildId: string };
 export const TASK_BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'] as const;
 export type TaskBrowserKey = typeof TASK_BROWSER_KEYS[number];
 export type TaskBrowserRegion = { x: number; y: number; width: number; height: number };

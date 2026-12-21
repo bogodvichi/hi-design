@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathContains } from '@open-design/platform';
-import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus } from '@open-design/contracts';
+import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, TaskBrowserResponse } from '@open-design/contracts';
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
-import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, COMPILED_ARTIFACT_RECEIPT_FILE as RECEIPT } from '../artifact-output-dirs.js';
 
-// Project-owned build receipt, alongside generated artifact metadata. Hidden from design-file lists.
-const RECEIPT = '.od-compiled-artifacts.json';
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
 const execFileAsync = promisify(execFile);
@@ -29,6 +29,7 @@ type Receipt = {
   recipes?: Record<string, SavedRecipe>;
   /** Internal runner roots for build receipts; not exposed through API DTOs. */
   sourceRoots?: Record<string, string>;
+  runnerChecks?: Record<string, { runId: string; attempt: string; digest?: string }>;
 };
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
@@ -52,8 +53,13 @@ async function mutate(root: string, update: (receipt: Receipt) => Promise<Compil
   const work = previous.catch(() => {}).then(async () => {
     const receipt = await records(root), result = await update(receipt);
     const temporary = path.join(root, `${RECEIPT}.${randomUUID()}.tmp`);
-    await writeFile(temporary, JSON.stringify(receipt, null, 2));
-    await rename(temporary, path.join(root, RECEIPT));
+    try {
+      await writeFile(temporary, JSON.stringify(receipt, null, 2));
+      await renameBuildPath(temporary, path.join(root, RECEIPT));
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => {});
+      throw error;
+    }
     return result;
   });
   locks.set(root, work);
@@ -108,7 +114,7 @@ async function copyOutputTree(source: string, destination: string) {
  * deliverable is kept. Only preview-dist is a deliverable, so dist, build, and
  * output in the runner stay where they are.
  */
-export async function syncCompiledArtifactOutputs(sourceRoot: string, root: string): Promise<string[]> {
+export async function syncCompiledArtifactOutputs(sourceRoot: string, root: string, expectedDigest?: string): Promise<string[]> {
   let canonicalSource: string, canonicalRoot: string;
   try {
     [canonicalSource, canonicalRoot] = [await realpath(sourceRoot), await realpath(root)];
@@ -121,27 +127,138 @@ export async function syncCompiledArtifactOutputs(sourceRoot: string, root: stri
   if (!(await lstat(source).then(info => info.isDirectory(), () => false))) return [];
   const destination = path.join(canonicalRoot, COMPILED_OUTPUT_DIRECTORY);
   if (!pathContains(canonicalRoot, destination)) return [];
-  // Stage the copy first so a failed sync never leaves the task without its deliverable.
-  const staging = path.join(canonicalRoot, `.${COMPILED_OUTPUT_DIRECTORY}.sync-${randomUUID()}.tmp`);
-  await copyOutputTree(source, staging);
-  await replaceDirectory(staging, destination);
+  // Keep staging out of project watchers and the task-to-runner source mirror.
+  const transfers = path.join(canonicalRoot, '.tmp');
+  await mkdir(transfers, { recursive: true });
+  if (!(await lstat(transfers)).isDirectory()) throw new Error('Expected a real build transfer directory');
+  const transfer = await mkdtemp(path.join(transfers, 'preview-dist-'));
+  const staging = path.join(transfer, 'staged');
+  const previous = path.join(transfer, 'previous');
+  let keepPrevious = false;
+  try {
+    await copyOutputTree(source, staging);
+    if (expectedDigest && await deliveryDigest(staging) !== expectedDigest) {
+      throw new Error('Runner output changed after opening. Verify runner-file again');
+    }
+    const inPlace = await renameBuildPath(destination, previous).then(() => {
+      keepPrevious = true;
+      return false;
+    }, error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      if (canCopyAfterRenameFailure(error)) return true;
+      throw error;
+    });
+    if (inPlace) {
+      // A reader can hold the published directory open. Snapshot its contents
+      // before writing into the original directory, whose path stays in place.
+      const previousDigest = await deliveryDigest(destination);
+      await copyOutputTree(destination, previous);
+      if (await deliveryDigest(previous) !== previousDigest) {
+        throw new Error('The previous preview-dist changed while preparing its backup');
+      }
+      keepPrevious = true;
+    }
+    try {
+      if (inPlace) {
+        await replaceOutputContents(staging, destination);
+        if (expectedDigest && await deliveryDigest(destination) !== expectedDigest) {
+          throw new Error('The published preview-dist differs from the verified output');
+        }
+      } else {
+        await publishOutputDirectory(staging, destination);
+      }
+    } catch (error) {
+      if (keepPrevious) {
+        try {
+          if (inPlace) await replaceOutputContents(previous, destination);
+          else await renameBuildPath(previous, destination);
+        } catch (restoreError) {
+          throw new AggregateError([error, restoreError], `Could not publish or restore preview-dist. Previous output retained at ${previous}`);
+        }
+        keepPrevious = false;
+      }
+      throw error;
+    }
+    keepPrevious = false;
+  } finally {
+    const cleanup = keepPrevious ? staging : transfer;
+    await rm(cleanup, OUTPUT_CLEANUP_OPTIONS).catch(error => {
+      console.warn('[compiled-artifact] Could not remove temporary build files:', error);
+    });
+  }
   return [COMPILED_OUTPUT_DIRECTORY];
 }
 
-const RETRYABLE_SYNC_ERRORS = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+const OUTPUT_CLEANUP_OPTIONS = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const;
+const RETRYABLE_SYNC_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
 
-async function replaceDirectory(staging: string, destination: string, attempts = 4): Promise<void> {
+async function renameBuildPath(from: string, to: string) {
   for (let attempt = 1; ; attempt++) {
     try {
-      await rm(destination, { recursive: true, force: true });
-      await rename(staging, destination);
+      await rename(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (attempt >= attempts || !RETRYABLE_SYNC_ERRORS.has(code)) throw error;
-      // Windows can hold a short-lived handle on the old tree, so give it up before retrying.
-      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
+      if (attempt >= 4 || !RETRYABLE_SYNC_ERRORS.has(code)) throw error;
+      await delay(50 * attempt);
     }
+  }
+}
+
+function canCopyAfterRenameFailure(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code ?? '';
+  return process.platform === 'win32' && RETRYABLE_SYNC_ERRORS.has(code);
+}
+
+async function hashOutputFile(file: string) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function replaceOutputContents(source: string, destination: string) {
+  if (!(await lstat(destination)).isDirectory()) throw new Error('Expected a real preview-dist directory');
+  // This fallback runs on Windows, where names differing only by case can refer to the same entry.
+  const existing = new Map((await readdir(destination, { withFileTypes: true }))
+    .map(entry => [entry.name.toLowerCase(), entry]));
+  const incoming = (await readdir(source, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of incoming) {
+    if (!entry.isDirectory() && !entry.isFile()) throw new Error('Expected a regular compiled output entry');
+    const key = entry.name.toLowerCase();
+    let current = existing.get(key);
+    const from = path.join(source, entry.name), to = path.join(destination, entry.name);
+    if (current && (current.name !== entry.name || current.isDirectory() !== entry.isDirectory() || current.isSymbolicLink())) {
+      await rm(path.join(destination, current.name), OUTPUT_CLEANUP_OPTIONS);
+      current = undefined;
+    }
+    if (entry.isDirectory()) {
+      if (!current) await mkdir(to);
+      await replaceOutputContents(from, to);
+    } else if (!current || await hashOutputFile(from) !== await hashOutputFile(to)) {
+      // During recovery, skip unchanged files that may still be held open.
+      await copyFile(from, to);
+    }
+    existing.delete(key);
+  }
+  for (const entry of existing.values()) await rm(path.join(destination, entry.name), OUTPUT_CLEANUP_OPTIONS);
+}
+
+async function publishOutputDirectory(staging: string, destination: string) {
+  try {
+    await renameBuildPath(staging, destination);
+    return;
+  } catch (error) {
+    if (!canCopyAfterRenameFailure(error)) throw error;
+  }
+
+  // Windows can deny a directory rename while its files are still readable.
+  // Exclusive creation keeps a concurrently created destination out of cleanup.
+  await mkdir(destination);
+  try {
+    await copyOutputTree(staging, destination);
+  } catch (error) {
+    await rm(destination, OUTPUT_CLEANUP_OPTIONS);
+    throw error;
   }
 }
 
@@ -492,7 +609,7 @@ export async function abandonCompiledArtifact(root: string, conversationId: stri
 export async function beginCompiledArtifact(
   root: string,
   conversationId: string,
-  input?: { file: string; sourceFile: string; buildId?: string },
+  input?: { file: string; sourceFile: string; buildId?: string; runId?: string },
   sourceRoot?: string,
 ) {
   if (input) {
@@ -516,6 +633,12 @@ export async function beginCompiledArtifact(
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
+    if (input?.buildId && prior) {
+      const owner = receipt.runnerChecks?.[prior.id]?.runId;
+      if ((owner && owner !== input.runId) || (input.runId && prior.status !== 'building')) {
+        throw new Error('Build attempt is no longer current for this Run');
+      }
+    }
     // The deliverable location is fixed. A legacy receipt pointing at another
     // directory is superseded by preview-dist on the next build attempt.
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
@@ -525,6 +648,10 @@ export async function beginCompiledArtifact(
       ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
     if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
+    if (prior && receipt.runnerChecks) delete receipt.runnerChecks[prior.id];
+    if (runnerRoot && input?.runId) {
+      (receipt.runnerChecks ??= Object.create(null))[build.id] = { runId: input.runId, attempt: randomUUID() };
+    }
     receipt.builds[conversationId] = build; return build;
   });
 }
@@ -552,6 +679,58 @@ export async function declareCompiledArtifactOutput(root: string, conversationId
   });
 }
 
+// Fingerprint bytes, not timestamps: the staged copy has different filesystem metadata.
+async function deliveryDigest(directory: string) {
+  const hash = createHash('sha256');
+  async function walk(dir: string) {
+    if (!(await lstat(dir)).isDirectory()) throw new Error('Expected a real preview-dist directory');
+    for (const name of (await readdir(dir)).sort()) {
+      const file = path.join(dir, name);
+      const info = await lstat(file);
+      if (info.isDirectory()) await walk(file);
+      else if (info.isFile()) {
+        hash.update(JSON.stringify([path.relative(directory, file), info.size]));
+        for await (const chunk of createReadStream(file)) hash.update(chunk);
+      } else throw new Error('Runner output must contain only regular files and directories');
+    }
+  }
+  await walk(directory);
+  return hash.digest('hex');
+}
+
+export async function checkRunnerOutput(
+  root: string, conversationId: string, runner: string, runId: string, buildId: string, file: string,
+  open: () => Promise<TaskBrowserResponse>,
+) {
+  const canonical = await realpath(runner);
+  const attempt = randomUUID();
+  function current(receipt: Receipt) {
+    const build = receipt.builds[conversationId];
+    const check = receipt.runnerChecks?.[buildId];
+    if (!build?.inputCaptured || build.id !== buildId || build.status !== 'building'
+      || Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS || build.outputFile !== file
+      || receipt.sourceRoots?.[buildId] !== canonical || !check || check.runId !== runId) {
+      throw new Error('Runner file must match the current Run and begin-build output');
+    }
+    return { build, check };
+  }
+  await mutate(root, receipt => {
+    const { build, check } = current(receipt);
+    check.attempt = attempt;
+    delete check.digest;
+    return build;
+  });
+  const fingerprint = await deliveryDigest(path.join(canonical, COMPILED_OUTPUT_DIRECTORY));
+  const result = await open();
+  if (result.state === 'open') await mutate(root, receipt => {
+    const { build, check } = current(receipt);
+    if (check.attempt !== attempt) throw new Error('Build verification was superseded');
+    check.digest = fingerprint;
+    return build;
+  });
+  return result;
+}
+
 export async function completeCompiledArtifact(
   root: string,
   conversationId: string,
@@ -560,17 +739,30 @@ export async function completeCompiledArtifact(
   sourceFile = 'index.html',
   recipe?: BuildRecipe,
   sourceRoot?: string,
+  sync?: { runId?: string | undefined },
 ) {
-  const target = await compiledArtifactPath(root, file), info = await lstat(target);
+  if (path.isAbsolute(file)) throw new Error('Expected a task-relative path');
+  const pending = sourceRoot || sync?.runId ? await records(root) : undefined;
+  const verification = pending?.runnerChecks?.[buildId];
+  if (sync && sourceRoot && !verification) {
+    const build = pending?.builds[conversationId];
+    if (build?.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    await syncCompiledArtifactOutputs(sourceRoot, root);
+  }
+  if (verification && (!verification.digest || !sourceRoot || verification.runId !== sync?.runId)) {
+    throw new Error('Open the current runner-file before completing this build');
+  }
+  const outputRoot = verification && sourceRoot ? sourceRoot : root;
+  const target = await compiledArtifactPath(outputRoot, file), info = await lstat(target);
   const sourceTarget = await compiledArtifactPath(sourceRoot ?? root, sourceFile);
   if (target === sourceTarget) throw new Error('Compiled output must not overwrite the source entry');
-  if (sourceRoot && pathContains(await realpath(sourceRoot), target)) {
+  if (!verification && sourceRoot && pathContains(await realpath(sourceRoot), target)) {
     throw new Error('Compiled output must be copied into the task directory');
   }
   if (!/\.html?$/i.test(file) || !info.isFile() || info.size > 64 * 1024 * 1024) throw new Error('Expected an HTML file of at most 64 MiB');
   const buffer = await readFile(target);
   assertStandaloneHtml(buffer);
-  const relative = assertCompiledOutputFile(path.relative(await realpath(root), target).split(path.sep).join('/'));
+  const relative = assertCompiledOutputFile(path.relative(await realpath(outputRoot), target).split(path.sep).join('/'));
   const sourceRelative = path.relative(await realpath(sourceRoot ?? root), sourceTarget).split(path.sep).join('/');
   let saved: SavedRecipe | undefined;
   if (recipe !== undefined) {
@@ -584,8 +776,7 @@ export async function completeCompiledArtifact(
   const input = await sourceDigest(sourceRoot ?? root, relative);
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
   const currentEnvironment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
-  const treeDigest = await outputTreeDigest(root);
-  return mutate(root, receipt => {
+  return mutate(root, async receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
     if (!build.inputCaptured) throw new Error('Capture inputs with begin-build before compiling or verifying this artifact');
@@ -596,6 +787,19 @@ export async function completeCompiledArtifact(
       && !sameBuildEnvironment(build.environment, currentEnvironment)) {
       throw new Error('Build environment changed; begin a new build');
     }
+    const live = receipt.runnerChecks?.[buildId];
+    if (live && !verification) throw new Error('Run verification is required');
+    if (verification) {
+      if (!runnerRoot || receipt.sourceRoots?.[buildId] !== runnerRoot || live?.attempt !== verification.attempt
+        || live.digest !== verification.digest || Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS) {
+        throw new Error('Build verification was superseded');
+      }
+      if (!(await syncCompiledArtifactOutputs(runnerRoot, root, verification.digest)).length) {
+        throw new Error('Runner output is missing');
+      }
+      if (receipt.runnerChecks) delete receipt.runnerChecks[buildId];
+    }
+    const treeDigest = await outputTreeDigest(root);
     Object.assign(build, { status: 'ready', sourceFile: sourceRelative, outputFile: relative,
       sourceDigest: input, outputDigest: digest(buffer), outputTreeDigest: treeDigest,
       completedAt: Date.now(), error: null });
