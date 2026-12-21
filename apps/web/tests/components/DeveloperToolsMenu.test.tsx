@@ -245,6 +245,60 @@ it('offers compilation for a branch that can only start a local service', async 
   expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
 });
 
+it('compiles automatically after a service-only preview has started', async () => {
+  state.capabilities = { preview: false, build: false, service: true, checkoutPending: false };
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({
+    status: { ...state, preview: { ...state.preview, state: 'stopped', generation: 0 } },
+    prompt: 'AI:prompt-preview',
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
+  expect(onPrompt).not.toHaveBeenCalledWith('AI:prompt-build', 'build');
+
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/', generation: 1 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  const buildRequests = vi.mocked(requestDeveloperTools).mock.calls
+    .filter(([, , , action]) => action?.action === 'prompt-build');
+  expect(buildRequests).toHaveLength(1);
+  expect(onPrompt).toHaveBeenNthCalledWith(2, 'AI:prompt-build', 'build');
+});
+
+it('does not compile automatically after restarting a service-only preview', async () => {
+  state.capabilities = { preview: false, build: false, service: true, checkoutPending: false };
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/',
+    canRestart: true, generation: 1 });
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({
+    status: { ...state, preview: { ...state.preview, state: 'running',
+      url: 'http://127.0.0.1:5174/', generation: 2 } },
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Restart' })); await settle();
+  const restartRequests = vi.mocked(requestDeveloperTools).mock.calls
+    .filter(([, , , action]) => action?.action === 'restart');
+  expect(restartRequests).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  const buildRequests = vi.mocked(requestDeveloperTools).mock.calls
+    .filter(([, , , action]) => action?.action === 'prompt-build');
+  expect(buildRequests).toHaveLength(0);
+  expect(onPrompt).not.toHaveBeenCalled();
+});
+
+it('does not compile automatically after an ordinary preview has started', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({
+    status: { ...state, preview: { ...state.preview, state: 'starting', generation: 1 } },
+    prompt: 'AI:prompt-preview',
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
+
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5175/', generation: 1 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(onPrompt).toHaveBeenCalledOnce();
+});
+
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {
   state.preview.state = 'failed'; state.preview.error = 'previous attempt failed';
   view(); await settle(); menu();

@@ -114,6 +114,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const callbacks = useRef(props); callbacks.current = props;
   type Pending = { since: number; generation: number; buildId?: string };
   const pending = useRef(new Map<'preview' | 'build', Pending>());
+  const autoCompileAfterPreview = useRef(false);
   const releasePreparation = useRef<(() => void) | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
@@ -125,6 +126,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         callbacks.current.onOpenPreview(next.preview.url);
       } else if (next.preview.generation > previewRequest.generation && next.preview.state === 'failed') {
         pending.current.delete('preview'); setPreparingPreview(false);
+        autoCompileAfterPreview.current = false;
         callbacks.current.onError(localizeDeveloperToolsError(next.preview.error, t, 'developerTools.failed'));
       } else if (Date.now() - previewRequest.since > 15 * 60_000) {
         pending.current.delete('preview'); setPreparingPreview(false);
@@ -152,6 +154,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const controller = new AbortController(); lifecycle.current = controller;
     setBusy({ preview: null, build: false });
     setPreparingPreview(false);
+    autoCompileAfterPreview.current = false;
     return () => {
       controller.abort(); pending.current.clear();
       // A conversation switch must never leave the chat locked by a
@@ -216,15 +219,20 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         if (!controller.signal.aborted && outcome === 'restore-draft') {
           pending.current.delete(kind);
           if (kind === 'preview') setPreparingPreview(false);
+          if (kind === 'preview') autoCompileAfterPreview.current = false;
         }
       } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
-        else props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.failed'));
+        else {
+          if (kind === 'preview') autoCompileAfterPreview.current = false;
+          props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.failed'));
+        }
       }
     } catch (error) {
       if (!controller.signal.aborted) {
         pending.current.delete(kind);
         if (kind === 'preview') setPreparingPreview(false);
+        if (kind === 'preview') autoCompileAfterPreview.current = false;
         if (timedOut) props.onError(t('developerTools.preparationTimeout'));
         else {
           markDeveloperToolsStatusUnavailable(statusInput);
@@ -286,6 +294,25 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   useEffect(() => {
     if (!hasActions || detecting) setOpen(false);
   }, [detecting, hasActions]);
+  // Service previews are started first; their mandatory offline compilation
+  // follows only after the daemon confirms the preview is running.
+  useEffect(() => {
+    if (!autoCompileAfterPreview.current) return;
+    if (preview?.state === 'failed') {
+      autoCompileAfterPreview.current = false;
+      return;
+    }
+    if (preview?.state !== 'running' || !preview.url) return;
+    if (busy.preview || busy.build || preparingPreview || locked) return;
+    autoCompileAfterPreview.current = false;
+    if (capabilities?.service !== true) return;
+    if (props.aiDisabled) {
+      props.onError(t('developerTools.chatUnavailable'));
+      return;
+    }
+    void run({ action: 'prompt-build' });
+  }, [busy.build, busy.preview, capabilities?.service, locked, preparingPreview,
+    preview?.state, preview?.url, props.aiDisabled]);
   if (!hasActions && !capabilities?.checkoutPending) return null;
 
   const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
@@ -308,18 +335,25 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           onClick={() => {
             pending.current.delete('preview');
             setPreparingPreview(false);
+            autoCompileAfterPreview.current = false;
             void run({ action: 'stop' });
           }}>
           <RemixIcon name={preview?.ownership === 'external' ? 'stop-line' : 'stop-circle-line'} size={16} />
           {t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop')}
         </Button> : null}
         {canStartNow ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
-          onClick={() => void run({ action: 'prompt-preview' })}>
+          onClick={() => {
+            autoCompileAfterPreview.current = capabilities?.service === true;
+            void run({ action: 'prompt-preview' });
+          }}>
           <RemixIcon name="play-line" size={16} />
           {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.preview.start')}
         </Button> : null}
         {preview?.canRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
-          onClick={() => void run({ action: 'restart' })}>
+          onClick={() => {
+            autoCompileAfterPreview.current = false;
+            void run({ action: 'restart' });
+          }}>
           <RemixIcon name="restart-line" size={16} />{t('developerTools.restart')}
         </Button> : null}
       </div> : null}

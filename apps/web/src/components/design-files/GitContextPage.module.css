@@ -14,8 +14,8 @@
   width: 22px;
   height: 22px;
   border-radius: var(--radius-xs, 4px);
-  background: color-mix(in srgb, #fff 92%, transparent);
+  background: var(--green-bg);
   box-shadow: var(--shadow-xs);
-  color: var(--text-muted);
+  color: var(--green);
   pointer-events: none;
 }
