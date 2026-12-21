@@ -528,6 +528,8 @@ export interface OpenCodeConfigBuildOptions {
   allowedDirectories?: string[];
   workingDirectory?: string;
   readOnlyExternalDirectories?: string[];
+  /** Approved children of otherwise read-only linked folders, for this action only. */
+  writableSubdirectories?: string[];
   extraConfig?: Record<string, unknown>;
 }
 
@@ -577,12 +579,13 @@ export function buildOpenCodeMcpConfigContent(
     : undefined;
   // OpenCode v1 uses absolute paths for external_directory and
   // worktree-relative paths for its read and edit tools.
-  const readOnlyPaths = openCodeDirectoryPatterns(
-    readOnlyDirectories.flatMap((dir) => [
+  const toolPaths = (directories: string[]) => openCodeDirectoryPatterns(
+    directories.flatMap((dir) => [
       dir,
       path.relative(worktree ?? path.parse(dir).root, dir),
     ]),
   );
+  const readOnlyPaths = toolPaths(readOnlyDirectories);
   const extraConfig = options.extraConfig ?? {};
   if (
     Object.keys(mcp).length === 0 &&
@@ -600,6 +603,8 @@ export function buildOpenCodeMcpConfigContent(
     if (readOnlyPaths.length > 0) {
       permission.read = appendOpenCodePathRules(permission.read, readOnlyPaths, 'allow');
       permission.edit = appendOpenCodePathRules(permission.edit, readOnlyPaths, 'deny');
+      const writablePaths = toolPaths(normalizeOpenCodeDirectories(options.writableSubdirectories));
+      if (writablePaths.length) permission.edit = appendOpenCodePathRules(permission.edit, writablePaths, 'allow');
     }
     config.permission = permission;
   }

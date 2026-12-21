@@ -888,6 +888,9 @@ export function ChatPane({
     enabled: !viewerOnly,
     onResolved: onLinkedDirAccessResolved ?? onProjectMetadataChange,
   });
+  const latestUserMessageId = linkedDirAccess.requests.length
+    ? [...messages].reverse().find(message => message.role === 'user')?.id
+    : undefined;
   const linkedDirDecisions = useMemo(() => {
     const replies = displayMessages.filter(message => message.role === 'assistant').reverse();
     const byMessageId = new Map<string, LinkedDirAccessDecision[]>();
@@ -2968,7 +2971,8 @@ export function ChatPane({
           {projectId && !viewerOnly && (
             <LinkedDirAccessApproval
               requests={linkedDirAccess.requests.filter(request =>
-                request.projectId === projectId && (!request.conversationId || request.conversationId === activeConversationId),
+                request.projectId === projectId && (!request.conversationId || request.conversationId === activeConversationId)
+                && (!request.userMessageId || request.userMessageId === latestUserMessageId),
               )}
               busyId={linkedDirAccess.busyId}
               failed={linkedDirAccess.failed}

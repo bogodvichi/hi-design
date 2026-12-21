@@ -46,8 +46,8 @@ import {
   mimeFor,
   usesProjectGitWorktree,
 } from '../../projects.js';
+import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
-import { isBlockedWriteGrantDir } from '../../linked-dirs.js';
 import {
   LINKED_DIR_ACCESS_REQUEST_EVENT,
   LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
@@ -62,11 +62,14 @@ import {
   createLinkedDirAccessRequest,
   getLinkedDirAccessDecision,
   getLinkedDirAccessRequest,
+  getRunLinkedDirAccess,
+  isCurrentDirectoryAction,
   listLinkedDirAccessDecisions,
   listPendingLinkedDirAccessRequests,
   normalizeLinkedDirAccessReason,
   recordLinkedDirAccessDecision,
   resolveLinkedDirAccessRequest,
+  resolveWritableLinkedDir as resolveLinkedDirWriteTarget,
 } from '../../services/linked-dir-access-requests.js';
 import { isLikelyBlankCover, normalizeProjectCover, renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
@@ -7608,18 +7611,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
 
   /** Canonical path a grant may be recorded against, or why the directory is refused. */
   function resolveWritableLinkedDir(rawDir: string): { canonical: string } | { error: string } {
-    const validated = validateLinkedDirs([rawDir.trim()]);
-    const canonical = validated.dirs?.[0];
-    if (validated.error || !canonical) {
-      return { error: validated.error ?? 'directory does not exist or is not accessible' };
-    }
-    if (locationOverlapsDaemonData(canonical)) {
-      return { error: 'linked dir cannot overlap daemon data' };
-    }
-    if (isBlockedWriteGrantDir(canonical)) {
-      return { error: 'cannot grant write access to the home directory or a credential directory' };
-    }
-    return { canonical };
+    return resolveLinkedDirWriteTarget(rawDir, ctx.paths.RUNTIME_DATA_DIR_CANONICAL || ctx.paths.RUNTIME_DATA_DIR);
   }
 
   /** Links the directory (if it was not linked yet) and adds it to the write whitelist. */
@@ -7668,7 +7660,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     req: Request,
     res: Response,
     projectId: string,
-  ): Promise<{ source: 'agent' | 'cli'; conversationId?: string; assistantMessageId?: string } | null> {
+  ): Promise<{
+    source: 'agent' | 'cli'; conversationId?: string; assistantMessageId?: string;
+    turnId?: string; userMessageId?: string; writableDirs?: readonly string[];
+  } | null> {
     const grant = ctx.auth?.optionalToolGrantFromRequest?.(req);
     if (grant) {
       if (ctx.auth?.requestProjectOverride?.(projectId, grant.projectId)) {
@@ -7680,6 +7675,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return {
           source: 'agent',
           conversationId: run.conversationId,
+          ...getRunLinkedDirAccess(run),
           ...(typeof run.assistantMessageId === 'string' && run.assistantMessageId
             ? { assistantMessageId: run.assistantMessageId }
             : {}),
@@ -7790,9 +7786,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if ('error' in resolved) {
         return sendApiError(res, 400, 'INVALID_LINKED_DIR', resolved.error);
       }
-      // Already whitelisted: there is nothing for the user to decide and the
-      // requester may go ahead. A directory is never asked about twice.
-      if (linkedDirStringList(existing.metadata?.linkedWritableDirs).includes(resolved.canonical)) {
+      const writableDirs = requester.source === 'agent'
+        ? requester.writableDirs ?? []
+        : linkedDirStringList(existing.metadata?.linkedWritableDirs);
+      if (writableDirs.some(dir => dir === resolved.canonical || isInsideDirectory(dir, resolved.canonical))) {
         const body: CreateLinkedDirAccessRequestResponse = { request: null, alreadyGranted: true };
         return res.json(body);
       }
@@ -7828,7 +7825,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if (!requester) return;
       res.setHeader('Cache-Control', 'no-store');
       const body: LinkedDirAccessRequestsResponse = {
-        requests: listPendingLinkedDirAccessRequests(projectId),
+        requests: listPendingLinkedDirAccessRequests(projectId).filter(request => isCurrentDirectoryAction(db, request)),
         ...(requester.source === 'cli' ? { decisions: listLinkedDirAccessDecisions(db, projectId) } : {}),
       };
       return res.json(body);
@@ -7896,7 +7893,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         }
         return sendApiError(res, 404, 'NOT_FOUND', 'request not found');
       }
-      if (pending.status !== 'pending') {
+      if (pending.status !== 'pending' || (approve && !isCurrentDirectoryAction(db, pending))) {
         return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
       }
 
@@ -7938,7 +7935,9 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       }
       const request: LinkedDirAccessDecision = { ...pending, status: 'approved', resolvedAt };
       const project = db.transaction(() => {
-        const updated = grantLinkedDirWrite(projectId, resolved.canonical);
+        const updated = pending.source === 'agent' && pending.turnId
+          ? existing
+          : grantLinkedDirWrite(projectId, resolved.canonical);
         if (updated) recordLinkedDirAccessDecision(db, request);
         return updated;
       })();
@@ -7946,7 +7945,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
       resolveLinkedDirAccessRequest(projectId, pending.requestId, 'approved', resolvedAt);
-      ctx.notifyProjectMetadataChanged?.(projectId);
+      if (project !== existing) ctx.notifyProjectMetadataChanged?.(projectId);
       emitLinkedDirAccessEvent(projectId, {
         type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
         projectId,

@@ -815,7 +815,17 @@ import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
 import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
 import { selectProjectCoverEntry } from './artifacts/project-cover.js';
-import { matchesConversationOutput, rememberConversationOutputFiles, resolveConversationOutputTargets } from './artifacts/conversation-output-folders.js';
+import { LINKED_DIR_ACCESS_REQUEST_EVENT } from '@open-design/contracts';
+import {
+  createLinkedDirAccessRequest,
+  deniedWriteDirectory,
+  existingWriteDirectory,
+  previousWriteTargets,
+  getRunLinkedDirAccess,
+  resolveWritableLinkedDir,
+  setRunLinkedDirAccess,
+} from './services/linked-dir-access-requests.js';
+import { continuesPreviousWrite, matchesConversationOutput, rememberConversationOutputFiles, requestsLinkedFolderWrite, resolveConversationOutputTargets } from './artifacts/conversation-output-folders.js';
 import { OFFLINE_EXTERNAL_OUTPUT_PROMPT } from './prompts/offline-external-output.js';
 import { captureOfflinePage } from './browser/offline-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
@@ -12348,19 +12358,84 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let runContextPrompt = nativePromptCore
       ? renderSelectedMcpRunContextPrompt(context, projectRecord?.metadata)
       : renderRunContextPrompt(context, projectRecord?.metadata);
-   const linkedDirs = (() => {
+    const linkedDirs = (() => {
       if (!Array.isArray(projectRecord?.metadata?.linkedDirs)) return [];
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
-    // The subset of linked directories the user explicitly authorized the
-    // agent to write to. A grant only counts while its directory is still
-    // linked, so a stale entry can never widen the agent's reach.
-    const linkedWritableDirs = (() => {
-      if (!Array.isArray(projectRecord?.metadata?.linkedWritableDirs)) return [];
-      const v = validateLinkedDirs(projectRecord.metadata.linkedWritableDirs);
-      return (v.dirs ?? []).filter((dir) => linkedDirs.includes(dir));
-    })();
+    const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
+      ? resolveProjectWorktreeRoot(
+        PROJECTS_DIR,
+        projectRecord.id,
+        projectRecord.metadata,
+      )
+      : null;
+    const internalOutputRoots = [cwd, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean)
+      .flatMap(root => [root, ...(validateLinkedDirs([root]).dirs ?? [])]);
+    const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
+      root === location || isInsideDirectory(root, location),
+    );
+    // Each user action starts read-only, including projects with legacy grants.
+    // Only the continuation validated by the runs route carries approvals.
+    const directoryAction = getRunLinkedDirAccess(run) ?? {
+      turnId: run.id, userMessageId: chatBody.userMessageId, writableDirs: [],
+    };
+    setRunLinkedDirAccess(run, directoryAction);
+    const linkedWritableDirs = directoryAction.writableDirs;
+    for (const dir of linkedWritableDirs) {
+      const target = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      if ('error' in target || target.canonical !== dir) {
+        return failRun('INVALID_LINKED_DIR', 'The approved directory is no longer available.');
+      }
+    }
+    const linkedUserTurn = run.conversationId && directoryAction.userMessageId
+      ? getMessage(db, directoryAction.userMessageId, run.conversationId) : null;
+    const outputInstruction = linkedUserTurn?.role === 'user' && typeof linkedUserTurn.content === 'string'
+      ? linkedUserTurn.content
+      : typeof currentPrompt === 'string' && currentPrompt.trim() ? currentPrompt
+        : typeof message === 'string' ? message : '';
+    let outputTargets = run.projectId && run.conversationId
+      ? await resolveConversationOutputTargets(outputInstruction, cwd) : [];
+    if (outputTargets.length === 0 && linkedDirs.length === 1 && requestsLinkedFolderWrite(outputInstruction)) {
+      outputTargets = [{ root: linkedDirs[0] }];
+    }
+    if (!outputTargets.length && run.projectId && run.conversationId && directoryAction.userMessageId
+      && continuesPreviousWrite(outputInstruction)) {
+      outputTargets = previousWriteTargets(db, run.projectId, run.conversationId, directoryAction.userMessageId)
+        .filter(({ root }) => fs.existsSync(root));
+    }
+    const requiresDirectoryApproval = (dir: string) => !isInternalOutput(dir)
+      && !linkedWritableDirs.some(root => root === dir || isInsideDirectory(root, dir));
+    const canAskForWrite = cwd && run.projectId && run.conversationId && run.assistantMessageId
+      && !run.cancelRequested && titleGeneration !== true && runSessionMode !== 'plan';
+    const waitingForAccess = { type: 'text_delta', delta: String(locale).startsWith('zh')
+      ? '等待确认目录写入权限。' : 'Waiting for directory write approval.' };
+    const askForDirectoryWrite = (target: string) => {
+      const dir = existingWriteDirectory(target);
+      const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      if ('error' in resolved || !requiresDirectoryApproval(resolved.canonical)) return false;
+      const { request, created } = createLinkedDirAccessRequest({
+        projectId: run.projectId, conversationId: run.conversationId, assistantMessageId: run.assistantMessageId,
+        turnId: directoryAction.turnId, userMessageId: directoryAction.userMessageId,
+        source: 'agent', dir, canonicalDir: resolved.canonical, reason: null,
+      });
+      if (created) emitProjectEvent(run.projectId, {
+        type: LINKED_DIR_ACCESS_REQUEST_EVENT, projectId: run.projectId, requestId: request.requestId, at: Date.now(),
+      });
+      return true;
+    };
+    // Ask one directory at a time. On approval the same user message is
+    // evaluated again, skipping only directories approved for this action.
+    if (canAskForWrite && !strategyTaskAtStart) {
+      for (const { root } of outputTargets) {
+        if (!requiresDirectoryApproval(root)) continue;
+        if (!askForDirectoryWrite(root)) continue;
+        persistRunEventToAssistantMessage(db, run, 'agent', waitingForAccess);
+        design.runs.emit(run, 'agent', waitingForAccess);
+        finalizeRunMessageEvents(db, run);
+        return design.runs.finish(run, 'succeeded', 0, null);
+      }
+    }
     const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
       (def.id === 'opencode' || def.id === 'byok-opencode');
     const cwdHint = [
@@ -12369,8 +12444,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : '',
       windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
     ].filter(Boolean).join('\n\n');
-    const readOnlyLinkedDirs = linkedDirs.filter((d) => !linkedWritableDirs.includes(d));
-   const linkedDirsHint = (() => {
+    const readOnlyLinkedDirs = linkedDirs.filter(requiresDirectoryApproval);
+    const linkedDirsHint = (() => {
       const sections: string[] = [];
       if (readOnlyLinkedDirs.length > 0) {
         sections.push(
@@ -12380,8 +12455,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             readOnlyLinkedDirs.map((d) => `- \`${d}\``).join('\n')
           }`,
         );
+      }
+      if (canAskForWrite) {
         sections.push(
-          'If the task needs you to write in one of those folders, ask first: '
+          'For every user request, check all intended write destinations before using any tool, including shell commands. '
+          + 'Before creating, editing, moving or deleting anything in a linked or other external directory outside the task workspace and its repository, '
+          + 'request approval for each required directory unless it is listed as writable for this action. Previous actions do not grant access. Use '
           + `\`od project linked-dir-access ${projectRecord?.id ?? '<projectId>'} "<dir>" --writable --reason "<why>"\`. `
           + 'If the request is pending, finish this turn with a brief summary of the remaining work. '
           + 'The user answers with a confirmation button in the chat. Approval starts a new turn with updated permissions. '
@@ -12399,13 +12478,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       return sections.length > 0 ? `\n\n${sections.join('\n\n')}` : '';
     })();
-   const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
-      ? resolveProjectWorktreeRoot(
-        PROJECTS_DIR,
-        projectRecord.id,
-        projectRecord.metadata,
-      )
-      : null;
     const linkedDirectoryReferences = cwd
       ? `${linkedDirsHint}\n\n${OFFLINE_EXTERNAL_OUTPUT_PROMPT}\n\n`
       : linkedDirsHint;
@@ -12934,14 +13006,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             .then((before) => ({ cwd, before }))
             .catch(() => null)
         : Promise.resolve(null);
-    const linkedUserTurn = run.conversationId && typeof chatBody.userMessageId === 'string'
-      ? getMessage(db, chatBody.userMessageId, run.conversationId) : null;
-    const outputInstruction = linkedUserTurn?.role === 'user' && typeof linkedUserTurn.content === 'string'
-      ? linkedUserTurn.content
-      : typeof currentPrompt === 'string' && currentPrompt.trim() ? currentPrompt
-        : typeof message === 'string' ? message : '';
-    let outputTargets = run.projectId && run.conversationId
-      ? await resolveConversationOutputTargets(outputInstruction, cwd) : [];
     if (outputTargets.length === 0 && run.projectId && run.conversationId
       && (chatBody.linkedDirAccessRequestId || /^\s*(?:继续|接着|修改|更新|continue\b|resume\b|update\b|revise\b)/i.test(outputInstruction))) {
       const recentUserTurns = db.prepare(`
@@ -12954,10 +13018,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         if (outputTargets.length > 0) break;
       }
     }
-    const internalOutputRoots = [cwd, projectOutputContainmentRoot, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean);
-    const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
-      root === location || isInsideDirectory(root, location),
-    );
     const trackableLinkedDirs = [...new Set([...linkedWritableDirs, ...outputTargets.map(target => target.root)])].filter(dir =>
       !isBlockedWriteGrantDir(dir) && !isInternalOutput(dir),
     );
@@ -13179,7 +13239,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       );
       if (files.length > 0) {
         if (run.projectId && run.conversationId) {
-          rememberConversationOutputFiles(db, run.projectId, run.conversationId, outputTargets, files);
+          rememberConversationOutputFiles(db, run.projectId, run.conversationId, [
+            ...outputTargets,
+            ...linkedWritableDirs.filter(root => !linkedDirs.includes(root)).map(root => ({ root })),
+          ], files);
         }
         const payload = { type: 'linked_files_changed', files };
         persistRunEventToAssistantMessage(db, run, 'agent', payload);
@@ -13222,7 +13285,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
-        linkedDirs,
         linkedWritableDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
@@ -14582,7 +14644,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           {
             allowedDirectories: [effectiveCwd, ...extraAllowedDirs],
             workingDirectory: effectiveCwd,
-            readOnlyExternalDirectories: [path.dirname(OD_BIN)],
+            readOnlyExternalDirectories: [path.dirname(OD_BIN), ...readOnlyLinkedDirs],
+            writableSubdirectories: linkedWritableDirs.filter(dir =>
+              readOnlyLinkedDirs.some(root => isInsideDirectory(root, dir))),
             ...(byokOpenCodeProvider
               ? { extraConfig: byokOpenCodeProvider.config }
               : {}),
@@ -16510,7 +16574,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             ev,
             projectOutputContainmentRoot,
             effectiveCwd,
-            projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [],
+            [...linkedWritableDirs, ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [])],
           )
         : null;
       if (containmentViolation) {
@@ -17459,12 +17523,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         const recovered = recoverExplicitChoiceForm(visibleAssistantText);
         if (recovered) send('agent', { type: 'text_delta', delta: recovered });
       }
+      const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
+          .exec(agentStderrTail)?.[1]
+          ?.replace(/[\\/]\*+$/u, '');
+      if (canAskForWrite && !strategyTaskAtStart && !run.cancelRequested) {
+        const target = deniedWriteDirectory(run.events, effectiveCwd, deniedDirectory);
+        if (target && classifyOpenCodeExternalDirectoryDenial({
+          deniedDirectory: target, runtimeDataDir: RUNTIME_DATA_DIR, daemonRuntimeRoot: path.dirname(OD_BIN),
+        }) === 'external' && askForDirectoryWrite(target)) {
+          send('agent', waitingForAccess);
+          return finishWithRetryDecision('succeeded', 0, null);
+        }
+      }
       if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
         /permission requested:\s*external_directory\b[^\r\n]*auto-rejecting/i.test(agentStderrTail) &&
         !emittedRenderableQuestionForm(clarifyingQuestionText)) {
-        const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
-          .exec(agentStderrTail)?.[1]
-          ?.replace(/[\\/]\*+$/u, '');
         const denialKind = classifyOpenCodeExternalDirectoryDenial({
           deniedDirectory,
           runtimeDataDir: RUNTIME_DATA_DIR,
