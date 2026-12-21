@@ -1372,7 +1372,13 @@ function meaningfulDomFallbackTarget(el) {
     if (identity.resourceHash && resourceHash(node) !== identity.resourceHash) return false;
     if (identity.childTags && childTags(node) !== identity.childTags) return false;
     if (identity.key && node.getAttribute(identity.key.attribute) !== identity.key.value) return false;
-    if (identity.label && commentLabel(node) !== identity.label) return false;
+    if (identity.label && commentLabel(node) !== identity.label) {
+      var currentLabel = commentLabel(node);
+      var labelExpandedByOptions = ['input', 'textarea'].includes(node.localName)
+        && identity.placeholder && node.getAttribute('placeholder') === identity.placeholder
+        && currentLabel?.startsWith(identity.label + ' ');
+      if (!labelExpandedByOptions) return false;
+    }
     if (identity.placeholder && node.getAttribute('placeholder') !== identity.placeholder) return false;
     if (identity.text && commentTargetText(node) !== identity.text) {
       // A counter may change on a keyed control. Keep row labels and action text strict.
@@ -2404,7 +2410,15 @@ function meaningfulDomFallbackTarget(el) {
       // An editor may already be mounted before observation starts. Without
       // stronger ownership, a conflicting saved context rules out the hit.
       var outer = unscopedContext(evidence);
-      return !outer || !!resolveCommentFingerprint(outer)?.contains(subject);
+      if (!outer) return true;
+      var context = resolveCommentFingerprint(outer);
+      if (context?.contains(subject)) return true;
+      // Dynamic lists can change their ancestor text while a stable input
+      // remains in the same view. The target fingerprint is the stronger
+      // identity for these unowned form controls on the same source revision.
+      return evidence.sourceRevision === artifactSourceRevision
+        && ['input', 'textarea', 'select'].includes(evidence.target?.tag)
+        && resolveCommentFingerprint(evidence.target) === subject;
     }
     var caption = entry ? objectCaption(entry) : resolveCommentFingerprint(saved.caption);
     if (!caption || !commentElementRendered(caption)) return false;
