@@ -188,6 +188,17 @@ function migrate(db: SqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_conv_project
       ON conversations(project_id, updated_at DESC);
 
+    CREATE TABLE IF NOT EXISTS linked_dir_access_decisions (
+      request_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+      resolved_at INTEGER NOT NULL,
+      decision_json TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_linked_dir_access_decisions_project
+      ON linked_dir_access_decisions(project_id, resolved_at);
+
     CREATE TABLE IF NOT EXISTS managed_preview_launches (
       conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
       task_root TEXT NOT NULL,

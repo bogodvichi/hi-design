@@ -67,7 +67,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.building': string;
   'developerTools.build.ready': string;
   'developerTools.build.failed': string;
-  'developerTools.build.stop': string;
   'developerTools.build.stopped': string;
   'developerTools.build.stale': string;
   'developerTools.buildOutput.updated': string;
@@ -2098,6 +2097,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'linkedDirAccess.cliRequest': string;
   'linkedDirAccess.reason': string;
   'linkedDirAccess.failed': string;
+  'linkedDirAccess.approved': string;
+  'linkedDirAccess.denied': string;
   'homeGitBranch.trigger': string;
   'homeGitBranch.change': string;
   'homeGitBranch.clear': string;

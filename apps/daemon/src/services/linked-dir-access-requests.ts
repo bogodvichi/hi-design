@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  LinkedDirAccessDecision,
   LinkedDirAccessRequest,
   LinkedDirAccessRequestSource,
   LinkedDirAccessRequestStatus,
 } from '@open-design/contracts';
+import type { SqliteDb } from '../db.js';
 
 // Write access to an outside folder is granted only when the user presses the
 // confirmation button in the web chat. An agent (or a person at the `od`
 // CLI) can therefore only *ask*: it creates a pending request here, and the
 // grant is written when the user resolves it.
 //
-// The store is deliberately in memory and per daemon: a request is a prompt
-// for a decision that must be made while the user is looking at it. Nothing
-// here is an authority — the authority is the resolve route, which only a
-// browser request may reach.
+// Pending requests live in memory. User decisions are also recorded in the
+// database so the chat can show them after a reload or daemon restart.
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 /** How long a terminal request stays readable so a waiting CLI can read its outcome. */
@@ -57,15 +57,17 @@ export function createLinkedDirAccessRequest(input: {
   canonicalDir: string;
   reason: string | null;
   source: LinkedDirAccessRequestSource;
+  conversationId?: string;
+  assistantMessageId?: string;
   now?: number;
 }): { request: LinkedDirAccessRequest; created: boolean } {
   const now = input.now ?? Date.now();
   prune(now);
-  // One pending question per directory: a second requester joins the same
-  // prompt instead of stacking duplicate cards in the chat.
+  // A repeated request joins the pending question in the same conversation.
   const existing = [...requests.values()].find(
     (request) => request.status === 'pending'
       && request.projectId === input.projectId
+      && request.conversationId === input.conversationId
       && request.canonicalDir === input.canonicalDir,
   );
   if (existing) return { request: existing, created: false };
@@ -76,6 +78,8 @@ export function createLinkedDirAccessRequest(input: {
     canonicalDir: input.canonicalDir,
     reason: input.reason,
     source: input.source,
+    ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+    ...(input.assistantMessageId ? { assistantMessageId: input.assistantMessageId } : {}),
     status: 'pending',
     requestedAt: now,
     expiresAt: now + PENDING_TTL_MS,
@@ -117,6 +121,39 @@ export function resolveLinkedDirAccessRequest(
   const resolved: LinkedDirAccessRequest = { ...request, status, resolvedAt: now };
   requests.set(requestId, resolved);
   return resolved;
+}
+
+export function recordLinkedDirAccessDecision(db: SqliteDb, decision: LinkedDirAccessDecision): void {
+  db.prepare(`
+    INSERT INTO linked_dir_access_decisions
+      (request_id, project_id, conversation_id, resolved_at, decision_json)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(
+    decision.requestId,
+    decision.projectId,
+    decision.conversationId ?? null,
+    decision.resolvedAt,
+    JSON.stringify(decision),
+  );
+}
+
+export function listLinkedDirAccessDecisions(db: SqliteDb, projectId: string): LinkedDirAccessDecision[] {
+  const rows = db.prepare(`
+    SELECT decision_json FROM linked_dir_access_decisions
+    WHERE project_id = ? ORDER BY resolved_at, request_id
+  `).all(projectId) as { decision_json: string }[];
+  return rows.map(row => JSON.parse(row.decision_json) as LinkedDirAccessDecision);
+}
+
+export function getLinkedDirAccessDecision(
+  db: SqliteDb,
+  projectId: string,
+  requestId: string,
+): LinkedDirAccessDecision | null {
+  const row = db.prepare(`
+    SELECT decision_json FROM linked_dir_access_decisions WHERE request_id = ? AND project_id = ?
+  `).get(requestId, projectId) as { decision_json: string } | undefined;
+  return row ? JSON.parse(row.decision_json) as LinkedDirAccessDecision : null;
 }
 
 export function resetLinkedDirAccessRequestsForTests(): void {

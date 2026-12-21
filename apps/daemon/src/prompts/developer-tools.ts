@@ -81,7 +81,7 @@ export function developerToolsPrompt(input: {
   const runLoggedRule = `通过本轮提供的宿主浏览器检查控制台和网络错误，验证主要页面及至少一个业务交互。需保留编译或测试命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`;
   const buildRenderLoggedRule = `通过本轮提供的宿主浏览器检查控制台和网络错误，验证最终 HTML 在 file:// 下正确渲染；不需要验证业务交互。需保留编译或测试命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`;
   const buildRunLoggedRule = input.buildId
-    ? `编译任务的实际编译和验证命令必须在${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录中执行：${cliEntry} run-logged --build-id ${JSON.stringify(input.buildId)} --json -- <可执行文件> [参数...]。daemon 托管这些进程后，会话停止不会中断已启动的编译；停止编译必须使用界面上的「停止编译操作」。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。不要改用 Shell 后台命令、直接构建命令或脱离托管的方式。`
+    ? `编译任务的实际编译和验证命令必须在${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录中执行：${cliEntry} run-logged --build-id ${JSON.stringify(input.buildId)} --json -- <可执行文件> [参数...]。daemon 托管这些进程后，会话停止不会中断已启动的编译。停止编译时，请在开发工具的「编译交付」中点击「停止」。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。不要改用 Shell 后台命令、直接构建命令或脱离托管的方式。`
     : buildRenderLoggedRule;
   const mockRules = [
     '先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置；已有能力满足预览时不要另外模拟。只有确认缺少必要能力时才补充 mock。',

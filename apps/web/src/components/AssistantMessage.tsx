@@ -57,12 +57,14 @@ import {
   latestToolPermissionDenied,
   splitOnOdCards,
   stripTrailingOpenOdCard,
+  type LinkedDirAccessDecision,
   type OdCard,
   type RunContextSelection,
   type ToolLoopWarning,
   type WorkspaceContextItem,
 } from "@open-design/contracts";
 import { OdCardView } from "./OdCard";
+import { LinkedDirAccessDecisionSummary } from "./LinkedDirAccessApproval";
 import {
   normalizeVisualStyleQuestionValue,
   parseSubmittedAnswers,
@@ -308,6 +310,7 @@ function SkillPluginCandidateCard({
 
 interface Props {
   message: ChatMessage;
+  linkedDirAccessDecisions?: readonly LinkedDirAccessDecision[];
   inputPaths?: readonly string[] | undefined;
   streaming: boolean;
   // Live-only streaming tool-input partials keyed by tool-use id (raw,
@@ -412,6 +415,8 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
 function areAssistantMessagePropsEqual(prev: Props, next: Props): boolean {
   if (prev.inputPaths?.length !== next.inputPaths?.length ||
       prev.inputPaths?.some((path, index) => path !== next.inputPaths?.[index])) return false;
+  if (prev.linkedDirAccessDecisions?.length !== next.linkedDirAccessDecisions?.length ||
+      prev.linkedDirAccessDecisions?.some((decision, index) => decision !== next.linkedDirAccessDecisions?.[index])) return false;
   for (const key of ASSISTANT_MESSAGE_COMPARED_PROPS) {
     if (!Object.is(prev[key], next[key])) return false;
   }
@@ -436,6 +441,7 @@ export const AssistantMessage = memo(AssistantMessageImpl, areAssistantMessagePr
  */
 function AssistantMessageImpl({
   message,
+  linkedDirAccessDecisions,
   inputPaths,
   streaming,
   liveToolInput,
@@ -925,6 +931,9 @@ function AssistantMessageImpl({
                 </div>
               ))
           : null}
+        {linkedDirAccessDecisions?.map(decision => (
+          <LinkedDirAccessDecisionSummary key={decision.requestId} decision={decision} />
+        ))}
         {showCompletionRow ? (
           <div className="assistant-completion-row">
             {showFeedback ? (

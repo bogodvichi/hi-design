@@ -121,6 +121,8 @@ export interface ChatRequest {
    * the assistant row so concurrent best-effort message persistence cannot
    * invert the visible turn order. */
   userMessageId?: string | null;
+  /** Continue after this approved directory request without creating a user message. */
+  linkedDirAccessRequestId?: string;
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;

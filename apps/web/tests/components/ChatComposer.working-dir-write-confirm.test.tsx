@@ -3,7 +3,7 @@
 // Selecting a folder only links it read-only. Write access is the user's
 // explicit decision, so the composer must name the exact directory in a
 // confirmation dialog before it spends the grant, and a declined prompt must
-// leave the folder linked read-only with the menu item still available.
+// leave the folder linked read-only.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
@@ -156,11 +156,33 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   cleanup();
 });
 
 describe('ChatComposer working-dir write confirmation', () => {
-  it('links the picked folder read-only and grants writes only after the user confirms', async () => {
+  it('links a picked or recent folder read-only on macOS without opening a write prompt', async () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    recentDirs = [RECENT_DIR];
+    const { onProjectMetadataChange } = renderComposer();
+
+    openPanel();
+    fireEvent.click(screen.getByTestId('working-dir-pick'));
+    await waitFor(() => expect(onProjectMetadataChange).toHaveBeenCalledTimes(1));
+    expect(storedMetadata.linkedDirs).toEqual([PICKED_DIR]);
+    expect(screen.queryByTestId('working-dir-write-confirm')).toBeNull();
+
+    openPanel();
+    fireEvent.click(screen.getByTestId('working-dir-recent'));
+    fireEvent.click(within(screen.getByTestId('working-dir-recent-list')).getByTitle(RECENT_DIR));
+    await waitFor(() => expect(onProjectMetadataChange).toHaveBeenCalledTimes(2));
+    expect(storedMetadata.linkedDirs).toEqual([RECENT_DIR]);
+    expect(screen.queryByTestId('working-dir-write-confirm')).toBeNull();
+    expect(grantCalls).toEqual([]);
+  });
+
+  it('links the picked folder read-only and grants writes only after the Windows user confirms', async () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Win32');
     renderComposer();
     await flushMounts();
 
@@ -201,7 +223,8 @@ describe('ChatComposer working-dir write confirmation', () => {
     expect(storedMetadata.linkedWritableDirs).toBeUndefined();
   });
 
-  it('confirms the linked folder behind the write menu item without re-picking', async () => {
+  it('confirms the linked folder behind the Windows write menu item without re-picking', async () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Win32');
     storedMetadata = { kind: 'prototype', linkedDirs: [PICKED_DIR] };
     renderComposer({ projectMetadata: storedMetadata });
     await flushMounts();
