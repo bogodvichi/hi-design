@@ -17,6 +17,9 @@ it('round trips observed transitions for both pins and controls and rejects part
     offset: { x: 0.3, y: 0.2 }, kind: 'element' };
   const read = (plan: unknown) => normalizePreviewCommentMarker({ replay: plan }).replay;
   expect(read({ ...replay, script: 'ignored' })).toEqual(replay);
+  const regional = (region: string) => read({ ...replay, steps: [{ ...step, control: { ...node, region } }] });
+  expect(regional('3333333333333333')?.steps[0]?.control.region).toBe('3333333333333333');
+  expect(regional('section')).toBeUndefined();
   expect(read({ ...replay, kind: 'point', steps: [] })?.kind).toBe('point');
   const pagination = { binding: node.path, page: 73, size: 8 };
   const paged = (value: unknown) => read({ ...replay, steps: [{ ...step, pagination: value }] });

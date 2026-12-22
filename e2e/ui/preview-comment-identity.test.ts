@@ -1074,7 +1074,102 @@ test('[P1] cold replays a row dialog reached from a shortcut that moved after ca
   await expect(page.locator('body')).toHaveAttribute('data-closed', 'one');
 });
 
-test('[P1] opens an explicitly linked confirmation without invoking its action during replay', async ({ page }) => {
+test('[P1] a dialog image retains its project identity across task and share URLs', async ({ page }) => {
+  const ui = await preview(page);
+  await page.route('**/*.svg*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: decodeURIComponent(image.split(',')[1]!),
+  }));
+  const task = '<base data-od-project-preview-base href="https://app.test/api/projects/demo/preview/lease/preview-dist/">';
+  const share = '<base data-od-project-root="https://share.test/content/bundle/" href="https://share.test/content/bundle/preview-dist/manager.html">';
+  const render = (base: string, src: string) => ui.render(base
+    + '<button aria-controls="code" onclick="document.querySelector(\'dialog\').showModal()">查看收款码</button>'
+    + '<dialog id="code"><h2>收款码</h2><img class="probe" alt="收款码" src="' + src + '"></dialog>');
+  const capture = async () => {
+    await ui.frame.getByRole('button').click();
+    return ui.capture();
+  };
+  const raw = '/api/projects/demo/raw/preview-dist/assets/code.svg?size=2';
+  await render(share, './assets/code.svg?asset_key=temporary&size=2');
+  const shared = await capture();
+  await render(task, raw);
+  await ui.verify(shared, true);
+  await render(task, './assets/code.svg?size=2');
+  const local = await capture();
+  expect(local.position.artifactAnchor?.imageRevision).toBeDefined();
+  expect(local.position.artifactAnchor?.imageRevision).toBe(shared.position.artifactAnchor?.imageRevision);
+  expect(local.position.replay?.target.identity).toBe(shared.position.replay?.target.identity);
+  await render(share, './assets/code.svg?size=2');
+  await ui.verify(local, true);
+
+  for (const other of [raw.replace('assets/', 'other/'), raw.replace('size=2', 'size=3'),
+    raw.replace('/demo/', '/another/'), 'https://external.test' + raw]) {
+    await render(task, other);
+    const unrelated = await capture();
+    expect(unrelated.position.artifactAnchor?.target.resourceHash).not.toBe(shared.position.artifactAnchor?.target.resourceHash);
+    expect(unrelated.position.artifactAnchor?.imageRevision).not.toBe(shared.position.artifactAnchor?.imageRevision);
+  }
+});
+
+test('[P1] restores a blank point after choosing a payment filter shared by two invoice sections', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1>9 月</h1><button id="july">7 月</button>'
+    + '<section><h2>有发票</h2><button type="button">支付宝收款</button></section>'
+    + '<section><h2>无发票</h2><button type="button">支付宝收款</button></section>'
+    + '<div class="probe"></div>',
+    `<script>
+      for (const button of document.querySelectorAll('section button')) button.onclick = () => {
+        document.body.dataset.filter = button.previousElementSibling.textContent;
+        button.setAttribute('aria-pressed', 'true');
+      };
+      document.querySelector('#july').onclick = () => document.querySelector('h1').textContent = '7 月';
+    </script>`,
+  );
+  await render();
+  await ui.frame.getByRole('button', { name: '支付宝收款' }).last().click();
+  await ui.frame.locator('#july').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  expect(saved.position.replay?.steps).toHaveLength(2);
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-filter', '无发票');
+  await expect(ui.frame.locator('h1')).toHaveText('7 月');
+  await render();
+  await ui.frame.locator('section').last().locator('button').evaluate(el => el.remove());
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-filter');
+});
+
+test('[P1] replays demo form and link handlers that change the view', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<form><button type="submit">提交</button></form>'
+    + '<a hidden href="/report" download>下载记录</a><h2>填写</h2><div class="probe"></div>',
+    `<script>
+      const title = document.querySelector('h2');
+      const link = document.querySelector('a');
+      document.querySelector('button').onclick = event => {
+        event.preventDefault();
+        link.hidden = false;
+        title.textContent = '完成';
+      };
+      link.onclick = event => {
+        event.preventDefault();
+        title.textContent = '历史记录';
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.getByText('提交').click();
+  await ui.frame.getByText('下载记录').click();
+  const saved = await ui.capture();
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('h2')).toHaveText('历史记录');
+});
+
+test('[P1] replays the demo handler that opens a linked confirmation', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(
     '<button type="button" id="remove" aria-controls="confirm">Remove device</button>'
@@ -1089,10 +1184,10 @@ test('[P1] opens an explicitly linked confirmation without invoking its action d
   const saved = await ui.capture();
   await render();
   await ui.verify(saved, true);
-  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-action-called', 'true');
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-action-called', 'true');
 });
 
-test('[P1] replays only the static warning from an unlinked confirmation without repeating the action', async ({ page }) => {
+test('[P1] reopens a demo confirmation with its interactive controls', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render('<button type="button" id="apply">Delete subscription</button>'
     + '<dialog role="alertdialog"><p class="probe">End subscription?</p>'
@@ -1103,16 +1198,14 @@ test('[P1] replays only the static warning from an unlinked confirmation without
   await render();
   await ui.frame.locator('#apply').click();
   const saved = await ui.capture();
-  expect(saved.position.noticePresentation?.markup).toContain('End subscription?');
-  expect(saved.position.noticePresentation?.markup).not.toContain('button');
+  expect(saved.position.noticePresentation).toBeUndefined();
   await render();
-  expect((await ui.focus(saved, false, false, true)).locationKind).toBe('historical');
-  await expect(ui.frame.locator('[data-od-comment-history]')).toHaveText('End subscription?');
-  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-invoked', 'yes');
-  await expect(ui.frame.locator('dialog')).toBeHidden();
+  await ui.verify(saved, true);
+  await expect(ui.frame.getByRole('button', { name: 'Confirm' })).toBeVisible();
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-invoked', 'yes');
 });
 
-test('[P1] refuses a destructive control even when a matching dialog follows it', async ({ page }) => {
+test('[P1] replays a demo action only in the staged preview when locating its result', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render('<button id="apply">Delete record</button>'
     + '<dialog id="status"><h2>Deleted</h2><p class="probe">Complete</p></dialog>',
@@ -1122,10 +1215,11 @@ test('[P1] refuses a destructive control even when a matching dialog follows it'
   await render();
   await ui.frame.locator('#apply').click();
   const saved = await ui.capture();
-  expect(saved.position.artifactAnchor?.display).toBeUndefined();
   await render();
-  expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
   await expect(ui.frame.locator('body')).not.toHaveAttribute('data-mutated', 'true');
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-mutated', 'true');
 });
 
 for (const action of ['dblclick', 'contextmenu']) {

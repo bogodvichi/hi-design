@@ -73,12 +73,30 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return digestDisplay(state);
   }
+  function controlRegion(el){
+    var region = el.parentElement?.closest(pinRegionSelector);
+    var title = region && pinRegionTitle(region);
+    if (title) return digestDisplay([region.localName, title]);
+  }
+  function displayControlNode(control){
+    var node = displayNode(control);
+    // A repeated filter can occur in several independently titled sections.
+    // Keep the region only when the control alone is ambiguous.
+    if (control.matches('button, [role="button"]') && !control.closest('tr, [role="row"]')) {
+      var region = controlRegion(control);
+      if (region && displayCandidate(node) !== control) node.region = region;
+    }
+    return node;
+  }
+  function matchesDisplayNode(el, node, candidate = displayNode(el)){
+    return candidate.identity === node.identity && (!node.region || controlRegion(el) === node.region);
+  }
   function displayCandidate(node, { ambiguous, target } = {}){
     var found, nested, pathMatch;
     for (var el of document.getElementsByTagName(node.tag)) {
       if (!commentElementRendered(el)) continue;
       var candidate = displayNode(el);
-      if (candidate.identity !== node.identity) continue;
+      if (!matchesDisplayNode(el, node, candidate)) continue;
       // Nested wrappers can share all text and child tags. A saved path may
       // distinguish their depth, never sibling targets or controls to click.
       if (found) {
@@ -167,21 +185,8 @@ export const REPLAY_OBSERVER = String.raw`
     pendingDisplay = null;
   }
   function replayableControl(el){
-    if (!el || el.closest('a[href]:not([href^="#"]),[download],[contenteditable="true"],[type="file"]')) return false;
-    return (el.matches(displayTriggerSelector + ', label, [role="radio"], input[type="radio"], input[type="checkbox"], ' + displayOptionSelector)
-      || hui.control(el)?.directTrigger || commentPointer.controlAt(el) === el)
-      && replayableDisplayAction(el);
-  }
-  // An unlinked destructive action is never a replay step. Only a newly
-  // displayed static warning can be retained, as a non-interactive notice.
-  var beforeRestrictedAction;
-  function confirmationNotice(el){
-    if (!beforeRestrictedAction || !el.matches('p,span') || el.childElementCount
-      || el.closest('button, [role="button"], a, [contenteditable], [data-comment-anchor]')) return null;
-    var dialog = el.closest('[role="alertdialog"], ' + hui.selectors.confirmation);
-    if (!dialog || beforeRestrictedAction.has(dialog) || dialog.querySelector('input:not([type="hidden"]),textarea,select')
-      || dialog.querySelectorAll('button, [role="button"]').length < 2) return null;
-    return el;
+    return !!el && (el.matches(displayTriggerSelector + ', label, [role="radio"], input[type="radio"], input[type="checkbox"], ' + displayOptionSelector)
+      || hui.control(el)?.directTrigger || commentPointer.controlAt(el) === el);
   }
   function observeDisplayChange(event){
     if (!artifactSourceRevision || !event.isTrusted || displayReplayControl || event.metaKey || event.ctrlKey) return;
@@ -192,9 +197,6 @@ export const REPLAY_OBSERVER = String.raw`
     var control = option || hui.fieldFor(target) || target.closest(hui.selectors.fields + ', ' + hui.selectors.picker)
       || target.closest('label, [role="radio"]') || target.closest(displayTriggerSelector) || commentPointer.controlAt(target);
     if (target?.onclick && hui.control(target)?.directTrigger) control = target;
-    if (kind === 'click') {
-      beforeRestrictedAction = control && !replayableDisplayAction(control) ? new Set(visibleDisplayPopups()) : null;
-    }
     if (kind === 'pointerdown' && event.button !== 0) return;
     if (kind === 'keydown') {
       if (event.repeat || !['ArrowDown','ArrowRight','Enter',' '].includes(event.key)) return;
@@ -217,7 +219,7 @@ export const REPLAY_OBSERVER = String.raw`
     }
     finishDisplay(control);
     if (!replayableControl(control)) return;
-    pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayNode(control), before:displayState() };
+    pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayControlNode(control), before:displayState() };
     var pager = control.closest(hui.selectors.pager);
     if (pager) pendingDisplay.pagination = boundPagination(pager);
     if (pendingDisplay.pagination) pendingDisplay.pagination.background = backgroundState();
@@ -353,7 +355,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (!restoredDisplays.has(signal) || !observed && !replayableControl(control)) return;
     var trigger = validDisplayTrigger(control, action === 'click') && !owningDisplayPopup(control) && displayIdentity(control);
     return {
-      step:observed || { action:action, control:displayNode(control), before:displayState() },
+      step:observed || { action:action, control:displayControlNode(control), before:displayState() },
       view:trigger && readDisplayView(),
       entry:trigger && { kind:'view', trigger:trigger, ...displayTriggerOwner(control, trigger) },
     };
@@ -410,7 +412,7 @@ export const REPLAY_OBSERVER = String.raw`
       if ((preferEntry || navigation) && !data.replayAttempt) routes.push({ kind:'entry' });
       var sameEntry = routes.length && entry?.length === steps.length && steps.every(function(step, i){
         var control = resolveDisplayStep(entry[i], null);
-        return control && entry[i].action === step.action && displayNode(control).identity === step.control.identity;
+        return control && entry[i].action === step.action && matchesDisplayNode(control, step.control);
       });
       if (!sameEntry && steps.length && steps.length < plan.steps.length) {
         routes.push({ kind:'observed', plan:{ ...plan, steps:steps } });
@@ -484,7 +486,7 @@ export const REPLAY_OBSERVER = String.raw`
       var motion = new WeakSet(document.getAnimations?.());
       var input = restoredInput(signal, control, step.action, step);
       var prior = displayState();
-      if (executeDisplayInput(control, step.action, true) === false) return null;
+      activateDisplayControl(control, step.action, !hui.control(control)?.expanded);
       if (!await until(function(){ return reached(step, replayState(step.effect)); })) return null;
       // A new pin in this frame needs the observed page transitions even
       // when the saved plan was recorded without page numbers.

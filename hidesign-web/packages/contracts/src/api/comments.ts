@@ -773,6 +773,8 @@ interface ReplayNode {
   tag: string;
   path: string;
   identity: string;
+  /** Region fingerprint for otherwise identical controls. */
+  region?: string;
 }
 
 export interface PreviewCommentReplay {
@@ -803,8 +805,8 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
     if (!value || typeof value.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.tag)
-      || !digest(value.path) || !digest(value.identity)) return;
-    return { tag: value.tag, path: value.path, identity: value.identity };
+      || !digest(value.path) || !digest(value.identity) || (value.region !== undefined && !digest(value.region))) return;
+    return { tag: value.tag, path: value.path, identity: value.identity, ...(value.region ? { region: value.region } : {}) };
   }
   const subject = node(target);
   const point = referenceOffset(offset);

@@ -32,7 +32,6 @@ export const HUI_ADAPTERS = String.raw`
       hovers:'.el-submenu__title, .el-dropdown-link, .el-tooltip, .el-popover__reference',
       options:'.el-select-dropdown__item, .el-dropdown-menu__item',
       dialogs:'.el-dialog__wrapper, .el-message-box__wrapper',
-      confirmation:'.el-message-box__wrapper',
     };
 
     // Production Vue 3 omits __vueParentComponent. Follow the mounted tree
@@ -152,8 +151,8 @@ export const HUI_ADAPTERS = String.raw`
         var expanded = popupExpanded(popup, popper.parent?.props?.visible);
         return { kind:'select', popup:popup, expanded:expanded, setOpen:function(open){
           if (open !== expanded && !control.matches(selectors.disabled)
-            && !trigger.closest('a, [inert], [download], :disabled, [aria-disabled="true"]')
-            && !trigger.form && commentElementRendered(trigger)) trigger.click();
+            && !trigger.closest('[inert], :disabled, [aria-disabled="true"]')
+            && commentElementRendered(trigger)) trigger.click();
         } };
       }
       if (popup?.isConnected && popup.matches(selectors.popovers + ', [role="tooltip"]')) {
@@ -332,7 +331,7 @@ export const HUI_ADAPTERS = String.raw`
     function numericPeers(item){
       var peers = Array.from(item.parentElement.children).filter(function(node){
         return node.localName === item.localName && /^[1-9][0-9]*$/.test(node.textContent.trim())
-          && !node.closest('form, a, [download], [contenteditable]') && !node.querySelector('button, a, input')
+          && !node.querySelector('button, a, input')
           && commentElementRendered(node);
       });
       return peers.length > 1 && peers.every(function(node, i){
