@@ -1399,6 +1399,73 @@ for (const action of ['dblclick', 'contextmenu']) {
   });
 }
 
+test('[P1] a decorative ticker freezes only the verified repeating text while its comment is open', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1 id="home">Studio</h1><a href="#contact">Contact</a><div style="height:700px"></div>'
+    + '<div aria-hidden="true" style="overflow:hidden"><div class="track">'
+    + '<div>Welcome<span class="probe">Hello</span></div><div>Welcome<span>Hello</span></div>'
+    + '</div></div><section id="contact">Contact us</section>',
+    `<style>
+      .track {display:flex;width:1800px;animation:slide 30s linear infinite}
+      .track div {width:900px}
+      .track span {display:block;width:120px;height:48px}
+      @keyframes slide {to {transform:translateX(-50%)}}
+    </style><script>
+      document.querySelector('a').onclick = event => { event.preventDefault(); location.hash = 'contact'; };
+    </script>`,
+  );
+  const track = ui.frame.locator('.track');
+  const state = () => track.evaluate(el => el.getAnimations()[0]!.playState);
+  const close = () => ui.iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.postMessage({ type: 'od:comment-active-target' }, '*'));
+  await render();
+  await ui.frame.locator('a').click();
+  await track.evaluate(el => el.getAnimations()[0]!.pause());
+  const saved = await ui.capture();
+  expect(saved.position.reference?.unresolved?.reason).toBe('targetInsufficient');
+  const legacy = { ...saved, position: { ...saved.position } };
+  delete legacy.position.replay;
+  for (const comment of [legacy, saved]) {
+    await render();
+    if (comment === legacy) await ui.frame.locator('h1').evaluate(el => {
+      el.animate([{ opacity: 0 }, { opacity: 1 }], { delay: 120, duration: 100, fill: 'backwards' });
+    });
+    await ui.verify(comment, true);
+    expect(await state()).toBe('paused');
+    expect((await ui.focus(comment, true)).locationKind).toBe('exact');
+    if (comment === legacy) await close();
+    else await ui.iframe.evaluate((el: HTMLIFrameElement) =>
+      el.contentWindow!.postMessage({ type: 'od:comment-projection', paused: true }, '*'));
+    await expect.poll(state).toBe('running');
+  }
+  await render();
+  await track.evaluate(el => {
+    // Both copies are clipped. Only the second can scroll into this narrow view.
+    el.parentElement!.style.width = '300px';
+    const animation = el.getAnimations()[0]!;
+    animation.pause();
+    animation.currentTime = 12000;
+  });
+  const result = await ui.focus(saved);
+  expect(result.locationKind).toBe('exact');
+  expect(await track.locator('span').last().evaluate((el, point) =>
+    document.elementFromPoint(point!.x, point!.y) === el, result.hoverPoint)).toBe(true);
+  await close();
+  await expect.poll(() => track.evaluate(el => el.parentElement!.scrollLeft)).toBe(0);
+  expect(await state()).toBe('paused');
+
+  for (const change of ['interactive', 'different', 'ordinary']) {
+    await render();
+    await track.evaluate((el, change) => {
+      if (change === 'interactive') el.lastElementChild!.setAttribute('tabindex', '0');
+      if (change === 'different') el.lastElementChild!.prepend('Other');
+      if (change === 'ordinary') el.parentElement!.removeAttribute('aria-hidden');
+    }, change);
+    expect((await ui.focus(legacy)).locationKind).not.toBe('exact');
+    expect(await state()).toBe('running');
+  }
+});
+
 test('[P1] replay settles its own popup without changing unrelated motion or invoking a second action', async ({ page }) => {
   const ui = await preview(page);
   const body = '<button aria-controls="dialog" onclick="document.querySelector(\'dialog\').showModal()">Details</button>'
