@@ -27,6 +27,7 @@ import { notifyToast } from './toast-context';
 import styles from './WorkingDirPicker.module.css';
 
 interface Props {
+  previewOnly?: boolean;
   /**
    * Panel direction. `'down'` (default) suits the Home composer where there
    * is room below; `'up'` suits the in-project composer whose trigger sits at
@@ -61,7 +62,17 @@ interface ProjectLocation extends HomeFolderContext {
   workspaceName: string;
 }
 
-export function ProjectLocationPicker({
+export function ProjectLocationPicker(props: Props) {
+  const t = useT();
+  if (props.previewOnly) return (
+    <div className={`project-location-picker ${styles.wrap}`} data-testid="project-location-picker">
+      <LocationTrigger label={t('homeWorkingDir.selectProject')} />
+    </div>
+  );
+  return <LiveLocationPicker {...props} />;
+}
+
+function LiveLocationPicker({
   placement = 'down',
   taskDraftWorkspaceId = null,
   taskDraft = Boolean(taskDraftWorkspaceId),
@@ -355,26 +366,17 @@ export function ProjectLocationPicker({
       className={`project-location-picker ${styles.wrap}`}
       data-testid="project-location-picker"
     >
-      <ComposerPickerTrigger
+      <LocationTrigger
+        label={triggerLabel}
         triggerRef={triggerRef}
-        icon="archive-2"
-        iconClassName={styles.triggerIcon}
-        className={`project-location-picker-trigger ${styles.trigger} od-tooltip`}
-        data-testid="project-location-trigger"
         aria-expanded={open}
-        title={triggerLabel}
         data-tooltip={selectedSpace?.workspaceId ? t('homeWorkingDir.changeProject') : undefined}
         clearAction={selectedSpace?.workspaceId ? {
           label: t('homeWorkingDir.stopProject'),
           onClear: clearSelectedSpace,
         } : undefined}
         onClick={() => setOpen((value) => !value)}
-      >
-        <span className={`project-location-picker-label ${styles.triggerLabel}`}>
-          {triggerLabel}
-        </span>
-        <Icon name="chevron-down" size={14} className={styles.triggerChevron} />
-      </ComposerPickerTrigger>
+      />
 
       {open ? (
         <div
@@ -488,4 +490,21 @@ export function ProjectLocationPicker({
 
 function projectRootLocation(workspaceId: string, workspaceName: string): ProjectLocation {
   return { workspaceId, workspaceName, folderId: null, folderPath: workspaceName, suppressFolderTag: true };
+}
+
+function LocationTrigger({ label, ...props }: {
+  label: string;
+} & Omit<import('react').ComponentProps<typeof ComposerPickerTrigger>, 'icon'>) {
+  return (
+    <ComposerPickerTrigger {...props}
+      icon="archive-2"
+      iconClassName={styles.triggerIcon}
+      className={`project-location-picker-trigger ${styles.trigger} od-tooltip`}
+      data-testid="project-location-trigger"
+      title={label}
+    >
+      <span className={`project-location-picker-label ${styles.triggerLabel}`}>{label}</span>
+      <Icon name="chevron-down" size={14} className={styles.triggerChevron} />
+    </ComposerPickerTrigger>
+  );
 }

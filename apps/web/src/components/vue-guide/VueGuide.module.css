@@ -1,0 +1,180 @@
+.shell {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  -webkit-app-region: no-drag;
+}
+.shell::backdrop { background: transparent; }
+
+.shell .canvas {
+  background: rgb(0 0 0 / 42%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.shell .overview[data-dialog-surface] {
+  /* Keep the shared buttons on the light palette of the illustrated card. */
+  --bg: #fff;
+  --bg-subtle: #ededed;
+  --text: #494949;
+  --text-strong: #202020;
+  --border: #dbdbdb;
+  --border-strong: #bdbdbd;
+  position: relative;
+  width: min(460px, calc(100vw - 48px));
+  padding: clamp(24px, 8vh, 46px) 20px 26px;
+  overflow-y: auto;
+  align-items: center;
+  text-align: center;
+  text-wrap: balance;
+  color-scheme: light;
+  background: #fff;
+  border: 1px solid #dce3f0;
+  border-radius: 24px;
+  box-shadow: 0 16px 32px -12px #30467030, 0 3px 8px #30467012;
+}
+.shell .overview[data-dialog-surface] > [data-dialog-part="close"] {
+  position: absolute;
+  inset: 14px 14px auto auto;
+  color: #565861;
+  z-index: 1;
+}
+.shell .overview[data-dialog-surface] > [data-dialog-part="close"]:hover { background: #f3f5fa; }
+/* The two 520 × 360 illustration regions share the approved 1536 × 1024 sheet.
+   Their origins are (141, 200) and (875, 200). All text and controls are live. */
+.illustration {
+  flex: none;
+  width: min(83%, 54vh);
+  aspect-ratio: 520 / 360;
+  background: url('/vue-guide/overview.png') no-repeat;
+  background-size: calc(100% * 1536 / 520) auto;
+  background-position: calc(100% * 141 / 1016) calc(100% * 200 / 664);
+  mask-image: linear-gradient(to right, transparent, #000 8% 92%, transparent),
+    linear-gradient(transparent, #000 6% 94%, transparent);
+  mask-composite: intersect;
+}
+.illustration[data-done="true"] { background-position-x: calc(100% * 875 / 1016); }
+.shell .overview[data-dialog-surface] > [data-dialog-part="title"] {
+  margin: clamp(14px, 4.5vh, 26px) 0 0;
+  color: #25262b;
+  font-size: clamp(22px, 6vw, 28px);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.shell .overview[data-dialog-surface] > [data-dialog-part="description"] {
+  margin-top: 10px;
+  color: #64656d;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(100%, 336px);
+  gap: 12px;
+  margin-top: clamp(18px, 5vh, 32px);
+}
+.actions > button { height: 42px; border-radius: 10px; }
+.hint { margin: 16px 0 0; font-size: 12px; line-height: 1.5; color: #73757e; }
+@media (max-height: 560px) {
+  .illustration { width: min(75%, 42vh); }
+}
+
+.lesson { margin-top: 44px; height: calc(100% - 44px); display: flex; flex-direction: column; background: var(--content-frame-ground, var(--bg)); }
+.tip, .waiting, .loading {
+  position: fixed;
+  z-index: 2147483645;
+  background: #353535;
+  color: #dedede;
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 20%);
+  -webkit-app-region: no-drag;
+}
+.loading { top: 56px; right: 12px; width: 48px; height: 48px; }
+.waiting { bottom: 16px; right: 16px; padding: 10px 52px 10px 16px; }
+.waiting[data-designing="true"] {
+  bottom: 236px;
+  display: grid;
+  gap: 10px;
+  min-width: 180px;
+  padding: 14px 16px;
+}
+.lesson .close, .loading .close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  color: #dedede;
+  background: transparent;
+  border-radius: 6px;
+}
+.shell .close:hover:not(:disabled) { background: rgb(255 255 255 / 12%); color: white; }
+.shell .close:focus-visible { outline: 2px solid white; }
+.footer { display: flex; justify-content: space-between; align-items: center; gap: 18px; }
+.progress { color: #dedede; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lesson .next {
+  height: 28px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 7px;
+  background: white;
+  color: #252525;
+  font-size: 13px;
+  font-weight: 500;
+}
+.lesson .next:hover:not(:disabled) { color: #151515; background: #eaeaea; }
+.lesson .next:disabled { color: #bdbdbd; background: #555; opacity: 1; }
+.lesson .next:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.lesson > .home, .lesson > .task { flex: 1; min-height: 0; height: auto; }
+.ring {
+  position: fixed;
+  z-index: 2147483644;
+  pointer-events: none;
+  border-radius: 12px;
+  box-shadow: 0 0 0 200vmax rgb(12 19 32 / var(--mask-opacity, 30%));
+}
+.ring[data-show-design] { --mask-opacity: 18%; }
+.tip {
+  display: grid;
+  gap: 8px;
+  width: min(296px, calc(100vw - 24px));
+  padding: 14px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.tip strong, .waiting > strong { color: white; }
+.tip > strong, .waiting > strong { font-size: 15px; line-height: 20px; padding-right: 28px; }
+.tip[data-compact] {
+  width: min(768px, calc(100vw - 24px));
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 48px 8px 16px;
+}
+.tip[data-compact] > strong { padding-right: 0; font-size: 14px; }
+.tip[data-compact] .description { line-height: 18px; text-wrap: balance; }
+.task { --project-content-frame-ground: var(--content-frame-ground); }
+.task > :global(.split) {
+  --project-chat-panel-width: clamp(345px, 40vw, 460px);
+  --project-chat-content-width: var(--project-chat-panel-width);
+  --project-workspace-panel-track: minmax(0, 1fr);
+  --file-tab-width: 128px;
+}
+.task[data-waiting="true"] > :global(.split) { pointer-events: none; }
+@media (max-height: 700px) {
+  .tip:not([data-compact]) { padding-block: 12px; gap: 6px; }
+}
+@media (max-width: 740px) {
+  .task > :global(.split) { --project-chat-panel-width: 310px; }
+}

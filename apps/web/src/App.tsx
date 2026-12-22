@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
+import { VueGuideProvider } from './components/vue-guide/VueGuide';
 import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
 import { createTaskReplyReminders, TaskReplyRemindersContext } from './components/TaskReplyReminders';
 import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
@@ -5967,7 +5968,15 @@ if (fetchedProject) {
     appMain = null;
   }
   return (
-    <>
+    <VueGuideProvider
+      onStartDesign={() => navigate({ kind: 'home', view: 'home' })}
+      surface={{ config: composerConfig, modelConnections, agents: restoredAgents ?? agents, projects, workspace: workspaceContext }}
+      account={username}
+      ready={daemonConfigLoaded && !showPrivacyConsent && !settingsOpen && !settingsPageActive
+        && !pendingFirstRunOnboardingRoute && !workspaceContextLoading
+        && ((route.kind === 'home' && route.view !== 'onboarding' && entrySurfaceActive)
+          || route.kind === 'new-task' || (route.kind === 'project' && Boolean(activeProject)))}
+    >
       <div
         className={`workspace-shell workspace-shell--${clientType}`}
         data-client-type={clientType}
@@ -6142,7 +6151,7 @@ if (fetchedProject) {
       </motion.div>
       ) : null}
       </AnimatePresence>
-    </>
+    </VueGuideProvider>
   );
 }
 

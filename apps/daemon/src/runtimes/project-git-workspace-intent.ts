@@ -4,6 +4,7 @@ import { validateProjectPath } from '../projects.js';
 import {
   detectProjectGitWorkspaceIntent,
   extractUserAuthoredSignalText,
+  isPageCreationTurn,
   isProjectGitConversationOnly,
 } from '../prompts/system.js';
 import { normalizeRunContextSelection } from './chat-run-context.js';
@@ -50,6 +51,7 @@ export function shouldPrepareProjectGitWorkspace(input: {
 
   const message = typeof input.message === 'string' ? input.message : undefined;
   const currentPrompt = typeof input.currentPrompt === 'string' ? input.currentPrompt : message;
+  if (isPageCreationTurn(message, currentPrompt)) return true;
   const latest = extractUserAuthoredSignalText(currentPrompt, { latestOnly: true }).trim();
   // An explicitly conversational follow-up takes precedence over an earlier edit request.
   if (isProjectGitConversationOnly(latest) || EDIT_QUESTION_ZH.test(latest)

@@ -30,7 +30,13 @@ type PickerProps = {
   showReasoning?: boolean;
 };
 
-export function UnifiedModelPicker({
+export function UnifiedModelPicker(props: PickerProps) {
+  const providers = useModelConnections();
+  return <ModelPickerView {...props} providers={providers} />;
+}
+
+export function ModelPickerView({
+  providers,
   config,
   agents,
   onChange,
@@ -38,12 +44,11 @@ export function UnifiedModelPicker({
   agentsLoading,
   showManage = true,
   showReasoning = true,
-}: PickerProps) {
+}: PickerProps & { providers: ReturnType<typeof useModelConnections> }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const [up, setUp] = useState(false);
   const t = useT();
-  const providers = useModelConnections();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<ConversationExecutionSelection | null>(
     null,

@@ -184,6 +184,7 @@ interface SlashCommand {
 export type ChatSendOutcome = void | 'restore-draft';
 
 interface Props {
+  offlineExample?: boolean;
   projectId: string | null;
   projectFiles: ProjectFile[];
   activeProjectFileName?: string | null;
@@ -455,8 +456,25 @@ function saveComposerTransientDraft(key: string | undefined, draft: ComposerTran
  * attachment so the daemon also includes it explicitly.
  */
 export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
-  function ChatComposer(
+  function ChatComposer(props, ref) {
+    return props.offlineExample
+      ? <ComposerContent {...props} ref={ref} accountGeneration={0} />
+      : <ConnectedComposer {...props} ref={ref} />;
+  },
+);
+
+const ConnectedComposer = forwardRef<ChatComposerHandle, Props>(
+  function ConnectedComposer(props, ref) {
+    const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
+    return <ComposerContent {...props} ref={ref} accountGeneration={accountGeneration} />;
+  },
+);
+
+const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGeneration: number }>(
+  function ComposerContent(
     {
+      accountGeneration,
+      offlineExample,
       projectId,
       projectFiles,
       activeProjectFileName = null,
@@ -512,7 +530,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
     const { workspaceContext, workspaceContextLoading, projectResourceAuthority,writerAuthority } = useProjectCollabContext();
-    const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
     const viewedFilePath = activeWorkspaceContext?.kind === 'file'
       ? activeWorkspaceContext.path ?? null
       : projectMetadata?.importedFrom === 'folder' && !activeWorkspaceContext
@@ -865,6 +882,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const pendingEntryFromRef = useRef<ChatAnalyticsEntryFrom | null>(null);
     const [recentDirs, setRecentDirs] = useState<string[]>([]);
     useEffect(() => {
+      if (offlineExample) return;
       let cancelled = false;
       void fetchRecentLinkedDirs().then((dirs) => {
         if (!cancelled) setRecentDirs(dirs);
@@ -872,7 +890,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       return () => {
         cancelled = true;
       };
-    }, []);
+    }, [offlineExample]);
     const rememberRecentDir = useCallback(async (dir: string) => {
       setRecentDirs((prev) => [dir, ...prev.filter((d) => d !== dir)].slice(0, 5));
       const persisted = await pushRecentLinkedDir(dir);
@@ -1020,6 +1038,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // Re-fetch MCP servers when a new MCP is created via the AddMcpDialog
     // (dispatched from AddMcpDialog on successful install).
     useEffect(() => {
+      if (offlineExample) return;
       function handleMcpRefresh() {
         void fetchMcpServers().then((data) => {
           if (!data) return;
@@ -1028,7 +1047,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       }
      window.addEventListener('personal:mcp-refresh', handleMcpRefresh);
      return () => window.removeEventListener('personal:mcp-refresh', handleMcpRefresh);
-    }, []);
+    }, [offlineExample]);
 
     // Skills now come from the parent (App.tsx → ProjectView → ChatPane → ChatComposer)
     // pre-filtered by enabled/disabled state. We no longer fetch a fresh list
@@ -3347,6 +3366,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             {gitBranchPickerVisible ? (
               <GitBranchPicker
                 className="composer-git-branch-picker"
+                offline={offlineExample}
                 value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
                 teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
                 isTeamProject={workspaceContext?.workspaceType === 'team'}

@@ -13,6 +13,8 @@ import styles from './GitBranchPicker.module.css';
 import picker from './WorkingDirPicker.module.css';
 
 interface Props {
+  offline?: boolean;
+  example?: import('./CreateGitRepositoryDialog').ExampleRepository;
   /** Currently selected default branch, or null to show the default label. */
   value: ProjectDefaultGitBranch | null;
   /** Selected project workspace id, when the picker is bound to a project. */
@@ -277,6 +279,8 @@ function repositoryDisplay(input: string) {
  * of the selected branch remains with the host.
  */
 export function GitBranchPicker({
+  example,
+  offline = !!example,
   value,
   teamId,
   isTeamProject = false,
@@ -340,6 +344,7 @@ export function GitBranchPicker({
   // Resolve configured refs and shared options in parallel. The trigger stays
   // visible while loading or when no options exist so users can create one.
   useEffect(() => {
+    if (offline) return;
     const controller = new AbortController();
 
     async function loadRepositories() {
@@ -368,7 +373,7 @@ export function GitBranchPicker({
 
     void loadRepositories();
     return () => controller.abort();
-  }, [isTeamProject, repositoryRequest, repositoryScopeKey, teamId]);
+  }, [offline, isTeamProject, repositoryRequest, repositoryScopeKey, teamId]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
     const configuredIndex = repo.configuredBranches.indexOf(branch);
@@ -412,7 +417,7 @@ export function GitBranchPicker({
   // Never let a result from the previous project leak into the current scope,
   // and do not inject the previous project's bound branch while the new refs
   // are still loading.
-  const visibleRepos = reposScopeKey === repositoryScopeKey ? repos : null;
+  const visibleRepos = offline ? [] : reposScopeKey === repositoryScopeKey ? repos : null;
   const reposWithOptions = visibleRepos === null
     ? null
     : withSelectedBranchOption(value, visibleRepos);
@@ -667,6 +672,10 @@ export function GitBranchPicker({
 
       {createOpen ? (
         <CreateGitRepositoryDialog
+          example={example && { ...example, onSave: () => {
+            setCreateOpen(false);
+            example.onSave();
+          } }}
           key={`${teamId ?? ''}:${projectConfigurationOnly}`}
           teamId={teamId}
           isTeamProject={isTeamProject}

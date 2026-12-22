@@ -437,7 +437,34 @@ class BackgroundTaskQueue {
   }
 }
 
-export function RecentProjectsStrip({
+export function RecentProjectsStrip(props: Props) {
+  const { workspaceContextOverride } = props;
+  const {
+    context: ambientWorkspaceContext,
+    loading: ambientWorkspaceContextLoading,
+  } = useWorkspaceContext();
+  const workspaceContext = workspaceContextOverride === undefined
+    ? ambientWorkspaceContext : workspaceContextOverride;
+  const workspaceContextLoading = workspaceContextOverride === undefined
+    ? ambientWorkspaceContextLoading : workspaceContextOverride === null;
+  const { members: teamMembers = [], resolve: resolveTeamMember } = useTeamMembers(
+    currentUserDirectoryEntry(workspaceContext),
+  );
+  const sharedSpaceTeamId = useSharedSpaceTeamId();
+  return <ProjectsStripView {...props} workspaceContext={workspaceContext}
+    workspaceContextLoading={workspaceContextLoading} sharedSpaceTeamId={sharedSpaceTeamId}
+    teamMembers={teamMembers} resolveTeamMember={resolveTeamMember} />;
+}
+
+export function RecentProjectsSnapshot({ projects }: Pick<Props, 'projects'>) {
+  const t = useT();
+  return <ProjectsStripView projects={projects} isActive={false} minimalControls limit={1000}
+    workspaceContext={null} workspaceContextLoading={false} sharedSpaceTeamId={null}
+    teamMembers={[]} resolveTeamMember={() => null}
+    heading={t('recentProjects.title')} onOpen={() => {}} onViewAll={() => {}} />;
+}
+
+function ProjectsStripView({
   projects,
   loading = false,
   emptyContent,
@@ -445,7 +472,7 @@ export function RecentProjectsStrip({
   heading,
   description,
   homeWorkspaceId,
-  workspaceContextOverride,
+  workspaceContext, workspaceContextLoading, sharedSpaceTeamId, teamMembers, resolveTeamMember,
   onOpen,
   onViewAll,
   onOpenLocation,
@@ -478,23 +505,17 @@ controlsPortalTarget,
 bulkbarPortalTarget,
 operator,
 selectionExtension,
-}: Props) {
+}: Props & {
+  workspaceContext: WorkspaceCollabContext | null;
+  workspaceContextLoading: boolean;
+  sharedSpaceTeamId: string | null;
+  teamMembers: ReturnType<typeof useTeamMembers>['members'];
+  resolveTeamMember: ReturnType<typeof useTeamMembers>['resolve'];
+}) {
   const t = useT();
   const analytics = useAnalytics();
   const analyticsPage = space === 'drafts' ? 'drafts' : space === 'team' ? 'all_projects' : 'home';
   const rowRef = useRef<HTMLDivElement | null>(null);
-  const {
-    context: ambientWorkspaceContext,
-    loading: ambientWorkspaceContextLoading,
-  } = useWorkspaceContext();
-  const workspaceContext = workspaceContextOverride === undefined
-    ? ambientWorkspaceContext : workspaceContextOverride;
-  const workspaceContextLoading = workspaceContextOverride === undefined
-    ? ambientWorkspaceContextLoading : workspaceContextOverride === null;
-  const { members: teamMembers = [], resolve: resolveTeamMember } = useTeamMembers(
-    currentUserDirectoryEntry(workspaceContext),
-  );
-  const sharedSpaceTeamId = useSharedSpaceTeamId();
   // A cover request captures the complete identity at dispatch. A mutable ref
   // keeps the queue callbacks stable without letting an in-flight read drift
   // to whichever Workspace a different render happens to select later.

@@ -94,7 +94,15 @@ interface GitRepositoryDraft {
   branch: string;
 }
 
+export interface ExampleRepository {
+  portalHost: HTMLElement;
+  repositoryUrl: string;
+  branch: string;
+  onSave: () => void;
+}
+
 interface Props {
+  example?: ExampleRepository;
   teamId: string | null;
   isTeamProject: boolean;
   projectOnly?: boolean;
@@ -163,6 +171,7 @@ async function readHdwResponse<TData>(
 }
 
 export function CreateGitRepositoryDialog({
+  example,
   teamId,
   isTeamProject,
   projectOnly = false,
@@ -183,6 +192,7 @@ export function CreateGitRepositoryDialog({
     ? 'project'
     : 'personal';
   const { panel, isMutating, resetDraft } = useGitRepositoryConfig({
+    example,
     activeScope,
     teamId,
     operatorMemberId: workspaceContext?.workspaceMemberId,
@@ -307,7 +317,7 @@ export function CreateGitRepositoryDialog({
   );
   // Escape nav/entry stacking and overflow scopes the same way as sign-out.
   if (typeof document === 'undefined') return dialog;
-  return createPortal(dialog, document.body);
+  return createPortal(dialog, example?.portalHost ?? document.body);
 
 }
 
@@ -316,7 +326,8 @@ export function useGitRepositoryConfig({
   teamId,
   operatorMemberId,
   canManageProject = false,
-  enabled = true,
+  example,
+  enabled: requested = true,
   onChanged,
 }: {
   activeScope: GitRepositoryScope;
@@ -324,19 +335,27 @@ export function useGitRepositoryConfig({
   operatorMemberId?: string | null;
   canManageProject?: boolean;
   enabled?: boolean;
+  example?: ExampleRepository;
   onChanged?: () => void;
 }) {
   const t = useT();
+  // An example draft never loads, queries credentials or saves to either repository scope.
+  const enabled = requested && !example;
   const branchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoGitSuffixRef = useRef<AutoAppendedGitSuffix | null>(null);
   const [scopeStates, setScopeStates] = useState<Record<GitRepositoryScope, GitScopeState>>({
     project: { loaded: false, loading: false, repositories: [], error: null },
     personal: { loaded: false, loading: false, repositories: [], error: null },
   });
-  const [draftMode, setDraftMode] = useState<GitDraftMode>('idle');
+  const [draftMode, setDraftMode] = useState<GitDraftMode>(example ? 'new' : 'idle');
   const [draftId, setDraftId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<GitRepositoryDraft>({ repositoryUrl: '', branch: '' });
-  const [branches, setBranches] = useState<GitBranchesState>({ status: 'idle', options: [] });
+  const [draft, setDraft] = useState<GitRepositoryDraft>(() => ({
+    repositoryUrl: example?.repositoryUrl ?? '',
+    branch: example?.branch ?? '',
+  }));
+  const [branches, setBranches] = useState<GitBranchesState>(() => example
+    ? { status: 'ready', options: [example.branch] }
+    : { status: 'idle', options: [] });
   const [branchRequest, setBranchRequest] = useState<GitBranchRequest | null>(null);
   const [refCheck, setRefCheck] = useState<GitRefCheckState>({ status: 'idle' });
   const [saving, setSaving] = useState(false);
@@ -659,6 +678,7 @@ export function useGitRepositoryConfig({
 
   async function saveDraft() {
     if (!canSave || saving || !parsedDraft || !canManageRepositories) return;
+    if (example) return example.onSave();
     const repositoryUrl = deriveGitRepositoryUrl(draftRepositoryUrl);
     const branch = trimmedBranch;
     const isEdit = draftMode === 'edit' && Boolean(draftId);
@@ -929,19 +949,20 @@ export function useGitRepositoryConfig({
             <button
               type="button"
               className={styles.saveButton}
+              data-guide-save={example ? '' : undefined}
               onClick={() => void saveDraft()}
               disabled={!canManageRepositories || !canSave || saving}
             >
               {saving ? t('projectConfig.saving') : t('projectConfig.save')}
             </button>
-            <button
+            {!example && <button
               type="button"
               className={styles.textButton}
               onClick={resetDraft}
               disabled={saving}
             >
               {t('newTeam.cancel')}
-            </button>
+            </button>}
           </div>
         </div>
         <div className={styles.fields}>
@@ -955,6 +976,7 @@ export function useGitRepositoryConfig({
                 id={`git-repository-url-${controlPrefix}`}
                 type="text"
                 value={draft.repositoryUrl}
+                readOnly={Boolean(example)}
                 onChange={(event) => {
                   const repositoryUrl = applyRepositoryUrlInput(event.target.value);
                   setDraft((current) => ({
@@ -969,7 +991,7 @@ export function useGitRepositoryConfig({
                 spellCheck={false}
                 disabled={saving}
               />
-              {draftRepositoryUrl ? (
+              {!example && draftRepositoryUrl ? (
                 <button
                   type="button"
                   className={styles.copyButton}
@@ -1012,7 +1034,7 @@ export function useGitRepositoryConfig({
                 type="button"
                 className={styles.branchRefreshButton}
                 onClick={refreshBranchFetch}
-                disabled={saving || !canRetryBranchFetch}
+                disabled={Boolean(example) || saving || !canRetryBranchFetch}
                 aria-label={t('projectConfig.gitBranchRetry')}
               >
                 <Icon name="refresh" size={14} />

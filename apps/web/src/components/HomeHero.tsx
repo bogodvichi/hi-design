@@ -209,6 +209,8 @@ export interface ExamplePromptInfo {
 }
 
 interface Props {
+  /** Keep the normal workspace row while binding Git to the local lesson. */
+  exampleRepository?: import('./CreateGitRepositoryDialog').ExampleRepository;
   taskDraft?: boolean;
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
@@ -462,6 +464,7 @@ function FolderContextTag({ active, showDivider }: { active: boolean; showDivide
 
 export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
+    exampleRepository,
     getResourceOrder,
     workspaceContext = null,
     taskDraft = false,
@@ -2080,6 +2083,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {onDesignSystemChange || onPickWorkingDir || onChangeDefaultGitBranch ? (
         <div className="home-hero__workdir-row">
           <ProjectLocationPicker
+            previewOnly={!!exampleRepository}
             placement={taskDraft ? 'up' : 'down'}
             taskDraft={taskDraft}
             taskDraftWorkspaceId={taskDraftWorkspaceId}
@@ -2088,13 +2092,15 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           />
           {onChangeDefaultGitBranch ? (
             <GitBranchPicker
+              example={exampleRepository}
+              readOnly={!!exampleRepository && !!defaultGitBranch}
               className="home-hero__git-branch-picker"
               value={defaultGitBranch}
-              teamId={homeFolderWorkspaceId}
-              isTeamProject={selectedProjectIsTeam}
+              teamId={exampleRepository ? null : homeFolderWorkspaceId}
+              isTeamProject={!exampleRepository && selectedProjectIsTeam}
               projectConfigurationOnly={taskDraft && Boolean(taskDraftWorkspaceId && homeFolderWorkspaceId)}
               workspaceName={homeFolderWorkspaceName}
-              workspaceContext={selectedProjectContext}
+              workspaceContext={exampleRepository ? null : selectedProjectContext}
               onChange={onChangeDefaultGitBranch}
               placement={taskDraft ? 'up' : 'down'}
             />
