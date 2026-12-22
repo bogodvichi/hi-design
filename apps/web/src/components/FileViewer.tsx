@@ -10054,14 +10054,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         height: previewCanvasSize.height,
       }
     : null;
-  const savedLayout = activePreviewCommentId
-    ? previewComments.find((comment) => comment.id === activePreviewCommentId)?.position : undefined;
-  const savedLayoutPoint = savedLayout?.contentPoint;
-  // Only free points depend on the captured layout. Element anchors follow the current canvas.
-  const recordedCanvas = desktopCommentCanvasSize && savedLayout?.replay?.kind === 'point'
-    && savedLayoutPoint?.viewportWidth && savedLayoutPoint.viewportHeight
-    && savedLayoutPoint.viewportWidth <= 8192 && savedLayoutPoint.viewportHeight <= 8192
-    ? { width: savedLayoutPoint.viewportWidth, height: savedLayoutPoint.viewportHeight } : null;
+  const savedLayoutPoint = activePreviewCommentId
+    ? previewComments.find((comment) => comment.id === activePreviewCommentId)?.position.contentPoint : undefined;
   const coordinateComment = Boolean(activeCommentTarget && !savedLayoutPoint && (
     isFreePreviewCommentId(activeCommentTarget.elementId)
     || (activeCommentTarget.position.contentPoint && isHtmlCommentLayoutElement(activeCommentTarget.label))
@@ -10086,9 +10080,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [coordinateComment, fileViewportKey, holdCommentViewport, layoutHeight, layoutWidth]);
   // A fixed HTML point is only meaningful in the layout being reviewed.
   // Resize the painted preview while an open coordinate comment holds that layout.
-  const heldCommentCanvasSize = recordedCanvas ?? (holdCommentViewport && commentReviewViewport?.fileKey === fileViewportKey
+  const heldCommentCanvasSize = holdCommentViewport && commentReviewViewport?.fileKey === fileViewportKey
     ? commentReviewViewport.size
-    : null);
+    : null;
   const previewZoomPercent = resolveDesktopPreviewZoomPercent({
     zoomMode,
     viewport: previewViewport,
@@ -13077,6 +13071,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       target?.postMessage({
         type: 'od:comment-focus',
         homeOnly: commentFocus.homeOnly,
+        replayAttempt: commentFocus.replayAttempt,
         staged: commentReplay === id,
         mountedOnly: commentFocus.mountedOnly,
         requestId: id,
@@ -15386,7 +15381,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setMode('preview');
     if (previewFrames.visible || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
       || comment.position.homePoint || comment.position.artifactAnchor) {
-      commentPreview.start(comment, { native: Boolean(applicationPreview) });
+      commentPreview.start(comment, {
+        native: Boolean(applicationPreview),
+        visibleTarget: verifiedCommentTargets.get(comment.id)?.locationKind === 'exact',
+      });
     } else {
       commentPreview.cancel();
       setUnlocatedCommentId(comment.id);

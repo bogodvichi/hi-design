@@ -1332,6 +1332,7 @@ export function buildPreviewCommentDocument(
     function sendCommentFocus(comment) {
       if (replayLoading) return;
       sendFrame("od:comment-focus", {
+        replayAttempt:preview.focus.replayAttempt,
         homeOnly:preview.focus.homeOnly, staged:frame !== visibleFrame, mountedOnly:preview.focus.mountedOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
         position:comment.position,
       });
@@ -1348,7 +1349,7 @@ export function buildPreviewCommentDocument(
         sendFrame("od:slide", { action:"go", index:comment.slideIndex });
       }
       if (!CONFIG.sharePreview || shareAnchorBridge || comment.position.anchorId || comment.position.reference || comment.position.homePoint) {
-        preview.start(comment);
+        preview.start(comment, { visibleTarget:Boolean(savedMarkerPoint(comment)) });
         sendCommentFocus(comment);
       }
       hideHover();

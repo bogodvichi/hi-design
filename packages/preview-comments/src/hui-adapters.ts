@@ -537,7 +537,7 @@ export const HUI_ADAPTERS = String.raw`
         && !key.startsWith('__vlist') && !key.startsWith('__transition-') ? vueIdentityKey(key) : undefined;
     }
     return {
-      control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey,
+      control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey, vueIdentityKey,
       table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, categoryForTab, pageControls, displayedPage, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,

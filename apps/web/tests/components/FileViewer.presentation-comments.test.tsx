@@ -633,27 +633,47 @@ describe('FileViewer presentation comments', () => {
   });
 
   it.each([
-    { kind: 'element', canvasWidth: 1181, expectedWidth: 1181 },
-    { kind: 'element', canvasWidth: 900, expectedWidth: 900 },
-    { kind: 'point', canvasWidth: 1181, expectedWidth: 1066 },
-    { kind: 'point', canvasWidth: 900, expectedWidth: 1066 },
-  ] as const)('sizes a replayed $kind comment on a $canvasWidth px canvas', async ({ kind, canvasWidth, expectedWidth }) => {
+    { kind: 'element', canvasWidth: 1181 },
+    { kind: 'element', canvasWidth: 900 },
+    { kind: 'point', canvasWidth: 1340, overview: true },
+    { kind: 'point', canvasWidth: 1181 },
+    { kind: 'point', canvasWidth: 900 },
+  ] as const)('keeps the current canvas and zoom during $kind replay at $canvasWidth px', async (scenario) => {
+    const { kind, canvasWidth } = scenario;
+    const actionsTarget = 'overview' in scenario ? document.createElement('div') : null;
     const comment = replayComment(kind, 1066);
+    if (kind === 'point') comment.elementId = 'pin-5';
+    comment.position.homePoint = { x: 60, y: 50 };
     installFetchMock(comment.projectId);
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(canvasWidth);
     vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(640);
     render(
       <Wrap>
         <FileViewer projectId={comment.projectId} projectKind="prototype" file={pageFile()}
+          viewerOnly={Boolean(actionsTarget)} overviewComments={actionsTarget ? { actionsTarget } : undefined}
           liveHtml={PAGE_HTML} previewComments={[comment]} />
       </Wrap>,
     );
-    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(actionsTarget ? within(actionsTarget).getByRole('button') : screen.getByTestId('chrome-comment-panel-toggle'));
     const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
-    await openAnchoredComment(screen.getByTestId('comment-side-item'), frame, comment);
+    const source = frame.contentWindow!;
+    const post = vi.spyOn(source, 'postMessage');
+    fireEvent.click(screen.getByTestId('comment-side-item'));
+    const request = await waitFor(() => {
+      const focus = post.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+      expect(focus?.requestId).toBeTypeOf('string');
+      return focus;
+    });
     const layout = frame.closest<HTMLElement>('.comment-frame-clip > div')!;
-    expect(layout).toHaveStyle({ width: `${expectedWidth}px`, height: kind === 'point' ? '700px' : '640px' });
-    expect(Number(layout.style.zoom)).toBeCloseTo(kind === 'point' && canvasWidth === 900 ? 900 / 1066 : 1);
+    expect(layout).toHaveStyle({ width: `${canvasWidth}px`, height: '640px' });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source, data: {
+        type: 'od:comment-focus-result', requestId: request.requestId, hidden: true, homeRequired: true,
+      } }));
+    });
+    expect(screen.getByTestId('artifact-comment-replay-frame')).toBeInTheDocument();
+    expect(layout).toHaveStyle({ width: `${canvasWidth}px`, height: '640px' });
+    expect(Number(layout.style.zoom)).toBe(1);
   });
 
   it('keeps the comments dock fixed and stacks it on narrow previews', () => {
