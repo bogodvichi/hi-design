@@ -1187,6 +1187,114 @@ test('[P1] replays the demo handler that opens a linked confirmation', async ({ 
   await expect(ui.frame.locator('body')).toHaveAttribute('data-action-called', 'true');
 });
 
+test('[P1] a keyed hover dialog survives storage that kept the click but dropped the hover metadata', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<style>article button {opacity:0} article:hover button {opacity:1}</style>'
+    + '<h1>December</h1><article><button aria-label="Remove November">×</button></article>'
+    + '<article><button aria-label="Remove October">×</button></article><div id="modals"></div>',
+    `<script>
+      document.addEventListener('click', event => {
+        if (!event.target.matches('article button')) return;
+        const label = event.target.getAttribute('aria-label');
+        document.querySelector('#modals').innerHTML = '<section role="dialog" aria-label="Confirm">'
+          + '<p class="probe">' + label + '?</p></section>';
+      });
+    </script>`,
+  );
+  await render();
+  const opener = ui.frame.getByRole('button', { name: 'Remove October' });
+  await opener.hover();
+  await opener.click();
+  await ui.frame.locator('.probe').hover();
+  const saved = await ui.capture();
+  const step = saved.position.artifactAnchor!.display!.steps[0]!;
+  expect(step.hoverOwnerHash).toBeTruthy();
+  delete step.hoverOwnerHash;
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.getByRole('dialog')).toHaveText('Remove October?');
+  await expect(opener).toHaveCSS('opacity', '0');
+  expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+
+  await render();
+  await opener.evaluate(button => button.after(button.cloneNode(true)));
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.getByRole('dialog')).toHaveCount(0);
+  await render();
+  saved.position.replay!.steps[0]!.control.identity = '0000000000000000';
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.getByRole('dialog')).toHaveCount(0);
+});
+
+test('[P1] a follow-up pin after dialog replay reopens a hover-only action on the right month', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<style>article button {opacity:0} article:hover button {opacity:1}</style>'
+    + '<h1>December</h1><button id="month">November</button><button id="create">New</button>'
+    + '<article>November <button>Remove</button></article>'
+    + '<article>October <button>Remove</button></article>'
+    + '<div id="modals"></div>',
+    `<script>
+      const root = document.querySelector('#modals');
+      function show(title, content) {
+        root.innerHTML = '<section role="dialog" aria-modal="true" aria-label="' + title + '">'
+          + '<button onclick="this.parentNode.remove()">Close</button>' + content + '</section>';
+      }
+      document.querySelector('#month').onclick = () => document.querySelector('h1').textContent = 'November';
+      document.querySelector('#create').onclick = () => show('New', '<input name="deadline" class="probe">');
+      for (const button of document.querySelectorAll('article button')) button.onclick = () => {
+        const month = button.parentNode.firstChild.textContent.trim();
+        document.body.dataset.opened = month;
+        show('Confirm', '<p class="probe">Remove ' + month + '?</p>');
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#month').click();
+  await ui.frame.locator('#create').click();
+  const first = await ui.capture();
+  expect(first.position.artifactAnchor?.display?.steps.map(step => step.kind)).toEqual(['view', 'dialog']);
+  const route = first.position.replay!.steps;
+  // Restore through the declared view and popup, without a raw input replay.
+  delete first.position.replay;
+  await render();
+  await ui.verify(first, true);
+  await ui.frame.getByText('Close').click();
+  const opener = ui.frame.locator('article button').first();
+  await ui.frame.locator('article').first().hover();
+  await opener.click();
+  await ui.frame.locator('.probe').hover();
+  await expect(opener).toHaveCSS('opacity', '0');
+  const follow = await ui.capture();
+  expect(follow.position.replay?.steps.slice(0, 2)).toEqual(route);
+  expect(follow.position.replay?.steps).toHaveLength(4);
+  expect(follow.position.artifactAnchor?.display?.steps.map(step => step.kind)).toEqual(['view', 'dialog']);
+  await render();
+  await ui.verify(follow, true);
+  await expect(ui.frame.locator('h1')).toHaveText('November');
+  await expect(ui.frame.getByRole('dialog')).toContainText('Remove November?');
+  await expect(opener).toHaveCSS('opacity', '0');
+
+  for (const change of ['different owner', 'duplicate', 'disabled', 'hidden ancestor', 'hidden button', 'wrong view']) {
+    await render();
+    await ui.frame.locator('article button').first().evaluate((button, change) => {
+      const parent = button.parentElement!;
+      if (change === 'different owner') parent.firstChild!.textContent = 'October ';
+      if (change === 'duplicate') parent.after(parent.cloneNode(true));
+      if (change === 'disabled') button.setAttribute('disabled', '');
+      if (change === 'hidden ancestor') parent.style.opacity = '0';
+      if (change === 'hidden button') button.style.visibility = 'hidden';
+      if (change === 'wrong view') document.querySelector<HTMLElement>('#month')!.onclick = () => {
+        document.querySelector('h1')!.textContent = 'October';
+      };
+    }, change);
+    expect((await ui.focus(follow, false, false, true)).locationKind, change).not.toBe('exact');
+    await expect(ui.frame.locator('body'), change).not.toHaveAttribute('data-opened');
+  }
+});
+
 test('[P1] reopens a demo confirmation with its interactive controls', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render('<button type="button" id="apply">Delete subscription</button>'
