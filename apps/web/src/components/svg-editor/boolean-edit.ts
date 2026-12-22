@@ -12,7 +12,7 @@ export function booleanKind(node?: Element) {
   return operation && ['unite', 'subtract', 'exclude', 'intersect'].includes(operation) ? operation as SvgBooleanOperation : undefined;
 }
 
-function unpack(path: SVGGraphicsElement) {
+export function unpack(path: SVGGraphicsElement) {
   const metadata = path.querySelector('metadata[data-hidesign-boolean]')!;
   const saved = parseSvg(metadata.textContent ?? '');
   const doc = path.ownerDocument;

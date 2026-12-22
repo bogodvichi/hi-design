@@ -660,16 +660,30 @@ test('[P1] use floating SVG rulers, coordinates, grids and manual guides without
   const svg = viewer.frameLocator('iframe').locator('svg');
   await tab('编辑').click();
   await expect(svg.locator('#leaf')).toBeVisible();
-  await expect(horizontal).toHaveCount(0);
+  await expect(horizontal).toBeVisible();
+  await expect(viewer.locator('[data-svg-grid]')).toHaveCount(0);
+  await expect(button('绘图辅助')).toHaveAttribute('aria-pressed', 'false');
   await button('绘图辅助').click();
-  await toggle('标尺');
+  await expect(menu.getByRole('switch', { name: '标尺' })).toBeChecked();
+  await expect(menu.getByRole('switch', { name: '实时坐标' })).not.toBeChecked();
+  await expect(menu.getByRole('switch', { name: '网格吸附' })).toBeChecked();
+  await expect(menu.getByRole('switch', { name: '坐标网格' })).not.toBeChecked();
+  await expect(menu.getByRole('spinbutton', { name: '网格间距' })).toHaveValue('1');
   await toggle('实时坐标');
   await toggle('网格吸附');
+  await expect(menu.getByRole('spinbutton', { name: '网格间距' })).toBeVisible();
   await menu.getByRole('spinbutton', { name: '网格间距' }).fill('20');
+  await toggle('网格吸附');
+  await expect(viewer.locator('[data-svg-grid]')).toHaveCount(0);
+  await toggle('坐标网格');
   await expect(viewer.locator('[data-svg-grid]')).toHaveCount(1);
+  await toggle('坐标网格');
+  await expect(menu.getByRole('switch', { name: '网格吸附' })).toBeChecked();
+  await toggle('坐标网格');
   await expect(horizontal).toBeVisible();
   await expect(vertical).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(button('绘图辅助')).toHaveAttribute('aria-pressed', 'false');
   const box = (await paper.boundingBox())!;
   const x = (value: number) => box.x + (value + 50) * box.width / 400;
   const y = (value: number) => box.y + (value + 20) * box.height / 240;
@@ -1772,6 +1786,161 @@ test('[P1] edit reversible SVG booleans, outlines and compound paths', async ({ 
   await viewer.screenshot({ path: testInfo.outputPath('svg-advanced.png'), style: 'nextjs-portal{display:none}' });
 });
 
+test('[P1] resize SVG geometry without stretching the stroke or accumulating scale', async ({ page }, testInfo) => {
+  const id = await openProjectFixture(page, 'SVG shape size');
+  const name = 'outline.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+    <style>.outline{fill:none;stroke:black;stroke-width:0.4}</style>
+    <rect id="box" class="outline" x="8" y="4" width="2" height="1.6" rx="0.1"/>
+    <rect id="scaled" x="1" y="9" width="2" height="2" transform="scale(2 1)" class="outline"/>
+    <g id="pair"><circle cx="9" cy="11" r="1"/><circle cx="12" cy="11" r="1"/></g>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  const box = viewer.frameLocator('iframe').locator('#box');
+  const width = viewer.getByRole('spinbutton', { name: '宽度', exact: true });
+  const setWidth = async (value: string) => {
+    await width.fill(value);
+    await width.press('Enter');
+  };
+  await button('rect box').click();
+  await setWidth('4');
+  await expect(box).not.toHaveAttribute('transform');
+  await expect(box).toHaveAttribute('width', '4');
+  await expect(box).toHaveAttribute('height', '1.6');
+  await expect(box).toHaveAttribute('rx', '0.1');
+  const west = (await viewer.locator('[data-selection-grip="w"]').boundingBox())!;
+  const x = west.x + west.width / 2, y = west.y + west.height / 2;
+  const drag = async () => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 38, y, { steps: 3 });
+    await expect(box).not.toHaveAttribute('transform');
+    await expect(box).toHaveCSS('stroke-width', '0.4px');
+    expect(Number(await box.getAttribute('width'))).toBeGreaterThan(4);
+    expect(Number(await box.getAttribute('width')) + Number(await box.getAttribute('x'))).toBeCloseTo(12, 5);
+  };
+  await drag();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(box).toHaveAttribute('width', '4');
+  await expect(box).toHaveAttribute('x', '8');
+  await drag();
+  const finalWidth = await box.getAttribute('width');
+  await page.mouse.up();
+  await expect(box).toHaveAttribute('width', finalWidth!);
+  await button('撤销').click();
+  await expect(box).toHaveAttribute('width', '4');
+  await button('重做').click();
+  await expect(box).toHaveAttribute('width', finalWidth!);
+  await viewer.screenshot({ path: testInfo.outputPath('svg-stroke-resize.png'), style: 'nextjs-portal{display:none}' });
+  await button('rect scaled').click();
+  await expect(viewer.getByText('X 200% Y 100%')).toBeVisible();
+  await setWidth('6');
+  const scaled = viewer.frameLocator('iframe').locator('#scaled');
+  await expect(scaled).toHaveAttribute('width', '3');
+  await expect(scaled).toHaveAttribute('transform', 'scale(2 1)');
+  await button('应用本层缩放').click();
+  await expect(scaled).not.toHaveAttribute('transform');
+  await expect(scaled).toHaveAttribute('width', '6');
+  await expect(scaled).toHaveAttribute('x', '2');
+  await expect(width).toHaveValue('6');
+  await expect(viewer.getByText('图形缩放')).toHaveCount(0);
+  await button('撤销').click();
+  await expect(scaled).toHaveAttribute('transform', 'scale(2 1)');
+  await expect(scaled).toHaveAttribute('width', '3');
+  await button('g pair').click();
+  await page.keyboard.press('k');
+  await expect(button('整体缩放')).toHaveAttribute('aria-pressed', 'true');
+  await setWidth('10');
+  await expect(viewer.getByRole('spinbutton', { name: '缩放倍率' })).toHaveValue('200');
+  await expect(viewer.frameLocator('iframe').locator('#pair circle').first()).toHaveAttribute('r', '1');
+  await page.keyboard.press('v');
+  await expect(viewer.getByText('X 200% Y 200%')).toBeVisible();
+  await viewer.screenshot({ path: testInfo.outputPath('svg-scale-info.png'), style: 'nextjs-portal{display:none}' });
+  await button('保存').click();
+  await expect(viewer.getByRole('status')).toContainText('已保存');
+  const xml = await (await page.request.get('/api/projects/' + id + '/raw/' + name)).text();
+  const saved = xml.match(/<rect id="box"[^>]+>/)?.[0];
+  expect(saved).toContain('width="' + finalWidth + '"');
+  expect(saved).not.toContain('transform');
+  expect(xml).toContain('stroke-width:0.4');
+});
+
+test('[P1] switch SVG resize and scale tools with nested masks and editable booleans', async ({ page }, testInfo) => {
+  const id = await openProjectFixture(page, 'SVG scale tools');
+  const name = 'scale-tools.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240">
+    <defs><clipPath id="window"><rect width="50" height="40"/></clipPath></defs>
+    <g id="scene" stroke="#243861" stroke-width="2" fill="#8db6fe" transform="translate(50 55)">
+      <g id="cut" clip-path="url(#window)"><rect id="box" x="5" y="5" width="60" height="30" rx="4"/></g>
+      <path id="combined" d="M60 5H105V35H60Z" fill="#fea984"><metadata data-hidesign-boolean="unite">&lt;svg xmlns="http://www.w3.org/2000/svg"&gt;&lt;rect x="60" y="5" width="25" height="30"/&gt;&lt;rect x="80" y="5" width="25" height="30"/&gt;&lt;/svg&gt;</metadata></path>
+    </g>
+    <rect transform="translate(300 120)" clip-path="url(#window)" width="100" height="80" fill="#91c5aa"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  const input = (name: string) => viewer.getByRole('spinbutton', { name, exact: true });
+  const set = async (name: string, value: string) => {
+    await input(name).fill(value);
+    await input(name).press('Enter');
+  };
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  const frame = viewer.frameLocator('iframe');
+  const box = frame.locator('#box');
+  const scaleX = () => box.evaluate(el => {
+    const node = el as SVGGraphicsElement;
+    return node.getScreenCTM()!.a / node.ownerSVGElement!.getScreenCTM()!.a;
+  });
+  await button('g scene').click();
+  await expect(input('宽度')).toHaveValue('100');
+  await set('宽度', '120');
+  await expect(box).toHaveAttribute('width', '72');
+  await expect(box).toHaveAttribute('rx', '4');
+  await expect(frame.locator('#combined metadata')).toContainText('width="30"');
+  await expect(frame.locator('#window rect')).toHaveAttribute('width', '50');
+  expect(await scaleX()).toBeCloseTo(1);
+  await button('整体缩放').click();
+  await expect(input('缩放倍率')).toHaveValue('100');
+  await set('缩放倍率', '200');
+  await expect(input('宽度')).toHaveValue('240');
+  await expect(input('高度')).toHaveValue('60');
+  await set('缩放倍率', '150');
+  await expect(input('宽度')).toHaveValue('180');
+  await expect(box).toHaveAttribute('width', '72');
+  expect(await scaleX()).toBeCloseTo(1.5);
+  await viewer.screenshot({ path: testInfo.outputPath('svg-scale-tool.png'), style: 'nextjs-portal{display:none}' });
+  const edge = (await viewer.locator('[data-selection-grip="e"]').boundingBox())!;
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + 36, edge.y + edge.height / 2, { steps: 3 });
+  expect(Number(await input('高度').inputValue())).toBeGreaterThan(45);
+  await page.mouse.up();
+  await button('撤销').click();
+  await expect(input('缩放倍率')).toHaveValue('150');
+  await page.keyboard.press('v');
+  await expect(input('缩放倍率')).toHaveCount(0);
+  await button('撤销').click();
+  await button('撤销').click();
+  await button('撤销').click();
+  await expect(box).toHaveAttribute('width', '60');
+  await expect(frame.locator('#combined metadata')).toContainText('width="25"');
+  await expect(frame.locator('#cut')).not.toHaveAttribute('transform');
+});
+
 test('[P1] rotate SVG frames with nested artwork and resize along their own axes', async ({ page }, testInfo) => {
   const id = await openProjectFixture(page, 'SVG rotated');
   const name = 'rotated.svg';
@@ -1828,6 +1997,8 @@ test('[P1] rotate SVG frames with nested artwork and resize along their own axes
   await viewer.screenshot({ path: testInfo.outputPath('svg-rotated.png'), style: 'nextjs-portal{display:none}' });
   const fixed = await center('nw');
   await set('宽度', '110');
+  await expect(frame.locator('#leaf')).toHaveAttribute('transform', 'rotate(14)');
+  expect(Number(await frame.locator('#leaf').getAttribute('width'))).toBeCloseTo(55, 4);
   await expect(input('高度')).toHaveValue('48');
   expect((await center('nw')).x).toBeCloseTo(fixed.x, 2);
   expect((await center('nw')).y).toBeCloseTo(fixed.y, 2);
@@ -2127,7 +2298,8 @@ test('[P1] edit SVG geometry, canvas dimensions and viewBox in document units', 
   const top = Number(await input('Y 坐标').inputValue());
   await page.keyboard.press('ArrowDown');
   expect(Number(await input('Y 坐标').inputValue())).toBeCloseTo(top + 1, 3);
-  await button('画布属性').click();
+  await expect(viewer.getByRole('note').getByRole('button')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(input('视图框 宽度')).toHaveValue('200');
   await expect(button('视图框')).toHaveCount(0);
   await button('移除视图框').click();
@@ -2270,9 +2442,12 @@ test('[P1] marquee and transform SVG selections across coordinate systems', asyn
   expect(turned.left + turned.width / 2).toBeCloseTo(single.left + single.width / 2, 2);
   await button('撤销').click();
   expect(await boxes()).toEqual(original);
+  // Measure free pixel movement independently of the document-unit grid.
+  await page.keyboard.down('Alt');
   const edge = await startGrip('e');
   await page.mouse.move(edge.x + 26, edge.y + 7, { steps: 4 });
   await page.mouse.up();
+  await page.keyboard.up('Alt');
   const wider = (await boxes())[2]!;
   expect(wider.width - single.width).toBeCloseTo(26, 2);
   expect(wider.height).toBeCloseTo(single.height, 2);

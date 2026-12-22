@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, Input } from '@open-design/components';
-import { Blend, Check, Circle, Crop, Lightbulb, Magnet, Maximize, Minus, MousePointer2, PenTool, PictureInPicture2, Plus, RotateCw, Slash, Sparkles, Spline, Square, Trash2, Type } from 'lucide-react';
+import { Blend, Check, Circle, Crop, Lightbulb, Magnet, Maximize, Minus, MousePointer2, PenTool, PictureInPicture2, Plus, RotateCw, Scaling, Slash, Sparkles, Spline, Square, Trash2, Type } from 'lucide-react';
 import { useT } from '../../i18n';
 import { NumberBox } from '../ManualEditColorPicker';
 import { addPath, addShape, displaySvg, drawingUnit, editSvg, shapeOutline, svgLayers, svgSize, type DrawTool, type Point } from './svg-document';
@@ -36,7 +36,7 @@ import { SvgPaintRow } from './SvgPaintRow';
 import { applyPatch, editIndex, type LayerPatch, type PatchLayers } from './svg-patches';
 import styles from './SvgEditor.module.css';
 
-const tools = { select: MousePointer2, nodes: Spline, pen: PenTool, rect: Square, ellipse: Circle, line: Slash, text: Type, gradient: Blend };
+const tools = { select: MousePointer2, scale: Scaling, nodes: Spline, pen: PenTool, rect: Square, ellipse: Circle, line: Slash, text: Type, gradient: Blend };
 const directions: Record<string, Point> = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
 };
@@ -49,7 +49,7 @@ type Gesture = {
   id: number; start: Point; matrix: DOMMatrix; transform: string; action: DrawTool; unit: number; cursor?: Cursor;
 };
 type Drawing = { outline: ReturnType<typeof shapeOutline>; transform: string; style: CSSProperties };
-const inactiveAxes = drawingAxes({ a: 1, d: 1, e: 0, f: 0 }, defaultAids);
+const inactiveAxes = drawingAxes({ a: 1, d: 1, e: 0, f: 0 }, { ...defaultAids, gridSnap: false });
 const frameSource = `<!doctype html><meta http-equiv="Content-Security-Policy"
   content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
   <style>body,html{margin:0!important;width:100%!important;height:100%!important;overflow:hidden!important}</style><body></body>`;
@@ -73,6 +73,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   const { layers } = editIndex(doc);
   const size = svgSize(doc.documentElement);
   const [tool, setTool] = useState<Tool>('select');
+  const selecting = tool === 'select' || tool === 'scale';
   const [picked, setPicked] = useState<LayerPick>({ indices: [], anchor: -1 });
   const [layerError, setLayerError] = useState(false);
   const [oversize, setOversize] = useState(false);
@@ -85,7 +86,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   useLayoutEffect(() => {
     if (!restore) return;
     setPicked({ indices: restore, anchor: restore.at(-1) ?? -1 });
-    setTool('select');
+    setTool(current => current === 'scale' && !session ? current : 'select');
   }, [restore]);
   useLayoutEffect(() => { setLayerError(false); setOversize(false); }, [doc, picked]);
   const [drawing, setDrawing] = useState<Drawing | null>(null);
@@ -209,7 +210,8 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   }, [doc, page, loaded, aids, showAids, needsAxes]);
   const canvasSelection = useCanvasSelection({
     axes,
-    doc, frame, viewport, nodes, roots, picked, setPicked, stateFor, onPatch, enabled: tool === 'select' && !cropping, disabled, page,
+    doc, frame, viewport, nodes, layerIndices, roots, picked, setPicked, stateFor, onPatch, enabled: selecting && !cropping,
+    scaling: tool === 'scale', disabled, page,
     editPath(index) {
       if (!session && booleanKind(layers[index])) {
         try { enter(operandSession(doc, index, nodes)); } catch { setLayerError(true); }
@@ -274,19 +276,19 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
     const targetDoc = frame.current?.contentDocument;
     if (!targetDoc) return;
     const origin = point(event);
-    if (tool === 'select' || tool === 'nodes' || tool === 'gradient') {
+    if (selecting || tool === 'nodes' || tool === 'gradient') {
       // Browser hit testing follows the painted paths, clipping and SVG paint order.
       const hits = new Set<number>();
       if (!(event.target as Element).closest('[data-selection-grip]')) {
         for (let hit of targetDoc.elementsFromPoint(origin.x, origin.y)) {
           while (hit.parentElement && !layerIndices.current.has(hit)) hit = hit.parentElement;
-          const index = layerIndices.current.get(tool === 'select' && !session ? maskOwner(hit) : hit) ?? layerIndices.current.get(hit);
+          const index = layerIndices.current.get(selecting && !session ? maskOwner(hit) : hit) ?? layerIndices.current.get(hit);
           if (index === undefined || hits.has(index)) continue;
           const state = stateFor(index);
           if (!state?.locked && !state?.hidden && !state?.lockedChild) hits.add(index);
         }
       }
-      if (tool === 'select') canvasSelection.begin(event, [...hits]);
+      if (selecting) canvasSelection.begin(event, [...hits]);
       else {
         const index = hits.values().next().value ?? -1;
         setSelected(tool === 'nodes' && layers[index]?.localName !== 'path' ? -1 : index);
@@ -336,6 +338,24 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
     if (paper.current?.hasPointerCapture(active.id)) paper.current.releasePointerCapture(active.id);
     return true;
   }, [paper]);
+  // The Edit tab and Undo/Redo buttons can still own focus. Limit single-key
+  // shortcuts to this viewer so typing elsewhere never changes the active tool.
+  useLayoutEffect(() => {
+    const viewer = editor.current?.closest<HTMLElement>('.svg-viewer');
+    if (!viewer || disabled || cropping) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+          event.repeat || (event.target as Element).closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="separator"]')) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'v' && key !== 'k') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTool(key === 'k' ? 'scale' : 'select');
+      editor.current?.focus({ preventScroll: true });
+    }
+    viewer.addEventListener('keydown', shortcut);
+    return () => viewer.removeEventListener('keydown', shortcut);
+  }, [disabled, cropping]);
   useLayoutEffect(() => {
     window.addEventListener('blur', cancelDrawing);
     return () => { window.removeEventListener('blur', cancelDrawing); cancelDrawing(); };
@@ -390,7 +410,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
     enabled: canEdit && visibleSelection && canvasSelection.editable && !canvasSelection.preview };
   const pathActions = tool === 'select' && !cropping && !session && !mask &&
     <PathActions {...actions} enter={enter} stroke={paint.stroke !== 'none' && parseFloat(paint.strokeWidth) > 0}/>;
-  const maskActions = tool === 'select' && !cropping && !session && <MaskActions {...actions} info={mask} commands={maskCommands} enter={enter}/>;
+  const maskActions = selecting && !cropping && !session && <MaskActions {...actions} info={mask} commands={maskCommands} enter={enter}/>;
 
   function remove() {
     if (session) return;
@@ -413,7 +433,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
       rename={(index, value) => onPatch([{ index, key: 'rename', value }])}
       select={next => {
         const index = next.indices.at(-1) ?? -1;
-        if (next.indices.length > 1 || (tool !== 'gradient' && !(tool === 'nodes' && layers[index]?.localName === 'path'))) setTool('select');
+        if (tool !== 'scale' && (next.indices.length > 1 || (tool !== 'gradient' && !(tool === 'nodes' && layers[index]?.localName === 'path')))) setTool('select');
         setPicked(next);
       }}
       toggle={(index, action) => {
@@ -431,8 +451,9 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   } as CSSProperties;
   const readout = drawing ? { value: drawing.outline.size, style: drawing.style } : canvasSelection.readout;
   // Keep the paint picker anchor in place when opening a gradient from the fill row.
-  const transformFields = (tool === 'select' || tool === 'gradient') && canvasSelection.editable && canvasSelection.geometry &&
+  const transformFields = (selecting || tool === 'gradient') && canvasSelection.editable && canvasSelection.geometry &&
     <TransformFields geometry={canvasSelection.geometry} multiple={multiple} change={canvasSelection.setGeometry}
+      scale={canvasSelection.scale} baseSize={canvasSelection.baseSize} applyScale={canvasSelection.applyScale}
       locked={canvasSelection.lockedRatio} toggle={() => canvasSelection.setLockedRatio(!canvasSelection.lockedRatio)}/>;
   return <div ref={editor} data-svg-editor="" tabIndex={-1} className={styles.editor} style={sizing} onKeyUp={refreshModifiers} onKeyDown={event => {
     if (disabled || event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node) ||
@@ -469,11 +490,11 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
       return;
     }
     if (event.key === 'Escape') { if (tool === 'select') setSelected(-1); setTool('select'); }
-    if (tool === 'select' && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); remove(); }
+    if (selecting && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); remove(); }
   }}>
     <div className={styles.workspace} ref={workspace}>
       <div className={styles.tools} role="group" aria-label={t('svgEditor.canvasTools')}>
-        {session && tool === 'select' && <div className={styles.cropTools}>
+        {session && selecting && <div className={styles.cropTools}>
           <strong><span>{t(session === 'outline' ? 'svgEditor.maskEdit' : session === 'content' ? 'svgEditor.maskContent' : 'svgEditor.editOperands')}</span></strong>
           <Button variant="ghost" disabled={disabled} onClick={() => leave(false)}><span>{t('common.cancel')}</span></Button>
           <Button variant="ghost" disabled={disabled} onClick={() => leave(true)}><Check size={14}/><span>{t('svgEditor.finish')}</span></Button>
@@ -483,18 +504,20 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
           <Button variant="ghost" onClick={() => crop.finish(false)}><span>{t('common.cancel')}</span></Button>
           <Button variant="ghost" onClick={() => crop.finish(true)}><Check size={14}/><span>{t('svgEditor.finish')}</span></Button>
         </div> : (Object.keys(tools) as Tool[]).map(key => {
-          if (session && (!['select', 'nodes', 'gradient'].includes(key) || (clipEditing && key === 'gradient'))) return null;
+          if (session && (!['select', 'scale', 'nodes', 'gradient'].includes(key) || (clipEditing && key === 'gradient'))) return null;
           const Icon = tools[key];
           const label = t(`svgEditor.${key}`);
-          return <Button key={key} size="icon" variant="ghost" title={label} aria-label={label}
+          const shortcut = key === 'select' ? 'V' : key === 'scale' ? 'K' : undefined;
+          return <Button key={key} size="icon" variant="ghost" title={shortcut ? label + ' (' + shortcut + ')' : label}
+            aria-label={label} aria-keyshortcuts={shortcut} data-tool={key}
             aria-pressed={tool === key} disabled={disabled || (!!live && key === 'nodes')} onClick={() => {
               if (tool === key) return;
               setTool(key);
-              if (key !== 'select' && key !== 'gradient' && !(key === 'nodes' && path)) setSelected(-1);
+              if (key !== 'select' && key !== 'scale' && key !== 'gradient' && !(key === 'nodes' && path)) setSelected(-1);
             }}><Icon size={16}/></Button>;
         })}
         <div ref={setToolbar} className={styles.contextTools}>
-          {!cropping && !session && tool === 'select' && <>
+          {!cropping && !session && selecting && <>
             <Button variant="ghost" size="icon" disabled={disabled || !loaded} aria-label={t('svgEditor.crop')}
               title={t('svgEditor.crop')} onClick={openCrop}><Crop size={16}/></Button>
             <Button variant="ghost" size="icon" aria-label={t('svgEditor.smartGuides')} title={t('svgEditor.guideHint')}
@@ -518,7 +541,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
         {showAids && loaded && <DrawingAidsOverlay ref={overlay} aids={aids} change={onAids} viewport={viewport} frame={frame} preview={preview}
           interactive={tool === 'select' && !cropping}/>}
         <div className={styles.artworkSpace} data-artwork-space="" style={canvasStyle}>
-          <div ref={paper} className={styles.paper} style={{ cursor: tool === 'select' ? 'default' : 'crosshair' }}
+          <div ref={paper} className={styles.paper} style={{ cursor: selecting ? 'default' : 'crosshair' }}
             tabIndex={0} onPointerDown={start} onPointerMove={move} onPointerUp={event => finish(event)}
             onLostPointerCapture={event => finish(event, true)} onPointerCancel={event => finish(event, true)}>
             {(area.width > drawingPage.width + .01 || area.height > drawingPage.height + .01) &&
@@ -531,7 +554,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
             <OverlayZoom.Provider value={overlayZoom}>
               <div ref={overlayZoom.plane} className={styles.artworkPlane}>
                 {crop.box && matrix && <CropOverlay box={crop.box} matrix={matrix} ratio={crop.ratio} change={crop.setBox}/>}
-                {!cropping && (node || multiple) && tool === 'select' && canvasSelection.bounds && canvasSelection.rects && <SelectionFrame
+                {!cropping && (node || multiple) && selecting && canvasSelection.bounds && canvasSelection.rects && <SelectionFrame
                   bounds={canvasSelection.bounds} rects={canvasSelection.rects}
                   mapping={canvasSelection.frameMapping} editable={canvasSelection.editable}/>}
                 {!!canvasSelection.guides.length && <SmartGuides guides={canvasSelection.guides}/>}
@@ -571,18 +594,14 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
           : pathMode ? t(tool === 'pen' ? 'svgEditor.penHint' : 'svgEditor.nodeHint')
           : tool === 'rect' ? t('svgEditor.drawRectHint') : tool === 'ellipse' ? t('svgEditor.drawEllipseHint')
           : tool === 'line' ? t('svgEditor.drawLineHint')
+          : tool === 'scale' ? t('svgEditor.scaleHint')
           : clipEditing ? t('svgEditor.clipEditHint') : session === 'content' ? t('svgEditor.contentHint')
           : session === 'operands' ? t('svgEditor.shapeHint') : mask && !mask.protection ? t('svgEditor.maskMoveHint')
           : t(tool === 'select' && multiple ? 'svgEditor.multiHint' :
             tool === 'select' && node ? 'svgEditor.singleHint' : 'svgEditor.canvasHint')}</span>}
-        {!session && !cropping && !pathMode && tool !== 'gradient' && <Button variant="ghost" className={styles.dimensions}
-          title={t('svgEditor.canvasProperties')} aria-label={t('svgEditor.canvasProperties')}
-          onClick={() => { setSelected(-1); setTool('select'); }}>
-          {Number(size.width.toFixed(2))} × {Number(size.height.toFixed(2))}
-        </Button>}
       </div>
-      {outputOpen && <OutputPreview doc={doc} patch={patch} box={crop.box} transform={canvasSelection.preview}
-        roots={roots} nodes={nodes} close={() => onOutputOpen(false)}/>}
+      {outputOpen && <OutputPreview doc={doc} patch={patch} box={crop.box} preview={canvasSelection.previewPatch}
+        close={() => onOutputOpen(false)}/>}
       <div className={styles.footer} role="group" aria-label={t('svgEditor.canvasZoom')} title={t('svgEditor.zoomHint')}>
         <Button size="icon" variant="ghost" aria-label={t('svgEditor.zoomOut')} disabled={zoom <= 0.25}
           onClick={() => zoomTo(Math.max(0.25, zoom/1.25))}><Minus size={14}/></Button>

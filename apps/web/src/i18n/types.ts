@@ -4635,6 +4635,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'svgEditor.discardAction': string;
   'svgEditor.reload': string;
   'svgEditor.select': string;
+  'svgEditor.scale': string;
+  'svgEditor.scaleHint': string;
+  'svgEditor.scaleFactor': string;
+  'svgEditor.scaleBase': string;
   'svgEditor.rect': string;
   'svgEditor.ellipse': string;
   'svgEditor.text': string;
@@ -4766,6 +4770,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'svgEditor.selectionTooLarge': string;
   'svgEditor.sharedEffects': string;
   'svgEditor.transform': string;
+  'svgEditor.effectiveScale': string;
+  'svgEditor.effectiveScaleHint': string;
+  'svgEditor.applyScale': string;
+  'svgEditor.applyScaleHint': string;
   'svgEditor.positionX': string;
   'svgEditor.positionY': string;
   'svgEditor.width': string;
@@ -4774,7 +4782,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'svgEditor.multiRotation': string;
   'svgEditor.lockRatio': string;
   'svgEditor.canvasSize': string;
-  'svgEditor.canvasProperties': string;
   'svgEditor.sizeHint': string;
   'svgEditor.autoSize': string;
   'svgEditor.viewBox': string;

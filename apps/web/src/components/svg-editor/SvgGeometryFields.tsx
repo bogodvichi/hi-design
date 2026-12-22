@@ -6,25 +6,22 @@ import { useT } from '../../i18n';
 import { CustomSelect } from '../CustomSelect';
 import { canvasLength, updateCanvas, viewAlignments, viewAspect, type CanvasPatch, type ScaleMode, type ViewAlignment } from './svg-document';
 import { alignmentOnAxis, editViewBox, matchingViewBox, viewAlignmentAxis, viewBounds, viewBoxPatch } from './canvas-layout';
-import type { Bounds, GeometryKey } from './selection-geometry';
+import { measuredSize, type Bounds, type GeometryKey } from './selection-geometry';
 import styles from './SvgEditor.module.css';
 
 function rounded(value: number) {
   return String(Math.abs(value) < 1e-7 ? 0 : Number(value.toFixed(4)) || value);
 }
 
-// Screen rectangles lose float precision on the round trip through the zoom
-// matrix. Keep an integer dimension stable in the inspector as zoom changes.
 function measuredLabel(value: number) {
-  const integer = Math.round(value);
-  return rounded(Math.abs(value - integer) < Math.min(.001, Math.abs(value) * 1e-7) ? integer : value);
+  return rounded(measuredSize(value));
 }
 
 // Commit a whole number once. Partial values such as "-" or "1." must not
 // rebuild the SVG, accumulate matrices or change a locked dimension mid-entry.
-function Field({ label, caption, value, length, positive, disabled, suffix, commit }: {
+function Field({ label, caption, value, length, positive, disabled, suffix, hint, commit }: {
   label: string; caption?: string; value: string; length?: boolean; positive?: boolean;
-  disabled?: boolean; suffix?: string; commit: (value: string) => void;
+  disabled?: boolean; suffix?: string; hint?: string; commit: (value: string) => void;
 }) {
   const t = useT();
   const [draft, setDraft] = useState<string>();
@@ -33,7 +30,7 @@ function Field({ label, caption, value, length, positive, disabled, suffix, comm
     ? !!text && text !== 'auto' && !canvasLength(text)
     : !text || !Number.isFinite(Number(text)) || (positive && Number(text) <= 0));
   const error = t(length ? 'svgEditor.invalidSize' : 'svgEditor.invalidValue');
-  return <label className={styles.field} title={invalid ? error : length ? t('svgEditor.sizeHint') : label}>
+  return <label className={styles.field} title={invalid ? error : length ? t('svgEditor.sizeHint') : hint ?? label}>
     <span>{caption ?? label}</span>
     <Input aria-label={label} type={length ? 'text' : 'number'} step={length ? undefined : 'any'}
       aria-invalid={!!invalid} disabled={disabled} placeholder={length ? t('svgEditor.autoSize') : undefined}
@@ -82,15 +79,23 @@ const axes = [
   ['width', 'W', 'width'], ['height', 'H', 'height'],
 ] as const;
 
-export function TransformFields({ geometry, multiple, change, locked, toggle }: {
+export function TransformFields({ geometry, scale, baseSize, applyScale, multiple, change, locked, toggle }: {
   geometry: Bounds & { rotation: number }; multiple: boolean;
+  scale?: { x: number; y: number };
+  baseSize?: number;
+  applyScale?: () => void;
   change: (key: GeometryKey, value: number) => void;
   locked: boolean; toggle: () => void;
 }) {
   const t = useT();
   return <>
-    <Heading title={t('svgEditor.transform')} locked={locked} toggle={toggle}
-      disabled={!geometry.width || !geometry.height}/>
+    {baseSize !== undefined ? <>
+      <div className={styles.geometryTitle}><strong>{t('svgEditor.scale')}</strong><Link2 size={15}/></div>
+      <Field label={t('svgEditor.scaleFactor')} hint={t('svgEditor.scaleBase')} positive suffix="%" disabled={!baseSize}
+        value={baseSize ? measuredLabel(Math.max(geometry.width, geometry.height) / baseSize * 100) : '100'}
+        commit={text => change(geometry.width >= geometry.height ? 'width' : 'height', baseSize * Number(text) / 100)}/>
+    </> : <Heading title={t('svgEditor.transform')} locked={locked} toggle={toggle}
+      disabled={!geometry.width || !geometry.height}/>}
     <div className={styles.geometryGrid}>
       {axes.map(([key, caption, label]) => {
         const dimension = key === 'width' || key === 'height';
@@ -103,6 +108,13 @@ export function TransformFields({ geometry, multiple, change, locked, toggle }: 
       <Field label={t('svgEditor.rotation')} value={rounded(geometry.rotation)} suffix="°"
         commit={text => change('rotation', Number(text))}/>
     </div>
+    {!multiple && scale && baseSize === undefined && <div className={styles.field} title={t('svgEditor.effectiveScaleHint')}>
+      <span>{t('svgEditor.effectiveScale')}</span>
+      <small className={styles.objectScale}>X {Number((scale.x * 100).toFixed(2))}%　Y {Number((scale.y * 100).toFixed(2))}%</small>
+    </div>}
+    {!multiple && applyScale && <div className={styles.fitActions}>
+      <Button variant="ghost" title={t('svgEditor.applyScaleHint')} onClick={applyScale}>{t('svgEditor.applyScale')}</Button>
+    </div>}
   </>;
 }
 

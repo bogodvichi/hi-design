@@ -4,6 +4,13 @@ import { svgLayers, type Point } from './svg-document';
 export type Bounds = { left: number; top: number; width: number; height: number };
 export type GeometryKey = keyof Bounds | 'rotation';
 
+// Chromium reports screen bounds as floats. Use the same stabilized integer
+// for the inspector and its next edit, especially inside transformed groups.
+export function measuredSize(value: number) {
+  const integer = Math.round(value);
+  return Math.abs(value - integer) < Math.min(.001, Math.abs(value) * 1e-7) ? integer : value;
+}
+
 export function mapBounds(box: Bounds, matrix: Matrix): Bounds {
   const { a, b, c, d, e, f } = matrix;
   const { left, top, width, height } = box;
@@ -45,7 +52,7 @@ export function geometryDelta(box: Bounds & { rotation?: number }, key: Geometry
   if (key === 'top') return new Matrix().translate(0, value - top);
   if (key === 'rotation') return new Matrix().rotate(value, left + width / 2, top + height / 2);
   if (value <= 0 || !box[key]) return new Matrix();
-  const factor = value / box[key];
+  const factor = value / measuredSize(box[key]);
   const sx = locked || key === 'width' ? factor : 1;
   const sy = locked || key === 'height' ? factor : 1;
   const delta = new Matrix(sx, 0, 0, sy, left * (1 - sx), top * (1 - sy));
@@ -132,7 +139,9 @@ export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, en
 export function localTransform(delta: Matrix, parent: Matrix, initial: string) {
   const local = parent.inverse().multiply(delta).multiply(parent);
   if (local.equals(new Matrix())) return initial;
-  const prefix = local.a === 1 && local.d === 1 && local.b === 0 && local.c === 0
+  // Conjugating a translation preserves its linear identity. Test it before
+  // the matrix round trip so fractional viewport scales do not leak into XML.
+  const prefix = delta.a === 1 && delta.d === 1 && delta.b === 0 && delta.c === 0
     ? 'translate(' + local.e + ' ' + local.f + ')' : local.toString();
   return (prefix + ' ' + initial).trim();
 }
