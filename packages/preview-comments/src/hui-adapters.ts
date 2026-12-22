@@ -215,12 +215,16 @@ export const HUI_ADAPTERS = String.raw`
       var target = entry(id, label);
       return current && target && current !== target && current.parentElement === target.parentElement ? target : null;
     }
+    function vueIdentityKey(key){
+      // Vue numbers cached static subtrees independently in each component.
+      return typeof key === 'string' && key.startsWith('__static__') ? undefined : key;
+    }
     function navigationPageKey(item){
       if (item.hasAttribute('data-od-page-link')) return item.getAttribute('data-od-page-link');
       var vm = item.__vue__;
-      if (vm?.$el === item) return vm.$vnode?.key;
+      if (vm?.$el === item) return vueIdentityKey(vm.$vnode?.key);
       var instance = item.__vueParentComponent;
-      if (instance?.vnode?.el === item && !instance.isUnmounted) return instance.vnode.key;
+      if (instance?.vnode?.el === item && !instance.isUnmounted) return vueIdentityKey(instance.vnode.key);
     }
     function displayRowRegion(row){
       return commentRowRegion(row);
@@ -529,7 +533,8 @@ export const HUI_ADAPTERS = String.raw`
         }
         key = keys.get(element);
       }
-      return typeof key === 'string' && key.length <= 180 && /[^0-9]/.test(key) && !key.startsWith('__vlist') && !key.startsWith('__transition-') ? key : undefined;
+      return typeof key === 'string' && key.length <= 180 && /[^0-9]/.test(key)
+        && !key.startsWith('__vlist') && !key.startsWith('__transition-') ? vueIdentityKey(key) : undefined;
     }
     return {
       control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey,

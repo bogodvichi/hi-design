@@ -74,6 +74,7 @@ export interface OdNextPromptBundleV2 extends OdNextPromptBundleHeadV2 {
     frozenSkillPackage?: string | undefined;
     requestInputFacts?: string | undefined;
     researchCommandContract?: string | undefined;
+    skillInstallContract?: string | undefined;
     runContext?: string | undefined;
     connectedExternalMcp?: string | undefined;
     browserUnavailableGuard?: string | undefined;
@@ -134,6 +135,7 @@ const CONTEXT_SLOTS = [
   'frozen_skill_package',
   'request_input_facts',
   'research_command_contract',
+  'skill_install_contract',
   'run_context',
   'connected_external_mcp',
   'browser_unavailable_guard',
@@ -327,6 +329,7 @@ function buildTree(input: OdNextPromptBundleV2): CanonicalXmlNode {
           optionalTextNode('frozen_skill_package', input.context.frozenSkillPackage),
           optionalTextNode('request_input_facts', input.context.requestInputFacts),
           optionalTextNode('research_command_contract', input.context.researchCommandContract),
+          optionalTextNode('skill_install_contract', input.context.skillInstallContract),
           optionalTextNode('run_context', input.context.runContext),
           optionalTextNode('connected_external_mcp', input.context.connectedExternalMcp),
           optionalTextNode('browser_unavailable_guard', input.context.browserUnavailableGuard),
@@ -515,6 +518,10 @@ export function parseOdNextPromptBundleV2(source: string): OdNextPromptBundleV2 
       ...optionalField(
         'researchCommandContract',
         readOptionalText(context, 'research_command_contract', 'research_command_contract'),
+      ),
+      ...optionalField(
+        'skillInstallContract',
+        readOptionalText(context, 'skill_install_contract', 'skill_install_contract'),
       ),
       ...optionalField('runContext', readOptionalText(context, 'run_context', 'run_context')),
       ...optionalField(

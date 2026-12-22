@@ -220,7 +220,14 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       const sourceRevision = previewCommentSourceRevision(splitPreviewCommentEvidence(source).source);
       ctx.body = { html: content, fonts, sourceRevision };
     } else {
-      ctx.body = ctx.query.preview_fonts === 'defer' && rewritable === 'css' ? splitOverviewFonts(content).css : content;
+      const body = ctx.query.preview_fonts === 'defer' && rewritable === 'css' ? splitOverviewFonts(content).css : content;
+      ctx.body = body;
+      if (!primary && rewritable !== 'html') {
+        // Revalidate signed dependencies on every use. The final bytes include rewritten URLs and font variants.
+        ctx.set('Cache-Control', 'private, no-cache, must-revalidate');
+        ctx.etag = createHash('sha256').update(body).digest('base64url');
+        if (ctx.fresh) ctx.status = 304;
+      }
     }
     return;
   }

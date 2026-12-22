@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
+import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,7 @@ const require = createRequire(import.meta.url);
 const blobs = require('../../../../app/utils/blob-store.js');
 const CommunityController = require('../../../../app/controller/api/community.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link.js');
+const Koa = require('koa');
 const sharp = require('sharp');
 
 const file = (path: string, digest: string) => ({ path, digest, size: 1 });
@@ -227,17 +230,22 @@ test('overview and its public link resolve the latest directory and references, 
       await routes.get(`${method} ${prefix}${path}`)!(ctx as unknown as Context);
       return { ...ctx, headers };
     }
-    async function shareRequest(action: 'view' | 'overviewFile' | 'revoke', params = {}, query = {}) {
-      const headers = new Map();
+    const koa = new Koa();
+    async function shareRequest(action: 'view' | 'overviewFile' | 'revoke', params = {}, query = {}, ifNoneMatch?: string) {
+      const req = new IncomingMessage(new Socket());
+      req.method = action === 'revoke' ? 'DELETE' : 'GET';
+      req.url = '/hdw/share/public-link';
+      if (ifNoneMatch) req.headers['if-none-match'] = ifNoneMatch;
+      const ctx = koa.createContext(req, new ServerResponse(req));
+      ctx.params = { token: share.token, ...params };
+      ctx.query = query;
+      ctx.logger = { warn(_message: string, error: unknown) { throw error; } };
       const instance = Object.create(ShareLinkController.prototype);
-      const ctx = { params: { token: share.token, ...params }, path: '/hdw/share/public-link', query, status: 200, type: '', body: null as any,
-        set(key: string, value: string) { headers.set(key, value); },
-        logger: { warn(_message: string, error: unknown) { throw error; } } };
       instance.ctx = ctx;
       instance.app = { baseDir: fileURLToPath(new URL('../../../../', import.meta.url)) };
       instance.getKnex = () => db;
       await instance[action]();
-      return { ...ctx, headers };
+      return { status: ctx.status, body: ctx.body, type: ctx.type, headers: ctx.response };
     }
     assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: null });
     const firstBinding = { uedroReviewId: 'review-older', submittedAt: 1000 };
@@ -302,6 +310,7 @@ test('overview and its public link resolve the latest directory and references, 
     const sharedNotes = await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' });
     assert.equal(sharedNotes.body, 'Notes from another task');
     const preview = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' });
+    assert.equal(preview.headers.get('Cache-Control'), 'no-store');
     assert.match(preview.body, /Release page/);
     assert.doesNotMatch(preview.body, /overview-review-measure|__odScheduleCommentTargets/);
     assert.match(preview.body, /https:\/\/runtime\.example\.test\/home\.js/);
@@ -357,21 +366,44 @@ test('overview and its public link resolve the latest directory and references, 
     const assetKey = /asset_key=([\w-]+)"/.exec(preview.body)![1];
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' })).status, 404);
     const sheet = { itemId: 'ref', asset: 'pages/style.css' };
-    assert.equal((await shareRequest('overviewFile', sheet, { asset_key: assetKey })).body, originalCss);
-    const interactive = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' }, { preview_fonts: 'defer' });
+    const stylesheet = await shareRequest('overviewFile', sheet, { asset_key: assetKey });
+    assert.equal(stylesheet.body, originalCss);
+    assert.equal(stylesheet.headers.get('Cache-Control'), 'private, no-cache, must-revalidate');
+    const cssTag = stylesheet.headers.get('ETag');
+    assert.ok(cssTag);
+    const unchanged = await shareRequest('overviewFile', sheet, { asset_key: assetKey }, cssTag);
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.body, null);
+    assert.equal(unchanged.headers.get('ETag'), cssTag);
+    assert.equal(unchanged.headers.get('Cache-Control'), stylesheet.headers.get('Cache-Control'));
+    assert.equal(unchanged.headers.get('Access-Control-Allow-Origin'), '*');
+    const invalid = await shareRequest('overviewFile', sheet, { asset_key: 'invalid' }, cssTag);
+    assert.equal(invalid.status, 404);
+    assert.equal(invalid.headers.get('Cache-Control'), 'no-store');
+    assert.equal(invalid.headers.get('ETag'), '');
+    const interactive = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' }, { preview_fonts: 'defer' }, '*');
+    assert.equal(interactive.status, 200);
     assert.equal(interactive.type, 'application/json');
+    assert.equal(interactive.headers.get('Cache-Control'), 'no-store');
     assert.equal(interactive.body.html, preview.body);
     assert.notEqual(interactive.body.html, originalHtml);
     assert.equal(interactive.body.sourceRevision, previewCommentSourceRevision(originalHtml));
     assert.deepEqual(interactive.body.fonts, { [`../pages/style.css?asset_key=${assetKey}`]: [fontUrl] });
     assert.equal((await shareRequest('overviewFile', sheet, { preview_fonts: 'defer' })).status, 404);
-    const layout = await shareRequest('overviewFile', sheet, { asset_key: assetKey, preview_fonts: 'defer' });
+    const layout = await shareRequest('overviewFile', sheet, { asset_key: assetKey, preview_fonts: 'defer' }, cssTag);
+    assert.equal(layout.status, 200);
+    assert.notEqual(layout.headers.get('ETag'), cssTag);
     assert.equal(layout.type, 'text/css');
     assert.equal(layout.body.trim(), baseCss);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'private.txt' }, { asset_key: assetKey })).status, 404);
     const appKey = /src="\.\.\/app\.js\?asset_key=([\w-]+)"/.exec(preview.body)?.[1];
     assert.ok(appKey);
-    const sharedApp = await shareRequest('overviewFile', { itemId: 'ref', asset: 'app.js' }, { asset_key: appKey });
+    const script = { itemId: 'ref', asset: 'app.js' };
+    const sharedApp = await shareRequest('overviewFile', script, { asset_key: appKey });
+    const jsTag = sharedApp.headers.get('ETag');
+    assert.ok(jsTag);
+    assert.equal(sharedApp.headers.get('Cache-Control'), 'private, no-cache, must-revalidate');
+    assert.equal((await shareRequest('overviewFile', script, { asset_key: appKey }, jsTag)).status, 304);
     const artImport = /from '\.\/art\.js\?asset_key=([\w-]+)'/;
     assert.match(sharedApp.body, artImport);
     const artKey = artImport.exec(sharedApp.body)![1];
@@ -398,7 +430,8 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath })).status, 404);
     const sharedImage = await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath }, { asset_key: imageKey });
     assert.equal(sharedImage.status, 200);
-    assert.equal(sharedImage.type, '.svg');
+    assert.equal(sharedImage.headers.get('Cache-Control'), 'no-store');
+    assert.equal(sharedImage.type, 'image/svg+xml');
     const imageChunks: Buffer[] = [];
     for await (const chunk of sharedImage.body) imageChunks.push(chunk);
     assert.equal(Buffer.concat(imageChunks).toString(), imageSource);
@@ -424,7 +457,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(newPreview.body, /New version prepared/);
     assert.match(newPreview.headers.get('Content-Security-Policy'), /script-src [^;]*data:/);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: '.open-design/share-previews/pages/renamed.html' })).status, 404);
-    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).status, 404);
+    assert.equal((await shareRequest('overviewFile', sheet, { asset_key: assetKey }, cssTag)).status, 404);
 
     const content = await call('GET', '/references/:itemId/content/:asset(.*)', { itemId: 'ref', asset: 'pages/style.css' });
     assert.match(content.headers.get('Content-Security-Policy'), /^sandbox;/);
@@ -439,14 +472,41 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '4' })).status, 422);
     assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '1', referenceId: 'ref' })).status, 400);
 
-    rows['team_projects as t'].find(row => row.project_id === 'task')!['t.workspace_id'] = 'different-workspace';
+    // The stylesheet changes, while the same JS source now imports newly signed dependencies.
+    const updatedCss = 'p { color: blue; }';
+    const v3 = await digest(JSON.stringify({ entries: [
+      file('pages/renamed.html', html), file('pages/style.css', await digest(updatedCss)),
+      file('app.js', app), file('art.js', art), file('scripts/hui-data.js', huiData),
+    ] }));
+    const published = { resource_id: 'resource', version: 3, manifest_digest: v3, created_at: new Date(3000) };
+    rows.resource_versions.push(published);
+    Object.assign(rows['resource_refs as ref'][0], published);
+    const latest = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/renamed.html' });
+    const latestCssKey = /style\.css\?asset_key=([\w-]+)/.exec(latest.body)![1];
+    const latestAppKey = /app\.js\?asset_key=([\w-]+)/.exec(latest.body)![1];
+    const updated = await shareRequest('overviewFile', sheet, { asset_key: latestCssKey }, cssTag);
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body, updatedCss);
+    assert.notEqual(updated.headers.get('ETag'), cssTag);
+    const rewritten = await shareRequest('overviewFile', script, { asset_key: latestAppKey }, jsTag);
+    assert.equal(rewritten.status, 200);
+    assert.notEqual(rewritten.headers.get('ETag'), jsTag);
+    assert.notEqual(artImport.exec(rewritten.body)![1], artKey);
+
+    const revalidate = () => shareRequest('overviewFile', script, { asset_key: latestAppKey }, rewritten.headers.get('ETag'));
+    const task = rows['team_projects as t'].find(row => row.project_id === 'task')!;
+    task['t.workspace_id'] = 'different-workspace';
+    assert.equal((await revalidate()).status, 404);
     const unavailable = await call('GET');
     assert.equal(unavailable.body.items[1].name, 'Release');
     assert.deepEqual(unavailable.body.sources.map((source: any) => source.path), ['notes.txt']);
     assert.equal((await call('GET', '/references/:itemId/content/:asset(.*)', { itemId: 'ref', asset: 'pages/renamed.html' })).status, 404);
     assert.match((await shareRequest('view')).body, /"name":"Release"[^\n]+?"unavailable":"源文件不可用"/);
     await assert.rejects(resolveWorkspaceOverviewReview(reviewDb, share, 'ref'), /NOT_FOUND/);
+    task['t.workspace_id'] = 'workspace';
+    assert.equal((await revalidate()).status, 304);
     assert.equal((await shareRequest('revoke', {}, { target_type: 'workspace_overview', workspace_id: 'workspace' })).body.data.deleted, true);
+    assert.equal((await revalidate()).status, 404);
     assert.equal((await shareRequest('view')).status, 404);
     assert.equal((await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' })).status, 404);
     assert.equal(rows.share_links[0].token, 'task-link');
