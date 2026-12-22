@@ -88,6 +88,102 @@ afterEach(() => {
 });
 
 describe('HomeView media composer options', () => {
+  it('respects a deliberate prototype pick even for a poster brief', async () => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    renderHome({ onSubmit });
+    await clickHomeRailChip('prototype');
+    await setHomePrompt('生成一张海报');
+    await submitHome();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0].automaticStrategyTaskProfile).toBe('prototype');
+  });
+
+  it('keeps an explicitly selected Skill on its original route', async () => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    const skill = {
+      id: 'poster-lab', name: 'Poster Lab', description: '', triggers: [],
+      mode: 'prototype' as const, previewType: 'none', designSystemRequired: false,
+      defaultFor: [], upstream: null, hasBody: true, examplePrompt: '', aggregatesExamples: false,
+    };
+    renderHome({ onSubmit, skills: [skill], promptHandoff: { source: 'skill-use', skill, id: 1, focus: false } });
+    await setHomePrompt('生成一张海报');
+    await submitHome();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ skillId: skill.id, projectKind: 'prototype' });
+  });
+
+  it.each([
+    ['制作一份年度汇报 PPT', 'deck', null, 'ppt', undefined],
+    ['帮我写一份产品需求文档', 'other', 'od-new-generation', undefined, 'document'],
+    ['生成一段海浪视频', 'video', 'od-media-generation', undefined, undefined],
+    ['制作一段背景音乐', 'audio', 'od-media-generation', undefined, undefined],
+    ['请解释一下图片生成的工作原理', 'other', null, undefined, undefined],
+  ] as const)('uses the requested output for %s', async (prompt, kind, plugin, strategy, intent) => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    renderHome({ onSubmit });
+    await setHomePrompt(prompt);
+    await submitHome();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const submission = onSubmit.mock.calls[0]?.[0];
+    expect(submission.projectKind).toBe(kind);
+    expect(submission.automaticStrategyTaskProfile).toBe(strategy);
+    expect(submission.pluginId).toBe(plugin);
+    expect(submission.projectMetadata.intent).toBe(intent);
+  });
+
+  it.each([
+    '设计一个包含插画的登录页',
+    '做一个图片生成工具，支持导出 PNG',
+    '设计一个图片分享社区',
+    '设计一个可编辑的海报',
+    '做个简单的作品集',
+    'Create a photo gallery app with an image upload button.',
+    '设计一个可交互的后台管理原型',
+  ])('keeps the existing prototype strategy for %s', async (prompt) => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    renderHome({ onSubmit });
+    await setHomePrompt(prompt);
+    await submitHome();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      prompt, projectKind: 'prototype', automaticStrategyTaskProfile: 'prototype', pluginId: null,
+    });
+  });
+
+  it.each([
+    '帮我生成一张橘猫的图片',
+    '帮我生成一张猫的图，不要文字',
+    '生成一张雪山风景图',
+    '生成一张登录界面效果图',
+    '帮我生成一张图片，不要生成 HTML',
+    '帮我生成一张登录页的背景图',
+    '画一张水彩风格的雪山',
+    '请帮我设计一张活动海报',
+    'Create an image of a quiet reading room.',
+  ])('routes a standalone image brief through media: %s', async (prompt) => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    renderHome({ onSubmit });
+    await setHomePrompt(prompt);
+    await submitHome();
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const submission = onSubmit.mock.calls[0]?.[0];
+    expect(submission).toMatchObject({
+      prompt,
+      projectKind: 'image',
+      projectMetadata: { kind: 'image' },
+      pluginId: 'od-media-generation',
+      pluginInputs: { mediaKind: 'image', subject: prompt },
+    });
+    expect(submission).not.toHaveProperty('automaticStrategyTaskProfile');
+    expect(submission).not.toHaveProperty('pluginSelectionProvenance');
+  });
+
   it('removes the mode picker and uses the single conversation path', async () => {
     stubFetch();
     const onSubmit = vi.fn();
