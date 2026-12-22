@@ -1055,6 +1055,12 @@ function meaningfulDomFallbackTarget(el) {
   var currentDeclaredContainers = [];
   var closingDeclaredContainers = new WeakMap();
   var focusedCommentDisplay = null;
+  var focusedTicker = null;
+  function releaseCommentTicker(){
+    if (focusedTicker) focusedTicker.clip.scrollLeft = focusedTicker.scrollLeft;
+    if (focusedTicker?.resume && focusedTicker.animation.playState === 'paused') focusedTicker.animation.play();
+    focusedTicker = null;
+  }
   var declaredMarkerKey = /^[a-zA-Z0-9_:.~-]{1,180}$/;
   function stopCommentFocus(){
     declaredFocus?.abort();
@@ -1062,6 +1068,7 @@ function meaningfulDomFallbackTarget(el) {
     commentFocusRequest += 1;
   }
   function clearCommentReveal(){
+    releaseCommentTicker();
     focusedCommentDisplay = null;
     activeReferenceComment = null;
     historicalCommentNotice?.notice.remove();
@@ -2958,8 +2965,49 @@ function meaningfulDomFallbackTarget(el) {
     var identity = commentFingerprint(image);
     return identity?.resourceHash && uniqueScopeTarget(page, identity) === image ? image : null;
   }
-  function referenceTarget(position, page, selector){
+  // A decorative ticker repeats one group to loop seamlessly. Verify both
+  // copies and the moving track, never pick a record by its sibling index.
+  function repeatedTickerText(position){
+    var reference = position.reference, pending = reference?.unresolved;
+    var target = reference?.fingerprint;
+    if (position.anchorId || pending?.reason !== 'targetInsufficient' || !artifactSourceRevision
+      || pending.sourceRevision !== artifactSourceRevision || !target?.text || target.key
+      || pending.owner?.record || pending.owner?.itemKey || popupEntry(pending.candidate)) return;
+    var group = reference.ancestorChain?.[0]?.identity;
+    var track = resolveCommentFingerprint(reference.ancestorChain?.[1]?.identity);
+    if (!group?.text || !track?.parentElement?.closest('[aria-hidden="true"]') || track.childElementCount !== 2
+      || track.querySelector('a, button, input, select, textarea, [role], [tabindex], [contenteditable]')) return;
+    var motion = track.getAnimations().filter(function(animation){
+      return animation.effect?.getTiming().iterations === Infinity
+        && animation.effect.getKeyframes().some(frame => frame.transform?.includes('translateX(') || frame.translate);
+    });
+    if (motion.length !== 1) return;
+    var copies = Array.from(track.children, function(child){
+      return matchesFingerprint(child, group) && uniqueScopeTarget(child, target);
+    });
+    var owner = pending.owner && readOwner(pending.owner);
+    if (!copies.every(el => el && el.parentElement.parentElement === track && !el.childElementCount
+      && matchesContext({ owner:pending.owner, view:reference.view }, el, owner))) return;
+    var clip = track.parentElement;
+    var region = clip.getBoundingClientRect();
+    function visibleWidth(el){
+      var box = el.getBoundingClientRect();
+      // A translated copy past the start of the scroll range cannot be revealed.
+      if (box.right <= region.left - clip.scrollLeft) return -Infinity;
+      return Math.min(region.right, window.innerWidth, box.right) - Math.max(region.left, 0, box.left);
+    }
+    var original = resolveCommentFingerprint(target);
+    if (!copies.includes(original)) return;
+    var other = copies.find(el => el !== original);
+    return { element:visibleWidth(other) > visibleWidth(original) ? other : original, animation:motion[0],
+      clip:clip, scrollLeft:clip.scrollLeft, view:reference.view, display:pending.candidate };
+  }
+  function referenceTarget(position, page, selector, commentId){
     var reference = position.reference;
+    if (focusedTicker && focusedTicker.id === commentId && commentViewMatches(focusedTicker, page)) {
+      var ticker = repeatedTickerText(position);
+      if (ticker?.animation === focusedTicker.animation && ticker.element === focusedTicker.element) return ticker.element;
+    }
     if (!commentViewMatches(reference, page)) return null;
     if (reference.unresolved) {
       var pending = reference.unresolved;
@@ -5072,6 +5120,7 @@ function meaningfulDomFallbackTarget(el) {
       var outcome = { exact:'located', historical:'historicalEcho', reference:'referenceArea', text:'textOnly' };
       var locationKind = kind || (payload ? 'exact' : 'text');
       if (locationKind === 'exact') adoptRestoredDisplay(signal);
+      else releaseCommentTicker();
       // A dialog's last animation frame may have moved its scroller since
       // the previous origins broadcast. Publish the point and transform together.
       var contentPoint = payload?.position?.contentPoint;
@@ -5097,7 +5146,20 @@ function meaningfulDomFallbackTarget(el) {
       && steps.length === 1 && steps[0]?.key === 'page' && anchor.view.pageId && steps[0].value === anchor.view.pageId
       && (!presentation.pageKey || presentation.pageKey === anchor.view.pageId) && route?.page?.sideEffect === 'display'
       && typeof route.page.read === 'function' && typeof route.page.verify === 'function' && typeof route.page.set === 'function';
-    if (position.replay) {
+    var ticker = repeatedTickerText(position);
+    // A cold preview can still be fading in the heading that verifies a section link.
+    if (ticker && ticker.display?.view.landmark && ticker.view.hash && !location.hash && !displayLandmark()) {
+      var headingDeadline = Date.now() + 500;
+      do {
+        await nextGeometrySample();
+        if (signal.aborted || request !== commentFocusRequest) return;
+      } while (!displayLandmark() && Date.now() < headingDeadline);
+      ticker = repeatedTickerText(position);
+    }
+    if (ticker && commentViewMatches(ticker, activeCommentPage())) {
+      focusedTicker = { ...ticker, id:data.commentId, resume:ticker.animation.playState === 'running' };
+      if (focusedTicker.resume) ticker.animation.pause();
+    } else if (position.replay) {
       var tabStep = platformAnchor && anchor?.row?.key && !position.replay.steps.length
         && anchor.display?.steps.length === 1 && anchor.display.steps[0];
       var rowTab = tabStep && tabStep.kind === 'view' && tabStep.action === 'click' && tabStep.trigger.attributes?.role === 'tab'
@@ -5237,7 +5299,7 @@ function meaningfulDomFallbackTarget(el) {
     if (restoredField) {
       if (!legacyTextField(data, activeCommentPage(), restoredField)?.el) { post(null, 'stateMismatch'); return; }
     } else if (unresolved?.reason) {
-      if (!referenceTarget(position, activeCommentPage(), data.selector)) { post(null, unresolved.reason); return; }
+      if (!referenceTarget(position, activeCommentPage(), data.selector, data.commentId)) { post(null, unresolved.reason); return; }
     } else if (unresolved && !position.presentation) {
       var ready = unresolved.sourceRevision === artifactSourceRevision && (!unresolved.display
         || await restoreDisplaySteps(unresolved.display, signal, true));
@@ -5294,7 +5356,7 @@ function meaningfulDomFallbackTarget(el) {
         var option = { ...position.reference.fingerprint, key:undefined };
         return { el:findArtifactAnchor({ display:selectDisplay, view:selectDisplay.view, target:option }, page) };
       }
-      return legacyTextField(data, page, restoredField) || { el:referenceTarget(position, page, data.selector) };
+      return legacyTextField(data, page, restoredField) || { el:referenceTarget(position, page, data.selector, data.commentId) };
     }
     async function echoNotice(allowMissingContainer){
       var page = activeCommentPage();
@@ -5656,6 +5718,7 @@ function meaningfulDomFallbackTarget(el) {
       if (request === commentFocusRequest) await focusDeclaredComment(data, request, controller.signal, released);
     } finally {
       window.clearTimeout(timeout);
+      if (request === commentFocusRequest && controller.signal.aborted) releaseCommentTicker();
       if (controller.signal.aborted && watchedTargetsOnly) schedulePostTargets(true);
     }
   }
@@ -6009,7 +6072,8 @@ function meaningfulDomFallbackTarget(el) {
       return observed.isConnected && displayNode(observed).identity === comment.position.replay.target.identity
         ? displayHit(comment, observed) : null;
     }
-    if (comment.position.replay && !comment.position.anchorId) return displayHit(comment);
+    var commentId = comment.commentId || comment.id;
+    if (comment.position.replay && !comment.position.anchorId && (!focusedTicker || focusedTicker.id !== commentId)) return displayHit(comment);
     var activeReference = activeReferenceComment && activeReferenceComment.id === (comment.id || comment.commentId);
     if (activeReference && activeReferenceComment.home && displayViewMatches(activeReferenceComment.view)) {
       return homeCommentTarget(activeReferenceComment.data, page);
@@ -6023,7 +6087,7 @@ function meaningfulDomFallbackTarget(el) {
       if (historicalBinding === false || historicalBinding && readOwner(historicalBinding).status !== 'verified') return null;
     }
     var marker = comment.position.anchorId ? declaredCommentTarget(comment.position) : {
-      el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector)
+      el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector, commentId)
     };
     if (!mediaReady(marker.el)) return null;
     var point = marker.el && declaredViewportPoint(marker.el, markerPreferredPoint(marker.el, comment.position));
@@ -6566,7 +6630,8 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (data.type === 'od:comment-projection' && ev.source === window.parent) {
       projectionPaused = data.paused === true;
-      if (!projectionPaused) schedulePostTargets(true);
+      if (projectionPaused) releaseCommentTicker();
+      else schedulePostTargets(true);
       return;
     }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
@@ -6581,7 +6646,7 @@ function meaningfulDomFallbackTarget(el) {
         if (!updated) pinRegions.delete(previous.elementId);
         if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id
-          || focusedCommentDisplay?.id === previous.id) clearCommentReveal();
+          || focusedCommentDisplay?.id === previous.id || focusedTicker?.id === previous.id) clearCommentReveal();
         var removed = previous.position?.anchorId;
         if (!removed || retained.has(removed)
           || !previous.position.artifactAnchor && !previous.position.noticePresentation) continue;
@@ -6697,6 +6762,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-active-target') {
+      if (focusedTicker && focusedTicker.id !== data.commentId) releaseCommentTicker();
       if (draftArtifactAnchor && data.selector !== '[data-comment-anchor="' + draftArtifactAnchor.id + '"]') clearDraftArtifactAnchor();
       if (historicalCommentNotice && data.commentId !== historicalCommentNotice.id) clearCommentReveal();
       activeCommentElementId = data.elementId ? String(data.elementId) : null;

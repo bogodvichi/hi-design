@@ -13477,7 +13477,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
-    const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+    const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current : iframeRef.current);
     const target = activeCommentTarget?.selectionKind === 'pod' ? null : activeCommentTarget;
     frame?.contentWindow?.postMessage({
       type: 'od:comment-active-target',
@@ -13491,6 +13491,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activeCommentTarget?.selectionKind,
     activePreviewCommentId,
     boardMode,
+    commentReplayFrame,
     inTabPresent,
     workspaceActive,
   ]);
