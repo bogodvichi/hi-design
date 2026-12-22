@@ -4356,6 +4356,14 @@ function meaningfulDomFallbackTarget(el) {
       return target && layerMatches(last, owningDisplayPopup(target), target) ? target : null;
     }
     var owner = legacyItemOwner(evidence);
+    // A compiler-generated Vue key cannot identify a record. Keep the
+    // enclosing scope and require a unique match within it.
+    if (owner?.itemKey?.startsWith('vue:') && !hui.vueIdentityKey(owner.itemKey.slice(4))
+      && !owner.record && !owner.parentKeys?.length && !evidence.row) {
+      var root = scopeElement(owner.root);
+      var local = root && resolveArtifactTarget(evidence, root);
+      return local && root.contains(local) && matchesContext({ ...evidence, owner:undefined }, local) ? local : null;
+    }
     if (owner !== evidence.owner) evidence = { ...evidence, owner:owner };
     var binding = owner && readOwner(owner);
     if (binding && !binding.root) return null;
@@ -4981,6 +4989,7 @@ function meaningfulDomFallbackTarget(el) {
     var legacyApplicationPage = applicationDocument && !anchorId && !position.reference
       && typeof pageId === 'string' && commentPageIdPattern.test(pageId);
     var homeRequired = false;
+    var retryReplay;
     var unowned = unownedMenuOption(data);
     var owner = savedCommentOwner(position);
     function post(payload, reason, kind){
@@ -4993,7 +5002,7 @@ function meaningfulDomFallbackTarget(el) {
         return step.kind !== 'view';
       });
       if (missingOpener && !data.homeOnly && position.homePoint) homeRequired = true;
-      var allowReference = !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
+      var allowReference = !retryReplay && !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
         && (!position.replay || !position.artifactAnchor?.view?.pageId || commentViewMatches(position.artifactAnchor, page))
         && !position.artifactAnchor?.objectView && !currentObjectEntry() && !missingOpener && !position.reference?.unresolved?.reason && reason !== 'blockedByOverlay' && reason !== 'stateMismatch'
         && reason !== 'entryAmbiguous' && reason !== 'ownerAmbiguous' && reason !== 'renderTimeout'
@@ -5029,6 +5038,7 @@ function meaningfulDomFallbackTarget(el) {
       window.parent.postMessage(Object.assign({}, payload, {
         origins:origins, type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
         locationKind:locationKind, outcome:outcome[locationKind], locationReason:reason,
+        retryReplay:!payload && !signal.aborted ? retryReplay : undefined,
         hidden:!payload, anchorUnavailable:Boolean(anchorId && !payload), homeRequired:homeRequired,
       }), '*');
       scheduleCommentVisibility();
@@ -5068,27 +5078,32 @@ function meaningfulDomFallbackTarget(el) {
       var declaredPath = replayPage && anchor.display?.view.pageId === anchor.view.pageId
         && !anchor.objectView && !anchor.owner?.record && !anchor.view.choices;
       // Current page and target evidence take precedence over incidental actions.
-      var scopedTarget = data.staged && anchor && position.replay.steps.length
-        && (anchor.display || anchor.row || position.homePoint?.view && displayViewMatches(position.homePoint.view))
+      var scopedTarget = anchor && (!position.replay.steps.length || data.staged && (anchor.display || anchor.row
+        || position.homePoint?.view && displayViewMatches(position.homePoint.view)))
         && declaredCommentTarget(position).el;
       // Restore a popup through its own opener. Keep observed actions
       // inside the popup, e.g. an arrow key revealing a nested option.
       var entry = popupEntry(anchor?.display);
       var opener = data.staged && !scopedTarget && entry && displayViewMatches(anchor.display.view) && resolveDisplayStep(entry, null);
       var localPopup = opener && position.replay.steps.at(-1)?.control.identity === displayNode(opener).identity;
-      var observedPath = !declaredPath && !scopedTarget && !localPopup && position.replay.steps.length > 0
-        && (!anchor?.row || navigatesToRow);
-      // Static positions still carry an observed view and a hit witness. Use
-      // those when a remounted control discarded its generated anchor ID.
-      var direct = !position.replay.steps.length && !rowTab && !declaredCommentTarget(position).el;
-      if (data.staged && observedPath || direct || !position.anchorId) {
-        var candidate = !data.staged && displayTarget(position.replay);
-        var located = data.staged ? await replayDisplayPosition(data, request, signal) : candidate && displayHit(data, candidate);
+      var preferEntry = declaredPath || localPopup || entry?.table && displayViewMatches(anchor.display.view)
+        || anchor?.row && !navigatesToRow;
+      if (!scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
+        var candidate = displayTarget(position.replay);
+        var direct = candidate && displayHit(data, candidate);
+        var routes = direct ? [] : replayCandidates(data, preferEntry);
+        var selected = routes[0];
+        if (!direct) retryReplay = routes[1]?.kind;
+        var plan = direct ? { ...position.replay, steps:[] } : selected?.plan;
+        var located = data.staged && plan ? await replayDisplayPosition(data, request, signal, plan) : direct;
         if (signal.aborted || request !== commentFocusRequest) return;
         if (located) {
-          if (candidate) followObservedTarget(data, candidate);
+          if (!data.staged) followObservedTarget(data, candidate);
           post(located);
           return;
+        }
+        if (selected?.plan && retryReplay && !(anchor?.row && commentViewMatches(anchor, activeCommentPage()))) {
+          post(null, 'stateMismatch'); return;
         }
         if (!position.anchorId) { homeRequired = !data.staged; post(null, 'stateMismatch'); return; }
       }
@@ -5365,7 +5380,8 @@ function meaningfulDomFallbackTarget(el) {
         found = findTarget();
         if (found.el || found.reason || displayResult.status === 'blocked') break;
         // A lazy home route may finish mounting after the replay frame loads.
-        if (!restoreDisplay && hasRevealSteps && displayViewMatches(display.view)) {
+        if (!restoreDisplay && (hasRevealSteps && displayViewMatches(display.view)
+          || replayFromHome && displayViewMatches(homeView))) {
           restoreDisplay = true;
           displayResult = await restoreArtifactDisplay(position, signal);
           continue;
@@ -5568,6 +5584,11 @@ function meaningfulDomFallbackTarget(el) {
       var match = element && lookup().el === element && liveMarkedPayload(data, page);
       if (match?.locationKind !== 'exact') match = null;
       if (match) followCommentDisplay(data.commentId, element, position);
+      else if (!element && position.replay) {
+        var observed = displayTarget(position.replay);
+        match = observed && displayHit(data, observed);
+        if (match) followObservedTarget(data, observed);
+      }
       completedCommentFocusId = data.requestId;
       window.parent.postMessage(Object.assign({}, match, { type:'od:comment-focus-result', requestId:data.requestId,
         pageId:commentPageId(page), locationKind:match ? 'exact' : 'text', hidden:!match,

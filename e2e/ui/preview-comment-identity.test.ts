@@ -12,6 +12,7 @@ type Message = {
   elementId: string;
   selector: string;
   locationKind?: string;
+  retryReplay?: 'observed' | 'full';
   hoverPoint?: { x: number; y: number };
 };
 
@@ -347,6 +348,23 @@ test('[P1] a Vue 2 static header retains its blank point across a component upda
   await ui.verify(saved, true);
 });
 
+test('[P1] a Vue static key cannot replace the enclosing scope or a real record key', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (contents: string) => ui.render('<section id="intro">' + contents + '</section>');
+  const title = '<p class="probe">Device overview</p>';
+  await render(title);
+  const saved = await ui.capture();
+  const owner = saved.position.artifactAnchor!.owner!;
+  owner.itemKey = 'vue:__static__0';
+  owner.parentKeys = [];
+  await render(title);
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+  await render('<article data-id="new-record">' + title + '</article>');
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
+  await ui.render('<section id="intro"></section>' + title);
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
+});
+
 test('[P1] header points verify the page and hit without restoring unrelated filters, menus or pagination', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string) => ui.render(
@@ -399,6 +417,25 @@ test('[P1] a verified search field does not replay unrelated table pagination', 
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
 });
 
+test('[P1] a page title region with no header tag ignores an unrelated selection', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string) => ui.render(
+    `<section data-od-page-id="${id}" data-od-page-active>`
+    + '<div class="probe" style="width:400px"><h1 style="font:12px sans-serif">Devices</h1><span></span></div>'
+    + '<button aria-pressed="false" onclick="this.setAttribute(\'aria-pressed\', \'true\')">Filter</button></section>',
+  );
+  await render('devices');
+  await ui.frame.getByRole('button').click();
+  const saved = await ui.capture();
+  delete saved.position.artifactAnchor;
+  delete saved.position.anchorId;
+  await render('devices');
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+  await expect(ui.frame.getByRole('button')).toHaveAttribute('aria-pressed', 'false');
+  await render('events');
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
+});
+
 for (const layer of ['menu', 'dialog']) {
   test('[P1] restores only the verified ' + layer + ' without changing background pagination', async ({ page }) => {
     const ui = await preview(page);
@@ -441,6 +478,88 @@ for (const layer of ['menu', 'dialog']) {
     }
   });
 }
+
+test('[P1] a revealed element skips a menu and a page round trip before its own entry', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button aria-controls="level" aria-haspopup="listbox">Level</button><ul role="listbox" id="level" hidden><li>High</li></ul>'
+    + '<nav><button aria-current="page">Events</button><button>Devices</button></nav>'
+    + '<button id="more" aria-expanded="false">Details</button><section hidden><input class="probe" placeholder="Serial"></section>',
+    `<script>
+      const menu = document.querySelector('ul');
+      document.querySelector('[aria-controls]').onclick = () => {
+        document.body.dataset.detour = 'menu';
+        menu.hidden = !menu.hidden;
+      };
+      for (const link of document.querySelectorAll('nav button')) link.onclick = () => {
+        document.body.dataset.detour = 'page';
+        document.querySelector('[aria-current]').removeAttribute('aria-current');
+        link.setAttribute('aria-current', 'page');
+      };
+      document.querySelector('#more').onclick = event => {
+        event.target.setAttribute('aria-expanded', 'true');
+        document.querySelector('section').hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  for (const name of ['Level', 'Level', 'Devices', 'Events', 'Details', 'Level']) await ui.frame.getByText(name).click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('element');
+  await render();
+  await ui.verify(saved, true);
+  expect(await ui.frame.locator('body').getAttribute('data-detour')).toBeNull();
+  await expect(ui.frame.getByRole('listbox')).toBeHidden();
+});
+
+test('[P1] a failed shortcut retries the recorded route in a clean preview and ignores stale results', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button aria-pressed="false">Load</button><button aria-expanded="false">Show</button><section hidden><b class="probe">Report</b></section>',
+    `<script>
+      const [load, show] = document.querySelectorAll('button');
+      let ready = false, attempted = false;
+      load.onclick = () => {
+        ready = !attempted;
+        load.setAttribute('aria-pressed', String(load.getAttribute('aria-pressed') !== 'true'));
+      };
+      show.onclick = () => {
+        attempted = true;
+        show.setAttribute('aria-expanded', 'true');
+        if (ready) document.querySelector('section').hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  for (const name of ['Load', 'Load', 'Show']) await ui.frame.getByText(name).click();
+  const saved = { ...await ui.capture(), id: 'one' };
+  let serial = 0;
+  const lifecycle = createCommentPreviewLifecycle<typeof saved>({
+    requestId: () => String(++serial), canReplay: () => true, abort() {}, timedOut() {}, render() {},
+  });
+  async function attempt() {
+    await render();
+    const response = ui.receive('od:comment-focus-result');
+    const focus = lifecycle.focus!;
+    await ui.iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'), {
+      ...saved, type: 'od:comment-focus', commentId: saved.id, staged: true, homeOnly: focus.homeOnly,
+      requestId: focus.id, replayAttempt: focus.replayAttempt,
+    });
+    return response;
+  }
+  try {
+    lifecycle.start(saved);
+    const first = await attempt();
+    expect(first.locationKind).not.toBe('exact');
+    expect(lifecycle.result('1', saved.id, first, false)).toBe(false);
+    expect(lifecycle.focus?.id).toBe('2');
+    expect(lifecycle.result('1', saved.id, first, false)).toBe(false);
+    const second = await attempt();
+    expect(second.locationKind).toBe('exact');
+    expect(lifecycle.result('2', saved.id, second, true)).toBe(true);
+    await expect(ui.frame.getByText('Report')).toBeVisible();
+  } finally { lifecycle.reset(); }
+});
 
 async function paginatedPreview(page: Page) {
   const ui = await preview(page);
@@ -761,6 +880,7 @@ test('[P1] comment 9 keeps the route to a remounted input after an unobserved di
   legacy.position.artifactAnchor!.target.key = { attribute: 'id', value: 'h-id-8777-26' };
   await render('h-id-5261-26');
   await ui.verify(legacy, true);
+  expect((await ui.focus(legacy, false, true)).locationKind).toBe('exact');
   await expect(options).toHaveAttribute('aria-expanded', 'false');
   await render('h-id-5261-26', 'Another field');
   expect((await ui.focus(legacy, false, false, true)).locationKind).not.toBe('exact');

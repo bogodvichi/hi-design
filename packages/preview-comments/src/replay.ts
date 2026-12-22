@@ -238,7 +238,7 @@ export const REPLAY_OBSERVER = String.raw`
     var view = displayState();
     displayHistory = stepsThroughView(displayHistory, view);
     var steps = displayHistory;
-    if (kind === 'point' && !el.closest(dropdownSelector)) {
+    if (!el.closest(dropdownSelector)) {
       var background = backgroundState();
       var end = steps.at(-1)?.effect;
       var compact = background && (end === background || end === view || !steps.length)
@@ -275,14 +275,19 @@ export const REPLAY_OBSERVER = String.raw`
       if (!verifyOpener(anchor, entry, control) || linkedDisplayPopup(control)
         || displayOpenings.has(owningDisplayPopup(el))) return false;
     }
-    // Free pins save the view at the click. An independent page header
-    // doesn't belong to the paginated content or to an open filter menu.
-    if (plan.kind === 'point' && data.position.homePoint?.view && el.closest('header, [role="banner"]')
-      && !owningDisplayPopup(el) && !el.closest('table, [role="grid"], [role="row"], ' + hui.selectors.tables)) {
-      return displayViewMatches(data.position.homePoint.view) && !activeCommentModal();
+    if (!entry && anchor && (anchor.owner || anchor.objectView || anchor.view.choices)
+      && !matchesContext(anchor, el, anchor.owner && readOwner(anchor.owner))) return false;
+    if (!entry && anchor?.scope && !uniqueScopeTarget(document, anchor.scope, 'scope')?.contains(el)) return false;
+    // An independent title may use a heading group instead of a banner.
+    var view = anchor?.display?.view || data.position.homePoint?.view;
+    var tables = 'table, [role="grid"], [role="row"], ' + hui.selectors.tables;
+    if (view && (el.closest('header, [role="banner"]')
+        || view.landmark && el.querySelector(':scope > h1, :scope > div > h1') && !el.querySelector(tables))
+      && !owningDisplayPopup(el) && !el.closest(tables)) {
+      return displayViewMatches(view) && !activeCommentModal();
     }
-    return plan.view === displayState(plan.view, plan.kind === 'point' || !data.position.anchorId)
-      || plan.kind === 'point' && !el.closest(dropdownSelector) && plan.view === backgroundState();
+    return plan.view === displayState(plan.view, !data.position.anchorId)
+      || !el.closest(dropdownSelector) && plan.view === backgroundState();
   }
   function displayHit(data, el){
     var plan = data.position.replay;
@@ -313,8 +318,8 @@ export const REPLAY_OBSERVER = String.raw`
     return el && !el.matches(displayOptionSelector) && (el.matches('[aria-haspopup="listbox"], [aria-haspopup="menu"], [role="combobox"], ' + hui.selectors.selects)
       || hui.control(el)?.kind === 'select' || linkedDisplayPopup(el)?.matches(dropdownSelector));
   }
-  // A repeated view alone cannot rule out business changes. Only skip
-  // witnessed dropdown toggles, never option choices or revealed branches.
+  // Keep the recorded route for fallback. Only discard confirmed dropdown
+  // toggles at capture. Other round trips are shortcuts to try during replay.
   function compactReplaySteps(steps, background){
     function toggle(item){
       return !item.pagination && !item.reveals && ['click','pointerdown','hover','focus'].includes(item.action)
@@ -323,7 +328,11 @@ export const REPLAY_OBSERVER = String.raw`
     var result = [];
     function trimToggles(view){
       var start = result.findLastIndex(function(item){ return item.before === view; });
-      if (start >= 0 && result.slice(start).every(toggle)) result.length = start;
+      if (start < 0) return;
+      var segment = result.slice(start);
+      if (background ? segment.every(toggle) : !segment[0].reveals) {
+        result.length = start;
+      }
     }
     for (var step of steps) {
       var page = background && backgroundPages.get(step);
@@ -366,7 +375,7 @@ export const REPLAY_OBSERVER = String.raw`
     var restored = restoredDisplays.get(signal);
     if (signal.aborted || !restored?.steps.length) return;
     if (!continuousReplay({ steps:restored.steps, view:displayState() })
-      && !(restored.point && continuousReplay({ steps:restored.steps, view:backgroundState() }))) return;
+      && !continuousReplay({ steps:restored.steps, view:backgroundState() })) return;
     pendingDisplay = null;
     displayHistory = restored.steps.slice();
     var path = restored.path;
@@ -379,17 +388,38 @@ export const REPLAY_OBSERVER = String.raw`
     focusedCommentDisplay = { id:data.commentId, observed:el, view:readDisplayView(),
       popup:owningDisplayPopup(el) || declaredContainerChain(el)[0]?.element };
   }
-  async function replayDisplayPosition(data, request, signal){
-    var plan = data.position.replay;
-    if (plan.sourceRevision !== artifactSourceRevision || !data.staged || plan.steps.length > 24) return null;
-    plan = { ...plan, steps:stepsThroughView(plan.steps, plan.view) };
-    // Never execute a broken sequence. A visible point can still be
-    // verified directly after an unobserved background change.
-    if (!continuousReplay(plan)) {
-      if (plan.kind !== 'point' || !displayHit(data)) return null;
-      plan.steps = [];
+  function replayCandidates(data, preferEntry){
+    var saved = data.position.replay;
+    var routes = [];
+    if (!data.staged || saved.sourceRevision !== artifactSourceRevision || saved.steps.length > 24) return routes;
+    var plan = { ...saved, steps:stepsThroughView(saved.steps, saved.view) };
+    if (!continuousReplay(plan)) return routes;
+    if (data.replayAttempt !== 'full') {
+      var steps = compactReplaySteps(plan.steps);
+      var anchor = data.position.artifactAnchor;
+      var entry = anchor?.display?.steps;
+      var home = data.position.homePoint?.view;
+      // A short observed path can already lead straight to the target.
+      // Prefer declared navigation when it cuts out more steps or the
+      // recorded route starts on a view that is not mounted here.
+      var navigation = entry?.[0]?.kind === 'view' && !anchor.row && anchor.sourceRevision === artifactSourceRevision
+        && home && (home.pageId !== anchor.display.view.pageId || home.landmark !== anchor.display.view.landmark)
+        && entry.length < plan.steps.length && !plan.steps.at(-1).reveals
+        && (entry.length < steps.length || !steps.length || !displayCandidate(steps[0].control))
+        && (resolveDisplayStep(entry[0], null) || !displayCandidate(plan.steps[0].control));
+      if ((preferEntry || navigation) && !data.replayAttempt) routes.push({ kind:'entry' });
+      var sameEntry = routes.length && entry?.length === steps.length && steps.every(function(step, i){
+        var control = resolveDisplayStep(entry[i], null);
+        return control && entry[i].action === step.action && displayNode(control).identity === step.control.identity;
+      });
+      if (!sameEntry && steps.length && steps.length < plan.steps.length) {
+        routes.push({ kind:'observed', plan:{ ...plan, steps:steps } });
+      }
     }
-    if (plan.kind === 'point') plan.steps = compactReplaySteps(plan.steps);
+    if (plan.steps.length || !routes.length) routes.push({ kind:'full', plan:plan });
+    return routes;
+  }
+  async function replayDisplayPosition(data, request, signal, plan){
     async function until(read){
       var end = performance.now() + commentRenderWait;
       while (!signal.aborted && performance.now() < end) {
@@ -402,43 +432,32 @@ export const REPLAY_OBSERVER = String.raw`
       return step.effect === view && (!step.reveals || !!displayCandidate(step.reveals));
     }
     function replayState(expected){
-      var view = displayState(Array.isArray(expected) ? expected : undefined, plan.kind === 'point');
-      if (plan.kind !== 'point' || (Array.isArray(expected) ? expected.includes(view) : expected === view)) return view;
+      var view = displayState(expected, !data.position.anchorId);
+      if (Array.isArray(expected) ? expected.includes(view) : expected === view) return view;
       return backgroundState();
     }
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];
     var start = await until(function(){
       var view = replayState(states);
-      if (view === plan.view || plan.kind === 'point') {
-        var target = displayTarget(plan);
-        if (target && displayPositionMatches(data, target)) {
-          var page = activeCommentPage();
-          if (page?.contains(target) && commentPageId(page) === data.position.pageId) shortenReplayMotion(page, 'page');
-          return { next:plan.steps.length };
-        }
-        if (target && view === plan.view) return { mismatch:true };
+      // The page shell may mount before the target. Recheck local evidence
+      // while waiting, even if unrelated controls changed the global digest.
+      var target = displayTarget(plan);
+      if (target && displayPositionMatches(data, target)) {
+        var page = activeCommentPage();
+        if (page?.contains(target) && commentPageId(page) === data.position.pageId) shortenReplayMotion(page, 'page');
+        return { next:plan.steps.length };
       }
+      if (target && view === plan.view) return { mismatch:true };
       if (!plan.steps.length || !plan.steps[0].before || view === plan.steps[0].before) return { next:0 };
       var matches = plan.steps.map(function(step, index){ return reached(step, view) ? index + 1 : null; })
         .filter(function(index){ return index !== null; });
       if (matches.length === 1) return { next:matches[0] };
     });
     if (!start || start.mismatch) return null;
-    // A history can revisit the same selection several times before leaving
-    // home. Prefer the verified navigation path when its opener is already
-    // available. The normal display resolver still checks each step and hit.
-    var anchor = data.position.artifactAnchor, home = data.position.homePoint?.view;
-    var display = anchor?.display;
-    if (start.next === 0 && plan.kind === 'element' && data.position.anchorId
-      && home?.landmark && display?.view.landmark && home.landmark !== display.view.landmark
-      && anchor.sourceRevision === artifactSourceRevision && !anchor.row && !anchor.owner?.record && !anchor.owner?.itemKey
-      && !anchor.objectView && !anchor.view.choices && !plan.steps.some(step => step.reveals || step.pagination)
-      && display.steps.length < plan.steps.length && display.steps[0]?.kind === 'view'
-      && new Set(states.slice(1)).size < plan.steps.length + 1
-      && displayViewMatches(home) && resolveDisplayStep(display.steps[0], null)) return null;
-    var replayed = { steps:plan.steps.slice(0, start.next), path:[], point:plan.kind === 'point' };
+    var replayed = { steps:plan.steps.slice(0, start.next), path:[] };
     for (var step of plan.steps.slice(start.next)) {
-      if (step.reveals && reached(step, displayState(step.effect))) {
+      if (displayHit(data)) break;
+      if (step.reveals && reached(step, replayState(step.effect))) {
         replayed.steps.push(step);
         continue;
       }
@@ -457,7 +476,7 @@ export const REPLAY_OBSERVER = String.raw`
       // row/header adapter. Waiting for a missing control cannot resolve them.
       var ambiguous = {};
       var control = await until(function(){
-        if (!step.before || displayState(step.before) === step.before) return displayCandidate(step.control, { ambiguous });
+        if (!step.before || replayState(step.before) === step.before) return displayCandidate(step.control, { ambiguous });
       });
       if (control === ambiguous || !replayableControl(control) || signal.aborted) return null;
       control.scrollIntoView({ block:'nearest', behavior:'instant' });
@@ -466,7 +485,7 @@ export const REPLAY_OBSERVER = String.raw`
       var input = restoredInput(signal, control, step.action, step);
       var prior = displayState();
       if (executeDisplayInput(control, step.action, true) === false) return null;
-      if (!await until(function(){ return reached(step, displayState(step.effect)); })) return null;
+      if (!await until(function(){ return reached(step, replayState(step.effect)); })) return null;
       // A new pin in this frame needs the observed page transitions even
       // when the saved plan was recorded without page numbers.
       var effect = displayState();

@@ -122,6 +122,22 @@ it('rechecks a retained replay before repeating actions and starts fresh on a mi
   } finally { preview.reset(); }
 });
 
+it('checks a projected target in place and starts a fresh preview if the marker went stale', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = { id: 'row', position: { homePoint: {}, replay: { steps: [] } } };
+  try {
+    preview.start(target, { visibleTarget: true });
+    expect(preview.focus?.mountedOnly).toBe(true);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: null }));
+    expect(preview.result('1', target.id, { hidden: true }, false)).toBe(false);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: '2' }));
+  } finally { preview.reset(); }
+});
+
 it('reuses a verified replay frame for another comment in the same source revision', () => {
   const render = vi.fn();
   let serial = 0;
@@ -138,8 +154,11 @@ it('reuses a verified replay frame for another comment in the same source revisi
   preview.start(second);
 
   expect(preview.focus?.id).toBe('2');
-  expect(preview.focus?.mountedOnly).toBeUndefined();
+  expect(preview.focus?.mountedOnly).toBe(true);
   expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: null }));
+  expect(preview.result('2', second.id, { locationKind: 'reference' }, true)).toBe(false);
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: '1', pending: '3' }));
+  preview.reset();
 });
 
 it('skips a different recorded view without a page ID and rechecks the matching frame on return', () => {
