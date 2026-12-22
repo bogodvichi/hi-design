@@ -1399,6 +1399,48 @@ for (const action of ['dblclick', 'contextmenu']) {
   });
 }
 
+test('[P1] first focus scrolls a transparent section into view and verifies its revealed text', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (fadeSection = false) => ui.render(
+    '<div style="height:1100px"></div><section id="about"' + (fadeSection ? ' class="reveal"' : '') + '>'
+      + '<div class="reveal"><p class="probe">Reply hours</p></div></section>',
+    `<style>
+      .reveal { opacity:0; transform:translateY(22px); transition:opacity .2s, transform .2s }
+      .reveal.shown { opacity:1; transform:none }
+    </style><script>
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) entry.target.classList.add('shown');
+      });
+      document.querySelectorAll('.reveal').forEach(node => observer.observe(node));
+    </script>`,
+  );
+  const note = ui.frame.locator('.probe');
+  await render();
+  await note.scrollIntoViewIfNeeded();
+  await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  const saved = await ui.capture();
+  expect(saved.position.anchorId).toBeTruthy();
+  for (const staged of [false, true]) {
+    await render();
+    await expect(note).not.toBeInViewport();
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '0');
+    await ui.verify(saved, staged);
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  }
+  await render(true);
+  await ui.verify(saved);
+  for (const change of ['duplicate', 'hidden', 'permanent']) {
+    await render();
+    await note.evaluate((el, change) => {
+      if (change === 'duplicate') el.after(el.cloneNode(true));
+      if (change === 'hidden') el.style.visibility = 'hidden';
+      if (change === 'permanent') el.style.opacity = '0';
+    }, change);
+    expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+    if (change !== 'permanent') expect(await ui.frame.locator('body').evaluate(() => scrollY)).toBe(0);
+  }
+});
+
 test('[P1] a decorative gradient preserves the image hit without piercing a control or dialog', async ({ page }) => {
   const ui = await preview(page);
   const render = (extra = '') => ui.render(
