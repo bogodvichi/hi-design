@@ -37,14 +37,23 @@ export const REPLAY_OBSERVER = String.raw`
         ownerKeys, tableKey, header ? commentTargetContent(header) : row && !ownerKeys.length && commentTargetContent(row),
         popup && [displayPopupKind(popup), popupLabel(popup), childTags(el)]]) };
   }
-  function displayState(expected, requirePage){
+  var dropdownSelector = '[role="listbox"], [role="menu"], ' + hui.selectors.selectMenus + ', ' + hui.selectors.menus;
+  function backgroundState(){
+    return displayState(null, true, true);
+  }
+  function displayState(expected, requirePage, ignoreDropdowns){
     var view = readDisplayView();
-    var selection = Array.from(document.querySelectorAll(
-      'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-expanded="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]'
-    )).filter(commentElementRendered).map(function(el){
+    var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
+    var selection = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
+      if (!ignoreDropdowns) return true;
+      if (el.closest(dropdownSelector)) return false;
+      return el.matches(choices) || !dropdownTrigger(el);
+    }).map(function(el){
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
-    var layers = visibleDisplayPopups().map(function(el){
+    var layers = visibleDisplayPopups().filter(function(el){
+      return !ignoreDropdowns || !el.matches(dropdownSelector);
+    }).map(function(el){
       return [displayPopupKind(el), popupLabel(el), Array.from(el.querySelectorAll(displayOptionSelector))
         .map(function(option){ return [displayOptionValue(option), commentTargetContent(option)]; })];
     });
@@ -123,12 +132,17 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return found;
   }
+  // The same observed page change can lead to a menu option or a point
+  // outside the menu. Keep both views locally until the target is known.
+  var backgroundPages = new WeakMap();
   function appendDisplayStep(history, step){
     var previous = history.at(-1);
     if (step.pagination && previous?.pagination?.binding === step.pagination.binding
       && previous.pagination.size === step.pagination.size && previous.effect === step.before) {
       history.pop();
       step.before = previous.before;
+      var background = backgroundPages.get(step);
+      if (background) background.before = backgroundPages.get(previous)?.before || previous.before;
       if (step.before === step.effect) return;
     }
     history.push(step);
@@ -146,6 +160,7 @@ export const REPLAY_OBSERVER = String.raw`
       if (page && step.action === 'click' && !reveals && page.pager.size === page.size
         && page.pager.page !== page.page && Number.isSafeInteger(page.pager.page)) {
         step.pagination = { binding:page.binding, page:page.pager.page, size:page.size };
+        backgroundPages.set(step, { before:page.background, effect:backgroundState() });
       }
       appendDisplayStep(displayHistory, step);
     }
@@ -205,6 +220,7 @@ export const REPLAY_OBSERVER = String.raw`
     pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayNode(control), before:displayState() };
     var pager = control.closest(hui.selectors.pager);
     if (pager) pendingDisplay.pagination = boundPagination(pager);
+    if (pendingDisplay.pagination) pendingDisplay.pagination.background = backgroundState();
   }
   ['pointerdown','click','mouseover','focus','keydown','contextmenu','dblclick'].forEach(function(type){
     window.addEventListener(type, observeDisplayChange, true);
@@ -221,27 +237,58 @@ export const REPLAY_OBSERVER = String.raw`
     finishDisplay(el);
     var view = displayState();
     displayHistory = stepsThroughView(displayHistory, view);
+    var steps = displayHistory;
+    if (kind === 'point' && !el.closest(dropdownSelector)) {
+      var background = backgroundState();
+      var end = steps.at(-1)?.effect;
+      var compact = background && (end === background || end === view || !steps.length)
+        && continuousReplay({ steps:steps, view:end }) && compactReplaySteps(steps, background);
+      if (compact && continuousReplay({ steps:compact, view:background })) {
+        steps = compact;
+        view = background;
+      }
+    }
     var rect = displayBox(el);
-    if (!rect.width || !rect.height || displayHistory.length > 24) return;
+    if (!rect.width || !rect.height || steps.length > 24) return;
     var offset = { x:(event.clientX - rect.left)/rect.width, y:(event.clientY - rect.top)/rect.height };
     if ([offset.x,offset.y].some(function(v){return v < 0 || v > 1;})) return;
     var hit = event.target?.nodeType === 1 && event.target;
     payload.position.replay = { version:1, sourceRevision:artifactSourceRevision,
       target:displayNode(el), kind:kind, offset:offset,
       hit:kind === 'element' && hit && hit !== el && el.contains(hit) ? displayNode(hit).identity : undefined,
-      view:view, steps:displayHistory.slice() };
+      view:view, steps:steps.slice() };
     var point = payload.position.contentPoint;
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
   }
-  function displayPositionMatches(data){
+  function displayPositionMatches(data, el){
     var plan = data.position.replay;
-    return plan.view === displayState(plan.view, plan.kind === 'point' || !data.position.anchorId);
+    var anchor = data.position.artifactAnchor;
+    // A matching global view cannot prove which record or opener owns a
+    // rendered target. Use the same scoped verification as marker refresh.
+    if (anchor?.row) return declaredCommentTarget(data.position).el === el;
+    var entry = popupEntry(anchor?.display);
+    if (entry && !navigatesToPopup(entry)) {
+      if (declaredCommentTarget(data.position).el === el) return true;
+      // Unlinked popups may need the witnessed input sequence. A known
+      // binding or owner conflict must never fall back to the global view.
+      var control = resolveDisplayStep(entry, null);
+      if (!verifyOpener(anchor, entry, control) || linkedDisplayPopup(control)
+        || displayOpenings.has(owningDisplayPopup(el))) return false;
+    }
+    // Free pins save the view at the click. An independent page header
+    // doesn't belong to the paginated content or to an open filter menu.
+    if (plan.kind === 'point' && data.position.homePoint?.view && el.closest('header, [role="banner"]')
+      && !owningDisplayPopup(el) && !el.closest('table, [role="grid"], [role="row"], ' + hui.selectors.tables)) {
+      return displayViewMatches(data.position.homePoint.view) && !activeCommentModal();
+    }
+    return plan.view === displayState(plan.view, plan.kind === 'point' || !data.position.anchorId)
+      || plan.kind === 'point' && !el.closest(dropdownSelector) && plan.view === backgroundState();
   }
   function displayHit(data, el){
     var plan = data.position.replay;
-    if (plan.sourceRevision !== artifactSourceRevision || !displayPositionMatches(data)) return null;
+    if (plan.sourceRevision !== artifactSourceRevision) return null;
     el = el || displayTarget(plan);
-    if (!el || !mediaReady(el)) return null;
+    if (!el || !mediaReady(el) || !displayPositionMatches(data, el)) return null;
     if (plan.kind === 'point' && !displayKey(el, commentFingerprint(el)) && displayNode(el).path !== plan.target.path) return null;
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
@@ -261,6 +308,34 @@ export const REPLAY_OBSERVER = String.raw`
     return plan.steps.every(function(step, index){
       return step.before && (!index || plan.steps[index - 1].effect === step.before);
     }) && (!plan.steps.length || plan.steps.at(-1).effect === plan.view);
+  }
+  function dropdownTrigger(el){
+    return el && !el.matches(displayOptionSelector) && (el.matches('[aria-haspopup="listbox"], [aria-haspopup="menu"], [role="combobox"], ' + hui.selectors.selects)
+      || hui.control(el)?.kind === 'select' || linkedDisplayPopup(el)?.matches(dropdownSelector));
+  }
+  // A repeated view alone cannot rule out business changes. Only skip
+  // witnessed dropdown toggles, never option choices or revealed branches.
+  function compactReplaySteps(steps, background){
+    function toggle(item){
+      return !item.pagination && !item.reveals && ['click','pointerdown','hover','focus'].includes(item.action)
+        && dropdownTrigger(displayCandidate(item.control));
+    }
+    var result = [];
+    function trimToggles(view){
+      var start = result.findLastIndex(function(item){ return item.before === view; });
+      if (start >= 0 && result.slice(start).every(toggle)) result.length = start;
+    }
+    for (var step of steps) {
+      var page = background && backgroundPages.get(step);
+      if (page?.before && page.effect && page.before !== page.effect) {
+        trimToggles(page.before);
+        step = { ...step, ...page };
+      }
+      result.push(step);
+      if (step.before !== step.effect) trimToggles(step.effect);
+    }
+    if (background) trimToggles(background);
+    return result;
   }
   // Synthetic inputs deliberately bypass the trusted-event observer. Keep
   // their verified transitions private to this request until the final hit.
@@ -289,7 +364,9 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function adoptRestoredDisplay(signal){
     var restored = restoredDisplays.get(signal);
-    if (signal.aborted || !restored?.steps.length || !continuousReplay({ steps:restored.steps, view:displayState() })) return;
+    if (signal.aborted || !restored?.steps.length) return;
+    if (!continuousReplay({ steps:restored.steps, view:displayState() })
+      && !(restored.point && continuousReplay({ steps:restored.steps, view:backgroundState() }))) return;
     pendingDisplay = null;
     displayHistory = restored.steps.slice();
     var path = restored.path;
@@ -306,7 +383,13 @@ export const REPLAY_OBSERVER = String.raw`
     var plan = data.position.replay;
     if (plan.sourceRevision !== artifactSourceRevision || !data.staged || plan.steps.length > 24) return null;
     plan = { ...plan, steps:stepsThroughView(plan.steps, plan.view) };
-    if (!continuousReplay(plan)) return null;
+    // Never execute a broken sequence. A visible point can still be
+    // verified directly after an unobserved background change.
+    if (!continuousReplay(plan)) {
+      if (plan.kind !== 'point' || !displayHit(data)) return null;
+      plan.steps = [];
+    }
+    if (plan.kind === 'point') plan.steps = compactReplaySteps(plan.steps);
     async function until(read){
       var end = performance.now() + commentRenderWait;
       while (!signal.aborted && performance.now() < end) {
@@ -318,17 +401,22 @@ export const REPLAY_OBSERVER = String.raw`
     function reached(step, view){
       return step.effect === view && (!step.reveals || !!displayCandidate(step.reveals));
     }
+    function replayState(expected){
+      var view = displayState(Array.isArray(expected) ? expected : undefined, plan.kind === 'point');
+      if (plan.kind !== 'point' || (Array.isArray(expected) ? expected.includes(view) : expected === view)) return view;
+      return backgroundState();
+    }
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];
     var start = await until(function(){
-      var view = displayState(states);
-      if (view === plan.view) {
+      var view = replayState(states);
+      if (view === plan.view || plan.kind === 'point') {
         var target = displayTarget(plan);
-        if (target) {
-          if (!displayPositionMatches(data)) return { mismatch:true };
+        if (target && displayPositionMatches(data, target)) {
           var page = activeCommentPage();
           if (page?.contains(target) && commentPageId(page) === data.position.pageId) shortenReplayMotion(page, 'page');
           return { next:plan.steps.length };
         }
+        if (target && view === plan.view) return { mismatch:true };
       }
       if (!plan.steps.length || !plan.steps[0].before || view === plan.steps[0].before) return { next:0 };
       var matches = plan.steps.map(function(step, index){ return reached(step, view) ? index + 1 : null; })
@@ -348,7 +436,7 @@ export const REPLAY_OBSERVER = String.raw`
       && display.steps.length < plan.steps.length && display.steps[0]?.kind === 'view'
       && new Set(states.slice(1)).size < plan.steps.length + 1
       && displayViewMatches(home) && resolveDisplayStep(display.steps[0], null)) return null;
-    var replayed = { steps:plan.steps.slice(0, start.next), path:[] };
+    var replayed = { steps:plan.steps.slice(0, start.next), path:[], point:plan.kind === 'point' };
     for (var step of plan.steps.slice(start.next)) {
       if (step.reveals && reached(step, displayState(step.effect))) {
         replayed.steps.push(step);
@@ -357,10 +445,10 @@ export const REPLAY_OBSERVER = String.raw`
       if (step.pagination) {
         var destination = step.pagination;
         var context = await until(function(){
-          if (displayState() === step.before) return boundPagination(null, destination.binding);
+          if (replayState(step.before) === step.before) return boundPagination(null, destination.binding);
         });
         if (!context || context.size !== destination.size || signal.aborted) return null;
-        if (!await restoreTablePage(data.position, signal, function(){ return displayState() === step.effect; },
+        if (!await restoreTablePage(data.position, signal, function(){ return replayState(step.effect) === step.effect; },
           context.pager, context.table, destination.page)) return null;
         replayed.steps.push(step);
         continue;

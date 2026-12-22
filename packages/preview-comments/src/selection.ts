@@ -5067,7 +5067,17 @@ function meaningfulDomFallbackTarget(el) {
       });
       var declaredPath = replayPage && anchor.display?.view.pageId === anchor.view.pageId
         && !anchor.objectView && !anchor.owner?.record && !anchor.view.choices;
-      var observedPath = !declaredPath && position.replay.steps.length > 0 && (!anchor?.row || navigatesToRow);
+      // Current page and target evidence take precedence over incidental actions.
+      var scopedTarget = data.staged && anchor && position.replay.steps.length
+        && (anchor.display || anchor.row || position.homePoint?.view && displayViewMatches(position.homePoint.view))
+        && declaredCommentTarget(position).el;
+      // Restore a popup through its own opener. Keep observed actions
+      // inside the popup, e.g. an arrow key revealing a nested option.
+      var entry = popupEntry(anchor?.display);
+      var opener = data.staged && !scopedTarget && entry && displayViewMatches(anchor.display.view) && resolveDisplayStep(entry, null);
+      var localPopup = opener && position.replay.steps.at(-1)?.control.identity === displayNode(opener).identity;
+      var observedPath = !declaredPath && !scopedTarget && !localPopup && position.replay.steps.length > 0
+        && (!anchor?.row || navigatesToRow);
       // Static positions still carry an observed view and a hit witness. Use
       // those when a remounted control discarded its generated anchor ID.
       var direct = !position.replay.steps.length && !rowTab && !declaredCommentTarget(position).el;
@@ -5478,8 +5488,9 @@ function meaningfulDomFallbackTarget(el) {
     element = await waitForCommentGeometry(element, findTarget, position, request, Date.now() + 750);
     var verified = findTarget();
     if (signal.aborted || !element || verified.el !== element || !mediaReady(element)) { post(null, verified.reason || 'notVisible'); return; }
-    // The pager can itself contribute to the saved view fingerprint.
-    if (rowTab && (displayState(position.replay.view) !== position.replay.view || displayNode(element).identity !== position.replay.target.identity)) {
+    // The table resolver already verified the row and column. Recheck the
+    // selected category without requiring unrelated menus to match.
+    if (rowTab && (!displayViewMatches(anchor.display.view) || displayNode(element).identity !== position.replay.target.identity)) {
       post(null, 'stateMismatch'); return;
     }
     chain = declaredContainerChain(element);

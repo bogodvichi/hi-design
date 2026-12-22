@@ -330,13 +330,138 @@ test('[P1] keeps layout gaps as points even when a parent inherits its only chil
   await ui.verify(saved, true);
 });
 
-test('[P1] pagination records a blank point and restores it without scanning even on 100 pages', async ({ page }) => {
+test('[P1] a Vue 2 static header retains its blank point across a component update and cold load', async ({ page }) => {
+  const ui = await preview(page);
+  const vue = await readFile(createRequire(import.meta.url).resolve('vue2/dist/vue.min.js'), 'utf8');
+  const render = () => ui.render('<div id="app"></div><footer>Footer</footer>', `<script>${vue}</script><script>
+    const view = { data: () => ({ n: 0 }), template: '<section><header class="probe"><span>A</span><b>B</b></header>'
+      + '<button @click="n++">Refresh {{n}}</button></section>' };
+    new Vue({ render: h => h(view) }).$mount('#app');
+  </script>`);
+  await render();
+  await ui.frame.getByRole('button').click();
+  await expect(ui.frame.getByRole('button')).toHaveText('Refresh 1');
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  await render();
+  await ui.verify(saved, true);
+});
+
+test('[P1] header points verify the page and hit without restoring unrelated filters, menus or pagination', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string) => ui.render(
+    `<section data-od-page-id="${id}" data-od-page-active>`
+    + '<header class="probe"><span>A</span><b>B</b></header>'
+    + '<button aria-pressed="false">Filter</button><button aria-current="page">1</button>'
+    + '<ul role="listbox" hidden><li role="option">Important</li></ul></section><footer>Footer</footer>',
+    `<script>
+      const [filter, pager] = document.querySelectorAll('button');
+      filter.onclick = () => filter.setAttribute('aria-pressed', 'true');
+      pager.onclick = () => pager.textContent = '3';
+    </script>`,
+  );
+  await render('events');
+  await ui.frame.getByText('Filter').click();
+  await ui.frame.getByText('1').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  const menu = ui.frame.getByRole('listbox', { includeHidden: true });
+  await menu.evaluate(el => el.removeAttribute('hidden'));
+  const withMenu = await ui.capture();
+  await render('events');
+  await ui.verify(withMenu, true);
+  await expect(menu).toBeHidden();
+  await menu.evaluate(el => el.removeAttribute('hidden'));
+  await ui.verify(saved);
+  await ui.verify(saved, true);
+  await expect(menu).toBeVisible();
+  await expect(ui.frame.getByText('Filter')).toHaveAttribute('aria-pressed', 'false');
+  await expect(ui.frame.getByText('1')).toBeVisible();
+  await menu.evaluate(el => { el.style.cssText = 'position:fixed;inset:0;margin:0'; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('devices');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a verified search field does not replay unrelated table pagination', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string) => ui.render(
+    `<section data-od-page-id="${id}" data-od-page-active><input class="probe" placeholder="Search alarms">`
+    + '<button aria-current="page" onclick="this.textContent=3">1</button></section>',
+  );
+  await render('events');
+  await ui.frame.getByRole('button').click();
+  const saved = await ui.capture();
+  await render('events');
+  await ui.verify(saved, true);
+  expect(await ui.frame.getByRole('button').innerText()).toBe('1');
+  await render('devices');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+for (const layer of ['menu', 'dialog']) {
+  test('[P1] restores only the verified ' + layer + ' without changing background pagination', async ({ page }) => {
+    const ui = await preview(page);
+    const render = (owner = 'alarm-A') => ui.render(
+      '<button id="pager" aria-current="page">1</button>'
+      + `<article data-id="${owner}"><button id="open" aria-controls="layer">Severity</button></article>`
+      + (layer === 'menu'
+        ? '<ul id="layer" role="listbox" hidden><li class="probe" role="option">Important</li></ul>'
+        : '<div id="layer" role="dialog" aria-label="Details" hidden><button class="probe">Details</button></div>'),
+      `<script>
+        const pager = document.querySelector('#pager');
+        pager.onclick = () => pager.textContent = '3';
+        document.querySelector('#open').onclick = () => document.querySelector('#layer').hidden = false;
+      </script>`,
+    );
+    await render();
+    const pager = ui.frame.locator('#pager');
+    const trigger = ui.frame.locator('#open');
+    await pager.click();
+    await trigger.click();
+    const saved = await ui.capture();
+    expect(saved.position.artifactAnchor?.display?.steps.at(-1)?.kind).toBe(layer);
+    await render();
+    await ui.verify(saved, true);
+    expect(await pager.innerText()).toBe('1');
+    await render('alarm-B');
+    await pager.click();
+    await trigger.click();
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    if (layer === 'menu') {
+      await render();
+      await pager.click();
+      await trigger.evaluate(el => {
+        el.setAttribute('aria-controls', 'other');
+        el.insertAdjacentHTML('afterend', '<ul role="listbox" id="other" hidden></ul>'
+          + '<button aria-controls="layer" onclick="document.getElementById(\'layer\').hidden=false">Status</button>');
+      });
+      await ui.frame.getByText('Status').click();
+      expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    }
+  });
+}
+
+async function paginatedPreview(page: Page) {
   const ui = await preview(page);
   const render = (count: number, options: { legacyPage?: number; gap?: boolean } = {}) => ui.render(
     `<main class="probe" style="width:420px;height:${options.gap ? 600 : 360}px">`
     + '<div class="el-table"><table style="width:100%"><tbody></tbody></table></div>'
-    + '<div class="el-pagination"></div></main>',
+    + '<div class="el-pagination"></div></main>'
+    + '<button aria-haspopup="listbox" aria-controls="level">Level</button><button aria-haspopup="listbox" aria-controls="status">Status</button>'
+    + '<div id="level" role="listbox" hidden>Important</div><div id="status" role="listbox" hidden>Pending</div>',
     `<script>
+      for (const field of document.querySelectorAll('[aria-controls]')) {
+        field.onclick = () => {
+          const menu = document.getElementById(field.getAttribute('aria-controls'));
+          for (const other of document.querySelectorAll('[role=listbox]')) if (other !== menu) other.hidden = true;
+          menu.hidden = !menu.hidden;
+          for (const trigger of document.querySelectorAll('[aria-controls]')) {
+            trigger.setAttribute('aria-expanded', String(!document.getElementById(trigger.getAttribute('aria-controls')).hidden));
+          }
+          document.body.dataset.opened = 'yes';
+        };
+      }
       const grid = document.querySelector('.el-table'), pager = document.querySelector('.el-pagination');
       const owner = {}, count = ${count};
       grid.__vue__ = { $parent:owner, $el:grid, store:{ states:{ columns:[{id:'name'}] } } };
@@ -363,6 +488,12 @@ test('[P1] pagination records a blank point and restores it without scanning eve
     </script>`,
   );
   const pager = ui.frame.locator('.el-pagination');
+  return { ...ui, render, pager };
+}
+
+test('[P1] pagination records a blank point and restores it without scanning even on 100 pages', async ({ page }) => {
+  const ui = await paginatedPreview(page);
+  const { render, pager } = ui;
   // The same gap is exposed on every page. Neither an unobstructed hit nor
   // fewer rows on the last page can identify an unrecorded destination.
   for (const gap of [true, false]) {
@@ -389,6 +520,54 @@ test('[P1] pagination records a blank point and restores it without scanning eve
   await ui.verify(saved, true);
   await expect(pager).toHaveAttribute('data-current', '73');
   await expect(pager).toHaveAttribute('data-moves', '1');
+});
+
+test('[P1] a paginated blank point ignores unrelated dropdowns unless they cover the hit', async ({ page }) => {
+  const ui = await paginatedPreview(page);
+  const { render, pager } = ui;
+  await render(3);
+  await ui.frame.getByText('Level').click();
+  await ui.frame.getByText('Status').click();
+  await ui.frame.getByText('Status').click();
+  await pager.getByText('3').click();
+  const afterMenus = await ui.capture();
+  await render(3);
+  await ui.verify(afterMenus, true);
+  await expect(pager).toHaveAttribute('data-current', '3');
+  expect(await ui.frame.locator('body').getAttribute('data-opened')).toBeNull();
+
+  await ui.frame.getByText('Level').click();
+  const withMenu = await ui.capture();
+  await render(3);
+  await ui.verify(withMenu, true);
+  await expect(pager).toHaveAttribute('data-current', '3');
+  expect(await ui.frame.locator('body').getAttribute('data-opened')).toBeNull();
+  await ui.frame.getByText('Status').click();
+  await ui.verify(withMenu);
+  await ui.verify(afterMenus);
+  const menu = ui.frame.getByRole('listbox');
+  await expect(menu).toBeVisible();
+  await menu.evaluate(el => { el.style.cssText = 'position:fixed;inset:0'; });
+  expect((await ui.focus(withMenu, true)).locationKind).not.toBe('exact');
+  await render(3);
+  await ui.frame.getByText('Status').click();
+  await ui.verify(afterMenus, true);
+  await expect(pager).toHaveAttribute('data-current', '3');
+  await expect(menu).toHaveText('Pending');
+  const anotherPoint = await ui.capture();
+  await render(3);
+  await ui.verify(anotherPoint, true);
+  await expect(pager).toHaveAttribute('data-current', '3');
+
+  await render(3);
+  await ui.frame.getByText('Level').click();
+  await pager.getByText('3').click();
+  await expect(menu).toHaveText('Important');
+  const acrossPages = await ui.capture();
+  await render(3);
+  await ui.verify(acrossPages, true);
+  await expect(pager).toHaveAttribute('data-current', '3');
+  expect(await ui.frame.locator('body').getAttribute('data-opened')).toBeNull();
 });
 
 test('[P1] blank document points ignore the transient picker overlay on cold replay', async ({ page }) => {
@@ -493,6 +672,14 @@ for (const pager of ['HUI', 'native']) {
     expect(recaptured.position.artifactAnchor?.display).toEqual(next.position.artifactAnchor?.display);
     await render(false);
     await ui.verify(recaptured, true);
+
+    // The row still belongs to the same category, table and column with a filter menu open.
+    await render(true);
+    await ui.frame.locator('main').evaluate(el => {
+      el.insertAdjacentHTML('beforeend', '<ul role="listbox"><li role="option">Important</li></ul>');
+    });
+    await ui.verify(saved, true);
+    await expect(ui.frame.getByRole('listbox')).toBeVisible();
   });
 }
 
