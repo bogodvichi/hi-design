@@ -681,6 +681,7 @@ import {
   getPreviewComment,
   getProjectCommentAnchorConversationId,
   getLatestConversationIdForProject,
+  getLatestConversationAgentId,
   getProjectFolderId,
   getProjectPreviewComment,
   getProject,
@@ -818,6 +819,7 @@ import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
 import { createSourceSyncService } from './services/source-sync/service.js';
+import { resolveSourceSyncAgentId } from './services/source-sync/agent.js';
 import {
   getSourceSyncRunScope,
   markSourceSyncRun,
@@ -9568,13 +9570,19 @@ const sourceSync = createSourceSyncService({
   },
   startHiddenRun: async input => {
     const appConfig = await readAppConfig(RUNTIME_DATA_DIR);
-    let agentId = typeof appConfig.agentId === 'string' && appConfig.agentId
-      ? appConfig.agentId
-      : null;
-    if (!agentId) {
-      const agents = await detectAgents(appConfig.agentCliEnv ?? {}).catch(() => []);
-      agentId = agents.find((agent: { available?: boolean }) => agent.available)?.id ?? null;
-    }
+    // The hidden run must edit source with the agent the user is already
+    // working with in the visible conversation; an agent picked by detection
+    // order can be one the user never signed in to.
+    const agentId = await resolveSourceSyncAgentId({
+      conversationAgentId: getLatestConversationAgentId(db, input.visibleConversationId),
+      configuredAgentId: typeof appConfig.agentId === 'string' ? appConfig.agentId : null,
+      detectAvailableAgentIds: async () => {
+        const agents = await detectAgents(appConfig.agentCliEnv ?? {});
+        return agents
+          .filter((agent: { available?: boolean }) => agent.available)
+          .map((agent: { id: string }) => agent.id);
+      },
+    });
     if (!agentId) {
       throw new Error('No available agent is configured for source sync. Choose an agent in Settings first.');
     }

@@ -255,13 +255,11 @@ export function ManualEditPanel({
             role="status"
             aria-live="polite"
           >
-            <span className={panelStyles.sourceSyncNoticeText}>{t('manualEdit.sourceSync.notice')}</span>
             {sourceSync.state === 'pending' || sourceSync.state === 'running' ? (
               <span className={panelStyles.sourceSyncState} data-state={sourceSync.state}>
                 {t(`manualEdit.sourceSync.${sourceSync.state}`)}
               </span>
-            ) : null}
-            {sourceSync.state === 'failed' ? (
+            ) : sourceSync.state === 'failed' ? (
               <span className={panelStyles.sourceSyncState} data-state="failed">
                 {t('manualEdit.sourceSync.failed')}
                 <button
@@ -272,7 +270,11 @@ export function ManualEditPanel({
                   {t('manualEdit.sourceSync.retry')}
                 </button>
               </span>
-            ) : null}
+            ) : (
+              // The standing explanation and the live state share one slot: a
+              // state that is showing already says what is happening.
+              <span className={panelStyles.sourceSyncNoticeText}>{t('manualEdit.sourceSync.notice')}</span>
+            )}
           </div>
         ) : null}
         {configuration ?? <>
