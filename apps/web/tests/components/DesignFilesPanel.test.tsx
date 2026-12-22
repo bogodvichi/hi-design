@@ -492,6 +492,30 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
   });
 
+  it("filters mixed code by subtype with counts and distinct row icons", () => {
+    const names = ["main.ts", "App.vue", "theme.scss", "config.json"];
+    renderPanel([
+      file({ name: "main.ts", kind: "code" }),
+      file({ name: "App.vue", kind: "vue" }),
+      file({ name: "theme.scss", kind: "binary" }),
+      file({ name: "config.json", kind: "code" }),
+    ]);
+    const filters = screen.getByRole("group", { name: "Code" }).querySelectorAll("button");
+    expect(Array.from(filters, button => button.textContent)).toEqual([
+      "All4", "Scripts1", "Vue1", "Stylesheet1", "JSON1",
+    ]);
+    const icons = names.map(name =>
+      screen.getByTestId("design-file-row-" + name).querySelector(".df-row-icon svg")?.innerHTML);
+    expect(icons.every(Boolean)).toBe(true);
+    expect(new Set(icons).size).toBe(4);
+    names.forEach((name, i) => {
+      fireEvent.click(filters[i + 1]!);
+      expect(screen.getByTestId(/^design-file-row-/).getAttribute("data-testid")).toBe("design-file-row-" + name);
+    });
+    fireEvent.click(filters[0]!);
+    expect(screen.getAllByTestId(/^design-file-row-/)).toHaveLength(4);
+  });
+
   it("groups stylesheets with code and keeps their own subtitles", () => {
     renderPanel([
       file({ name: "styles.css", kind: "code", mime: "text/css" }),

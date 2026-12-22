@@ -36,7 +36,11 @@ import {
   isFileSystemReadError,
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
-import { isSketchJsonFileName } from './sketch-model';
+import {
+  CODE_CATEGORIES, fileCategory, fileSection, isCodeCategory, SECTION_ORDER, sectionLabel,
+  type CodeCategory, type FileCategory, type FileSection,
+} from './design-files/fileSection';
+import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
 import {
@@ -150,41 +154,14 @@ interface ActionNotice {
   url?: string;
 }
 
-// Keep the original kind for viewers and row subtitles. Only this panel
-// groups multiple kinds under the same tab.
-type FileCategory = ProjectFileKind | 'stylesheet';
-const SECTION_ORDER = [
-  'html', 'sketch', 'image', 'document', 'presentation',
-  'spreadsheet', 'video', 'audio', 'code', 'binary',
-] as const;
 const PLUGIN_ACTIONS = [
   ['install', 'designFiles.pluginInstall'],
   ['publish', 'designFiles.pluginPublish'],
   ['contribute', 'designFiles.pluginContribute'],
   ['publish-hdw', 'designFiles.pluginShare'],
 ] as const;
-const IMAGE_FILTERS = ['all', 'raster', 'vector'] as const;
-type ImageFilter = (typeof IMAGE_FILTERS)[number];
-type FileSection = (typeof SECTION_ORDER)[number];
-
-function fileSection(file: ProjectFile): FileSection {
-  const category = fileCategory(file);
-  switch (category) {
-    case 'stylesheet':
-    case 'vue':
-      return 'code';
-    case 'text':
-    case 'pdf':
-      return 'document';
-    case 'sketch':
-      // The daemon also uses this kind for SVG and sketch-prefixed bitmaps.
-      return isSketchJsonFileName(file.name) ? 'sketch' : 'image';
-    default:
-      return category;
-  }
-}
-
-const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
+const IMAGE_FILTERS = ['raster', 'vector'] as const;
+type Subtype = (typeof IMAGE_FILTERS)[number] | CodeCategory;
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -272,13 +249,6 @@ function acquireHtmlThumbnailFetchSlot(
     queuedHtmlThumbnailFetches.push(run);
   }
   return abandon;
-}
-
-function fileCategory(file: ProjectFile): FileCategory {
-  const dot = file.name.lastIndexOf('.');
-  const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
-  if (STYLESHEET_EXTENSIONS.has(ext)) return 'stylesheet';
-  return file.kind;
 }
 
 type FileSystemEntryWithReader = FileSystemEntry & {
@@ -644,7 +614,7 @@ export function DesignFilesPanel({
   // Active category tab (null = default). Declared before the reset effect
   // below that clears it on directory change.
   const [activeTab, setActiveTab] = useState<string | null>(null);
-  const [imageFilter, setImageFilter] = useState<ImageFilter>('all');
+  const [subFilter, setSubFilter] = useState<Subtype | 'all'>('all');
 
   // Reset selection, renaming, and the picked tab when the user navigates
   // into or out of a directory — each level has its own set of groups.
@@ -652,7 +622,7 @@ export function DesignFilesPanel({
     setSelected(new Set());
     setRenaming(null);
     setActiveTab(null);
-    setImageFilter('all');
+    setSubFilter('all');
   }, [currentDir]);
 
   // Navigate up to the nearest ancestor that still exists when the current
@@ -712,23 +682,46 @@ export function DesignFilesPanel({
     return (pages ?? availableTabs[0])?.id ?? null;
   }, [activeTab, availableTabs]);
 
-  const images = useMemo(() => {
-    const all = resolvedTab === 'cat:image'
-      ? sections.find(([category]) => category === 'image')?.[1] ?? []
-      : [];
-    const raster: ProjectFile[] = [];
-    const vector: ProjectFile[] = [];
-    for (const file of all) {
-      if (/\.svg$/i.test(file.name)) vector.push(file);
-      else raster.push(file);
+  const subtypes = useMemo(() => {
+    const section = resolvedTab === 'cat:image' ? 'image' : resolvedTab === 'cat:code' ? 'code' : null;
+    if (!section) return [];
+    const files = sections.find(([category]) => category === section)?.[1] ?? [];
+    const groups = new Map<Subtype, ProjectFile[]>();
+    for (const file of files) {
+      const type = section === 'image'
+        ? (/\.svg$/i.test(file.name) ? 'vector' : 'raster')
+        : fileCategory(file);
+      if (type !== 'vector' && type !== 'raster' && !isCodeCategory(type)) continue;
+      const group = groups.get(type) ?? [];
+      group.push(file);
+      groups.set(type, group);
     }
-    return { all, raster, vector };
+    const order = section === 'image' ? IMAGE_FILTERS : CODE_CATEGORIES;
+    return order.filter(type => groups.has(type)).map(type => ({ type, files: groups.get(type)! }));
   }, [resolvedTab, sections]);
-  const mixedImages = images.vector.length > 0 && images.raster.length > 0;
-  const visibleImages = mixedImages ? images[imageFilter] : images.all;
+  const selectedSubtype = subtypes.length > 1 ? subtypes.find(group => group.type === subFilter) : undefined;
   useEffect(() => {
-    if (!mixedImages) setImageFilter('all');
-  }, [mixedImages]);
+    if (!selectedSubtype) setSubFilter('all');
+  }, [selectedSubtype, currentDir]);
+
+  function renderSubtypeFilters(category: FileSection, total: number) {
+    if (subtypes.length < 2) return null;
+    return (
+      <div className="df-tabs" role="group" aria-label={sectionLabel(category, t)}>
+        <FilterChip size="compact" aria-pressed={!selectedSubtype} onClick={() => setSubFilter('all')}>
+          {t('designFiles.all')}<FilterChipCount>{total}</FilterChipCount>
+        </FilterChip>
+        {subtypes.map(({ type, files }) => (
+          <FilterChip key={type} size="compact" aria-pressed={selectedSubtype?.type === type}
+            onClick={() => setSubFilter(type)}>
+            {type === 'vector' || type === 'raster' ? t(`designFiles.${type}`)
+              : type === 'code' ? t('designFiles.sectionScripts') : categoryLabel(type, t)}
+            <FilterChipCount>{files.length}</FilterChipCount>
+          </FilterChip>
+        ))}
+      </div>
+    );
+  }
 
   // Incremental grid rendering (see GRID_RENDER_BATCH). Only one card grid is
   // on screen at a time (one active tab), so a single revealed-count state
@@ -737,7 +730,7 @@ export function DesignFilesPanel({
   // the previous behavior.
   const canLazyRenderGrids = typeof IntersectionObserver !== 'undefined';
   const [gridRenderLimit, setGridRenderLimit] = useState(GRID_RENDER_BATCH);
-  const gridScopeKey = `${currentDir}\u0000${resolvedTab ?? ''}\u0000${imageFilter}`;
+  const gridScopeKey = `${currentDir}\u0000${resolvedTab ?? ''}\u0000${subFilter}`;
   const [gridScope, setGridScope] = useState(gridScopeKey);
   if (gridScope !== gridScopeKey) {
     // Adjust-during-render reset: navigating directories or switching tabs
@@ -1014,7 +1007,7 @@ export function DesignFilesPanel({
           aria-hidden
           onClick={() => onOpenFile(f.name)}
         >
-          {categoryGlyph(category)}
+          {isCodeCategory(category) ? <FileSectionIcon section={category} /> : categoryGlyph(category)}
         </span>
         <div className="df-row-name-wrap">
           {renameState ? renderRenameInput(renameState) : (
@@ -1818,6 +1811,7 @@ export function DesignFilesPanel({
               {sections.map(([category, sectionFiles]) =>
                 resolvedTab === `cat:${category}` ? (
                   <div className="df-section" key={`cat:${category}`}>
+                    {renderSubtypeFilters(category, sectionFiles.length)}
                     {category === 'html' || category === 'sketch' || category === 'video' ? (
                       <div className="df-card-grid">
                         {category === 'html' && !currentDir && previewServiceUrl ? renderPreviewServiceCard(previewServiceUrl) : null}
@@ -1826,30 +1820,12 @@ export function DesignFilesPanel({
                         {renderGridSentinel(sectionFiles)}
                       </div>
                     ) : category === 'image' ? (
-                      <>
-                        {mixedImages ? (
-                          <div className="df-tabs" role="group" aria-label={t('designFiles.sectionImages')}>
-                            {IMAGE_FILTERS.map((filter) => (
-                              <FilterChip
-                                key={filter}
-                                size="compact"
-                                selected={imageFilter === filter}
-                                aria-pressed={imageFilter === filter}
-                                onClick={() => setImageFilter(filter)}
-                              >
-                                {t(`designFiles.${filter}`)}
-                                <FilterChipCount>{images[filter].length}</FilterChipCount>
-                              </FilterChip>
-                            ))}
-                          </div>
-                        ) : null}
-                        <div className="df-image-masonry" data-testid="design-files-image-masonry">
-                          {limitGridEntries(visibleImages).map(renderImageCard)}
-                          {renderGridSentinel(visibleImages)}
-                        </div>
-                      </>
+                      <div className="df-image-masonry" data-testid="design-files-image-masonry">
+                        {limitGridEntries(selectedSubtype?.files ?? sectionFiles).map(renderImageCard)}
+                        {renderGridSentinel(selectedSubtype?.files ?? sectionFiles)}
+                      </div>
                     ) : (
-                      sectionFiles.map((f) => renderFileRow(f, fileCategory(f)))
+                      (selectedSubtype?.files ?? sectionFiles).map((f) => renderFileRow(f, fileCategory(f)))
                     )}
                   </div>
                 ) : null,
@@ -2311,35 +2287,14 @@ function fileExtensionLabel(name: string): string {
   return name.slice(dot + 1).toUpperCase();
 }
 
-// Plural section header for a category. Reuses existing plural labels where a
-// dedicated one exists; otherwise falls back to the singular type label so
-// each category gets a distinct, readable header.
-function sectionLabel(category: FileSection, t: TranslateFn): string {
-  switch (category) {
-    case 'html':
-      return t('designFiles.sectionPages');
-    case 'code':
-      return t('designFiles.sectionCode');
-    case 'document':
-      return t('designFiles.sectionDocuments');
-    case 'image':
-      return t('designFiles.sectionImages');
-    case 'sketch':
-      return t('designFiles.sectionSketches');
-    case 'binary':
-      return t('designFiles.sectionOther');
-    default:
-      return categoryLabel(category, t);
-  }
-}
-
 // Singular row subtitle for a category.
 function categoryLabel(category: FileCategory, t: TranslateFn): string {
-  if (category === 'stylesheet') return t('designFiles.kindStylesheet');
+  if (category === 'json' || category === 'stylesheet') return sectionLabel(category, t);
   return kindLabel(category, t);
 }
 
 function categoryGlyph(category: FileCategory): string {
+  if (category === 'json') return '{}';
   if (category === 'stylesheet') return '#';
   return kindGlyph(category);
 }

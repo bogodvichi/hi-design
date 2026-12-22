@@ -18512,9 +18512,7 @@ function ImageViewer({
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className={`viewer-toolbar-left ${toolbarStyles.imageMeta}`}>
           <span className="viewer-meta">
-            {file.kind === 'sketch'
-              ? t('fileViewer.sketchMeta', { size: humanSize(file.size) })
-              : t('fileViewer.imageMeta', { size: humanSize(file.size) })}
+            {t('fileViewer.imageMeta', { size: humanSize(file.size) })}
           </span>
         </div>
         <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,

@@ -4337,6 +4337,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.openFile': string;
   'workspace.noFilesMatch': string;
   'workspace.allFiles': string;
+  'workspace.moreFileTypes': string;
   'workspace.createNew': string;
   'workspace.tabOpen': string;
   'workspace.sideChatContextBanner': string;
@@ -4499,6 +4500,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.sectionStylesheets': string;
   'designFiles.sectionDocuments': string;
   'designFiles.kindStylesheet': string;
+  'designFiles.kindJson': string;
   'designFiles.modifiedExt': string;
   'designFiles.usefulInfoLabel': string;
   'designFiles.usefulInfoTip': string;
