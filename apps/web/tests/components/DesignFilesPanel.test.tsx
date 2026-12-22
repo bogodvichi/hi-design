@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -154,8 +155,8 @@ describe("DesignFilesPanel sections", () => {
       file({ name: 'app/main.js', kind: 'code' }),
       file({ name: 'proposal.md', kind: 'text' }),
     ]);
-    expect(tabLabels().join(' ')).toContain('Scripts');
-    expect(tabLabels().join(' ')).toContain('Sketches');
+    expect(tabLabels().join(' ')).toContain('Code');
+    expect(tabLabels().join(' ')).toContain('Images');
     expect(screen.queryByRole('button', { name: 'Deliverables' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'All files' })).toBeNull();
     expect(screen.queryByText('Runtime resources')).toBeNull();
@@ -174,7 +175,7 @@ describe("DesignFilesPanel sections", () => {
 
     expect(screen.getByTestId('design-file-row-preview-dist/index.html')).toBeTruthy();
     expect(screen.getByTestId('design-file-row-dist/detail.html')).toBeTruthy();
-    expect(tabLabels().join(' ')).not.toContain('Scripts');
+    expect(tabLabels().join(' ')).not.toContain('Code');
     expect(screen.queryByTestId('design-file-row-dist/vendor/app.js')).toBeNull();
     clickTab('cat:image');
     expect(screen.getByTestId('design-file-row-source/logo.png')).toBeTruthy();
@@ -190,8 +191,8 @@ describe("DesignFilesPanel sections", () => {
       onCapturePreviewCover,
     });
 
-    expect(tabLabels()[0]?.startsWith("Service")).toBe(true);
-    expect(screen.getByTestId("design-files-tab-preview-service")).toHaveAttribute(
+    expect(tabLabels()[0]?.startsWith("Pages")).toBe(true);
+    expect(screen.getByTestId("design-files-tab-cat:html")).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -227,6 +228,28 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText("http://127.0.0.1:4174/")).toBeTruthy();
   });
 
+  it("combines service, live dashboard and HTML in Pages and preserves their open targets", () => {
+    const onOpenLiveArtifact = vi.fn();
+    renderPanel([file({ name: "home.html" })], {
+      previewServiceUrl: "http://127.0.0.1:4173/",
+      onOpenLiveArtifact,
+      liveArtifacts: [{
+        kind: "live-artifact", tabId: "live:sales", artifactId: "sales",
+        projectId: "test-project", title: "Sales", slug: "sales",
+        status: "active", refreshStatus: "idle", pinned: false,
+        preview: { type: "html", entry: "index.html" }, hasDocument: true,
+        updatedAt: "2026-01-01T00:00:00Z",
+      }],
+    });
+    expect(tabLabels()).toEqual(["Pages3"]);
+    const grid = document.querySelector(".df-card-grid")!;
+    expect(grid.children[0]).toBe(screen.getByTestId("design-files-preview-service-card"));
+    expect(grid.children[1]).toHaveTextContent("Sales (Live artifact)");
+    expect(grid.children[2]).toBe(screen.getByTestId("design-file-row-home.html"));
+    fireEvent.click(screen.getByRole("button", { name: /Sales/ }));
+    expect(onOpenLiveArtifact).toHaveBeenCalledWith("live:sales");
+  });
+
   it("falls back to the project initial when the service cover fails to load", () => {
     renderPanel([], {
       previewServiceUrl: "http://127.0.0.1:4173/",
@@ -242,12 +265,12 @@ describe("DesignFilesPanel sections", () => {
     expect(fallback?.textContent).toBe("D");
   });
 
-  it("removes the preview service tab and card when the URL is gone", () => {
+  it("removes the last page and service card when the URL is gone", () => {
     const { rerender } = renderPanel([], {
       previewServiceUrl: "http://127.0.0.1:4173/",
       onOpenPreviewService: vi.fn(),
     });
-    expect(screen.getByTestId("design-files-tab-preview-service")).toBeTruthy();
+    expect(screen.getByTestId("design-files-tab-cat:html")).toBeTruthy();
 
     rerender(
       <DesignFilesPanel
@@ -269,18 +292,98 @@ describe("DesignFilesPanel sections", () => {
       />,
     );
 
-    expect(screen.queryByTestId("design-files-tab-preview-service")).toBeNull();
+    expect(screen.queryByTestId("design-files-tab-cat:html")).toBeNull();
     expect(screen.queryByTestId("design-files-preview-service-card")).toBeNull();
     expect(screen.getByTestId("design-files-empty")).toBeTruthy();
   });
 
-  it("groups Vue components in a dedicated Vue category", () => {
+  it("orders ten categories and keeps design sources under Other", () => {
+    renderPanel([
+      file({ name: "kit.fig", kind: "binary" }),
+      file({ name: "kit.sketch", kind: "binary" }),
+      file({ name: "sketch-draft.png", kind: "sketch" }),
+      file({ name: "draft.sketch.json", kind: "sketch" }),
+      file({ name: "index.html" }),
+      file({ name: "notes.md", kind: "text" }),
+      file({ name: "brief.docx", kind: "document" }),
+      file({ name: "report.pdf", kind: "pdf" }),
+      file({ name: "pitch.pptx", kind: "presentation" }),
+      file({ name: "data.xlsx", kind: "spreadsheet" }),
+      file({ name: "clip.mp4", kind: "video" }),
+      file({ name: "clip.wav", kind: "audio" }),
+      file({ name: "style.scss", kind: "binary" }),
+    ]);
+    expect(tabLabels()).toEqual([
+      "Pages1", "Sketches1", "Images1", "Documents3", "Presentation1",
+      "Spreadsheet1", "Video1", "Audio1", "Code1", "Other2",
+    ]);
+    clickTab("cat:document");
+    expect(screen.getByTestId("design-file-row-report.pdf").querySelector(".df-row-sub")).toHaveTextContent("PDF");
+    expect(screen.getByText("Text")).toBeTruthy();
+    clickTab("cat:binary");
+    expect(screen.getByTestId("design-file-row-kit.fig")).toBeTruthy();
+    expect(screen.getByTestId("design-file-row-kit.sketch")).toBeTruthy();
+  });
+
+  it("filters mixed image thumbnails without losing original open paths", () => {
+    const { onOpenFile } = renderPanel([
+      file({ name: "sketch-1.png", kind: "sketch" }),
+      file({ name: "assets/sketch-2.jpg", kind: "image" }),
+      file({ name: "assets/logo.SVG", kind: "sketch" }),
+    ]);
+    clickTab("cat:image");
+    const filters = within(screen.getByRole("group", { name: "Images" }));
+    const all = filters.getByRole("button", { name: /All\s*3/ });
+    expect(all).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelectorAll(".df-card-thumb img")).toHaveLength(3);
+    fireEvent.click(filters.getByRole("button", { name: /Vector\s*1/ }));
+    expect(document.querySelectorAll(".df-card-thumb img")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("design-file-row-assets/logo.SVG").querySelector("img")!);
+    expect(onOpenFile).toHaveBeenCalledWith("assets/logo.SVG");
+    fireEvent.click(filters.getByRole("button", { name: /Raster\s*2/ }));
+    expect(screen.queryByTestId("design-file-row-assets/logo.SVG")).toBeNull();
+    expect(document.querySelectorAll(".df-card-thumb img")).toHaveLength(2);
+    fireEvent.click(all);
+    expect(document.querySelectorAll(".df-card-thumb img")).toHaveLength(3);
+  });
+
+  it("opens editable sketches and videos from preview cards", () => {
+    const { onOpenFile } = renderPanel([
+      file({ name: "draft.sketch.json", kind: "sketch", mime: "application/json" }),
+      file({ name: "clip.mp4", kind: "video", mime: "video/mp4" }),
+    ]);
+    fireEvent.click(screen.getByTestId("sketch-preview-svg"));
+    expect(onOpenFile).toHaveBeenCalledWith("draft.sketch.json");
+    clickTab("cat:video");
+    const clip = screen.getByTestId("design-file-row-clip.mp4");
+    const video = clip.querySelector("video")!;
+    expect(video.getAttribute("src")).toContain("clip.mp4");
+    expect(video.autoplay).toBe(false);
+    fireEvent.click(video);
+    expect(onOpenFile).toHaveBeenCalledWith("clip.mp4");
+    expect(screen.getByTestId("design-file-menu-clip.mp4")).toBeTruthy();
+  });
+
+  it("lists a plugin once under Folders with its actions and nested navigation", () => {
+    renderPanel([
+      file({ name: "kit/open-design.json", kind: "code" }),
+      file({ name: "kit/SKILL.md", kind: "text" }),
+    ], { onPluginFolderAgentAction: vi.fn() });
+    expect(tabLabels()).toEqual(["Folders1", "Documents1", "Code1"]);
+    expect(screen.getByTestId("design-plugin-folder-install-kit")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^kit\b/ }));
+    expect(screen.queryByTestId("design-plugin-folder-install-kit")).toBeNull();
+    expect(screen.getByTestId("design-file-row-kit/SKILL.md")).toBeTruthy();
+  });
+
+  it("groups Vue components with code and preserves the Vue subtitle", () => {
     renderPanel([
       file({ name: 'src/App.vue', kind: 'vue', mime: 'text/x-vue; charset=utf-8' }),
     ]);
 
-    expect(tabLabels().join(' ')).toContain('Vue');
-    clickTab('cat:vue');
+    expect(tabLabels().join(' ')).toContain('Code');
+    clickTab('cat:code');
+    expect(screen.getByText('Vue')).toBeTruthy();
     expect(screen.getByText('src/App')).toBeTruthy();
   });
 
@@ -385,23 +488,19 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId("design-file-row-chart.png")).toBeNull();
     clickTab("cat:image");
     expect(screen.getByTestId("design-file-row-chart.png")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Raster/ })).toBeNull();
     expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
   });
 
-  it("splits stylesheets into their own tab with a Stylesheet subtitle", () => {
+  it("groups stylesheets with code and keeps their own subtitles", () => {
     renderPanel([
       file({ name: "styles.css", kind: "code", mime: "text/css" }),
       file({ name: "app.ts", kind: "code", mime: "text/typescript" }),
     ]);
 
-    const labels = tabLabels();
-    expect(labels.some((text) => text.includes("Stylesheets"))).toBe(true);
-    expect(labels.some((text) => text.includes("Scripts"))).toBe(true);
-
-    clickTab("cat:stylesheet");
+    expect(tabLabels()).toEqual(["Code2"]);
     const cssRow = screen.getByTestId("design-file-row-styles.css");
     expect(cssRow.querySelector(".df-row-sub")?.textContent).toBe("Stylesheet");
-    clickTab("cat:code");
     const tsRow = screen.getByTestId("design-file-row-app.ts");
     expect(tsRow.querySelector(".df-row-sub")?.textContent).toBe("Script");
   });
@@ -460,17 +559,9 @@ describe("DesignFilesPanel selection", () => {
     // Selection spans category tabs: pick one file on the default Pages tab
     // and a second one behind the Images tab. Both categories render as cards
     // with the floating check chip.
-    fireEvent.click(
-      screen
-        .getByTestId("design-file-row-file-1.html")
-        .querySelector(".df-card-check")!,
-    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "file-1.html" }));
     clickTab("cat:image");
-    fireEvent.click(
-      screen
-        .getByTestId("design-file-row-file-2.png")
-        .querySelector(".df-card-check")!,
-    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "file-2.png" }));
 
     expect(
       screen.getByTestId("design-files-batch-bar").querySelector(".df-batch-count"),
@@ -549,11 +640,7 @@ describe("DesignFilesPanel selection", () => {
       </CollabProvider>,
     );
 
-    fireEvent.click(
-      screen
-        .getByTestId("design-file-row-page.html")
-        .querySelector(".df-card-check")!,
-    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "page.html" }));
     fireEvent.click(
       container.querySelector('[data-testid="design-files-batch-bar"] button')!,
     );
@@ -575,12 +662,32 @@ describe("DesignFilesPanel selection", () => {
     expect(headers.get("x-od-workspace-member-id")).toBe("member-a");
   });
 
+  it.each([
+    ["html", "page.html"],
+    ["sketch", "draft.sketch.json"],
+    ["image", "cover.png"],
+    ["video", "clip.mp4"],
+    ["text", "notes.txt"],
+    ["binary", "source.fig"],
+  ] as const)("toggles the named %s checkbox independently of opening the file", (kind, name) => {
+    const { onOpenFile } = renderPanel([file({ name, kind })], { sketches: {} });
+    const check = screen.getByRole("checkbox", { name });
+    expect(check).not.toBeChecked();
+    fireEvent.click(check);
+    expect(check).toBeChecked();
+    expect(screen.getByTestId("design-files-batch-bar")).toBeTruthy();
+    fireEvent.click(check);
+    expect(check).not.toBeChecked();
+    expect(screen.queryByTestId("design-files-batch-bar")).toBeNull();
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
   it("does not open files from card controls", () => {
     const files = generateFiles(1);
     const { container, onOpenFile } = renderPanel(files);
     const card = container.querySelector(".df-card")!;
 
-    fireEvent.click(card.querySelector(".df-card-check")!);
+    fireEvent.click(screen.getByRole("checkbox"));
     expect(onOpenFile).not.toHaveBeenCalled();
 
     fireEvent.click(card.querySelector(".df-row-menu")!);
@@ -650,6 +757,25 @@ describe("DesignFilesPanel selection", () => {
     expect(container.querySelector(".df-preview")).toBeNull();
   });
 
+  it.each([
+    ["assets/cover.v2.png", "image", "cover.v2.png"],
+    ["icons/首页背景图.SVG", "sketch", "首页背景图.SVG"],
+  ] as const)("shows the filename and toggles the image menu without opening %s", (name, kind, label) => {
+    const { onOpenFile } = renderPanel([file({ name, kind })]);
+    clickTab("cat:image");
+    const card = screen.getByTestId(`design-file-row-${name}`);
+    expect(card).toHaveTextContent(label);
+    expect(card).not.toHaveTextContent(name);
+    const menu = screen.getByTestId(`design-file-menu-${name}`);
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(menu);
+    expect(menu).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("design-file-menu-popover")).toBeTruthy();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
   it("reserves a full thumbnail skeleton until masonry image bytes load", () => {
     const { container } = renderPanel([
       file({ name: "slow-shot.png", kind: "image", mime: "image/png" }),
@@ -705,7 +831,7 @@ describe("DesignFilesPanel selection", () => {
   ] as const)("renames %s from the file menu without changing its folder or format", async (from, baseName, draft, to, kind) => {
     const onRenameFile = vi.fn(async (_from: string, name: string) => file({ name, kind }));
     renderPanel([file({ name: from, kind })], { onRenameFile });
-    clickTab(`cat:${kind}`);
+    clickTab(`cat:${kind === "text" ? "document" : kind}`);
 
     fireEvent.click(screen.getByTestId(`design-file-menu-${from}`));
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
@@ -900,8 +1026,7 @@ describe("DesignFilesPanel directory navigation", () => {
   });
 
   it("clicking a folder row navigates into it and shows only basenames and nested dirs", () => {
-    // Text files keep the list-row shell (images are bare masonry cards with
-    // no visible name), so the basename contract is asserted on rows.
+    // Text files keep the list-row shell, so they cover the row basename contract.
     renderPanel([
       file({ name: "assets/notes.txt", kind: "text", mime: "text/plain" }),
       file({ name: "assets/icons/readme.txt", kind: "text", mime: "text/plain" }),
@@ -919,7 +1044,7 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(dirRows.length).toBe(1);
     expect(dirRows[0]!.textContent).toContain("icons");
 
-    clickTab("cat:text");
+    clickTab("cat:document");
     const fileRow = screen.getByTestId("design-file-row-assets/notes.txt");
     expect(fileRow.querySelector(".df-row-name")?.textContent).toBe("notes");
     expect(fileRow.querySelector(".df-row-name")?.textContent).not.toContain(
@@ -1056,18 +1181,18 @@ describe("DesignFilesPanel directory navigation", () => {
     ]);
 
     const topCard = screen.getByTestId("design-file-row-top.html");
-    fireEvent.click(topCard.querySelector(".df-card-check")!);
+    fireEvent.click(screen.getByRole("checkbox", { name: "top.html" }));
     expect(topCard.classList.contains("selected")).toBe(true);
 
     clickTab("folders");
     fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
     expect(
-      document.querySelectorAll(".df-file-row.selected, .df-card.selected").length,
+      screen.queryAllByRole("checkbox", { checked: true }).length,
     ).toBe(0);
 
     fireEvent.click(document.querySelector(".df-breadcrumb-btn")!);
     expect(
-      document.querySelectorAll(".df-file-row.selected, .df-card.selected").length,
+      screen.queryAllByRole("checkbox", { checked: true }).length,
     ).toBe(0);
   });
 

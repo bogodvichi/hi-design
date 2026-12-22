@@ -50,16 +50,10 @@ describe('Design Files preview list styles', () => {
     );
   });
 
-  it('scrolls both bars with the content and colors the glyph row checkboxes', () => {
+  it('scrolls both bars with the content and reserves space for file sizes', () => {
     const tabs = cssDeclarations(designFilesCss, '.df-tabs');
     const batchBar = cssDeclarations(designFilesCss, '.df-batch-bar');
     const row = cssDeclarations(designFilesCss, '.df-row');
-    const selectedRow = cssDeclarations(designFilesCss, '.df-row.selected');
-    const rowCheck = cssDeclarations(designFilesCss, '.df-row-check');
-    const checkedRowCheck = cssDeclarations(
-      designFilesCss,
-      '.df-row-check[aria-checked="true"]',
-    );
     const rowSize = cssDeclarations(designFilesCss, '.df-row-size');
 
     // Neither bar pins any more (320a36ac1): the category tab bar's sticky
@@ -72,10 +66,6 @@ describe('Design Files preview list styles', () => {
     expect(tabs).not.toMatch(/background\s*:/);
     expect(batchBar).not.toMatch(/position\s*:/);
     expect(ruleValue(row, 'grid-template-columns')).toContain('minmax(56px, auto)');
-    expect(ruleValue(selectedRow, 'border-radius')).toBe('8px');
-    expect(ruleValue(rowCheck, 'border-radius')).toBe('7px');
-    // The Remix checkbox glyph carries the box shape; the check span colors it.
-    expect(ruleValue(checkedRowCheck, 'color')).toBe('var(--accent-strong)');
     expect(ruleValue(rowSize, 'text-align')).toBe('right');
   });
 

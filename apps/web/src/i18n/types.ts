@@ -4421,6 +4421,16 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.filterCount': string;
   'designFiles.expandGroup': string;
   'designFiles.collapseGroup': string;
+  'designFiles.sectionCode': string;
+  'designFiles.kindAudio': string;
+  'designFiles.kindVideo': string;
+  'designFiles.raster': string;
+  'designFiles.vector': string;
+  'designFiles.pluginInstall': string;
+  'designFiles.pluginPublish': string;
+  'designFiles.pluginContribute': string;
+  'designFiles.pluginShare': string;
+  'designFiles.pluginSending': string;
   'designFiles.sectionPages': string;
   /** Cover badge tooltip for a page that lives in the task's Git runner. */
   'designFiles.gitContext.badge': string;
@@ -4430,13 +4440,12 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.gitContext.saveFailed': string;
   /** The runner changed after this editor loaded and the draft is unsaved. */
   'designFiles.gitContext.conflict': string;
-  'designFiles.previewServiceTab': string;
   'designFiles.previewServiceTitle': string;
   'designFiles.sectionScripts': string;
   'designFiles.sectionVue': string;
   'designFiles.sectionImages': string;
   'designFiles.sectionSketches': string;
-  'designFiles.sectionLiveArtifacts': string;
+  'designFiles.livePageName': string;
   'designFiles.sectionOther': string;
   'designFiles.modifiedToday': string;
   'designFiles.modifiedYesterday': string;
@@ -4454,7 +4463,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.kindDocument': string;
   'designFiles.kindPresentation': string;
   'designFiles.kindSpreadsheet': string;
-  'designFiles.kindLiveArtifact': string;
   'designFiles.kindBinary': string;
   'designFiles.kindFolder': string;
   'designFiles.folderCount': string;

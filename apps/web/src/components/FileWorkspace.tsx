@@ -4045,6 +4045,7 @@ export function FileWorkspace({
             reloading={reloading}
             running={Boolean(streaming)}
             files={workspaceFiles}
+            sketches={sketches}
             folders={projectFolders}
             liveArtifacts={liveArtifactEntries}
             onRefreshFiles={refreshWorkspaceFiles}

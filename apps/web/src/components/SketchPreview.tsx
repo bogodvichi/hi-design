@@ -28,6 +28,8 @@ const MAX_LIGHTWEIGHT_FREEDRAW_POINTS = 80;
 const DEFAULT_EXCALIDRAW_PREVIEW_COLOR = '#1c1b1a';
 const DEFAULT_EXCALIDRAW_PREVIEW_STROKE = 2;
 
+export type SketchPreviewSource = Pick<ReturnType<typeof parseSketchWorkspaceDocument>, 'items' | 'scene'>;
+
 interface SketchPreviewState {
   items: SketchItem[];
   svgMarkup: string | null;
@@ -57,14 +59,17 @@ export function SketchPreview({
   file,
   className,
   workspaceContext,
+  source,
 }: {
   projectId: string;
   file: Pick<ProjectFile, 'kind' | 'name' | 'mtime'>;
   className?: string;
   workspaceContext?: WorkspaceCollabContext | null;
+  /** Omit for standalone reads. A null source is still loading in the workspace. */
+  source?: SketchPreviewSource | null;
 }) {
   const workspaceIdentity = workspaceIdentityCacheKey(workspaceContext);
-  const cacheKey = isRenderableSketchJson(file)
+  const cacheKey = source === undefined && isRenderableSketchJson(file)
     ? sketchPreviewCacheKey(projectId, file.name, file.mtime, workspaceIdentity)
     : null;
   const [preview, setPreview] = useState<SketchPreviewState | null>(() => (
@@ -74,32 +79,30 @@ export function SketchPreview({
   useEffect(() => {
     let cancelled = false;
     if (!isRenderableSketchJson(file)) return;
-    const nextCacheKey = sketchPreviewCacheKey(
-      projectId,
-      file.name,
-      file.mtime,
-      workspaceIdentity,
-    );
-    const cached = previewCache.get(nextCacheKey);
+    const cached = cacheKey ? previewCache.get(cacheKey) : null;
     if (cached) {
       setPreview(cached);
       return;
     }
     setPreview(null);
-    void fetchProjectFileText(projectId, file.name, {
-      cache: 'no-store',
-      ...(workspaceContext ? { workspaceContext } : {}),
-    }).then(async (text) => {
+    if (source === null) return;
+    const pendingDocument = source
+      ? Promise.resolve(source)
+      : fetchProjectFileText(projectId, file.name, {
+          cache: 'no-store',
+          ...(workspaceContext ? { workspaceContext } : {}),
+        }).then(parseSketchWorkspaceDocument);
+    void pendingDocument.then(async (parsed) => {
       if (cancelled) return;
-      const nextPreview = await buildSketchPreviewState(text);
+      const nextPreview = await buildSketchPreviewState(parsed);
       if (cancelled) return;
-      rememberSketchPreview(nextCacheKey, nextPreview);
+      if (cacheKey) rememberSketchPreview(cacheKey, nextPreview);
       setPreview(nextPreview);
     });
     return () => {
       cancelled = true;
     };
-  }, [file.kind, file.name, file.mtime, projectId, workspaceContext, workspaceIdentity]);
+  }, [cacheKey, file.kind, file.name, file.mtime, projectId, source, workspaceContext]);
 
   const geometry = useMemo(() => {
     const resolvedItems = preview?.items ?? [];
@@ -164,8 +167,7 @@ export function SketchPreview({
   );
 }
 
-async function buildSketchPreviewState(text: string | null): Promise<SketchPreviewState> {
-  const parsed = parseSketchWorkspaceDocument(text);
+async function buildSketchPreviewState(parsed: SketchPreviewSource): Promise<SketchPreviewState> {
   if (!sketchSceneHasContent(parsed.scene)) {
     return { items: parsed.items, svgMarkup: null };
   }

@@ -187,12 +187,9 @@
   cursor: pointer;
 }
 
-/* Batch-selection action bar. Shown above the list when any row is selected.
-   Scrolls with the content (the sticky slot at top:0 belongs to the category
-   tab bar, which stays pinned; two sticky bars there would occlude each
-   other). */
+/* The body supplies the same horizontal inset for the bar and the files. */
 .df-batch-bar {
-  margin: 0 var(--spacing-12, 12px) 8px;
+  margin: 0 0 8px;
   padding: 7px 12px;
   display: flex;
   align-items: center;
@@ -247,15 +244,6 @@
   font-weight: 500;
   letter-spacing: 0;
 }
-.df-file-row {
-  transition: background 120ms var(--ease-out);
-}
-.df-file-row:hover { background: var(--blue-bg); }
-.df-file-row.active:not(.selected) { background: var(--blue-bg); }
-.df-file-row.active.selected { background: var(--blue); }
-.df-file-row.active:not(.selected) .df-row-name { color: var(--text-strong); }
-.df-file-row.selected { background: var(--blue); }
-
 .df-cell-check {
   text-align: center;
   vertical-align: middle;
@@ -317,9 +305,6 @@
   color: inherit;
   position: relative;
   transition: background 120ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.df-row-live-artifact {
-  grid-template-columns: 36px minmax(0, 1fr) auto;
 }
 .df-row-plugin-folder {
   grid-template-columns: minmax(0, 1fr) auto minmax(0, auto);
@@ -386,51 +371,6 @@
   word-break: break-all;
 }
 .df-row:hover { background: var(--blue-bg); }
-.df-row.active:not(.selected) { background: var(--blue-bg); color: var(--text); }
-.df-row.active:not(.selected) .df-row-name { color: var(--text-strong); }
-.df-row.selected {
-  margin: 2px 8px;
-  border-bottom-color: transparent;
-  border-radius: 8px;
-  background: var(--blue);
-}
-.df-row.selected .df-row-name { color: #fff; }
-.df-row.selected .df-row-sub,
-.df-row.selected .df-row-size,
-.df-row.selected .df-row-time { color: rgba(255, 255, 255, 0.82); }
-.df-row.selected .df-row-check { color: #fff; }
-
-.df-row-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--text-muted);
-  user-select: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 7px;
-  opacity: 0;
-  transition:
-    opacity 120ms cubic-bezier(0.23, 1, 0.32, 1),
-    background 120ms var(--ease-out),
-    box-shadow 120ms var(--ease-out),
-    color 120ms var(--ease-out);
-}
-.df-row:hover .df-row-check,
-.df-row-check:focus-visible,
-.df-row-check[aria-checked="true"],
-.df-panel.has-selection .df-row-check { opacity: 1; }
-.df-row-check:hover { background: var(--border); color: var(--text); }
-.df-row-check:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
-}
-/* The Remix checkbox glyph carries the box shape itself; the check span only
-   colors it. */
-.df-row-check[aria-checked="true"] { color: var(--accent-strong); }
-.df-dir-row .df-row-check { cursor: default; }
 
 .df-row-icon {
   width: 32px;
@@ -1043,52 +983,39 @@
     animation: none;
   }
 }
-/* Row menu floats over the image's top-right corner (mirrors the check chip
-   top-left): hover-revealed chip so the bare image stays clean. */
-.df-card--image .df-card-menu-overlay {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, #fff 92%, transparent);
-  box-shadow: var(--shadow-xs);
-  opacity: 0;
-  transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms var(--ease-out);
-}
-.df-card--image:hover .df-card-menu-overlay,
-.df-card--image .df-card-menu-overlay:focus-visible {
-  opacity: 1;
-}
-.df-card--image .df-card-menu-overlay:hover {
-  background: var(--bg-subtle);
-}
 .df-card {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--border-soft);
+  /* Reserve the original border space so selection never resizes the thumbnail. */
+  padding: 1px;
   border-radius: var(--radius);
   background: #fff;
   box-shadow: var(--shadow-sm);
   overflow: hidden;
-  transition: border-color 120ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: box-shadow 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .df-card:hover {
-  /* Same hover affordance as the home recent-projects cards. */
-  border-color: var(--border-strong);
   box-shadow: var(--shadow-md, var(--shadow-sm));
 }
-.df-card.selected { border-color: var(--blue); }
-/* This panel keeps the right-hand preview pane: the card whose file is being
-   previewed carries the same border accent as a selected card. */
-.df-card.active { border-color: var(--blue); }
+/* Draw above the thumbnail and its hover gradient, like recent project covers. */
+.df-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 1px solid var(--border-soft);
+  border-radius: inherit;
+  pointer-events: none;
+  transition: border-color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.df-card:hover::after { border-color: var(--border-strong); }
+.df-card.active::after { border-color: var(--blue); }
+.df-card.selected::after {
+  border: 0;
+  box-shadow: inset 0 0 0 1.5px #353535;
+}
 .df-card-thumb {
   display: block;
   width: 100%;
@@ -1117,6 +1044,13 @@ button.df-card-thumb:focus:not(:disabled) {
   outline: 2px solid var(--blue);
   outline-offset: -3px;
 }
+/* The card already frames the sketch, including while the preview loads. */
+.df-card-thumb .sketch-preview.loading,
+.df-card-thumb .sketch-preview svg,
+.df-card-thumb .sketch-preview-svg-inner {
+  border: 0;
+  border-radius: 0;
+}
 /* Clicks land on the thumb button; the sandboxed iframe never sees hover, so
    Chromium doesn't repaint it white mid-hover. */
 .df-card-thumb iframe {
@@ -1131,13 +1065,6 @@ button.df-card-thumb:focus:not(:disabled) {
   position: absolute;
   inset: 0;
   overflow: hidden;
-}
-.df-card-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px 6px 6px;
-  min-width: 0;
 }
 .df-page-card-meta {
   display: flex;
@@ -1227,35 +1154,59 @@ button.df-card-thumb:focus:not(:disabled) {
 .df-card:hover .df-row-menu,
 .df-card .df-row-menu[aria-expanded="true"],
 .df-card .df-row-menu:focus { opacity: 1; }
-/* Selection checkbox floats over the thumb's top-left corner on a small chip
-   so it stays legible above arbitrary page content. */
-.df-card-check {
+/* Cards float the checkbox above the preview. Rows use the first grid column. */
+.df-card .df-file-check {
   position: absolute;
   top: 8px;
   left: 8px;
   z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
-  /* The Remix checkbox glyph carries the box shape itself; the chip only
-     provides a translucent backdrop for legibility over thumbnails. */
-  background: color-mix(in srgb, #fff 92%, transparent);
-  box-shadow: var(--shadow-xs);
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-  opacity: 0;
-  transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms var(--ease-out), color 120ms var(--ease-out);
 }
-.df-card:hover .df-card-check,
-.df-card-check:focus-visible,
-.df-card-check[aria-checked="true"],
-.df-panel.has-selection .df-card-check { opacity: 1; }
-.df-card-check:hover { background: var(--bg-subtle); color: var(--text); }
-.df-card-check[aria-checked="true"] { color: var(--accent-strong); }
+.df-row .df-file-check {
+  position: relative;
+  justify-self: center;
+}
+.df-panel button.df-file-check {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: var(--stroke-thin) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--accent-contrast);
+  box-shadow: none;
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out);
+}
+/* A 24px hit area without a visible outer plate. */
+.df-file-check::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+.df-card:hover .df-file-check,
+.df-row:hover .df-file-check,
+.df-panel button.df-file-check:focus-visible,
+.df-panel.has-selection .df-file-check { opacity: 1; }
+.df-panel button.df-file-check:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+.df-panel button.df-file-check:hover:not(:disabled) {
+  background: var(--bg-panel);
+}
+.df-panel button.df-file-check:active:not(:disabled) { transform: none; }
+.df-panel button.df-file-check[aria-checked="true"],
+.df-panel button.df-file-check[aria-checked="true"]:hover:not(:disabled) {
+  opacity: 1;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .df-panel button.df-file-check { transition: none; }
+}
 /* The rename input replaces only the name line; the kind · time sub stays
    visible below it, so it stretches to the meta-text column width. */
 .df-card .df-rename-input {

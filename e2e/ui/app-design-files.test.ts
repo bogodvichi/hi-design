@@ -180,7 +180,8 @@ test('[P1] shows business files in existing categories without extra file scopes
   const projectId = await createProjectViaApi(page, 'Business files');
   await seedProjectFile(page, projectId, 'demo/package.json', '{"name":"demo","scripts":{"build":"vite build"}}');
   await seedProjectFile(page, projectId, 'demo/main.js', 'document.body.dataset.ready = "true";');
-  await seedProjectFile(page, projectId, 'demo/public/icons.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  await seedProjectFile(page, projectId, 'demo/public/icons.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 120"><path fill="#3564bc" d="M30 96 90 24l60 72z"/></svg>');
+  await seedProjectFile(page, projectId, 'sketch-draft.png', TINY_PNG_B64, 'base64');
   await seedProjectFile(page, projectId, 'demo/index.html', '<!doctype html><title>Business result</title><h1>Business result</h1>');
   await page.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
@@ -189,7 +190,71 @@ test('[P1] shows business files in existing categories without extra file scopes
   await expect(panel.getByRole('button', { name: 'Deliverables', exact: true })).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'All files', exact: true })).toHaveCount(0);
   await expect(panel.getByText('Runtime resources', { exact: true })).toHaveCount(0);
-  await expect(panel.getByTestId('design-files-tab-cat:sketch')).toBeVisible();
+  await expect(panel.getByTestId('design-files-tab-cat:sketch')).toHaveCount(0);
+  await panel.getByTestId('design-files-tab-cat:image').click();
+  const svg = designFileRow(page, 'demo/public/icons.svg');
+  await expect(svg.locator('img')).toHaveAttribute('data-loaded', 'true');
+  await expect(designFileRow(page, 'sketch-draft.png')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('design-files-images.png') });
+  const overlay = svg.getByTestId('design-image-overlay');
+  const menu = svg.getByTestId('design-file-menu-demo/public/icons.svg');
+  const check = svg.getByRole('checkbox');
+  const tabs = panel.getByTestId('design-files-tabs');
+  await tabs.hover();
+  await expect(overlay).toHaveCSS('opacity', '0');
+  const beforeHover = await svg.boundingBox();
+  await svg.hover();
+  await expect(overlay).toHaveCSS('opacity', '1');
+  await expect(overlay).toHaveText('icons.svg');
+  await expect(check).toHaveCSS('opacity', '1');
+  await expect(check).toHaveCSS('width', '16px');
+  await expect(check).toHaveCSS('height', '16px');
+  await expect(check).toHaveCSS('border-radius', '4px');
+  await expect(check).toHaveCSS('border', '1px solid rgb(189, 189, 189)');
+  await expect(check).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  await expect(check).toHaveCSS('box-shadow', 'none');
+  await expect(menu).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(menu.locator('svg')).toHaveAttribute('width', '16');
+  const titleBox = (await overlay.getByText('icons', { exact: true }).boundingBox())!;
+  const menuBox = (await menu.boundingBox())!;
+  expect(menuBox.x).toBeGreaterThan(titleBox.x + titleBox.width);
+  expect(menuBox.y + menuBox.height / 2).toBeCloseTo(titleBox.y + titleBox.height / 2);
+  expect(await svg.boundingBox()).toEqual(beforeHover);
+  await page.screenshot({ path: testInfo.outputPath('design-files-image-hover.png') });
+  await menu.click();
+  const popover = page.getByTestId('design-file-menu-popover');
+  await expect(popover).toBeVisible();
+  await popover.hover();
+  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  await expect(overlay).toHaveCSS('opacity', '1');
+  await tabs.getByRole('tab', { selected: true }).click();
+  await expect(popover).toHaveCount(0);
+  await expect(overlay).toHaveCSS('opacity', '0');
+  await svg.hover();
+  await check.click();
+  await expect(check).toHaveCSS('background-color', 'rgb(53, 53, 53)');
+  await expect(check).toHaveCSS('border-color', 'rgb(53, 53, 53)');
+  await expect(check.locator('svg')).toHaveCSS('color', 'rgb(250, 250, 250)');
+  const box = (await check.boundingBox())!;
+  const tick = (await check.locator('svg').boundingBox())!;
+  expect(tick.x + tick.width / 2).toBeCloseTo(box.x + box.width / 2);
+  expect(tick.y + tick.height / 2).toBeCloseTo(box.y + box.height / 2);
+  await tabs.hover();
+  await expect(check).toHaveAttribute('aria-checked', 'true');
+  await expect(check).toHaveCSS('opacity', '1');
+  await expect(overlay).toHaveCSS('opacity', '0');
+  const otherCheck = designFileRow(page, 'sketch-draft.png').getByRole('checkbox');
+  await expect(otherCheck).toHaveCSS('opacity', '1');
+  await page.screenshot({ path: testInfo.outputPath('design-files-checkboxes.png') });
+  const bar = (await panel.getByTestId('design-files-batch-bar').boundingBox())!;
+  const images = (await panel.getByTestId('design-files-image-masonry').boundingBox())!;
+  expect(bar.x).toBeCloseTo(images.x);
+  expect(bar.x + bar.width).toBeCloseTo(images.x + images.width);
+  await check.click();
+  await expect(otherCheck).toHaveCSS('opacity', '0');
+  await panel.getByRole('button', { name: /Vector|矢量图/ }).click();
+  await expect(designFileRow(page, 'sketch-draft.png')).toHaveCount(0);
+  await expect(svg).toBeVisible();
   await panel.getByTestId('design-files-tab-cat:code').click();
   await expect(panel.getByText('demo/main', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('business-files.png') });
@@ -442,9 +507,7 @@ async function openDesignFile(page: Page, fileName: string) {
   await expect(fileTab).toHaveAttribute('aria-selected', 'true');
 }
 
-// Uploaded files can land under a deduplicated name, and #5517 image cards
-// render no filename text, so match Design Files rows on the `data-testid`
-// suffix rather than on rendered text.
+// Match by path suffix because uploads may be renamed and image captions omit directories.
 function designFileRow(page: Page, fileName: string): Locator {
   return page.locator(`[data-testid^="design-file-row-"][data-testid$="${fileName}"]`).first();
 }
@@ -2299,6 +2362,8 @@ test('[P1] design files truncates page names, aligns actions and shares folder r
   await seedProjectFile(page, projectId, 'index.html', '<!doctype html><h1>Index</h1>');
   await seedProjectFile(page, projectId, longName, '<!doctype html><h1>Long name</h1>');
   await seedProjectFile(page, projectId, 'runners/styles.css', 'body { margin: 0; }');
+  await seedProjectFile(page, projectId, 'runners/layout.css', 'main { display: grid; }');
+  await seedProjectFile(page, projectId, 'draft.sketch.json', JSON.stringify({ type: 'excalidraw', version: 2, elements: [] }));
   await seedProjectFile(page, projectId, 'runners/assets/notes.txt', 'Nested folder');
   await page.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
@@ -2330,15 +2395,43 @@ test('[P1] design files truncates page names, aligns actions and shares folder r
   await menu.press('Escape');
   await expect(menu).toHaveAttribute('aria-expanded', 'false');
 
+  await page.getByTestId('design-files-tab-cat:sketch').click();
+  const sketch = designFileRow(page, 'draft.sketch.json');
+  const drawing = sketch.getByTestId('sketch-preview-svg').locator('svg');
+  await expect(drawing).toBeVisible();
+  await sketch.screenshot({ path: testInfo.outputPath('design-files-sketch.png') });
+  await expect(drawing).toHaveCSS('border-width', '0px');
+  await expect(drawing).toHaveCSS('border-radius', '0px');
+
   await page.addStyleTag({ content: '.df-row { transition: none !important; }' });
   const foldersTab = page.getByTestId('design-files-tab-folders');
   await foldersTab.click();
   await page.getByRole('button', { name: /^runners\b/ }).click();
-  await page.getByTestId('design-files-tab-cat:stylesheet').click();
+  await page.getByTestId('design-files-tab-cat:code').click();
   const stylesheet = designFileRow(page, 'runners/styles.css');
   await stylesheet.hover();
   const stylesheetHover = await stylesheet.evaluate((row) => getComputedStyle(row).backgroundColor);
   expect(stylesheetHover).not.toBe('rgba(0, 0, 0, 0)');
+  const check = stylesheet.getByRole('checkbox', { name: 'runners/styles.css' });
+  await expect(check).toHaveCSS('border', '1px solid rgb(189, 189, 189)');
+  await expect(check).toHaveCSS('width', '16px');
+  await expect(check).toHaveCSS('height', '16px');
+  await expect(check).toHaveCSS('border-radius', '4px');
+  const before = (await stylesheet.boundingBox())!;
+  const nameColor = await stylesheet.locator('.df-row-name').evaluate(el => getComputedStyle(el).color);
+  await check.click();
+  await check.hover();
+  await expect(check).toBeChecked();
+  await expect(check).toHaveCSS('background-color', 'rgb(53, 53, 53)');
+  await expect(stylesheet).toHaveCSS('background-color', stylesheetHover);
+  await foldersTab.hover();
+  await expect(stylesheet).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(stylesheet.locator('.df-row-name')).toHaveCSS('color', nameColor);
+  await expect(designFileRow(page, 'runners/layout.css').getByRole('checkbox')).toHaveCSS('opacity', '1');
+  expect(await stylesheet.boundingBox()).toMatchObject({ x: before.x, width: before.width, height: before.height });
+  await page.screenshot({ path: testInfo.outputPath('design-files-row-checked.png') });
+  await check.press('Space');
+  await expect(check).not.toBeChecked();
 
   await foldersTab.click();
   const folder = page.locator('.df-dir-row').filter({ hasText: 'assets' });

@@ -1,0 +1,62 @@
+/* Keep the whole caption clickable through to the thumbnail, except its controls. */
+.overlay {
+  position: absolute;
+  inset: auto 0 0;
+  box-sizing: border-box;
+  height: min(48px, 100%);
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 0 6px 12px 12px;
+  background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 60%));
+  color: white;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out);
+}
+
+.card:is(:hover, :has(:focus-visible), [data-menu-open="true"], [data-renaming="true"]) .overlay,
+.card:is(:has(:focus-visible), [data-menu-open="true"]) :global(.df-file-check) {
+  opacity: 1;
+}
+
+.filename {
+  display: flex;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+}
+
+.stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overlay .menu {
+  width: 32px;
+  height: 32px;
+  margin: 0 0 -7px auto;
+  color: inherit;
+  background: transparent;
+  border-radius: 8px;
+  opacity: 1;
+}
+
+.card:is(:hover, :has(:focus-visible), [data-menu-open="true"]) .menu,
+.overlay input {
+  pointer-events: auto;
+}
+
+.overlay .menu:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: white;
+  background: rgb(255 255 255 / 18%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay {
+    transition: none;
+  }
+}
