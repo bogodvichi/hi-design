@@ -135,6 +135,8 @@ describe('HomeView media composer options', () => {
   });
 
   it.each([
+    '生成一个详情页',
+    '设计一个包含图片的列表页',
     '设计一个包含插画的登录页',
     '做一个图片生成工具，支持导出 PNG',
     '设计一个图片分享社区',
@@ -155,6 +157,8 @@ describe('HomeView media composer options', () => {
   });
 
   it.each([
+    '生成一个详情页效果图',
+    '生成一个详情页效果图，采用深色主题',
     '帮我生成一张橘猫的图片',
     '帮我生成一张猫的图，不要文字',
     '生成一张雪山风景图',
@@ -182,6 +186,17 @@ describe('HomeView media composer options', () => {
     });
     expect(submission).not.toHaveProperty('automaticStrategyTaskProfile');
     expect(submission).not.toHaveProperty('pluginSelectionProvenance');
+  });
+
+  it('leaves the project framework in control of page delivery in a blank task', async () => {
+    stubFetch();
+    const onSubmit = vi.fn();
+    renderHome({ onSubmit, taskDraft: true });
+    await setHomePrompt('生成一个详情页');
+    await submitHome();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ projectKind: 'other', pluginId: null });
+    expect(onSubmit.mock.calls[0]?.[0]).not.toHaveProperty('automaticStrategyTaskProfile');
   });
 
   it('removes the mode picker and uses the single conversation path', async () => {

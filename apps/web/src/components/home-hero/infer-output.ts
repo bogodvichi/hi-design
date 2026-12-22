@@ -1,8 +1,8 @@
 // Conservative first-turn overrides for the silent prototype default.
 // A product that uses media (e.g. a photo editor) still needs the prototype strategy.
 const PRODUCT = /交互|原型|可编辑|网站|应用|工具|平台|系统|小程序|组件|按钮|生成器|编辑器|播放器|上传|管理后台|仪表盘|社区|商城|软件|\b(?:html|app|website|prototype|interactive|editable|generator|editor|dashboard|button|upload)\b/i;
-const SCREEN = /网页|页面|界面|登录页|首页|落地页|详情页|\b(?:page|ui)\b/i;
-const SCREEN_ASSET = /^(?:生成|画|绘制|设计|制作)一张[^，。！？\n]*(?:效果图|背景图|配图)[。！! ]*$/;
+const SCREEN = /网页|页面|界面|登录页|首页|落地页|详情页|列表页|表单页|弹窗|\b(?:page|ui)\b/i;
+const SCREEN_ASSET = /^(?:生成|画|绘制|设计|制作)(?:一张[^，,。！？\n]*|[^，,。！？\n]*(?:页|页面|界面|弹窗)的?(?:静态)?)(?:效果图|背景图|配图)(?=[，,。！! ]|$)/;
 const CREATE = /^(?:生成|制作|设计|创建|画|做|绘制|出图|生图|写|撰写|输出|create\b|generate\b|make\b|draw\b|design\b|write\b)/i;
 const ANSWER = /^(?:解释|分析|介绍|总结|只回答|请问|如何|为什么|怎么|什么是|explain\b|summarize\b|what is\b|how (?:do|can|to)\b)/i;
 

@@ -462,14 +462,19 @@ export function extractUserAuthoredSignalText(
   message: string | null | undefined,
   { latestOnly = false }: { latestOnly?: boolean } = {},
 ): string {
-  if (typeof message !== 'string' || message.length === 0) return '';
+  const sections = userTurnBodies(message);
+  return (latestOnly ? sections.slice(-1) : sections).map(narrowFormAnswerSignalText).join('\n\n');
+}
+
+function userTurnBodies(message: string | null | undefined): string[] {
+  if (typeof message !== 'string' || !message) return [];
   // Marker lines are compared with any trailing CR stripped so CRLF
   // transcripts parse identically to the LF ones the web builder emits.
   const lines = message.split('\n').map((line) =>
     line.endsWith('\r') ? line.slice(0, -1) : line,
   );
   if (!isPackedTranscriptShape(lines)) {
-    return narrowFormAnswerSignalText(message);
+    return [message];
   }
   const userSections: string[][] = [];
   // null = dropped region: pre-marker text (`## context warning` included)
@@ -487,9 +492,41 @@ export function extractUserAuthoredSignalText(
     }
     currentUserSection?.push(line);
   }
-  return (latestOnly ? userSections.slice(-1) : userSections)
-    .map((sectionLines) => narrowFormAnswerSignalText(sectionLines.join('\n')))
-    .join('\n\n');
+  return userSections.map(section => section.join('\n'));
+}
+
+const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面)/;
+const PAGE_ASSET = /^[^，,。！？\n]*(?:效果图|背景图|配图|截图|静态图|设计图|图片|海报|PNG|JPEG|JPG)(?=[，,。！!\s]|$)/im;
+
+function isFormTurn(body: string): boolean {
+  return FORM_ANSWERS_HEADER.test(body.split('\n', 1)[0] ?? '');
+}
+
+// A layout such as "概览详情" answers a question about the page. Only walk
+// back through consecutive forms, never through an intervening user request.
+export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
+  let turns = userTurnBodies(currentPrompt ?? message);
+  let turn = turns.pop()?.trim();
+  if (currentPrompt && currentPrompt !== message && turn && isFormTurn(turn)) {
+    turns = userTurnBodies(message);
+    if (turns.at(-1)?.trim() === turn) turns.pop();
+  }
+  while (turn && isFormTurn(turn)) {
+    const choices = narrowFormAnswerSignalText(turn).trim();
+    if (!choices || PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(choices)
+      || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return false;
+    turn = turns.pop()?.trim();
+  }
+  return !!turn && PAGE_CREATION.test(turn) && !PAGE_ASSET.test(turn) && !isProjectGitConversationOnly(turn);
+}
+
+export function renderPageDeliveryHint(metadata: ProjectMetadata | undefined, message?: string, currentPrompt?: string): string {
+  if (!metadata || metadata.intent || (metadata.kind !== 'other' && metadata.kind !== 'prototype')
+    || !isPageCreationTurn(message, currentPrompt)) return '';
+  const delivery = metadata.framework === 'vue'
+    ? 'Implement the Vue page in the existing project using its components and routing conventions.'
+    : 'Follow the existing project framework. For a standalone prototype, deliver runnable HTML.';
+  return `Page delivery: ${delivery} Save the source files in the task workspace. Images may support the page. Only deliver a static image alone when the user explicitly requests one.`;
 }
 
 export const BASE_SYSTEM_PROMPT = renderOfficialDesignerPrompt('filesystem');

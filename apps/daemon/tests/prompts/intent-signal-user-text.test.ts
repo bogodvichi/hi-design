@@ -7,8 +7,10 @@ import {
   detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
+  renderPageDeliveryHint,
 } from '../../src/prompts/system.js';
 import { shouldPrepareProjectGitWorkspace } from '../../src/runtimes/project-git-workspace-intent.js';
+import { renderProjectGitWorktreeHint } from '../../src/git-workspace.js';
 
 describe('detectProjectGitWorkspaceIntent', () => {
   it('fires for explicit repository or file-deliverable work', () => {
@@ -45,6 +47,61 @@ describe('detectProjectGitWorkspaceIntent', () => {
 });
 
 describe('shouldPrepareProjectGitWorkspace', () => {
+  it.each(['生成一个详情页', '创建列表页', '设计首页', '生成表单页', '做一个弹窗'])(
+    'recognizes a requested UI deliverable: %s', (currentPrompt) => {
+      expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(true);
+    },
+  );
+
+  const answers = '[form answers — detail-page]\n- 要生成哪个对象的详情页？: 充电车位详情\n- 希望采用哪种布局？: 概览详情（推荐，顶部概况＋分组信息）';
+  it('continues page creation when a layout choice includes 概览', () => {
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页' },
+      { role: 'assistant', body: '<question-form id="detail-page">...</question-form>' },
+      { role: 'user', body: answers },
+    ]);
+    expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt: answers })).toBe(true);
+    expect(shouldPrepareProjectGitWorkspace({ message })).toBe(true);
+    const metadata = {
+      kind: 'other', framework: 'vue',
+      defaultGitBranch: { repositoryUrl: 'https://example.com/app.git', branch: 'feature/details', worktreeState: 'active' },
+    } as const;
+    const workspace = shouldPrepareProjectGitWorkspace({ message, currentPrompt: answers });
+    const hint = renderProjectGitWorktreeHint(metadata, 'details', undefined, workspace)
+      + renderPageDeliveryHint(metadata, message, answers);
+    expect(hint).not.toContain('This request is conversation-only');
+    expect(hint).toContain('Vue page');
+    expect(hint).not.toContain('standalone HTML');
+  });
+
+  it('requests runnable page files only for page briefs on the default path', () => {
+    expect(renderPageDeliveryHint({ kind: 'prototype' }, '生成一个详情页')).toContain('runnable HTML');
+    expect(renderPageDeliveryHint({ kind: 'other' }, '生成一个详情页，包含商品图片')).toContain('runnable HTML');
+    expect(renderPageDeliveryHint({ kind: 'other' }, '生成一个详情页效果图')).toBe('');
+    expect(renderPageDeliveryHint({ kind: 'other' }, '生成一个详情页效果图，采用深色主题')).toBe('');
+    expect(renderPageDeliveryHint({ kind: 'other' }, '只分析详情页')).toBe('');
+    expect(renderPageDeliveryHint({ kind: 'image' }, '生成一个详情页')).toBe('');
+  });
+
+  it.each(['只回答问题', '不要修改代码', '先别改'])('honors %s in a clarification', (answer) => {
+    const currentPrompt = '[form answers — detail-page]\n- 布局: 两栏\n- 备注: ' + answer;
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页' },
+      { role: 'user', body: currentPrompt },
+    ]);
+    expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt })).toBe(false);
+  });
+
+  it('does not revive an old request from the question label or an unrelated form', () => {
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页' },
+      { role: 'user', body: '你喜欢什么颜色？' },
+      { role: 'assistant', body: '生成一个详情页' },
+      { role: 'user', body: '[form answers]\n- 生成一个详情页？: 蓝色' },
+    ]);
+    expect(shouldPrepareProjectGitWorkspace({ message })).toBe(false);
+  });
+
   const preview = {
     id: 'preview', kind: 'browser', label: '工程预览',
     tabId: DEVELOPMENT_PREVIEW_TAB_ID, url: 'http://127.0.0.1:5173/',

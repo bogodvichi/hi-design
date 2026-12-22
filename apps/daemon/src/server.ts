@@ -83,6 +83,7 @@ import {
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
+  renderPageDeliveryHint,
   resolveExclusiveSurface,
   resolvePromptCoreVariant,
   selectNativeSkillContext,
@@ -12902,6 +12903,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      runSessionMode === 'design' && !strategyTaskAtStart && !titleGeneration && !chatBody.developmentAction
+        && !skillId && !skillIds?.length && !run.appliedPluginSnapshotId
+        ? renderPageDeliveryHint(projectRecord?.metadata, message, currentPrompt) : '',
       writableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
       developmentContract,
     ].filter(Boolean).join('\n\n');
