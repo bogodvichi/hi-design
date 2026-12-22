@@ -107,7 +107,7 @@ test('overview and its public link resolve the latest directory and references, 
       await blobs.writeBlob(key, bytes);
       return key;
     };
-    const originalHtml = '<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>';
+    const originalHtml = '<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><script src="./assets/gallery.js"></script><p>Release page</p>';
     const html = await digest(originalHtml);
     const staticHtml = await digest('<p>Static preview</p><template><script>ignored()</script></template><script type="application/json">{}</script>');
     const fontUrl = 'https://fonts.googleapis.com/css2?family=DM+Sans&display=swap';
@@ -122,6 +122,13 @@ test('overview and its public link resolve the latest directory and references, 
     const imagePath = 'pages/hui-media/icon.svg';
     const imageSource = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
     const image = await digest(imageSource);
+    const gallery = await digest([
+      "const help = { image: './assets/help/receipt.svg', label: './assets/help/private.svg' };",
+      "function file(name) { return './assets/help/' + name; }",
+      'const card = `<img src="./assets/code.svg?size=2#code">`;',
+      'const preview = name => `<img src="${file(name)}">`;',
+      "[card, preview('receipt.svg'), preview('private.svg')];",
+    ].join('\n'));
     const builtHtml = await digest('<link rel="stylesheet" href="/assets/main.css"><script type="module" src="/assets/main.js"></script><div id="app"></div>');
     const builtJsSource = 'document.querySelector("#app").textContent = localStorage.getItem("value") ?? new Function("return 42")();';
     const builtJs = await digest(builtJsSource);
@@ -140,6 +147,8 @@ test('overview and its public link resolve the latest directory and references, 
     const v1 = await digest(JSON.stringify({ entries: [
       file('pages/index.html', html), file('pages/static.html', staticHtml), file('pages/style.css', css), file('private.txt', css),
       file('app.js', app), file('art.js', art), file('scripts/hui-data.js', huiData), file(imagePath, image),
+      file('pages/assets/gallery.js', gallery), file('pages/assets/code.svg', image),
+      file('pages/assets/help/receipt.svg', image), file('pages/assets/help/private.svg', image),
       ...builtDirectories.flatMap(dir => [
         file(`${dir}/index.html`, builtHtml), file(`${dir}/assets/main.js`, builtJs), file(`${dir}/assets/main.css`, builtCss),
       ]),
@@ -421,9 +430,11 @@ test('overview and its public link resolve the latest directory and references, 
     assert.ok(styleUrl.href.endsWith('.css'), 'Vite must load the signed URL as a stylesheet');
     const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
     assert.ok(sharedData.body.includes(`from"../art.js?asset_key=${artKey}"`), 'minified imports must authorize the same module');
-    const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
+    const pageUrl = 'https://example.test/content/pages/index.html';
+    const iconUrl = new URL(/"src":"([^"]+)"/.exec(sharedData.body)![1]!, pageUrl);
+    assert.equal(iconUrl.pathname, '/content/pages/hui-media/icon.svg');
+    const imageKey = iconUrl.searchParams.get('asset_key');
     assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');
-    assert.match(sharedData.body, /"src":"\.\.\/pages\/hui-media\/icon\.svg\?asset_key=/);
     assert.match(sharedData.body, /src:'hui-media\/missing\.svg'/);
     assert.match(sharedData.body, /src:'https:\/\/example\.test\/icon\.svg'/);
     assert.match(sharedData.body, /label:'hui-media\/icon\.svg'/);
@@ -435,6 +446,27 @@ test('overview and its public link resolve the latest directory and references, 
     const imageChunks: Buffer[] = [];
     for await (const chunk of sharedImage.body) imageChunks.push(chunk);
     assert.equal(Buffer.concat(imageChunks).toString(), imageSource);
+
+    const galleryKey = /gallery\.js\?asset_key=([\w-]+)/.exec(preview.body)?.[1];
+    assert.ok(galleryKey);
+    const galleryScript = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/assets/gallery.js' }, { asset_key: galleryKey });
+    assert.equal(galleryScript.status, 200);
+    const [codeUrl, receiptUrl, privateUrl] = runInNewContext(galleryScript.body, {}).map((tag: string) =>
+      new URL(/src="([^"]+)"/.exec(tag)![1]!, pageUrl));
+    assert.equal(codeUrl.pathname, '/content/pages/assets/code.svg');
+    assert.equal(codeUrl.searchParams.get('size'), '2');
+    assert.equal(codeUrl.hash, '#code');
+    assert.equal(receiptUrl.pathname, '/content/pages/assets/help/receipt.svg');
+    assert.equal(privateUrl.href, 'https://example.test/content/pages/assets/help/private.svg');
+    for (const url of [codeUrl, receiptUrl]) {
+      const target = { itemId: 'ref', asset: url.pathname.slice('/content/'.length) };
+      assert.equal((await shareRequest('overviewFile', target)).status, 404);
+      const authorized = await shareRequest('overviewFile', target, Object.fromEntries(url.searchParams));
+      assert.equal(authorized.status, 200, target.asset);
+      const chunks: Buffer[] = [];
+      for await (const chunk of authorized.body) chunks.push(chunk);
+      assert.equal(Buffer.concat(chunks).toString(), imageSource);
+    }
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);
