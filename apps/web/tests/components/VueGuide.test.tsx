@@ -248,10 +248,20 @@ it('shows the same invitation every time the user selects the avatar menu guide'
     fireEvent.click(screen.getByRole('menuitem', { name: '新手引导' }));
     expect(screen.getByText('探索 Vue 工程设计')).toBeTruthy();
     expect(screen.queryByTestId('git-branch-trigger')).toBeNull();
+    return screen.getByText('开始体验').closest('dialog')!;
   };
-  openFromAvatar();
+  expect(openFromAvatar().open).toBe(true);
   fireEvent.click(screen.getByText('稍后再说'));
-  openFromAvatar();
+  const shell = openFromAvatar();
+  // A native close can leave the invitation mounted until its close event arrives.
+  shell.close();
+  expect(openFromAvatar().open).toBe(true);
+  fireEvent(shell, new Event('close'));
+  expect(screen.getByText('开始体验').closest('dialog')?.open).toBe(true);
+  shell.close();
+  fireEvent(shell, new Event('close'));
+  expect(screen.queryByText('开始体验')).toBeNull();
+  expect(openFromAvatar().open).toBe(true);
   fireEvent.click(screen.getByText('开始体验'));
   expect(await screen.findByTestId('git-branch-trigger')).toBeTruthy();
   fireEvent.keyDown(screen.getByTestId('git-branch-trigger'), { key: 'Escape' });

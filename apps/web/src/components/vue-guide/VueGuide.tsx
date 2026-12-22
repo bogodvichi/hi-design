@@ -13,6 +13,12 @@ export const useOpenVueGuide = () => useContext(OpenGuide);
 
 type Mode = 'invite' | 'lesson' | 'done';
 
+function showGuideDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog || dialog.open) return;
+  if (dialog.showModal) dialog.showModal();
+  else dialog.open = true;
+}
+
 export interface GuideSurface {
   config: AppConfig;
   modelConnections: ModelConnection[];
@@ -30,15 +36,19 @@ export function VueGuideProvider({ account, ready, children, surface, onStartDes
 }) {
   const t = useT();
   const [mode, setMode] = useState<Mode | null>(null);
-  const invite = useCallback(() => setMode('invite'), []);
+  const shell = useRef<HTMLDialogElement>(null);
+  const invite = useCallback(() => {
+    setMode('invite');
+    // A native close can precede its event. Re-selecting the same mode
+    // would otherwise leave the existing dialog hidden.
+    showGuideDialog(shell.current);
+  }, []);
   const start = () => setMode('lesson');
   const close = () => setMode(null);
   const startDesign = () => {
     close();
     onStartDesign();
   };
-  const shell = useRef<HTMLDialogElement>(null);
-
   const owner = useRef(account);
   useEffect(() => {
     if (owner.current !== account) {
@@ -65,8 +75,7 @@ export function VueGuideProvider({ account, ready, children, surface, onStartDes
     const el = shell.current;
     if (!el) return;
     // Keep the real workspace mounted but inert, including its portaled UI.
-    if (el.showModal) el.showModal();
-    else el.open = true;
+    showGuideDialog(el);
     return () => el.close?.();
   }, [open]);
 
@@ -74,7 +83,12 @@ export function VueGuideProvider({ account, ready, children, surface, onStartDes
     {children}
     {mode && createPortal(
       <dialog ref={shell} className={styles.shell} aria-label={t('vueGuide.name')}
-        onCancel={close} onKeyDown={event => {
+        onCancel={close}
+        onClose={event => {
+          // Ignore a queued close from before the user reopened the guide.
+          if (event.currentTarget === shell.current && !event.currentTarget.open) close();
+        }}
+        onKeyDown={event => {
           event.stopPropagation();
           if (event.key === 'Escape') { event.preventDefault(); close(); }
         }}>
