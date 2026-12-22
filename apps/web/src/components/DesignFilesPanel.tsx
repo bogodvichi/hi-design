@@ -77,15 +77,25 @@ export interface DesignFilesNavState {
   pageSize: number | 'all';
 }
 
+/** Live preview-service state behind the "local preview service" card. */
+export interface PreviewServiceCardState {
+  /** Live preview URL while the service runs; null falls back to the cover. */
+  url: string | null;
+  /** Changes on every start/restart, so the frame reloads by itself. */
+  instanceKey: string;
+}
+
 interface Props {
   projectId: string;
   filesRefreshKey?: number;
-  /** Current daemon preview URL; the service card is hidden while null. */
-  previewServiceUrl?: string | null;
+  /** Preview-service card state; null/undefined hides the card. */
+  previewService?: PreviewServiceCardState | null;
   /** Opens the current preview in the workspace browser tab. */
   onOpenPreviewService?: (url: string) => void;
   /** Force-captures a fresh service cover without opening a network request window. */
   onCapturePreviewCover?: () => void;
+  /** Reports the service instance whose live frame finished loading. */
+  onPreviewServiceFrameReady?: (instanceKey: string) => void;
   /** Read-only viewer of a team-shared project: disables project mutations. */
   viewerOnly?: boolean;
   /** Dynamic fail-closed mutation gate; does not alter the stable visual structure. */
@@ -472,9 +482,10 @@ function RotatingTip({ auxiliary = false }: { auxiliary?: boolean }) {
 export function DesignFilesPanel({
   projectId,
   filesRefreshKey = 0,
-  previewServiceUrl,
+  previewService,
   onOpenPreviewService,
   onCapturePreviewCover,
+  onPreviewServiceFrameReady,
   viewerOnly = false,
   mutationBlocked = viewerOnly,
   downloadPending = false,
@@ -593,7 +604,7 @@ export function DesignFilesPanel({
 
   // Group files at the current level into semantic sections, ordered by
   // SECTION_ORDER. Files within a section sort most-recently-modified first.
-  const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewServiceUrl ? 1 : 0);
+  const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewService ? 1 : 0);
   const sections = useMemo(() => {
     const grouped = new Map<FileSection, ProjectFile[]>();
     if (extraPageCount) grouped.set('html', []);
@@ -1251,40 +1262,60 @@ export function DesignFilesPanel({
     );
   }
 
-  function renderPreviewServiceCard(url: string) {
-    const openLabel = `${t('designFiles.previewOpen')} ${url}`;
+  function renderPreviewServiceCard(service: PreviewServiceCardState) {
+    const url = service.url;
+    const title = t('designFiles.previewServiceTitle');
+    const openLabel = url ? `${t('designFiles.previewOpen')} ${url}` : title;
     const coverUrl = localProjectCoverUrl(projectId);
-    const fallback = projectFallbackVisual(
-      projectId,
-      projectName || t('designFiles.previewServiceTitle'),
+    const fallback = projectFallbackVisual(projectId, projectName || title);
+    const thumb = (
+      <>
+        <ImageProjectCover
+          key={coverUrl}
+          src={coverUrl}
+          imgClassName="df-preview-service-cover"
+          glyphClassName="df-preview-service-fallback"
+          glyphStyle={fallback.style}
+          initial={fallback.initial}
+          diagnostic={title}
+        />
+        {/* A start or restart remounts the frame, so the card reloads itself. */}
+        {url ? (
+          <PreviewServiceFrame
+            key={`${service.instanceKey}|${url}`}
+            url={url}
+            onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
+          />
+        ) : null}
+      </>
     );
     return (
       <div className="df-card df-card--preview-service" data-testid="design-files-preview-service-card">
-        <button
-          type="button"
-          className="df-card-thumb"
-          onClick={() => {
-            onOpenPreviewService?.(url);
-            onCapturePreviewCover?.();
-          }}
-          title={openLabel}
-          aria-label={openLabel}
-        >
-          <ImageProjectCover
-            key={coverUrl}
-            src={coverUrl}
-            imgClassName="df-preview-service-cover"
-            glyphClassName="df-preview-service-fallback"
-            glyphStyle={fallback.style}
-            initial={fallback.initial}
-            diagnostic={t('designFiles.previewServiceTitle')}
-          />
-        </button>
+        {url ? (
+          <button
+            type="button"
+            className="df-card-thumb"
+            onClick={() => {
+              onOpenPreviewService?.(url);
+              onCapturePreviewCover?.();
+            }}
+            title={openLabel}
+            aria-label={openLabel}
+          >
+            {thumb}
+          </button>
+        ) : (
+          <div className="df-card-thumb" data-preview-service-state="stopped">
+            {thumb}
+          </div>
+        )}
         <div className="df-page-card-meta">
           <div className="df-card-title-row">
-            <span className="df-card-name">{t('designFiles.previewServiceTitle')}</span>
+            <span className="df-card-name">{title}</span>
           </div>
-          <span className="df-card-sub" title={url}>{url}</span>
+          <span className="df-card-sub" title={url ?? undefined}>
+            {url ?? t('designFiles.previewServiceStopped')}
+          </span>
         </div>
       </div>
     );
@@ -1690,7 +1721,7 @@ export function DesignFilesPanel({
               </div>
             </div>
           ) : null}
-          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewServiceUrl ? (
+          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewService ? (
             downloadPending ? (
               // A shared project whose local mirror has not caught up yet
               // reads as EXACTLY the same zero-files result as a genuinely
@@ -1815,7 +1846,7 @@ export function DesignFilesPanel({
                     {renderSubtypeFilters(category, sectionFiles.length)}
                     {category === 'html' || category === 'sketch' || category === 'video' ? (
                       <div className="df-card-grid">
-                        {category === 'html' && !currentDir && previewServiceUrl ? renderPreviewServiceCard(previewServiceUrl) : null}
+                        {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
                         {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
                         {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
                         {renderGridSentinel(sectionFiles)}
@@ -2258,6 +2289,45 @@ function LivePageThumbnail({ url }: { url: string }) {
           transform: scale ? `scale(${scale})` : undefined,
           transformOrigin: '0 0',
         }}
+      />
+    </div>
+  );
+}
+
+/**
+ * Live frame of the running preview service. The cover underneath stays
+ * visible until the frame reports its first load, and a frame that cannot
+ * load is dropped so the cover keeps standing in for it.
+ */
+function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => void }) {
+  const { hostRef, scale } = usePageThumbnailScale();
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <div ref={hostRef} className="df-thumb-scale-host" aria-hidden>
+      <iframe
+        className="df-preview-service-frame"
+        data-ready={ready ? 'true' : undefined}
+        src={url}
+        title=""
+        loading="lazy"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+        referrerPolicy="no-referrer"
+        tabIndex={-1}
+        style={{
+          width: PAGE_THUMB_LAYOUT_WIDTH,
+          height: PAGE_THUMB_LAYOUT_HEIGHT,
+          transform: scale ? `scale(${scale})` : undefined,
+          transformOrigin: '0 0',
+        }}
+        onLoad={() => {
+          setReady(true);
+          // The page really rendered, which is the moment a fresh cover is
+          // worth capturing for this service instance.
+          onReady?.();
+        }}
+        onError={() => setFailed(true)}
       />
     </div>
   );

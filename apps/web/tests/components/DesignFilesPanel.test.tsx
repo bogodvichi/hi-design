@@ -182,13 +182,15 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId('design-file-row-dist/images/logo.png')).toBeNull();
   });
 
-  it("shows the running preview service first with a screenshot cover and current URL", () => {
+  it("shows the running preview service first with a live frame and current URL", () => {
     const onOpenPreviewService = vi.fn();
     const onCapturePreviewCover = vi.fn();
+    const onPreviewServiceFrameReady = vi.fn();
     const { rerender } = renderPanel([], {
-      previewServiceUrl: "http://127.0.0.1:4173/",
+      previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       onOpenPreviewService,
       onCapturePreviewCover,
+      onPreviewServiceFrameReady,
     });
 
     expect(tabLabels()[0]?.startsWith("Pages")).toBe(true);
@@ -198,6 +200,13 @@ describe("DesignFilesPanel sections", () => {
     );
     const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
     expect(cover?.getAttribute("src")).toBe("/api/projects/test-project/cover");
+    const frame = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
+    expect(frame?.getAttribute("src")).toBe("http://127.0.0.1:4173/");
+    expect(frame?.getAttribute("data-ready")).toBeNull();
+    fireEvent.load(frame!);
+    expect(frame?.getAttribute("data-ready")).toBe("true");
+    // A rendered frame is the moment a fresh cover is worth capturing.
+    expect(onPreviewServiceFrameReady).toHaveBeenCalledWith("1:instance-a");
     expect(screen.getByText("Local preview service")).toBeTruthy();
     expect(screen.getByText("http://127.0.0.1:4173/")).toBeTruthy();
 
@@ -208,9 +217,10 @@ describe("DesignFilesPanel sections", () => {
     rerender(
       <DesignFilesPanel
         projectId="test-project"
-        previewServiceUrl="http://127.0.0.1:4174/"
+        previewService={{ url: "http://127.0.0.1:4174/", instanceKey: "2:instance-b" }}
         onOpenPreviewService={onOpenPreviewService}
         onCapturePreviewCover={onCapturePreviewCover}
+        onPreviewServiceFrameReady={onPreviewServiceFrameReady}
         files={[]}
         liveArtifacts={[]}
         onRefreshFiles={vi.fn()}
@@ -226,12 +236,19 @@ describe("DesignFilesPanel sections", () => {
       />,
     );
     expect(screen.getByText("http://127.0.0.1:4174/")).toBeTruthy();
+    // A restart remounts the frame, so the card reloads by itself.
+    const restarted = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
+    expect(restarted?.getAttribute("src")).toBe("http://127.0.0.1:4174/");
+    expect(restarted).not.toBe(frame);
+    expect(restarted?.getAttribute("data-ready")).toBeNull();
+    fireEvent.load(restarted!);
+    expect(onPreviewServiceFrameReady).toHaveBeenLastCalledWith("2:instance-b");
   });
 
   it("combines service, live dashboard and HTML in Pages and preserves their open targets", () => {
     const onOpenLiveArtifact = vi.fn();
     renderPanel([file({ name: "home.html" })], {
-      previewServiceUrl: "http://127.0.0.1:4173/",
+      previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       onOpenLiveArtifact,
       liveArtifacts: [{
         kind: "live-artifact", tabId: "live:sales", artifactId: "sales",
@@ -252,7 +269,7 @@ describe("DesignFilesPanel sections", () => {
 
   it("falls back to the project initial when the service cover fails to load", () => {
     renderPanel([], {
-      previewServiceUrl: "http://127.0.0.1:4173/",
+      previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       projectName: "design studio",
       onOpenPreviewService: vi.fn(),
     });
@@ -265,18 +282,48 @@ describe("DesignFilesPanel sections", () => {
     expect(fallback?.textContent).toBe("D");
   });
 
-  it("removes the last page and service card when the URL is gone", () => {
+  it("keeps the cover card while the service is stopped and drops it without a service", () => {
+    const onOpenPreviewService = vi.fn();
     const { rerender } = renderPanel([], {
-      previewServiceUrl: "http://127.0.0.1:4173/",
-      onOpenPreviewService: vi.fn(),
+      previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
+      onOpenPreviewService,
     });
     expect(screen.getByTestId("design-files-tab-cat:html")).toBeTruthy();
 
     rerender(
       <DesignFilesPanel
         projectId="test-project"
-        previewServiceUrl={null}
-        onOpenPreviewService={vi.fn()}
+        previewService={{ url: null, instanceKey: "1:instance-a" }}
+        onOpenPreviewService={onOpenPreviewService}
+        files={[]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenLiveArtifact={vi.fn()}
+        onRenameFile={vi.fn()}
+        onDeleteFile={vi.fn()}
+        onDeleteFiles={vi.fn()}
+        onUpload={vi.fn()}
+        onUploadFiles={vi.fn()}
+        onPaste={vi.fn()}
+        onNewSketch={vi.fn()}
+        onOpenBrowser={vi.fn()}
+        onCreateDesignSystemFromProject={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("design-files-preview-service-card");
+    expect(card.querySelector(".df-preview-service-frame")).toBeNull();
+    expect(card.querySelector(".df-preview-service-cover")).toBeTruthy();
+    expect(screen.getByText("Not running")).toBeTruthy();
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
+
+    rerender(
+      <DesignFilesPanel
+        projectId="test-project"
+        previewService={null}
+        onOpenPreviewService={onOpenPreviewService}
         files={[]}
         liveArtifacts={[]}
         onRefreshFiles={vi.fn()}

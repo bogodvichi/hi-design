@@ -3861,6 +3861,7 @@ export const zhCN: Dict = {
   "designFiles.gitContext.open": "打开仓库页面",
   "designFiles.gitContext.saveFailed": "保存仓库页面失败",
   "designFiles.previewServiceTitle": "本地预览服务",
+  "designFiles.previewServiceStopped": "未运行",
   "designFiles.sectionScripts": "脚本",
   "designFiles.sectionVue": "Vue",
   "designFiles.sectionImages": "图片",

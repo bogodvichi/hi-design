@@ -28,17 +28,6 @@ export function isPreviewDistPath(relativePath: string): boolean {
 }
 
 /**
- * Directories that only ever hold source code. The session view does not list
- * an unchanged repository page inside one; the daemon already filters its
- * listing and this keeps the invariant when an older daemon answers with a
- * wider set. A page the daemon reports as changed is task work and stays.
- * Preview asset resolution still uses `isHiddenGitContextPagePath`, so a link
- * from a visible page keeps resolving. Only `src` and `source` qualify here
- * too, so the daemon and this fallback never disagree about the set.
- */
-const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
-
-/**
  * Repository-context output is never a repository page. Once the same path is
  * copied into the task directory it is an ordinary task file and this helper
  * is not consulted for it.
@@ -47,28 +36,21 @@ export function isHiddenGitContextPagePath(relativePath: string): boolean {
   return /\.html?$/iu.test(relativePath) && isPreviewDistPath(relativePath);
 }
 
-/** Whether a repository-context HTML path lives in a source-code directory. */
-function isSourceDirectoryGitContextPagePath(relativePath: string): boolean {
-  const normalized = relativePath.replace(/\\/gu, '/');
-  return /\.html?$/iu.test(normalized)
-    && normalized.split('/').some((segment) => (
-      GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(segment.toLowerCase())
-    ));
-}
-
 /**
  * The repository surface is pages only. Linked repository resources (CSS, JS,
  * images, fonts) stay invisible as cards and are resolved only while a page
  * renders. The daemon already filters the listing; this keeps the invariant
- * when an older daemon answers with a wider set. A daemon that predates the
- * `changed` flag reports nothing as changed, so its source-directory pages
- * stay hidden.
+ * when an older daemon answers with a wider set.
+ *
+ * Source-directory pages (`src`, `source`) are the daemon's decision alone: it
+ * knows whether the task directory itself holds such a directory, which this
+ * file list cannot answer for an empty directory. A page the daemon lists is
+ * therefore never hidden again here.
  */
-export function isGitContextPagePath(relativePath: string, changed = false): boolean {
+export function isGitContextPagePath(relativePath: string): boolean {
   const normalized = relativePath.replace(/\\/gu, '/');
   return /\.html?$/iu.test(normalized)
-    && !isHiddenGitContextPagePath(normalized)
-    && (changed || !isSourceDirectoryGitContextPagePath(normalized));
+    && !isHiddenGitContextPagePath(normalized);
 }
 
 /**
@@ -114,7 +96,7 @@ export function mergeGitContextFiles(
   );
   const merged: WorkspaceFile[] = [...taskFiles];
   for (const entry of gitContextFiles) {
-    if (!isGitContextPagePath(entry.relativePath, entry.changed === true)) continue;
+    if (!isGitContextPagePath(entry.relativePath)) continue;
     const key = gitContextPathKey(entry.relativePath, options.caseInsensitivePaths);
     if (taken.has(key)) continue;
     taken.add(key);

@@ -3706,6 +3706,7 @@ export const en: Dict = {
   'designFiles.gitContext.open': 'Open repository page',
   'designFiles.gitContext.saveFailed': 'Couldn\'t save this repository page',
   'designFiles.previewServiceTitle': 'Local preview service',
+  'designFiles.previewServiceStopped': 'Not running',
   'designFiles.sectionScripts': 'Scripts',
   'designFiles.sectionVue': 'Vue',
   'designFiles.sectionImages': 'Images',

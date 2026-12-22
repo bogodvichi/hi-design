@@ -109,9 +109,9 @@ export interface ProjectGitContextFile {
   mtime: number;
   /**
    * True when this task changed the path: the runner holds a modification
-   * against the branch tip, or the file is new there. A page inside an
-   * obvious source-code directory is listed only then, because an unchanged
-   * one is repository context rather than task work.
+   * against the branch tip, or the file is new there. A page inside a `src` or
+   * `source` directory is listed only when the task directory itself holds
+   * such a directory; this flag never lists one on its own.
    *
    * Optional for compatibility with daemons that predate the flag; a missing
    * value means the daemon reported no change.

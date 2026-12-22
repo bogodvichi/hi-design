@@ -83,7 +83,11 @@ import { useProjectCollabContext } from '../collab/collab-context';
 import { createTerminal, killTerminal, moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
-import { DesignFilesPanel, type DesignFilesNavState } from './DesignFilesPanel';
+import {
+  DesignFilesPanel,
+  type DesignFilesNavState,
+  type PreviewServiceCardState,
+} from './DesignFilesPanel';
 import {
   DesignBrowserPanel,
   labelFromUrl,
@@ -186,10 +190,14 @@ interface Props {
   rootDirName?: string;
   /** Current daemon preview URL; null/undefined means the service is unavailable. */
   previewServiceUrl?: string | null;
+  /** Preview-service card state threaded to DesignFilesPanel. */
+  previewService?: PreviewServiceCardState | null;
   /** Opens the current preview in the workspace browser tab. */
   onOpenPreviewService?: (url: string) => void;
   /** Force-captures a fresh service cover when the card is opened. */
   onCapturePreviewCover?: () => void;
+  /** Reports the service instance whose live frame finished loading. */
+  onPreviewServiceFrameReady?: (instanceKey: string) => void;
   // True while a working-dir replace is reindexing; shows a loading state.
   reloading?: boolean;
   /** Absolute on-disk project directory (from GET /api/projects/:id). Used by
@@ -689,6 +697,7 @@ export function FileWorkspace({
   gitContextEnabled = false,
   rootDirName,
   previewServiceUrl,
+  previewService,
   reloading,
   resolvedDir,
   files,
@@ -701,6 +710,7 @@ export function FileWorkspace({
   streaming,
   onOpenPreviewService,
   onCapturePreviewCover,
+  onPreviewServiceFrameReady,
   previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
@@ -3997,7 +4007,7 @@ export function FileWorkspace({
           <DesignFilesPanel
             projectId={projectId}
             projectName={projectName}
-            previewServiceUrl={previewServiceUrl}
+            previewService={previewService}
             viewerOnly
             mutationBlocked
             downloadPending
@@ -4016,6 +4026,7 @@ export function FileWorkspace({
             onNewSketch={noop}
             onOpenPreviewService={onOpenPreviewService}
             onCapturePreviewCover={onCapturePreviewCover}
+            onPreviewServiceFrameReady={onPreviewServiceFrameReady}
           />
         ) : activeTab === DESIGN_SYSTEM_TAB && designSystemProject ? (
           <DesignSystemProjectPanel
@@ -4045,7 +4056,7 @@ export function FileWorkspace({
             key={projectId}
             projectId={projectId}
             projectName={projectName}
-            previewServiceUrl={previewServiceUrl}
+            previewService={previewService}
             filesRefreshKey={filesRefreshKey}
             viewerOnly={viewerOnly}
             mutationBlocked={mutationBlocked}
@@ -4132,6 +4143,7 @@ export function FileWorkspace({
             }}
             onOpenPreviewService={onOpenPreviewService}
             onCapturePreviewCover={onCapturePreviewCover}
+            onPreviewServiceFrameReady={onPreviewServiceFrameReady}
             onCreateDesignSystemFromProject={onCreateDesignSystemFromProject}
             createDesignSystemFromProjectBusy={createDesignSystemFromProjectBusy}
             onDuplicateProject={onDuplicateProject}

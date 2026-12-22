@@ -4527,6 +4527,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   /** Saving a runner page (and its task-directory copy) failed. */
   'designFiles.gitContext.saveFailed': string;
   'designFiles.previewServiceTitle': string;
+  /** Subtitle of the service card while no preview URL is live. */
+  'designFiles.previewServiceStopped': string;
   'designFiles.sectionScripts': string;
   'designFiles.sectionVue': string;
   'designFiles.sectionImages': string;

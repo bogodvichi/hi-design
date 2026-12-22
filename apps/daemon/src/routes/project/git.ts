@@ -36,7 +36,10 @@ import {
   hasGitWorktreeMetadata,
   resolveProjectWorktreeRoot,
 } from '../../projects.js';
-import { isProjectGitExcludedPath } from '../../project-ignored-dirs.js';
+import {
+  isIgnoredProjectDirName,
+  isProjectGitExcludedPath,
+} from '../../project-ignored-dirs.js';
 import {
   GitContextTaskPathError,
   gitContextFileRevision,
@@ -109,15 +112,19 @@ const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
  */
 const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
 /**
- * Directories that only ever hold source code. An unchanged repository page
- * inside one is context rather than task work, so the session view does not
- * list it; a page this task changed stays listed, exactly like any other
- * changed repository path. The bytes always stay in `assetPaths` and stay
- * servable, so an already-open page and a link from a visible page keep
- * working. Only `src` and `source` qualify: every other directory name stays
- * listed, because a page the user can see is safer than a page guessed away.
+ * Directories that only ever hold source code. A repository page inside one is
+ * context rather than task work, so the session view lists it only when the
+ * task directory already holds such a directory itself. The bytes always stay
+ * in `assetPaths` and stay servable, so an already-open page and a link from a
+ * visible page keep working. Only `src` and `source` qualify: every other
+ * directory name stays listed, because a page the user can see is safer than a
+ * page guessed away.
  */
 const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
+/** Upper bound on directories one task-directory source scan may visit. */
+const TASK_SOURCE_DIRECTORY_SCAN_LIMIT = 50_000;
+/** Upper bound on depth for one task-directory source scan. */
+const TASK_SOURCE_DIRECTORY_SCAN_MAX_DEPTH = 32;
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -236,10 +243,54 @@ function isSourceDirectoryGitContextPagePath(relativePath: string): boolean {
 }
 
 /** Every HTML path that may be exposed as a repository page. */
-function isGitContextPagePath(relativePath: string, changed = false): boolean {
+function isGitContextPagePath(relativePath: string): boolean {
   return GIT_CONTEXT_HTML_PATTERN.test(relativePath)
-    && !hasPreviewDistSegment(relativePath)
-    && (changed || !isSourceDirectoryGitContextPagePath(relativePath));
+    && !hasPreviewDistSegment(relativePath);
+}
+
+/**
+ * Whether a repository page belongs in the session view.
+ *
+ * A page inside a `src` or `source` directory stays hidden while only the
+ * repository holds it: the task directory is what decides whether source is
+ * part of this task. Once the task directory itself has such a directory the
+ * filter is skipped entirely and every page is listed like any other.
+ */
+function isListedRepositoryPage(
+  file: ProjectGitContextFile,
+  taskHasSourceDirectory: boolean,
+): boolean {
+  if (taskHasSourceDirectory) return true;
+  return !isSourceDirectoryGitContextPagePath(file.relativePath);
+}
+
+/**
+ * Whether the task directory itself holds a `src` or `source` directory at
+ * any depth. Compiled output, dependency installs, and daemon namespaces are
+ * never task source, so the scan skips them.
+ *
+ * An exhausted budget answers `true`: a page the task may own must never be
+ * hidden because the scan stopped early.
+ */
+async function hasTaskSourceDirectory(taskRoot: string): Promise<boolean> {
+  let visited = 0;
+  const walk = async (directory: string, depth: number): Promise<boolean> => {
+    if (depth > TASK_SOURCE_DIRECTORY_SCAN_MAX_DEPTH) return false;
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory()) continue;
+      // The task file panel hides every dot-prefixed entry, so a daemon
+      // namespace such as `.od-preview/src` is not task source either.
+      if (entry.name.startsWith('.')) continue;
+      if (visited >= TASK_SOURCE_DIRECTORY_SCAN_LIMIT) return true;
+      visited += 1;
+      const name = entry.name.toLowerCase();
+      if (GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(name)) return true;
+      if (isIgnoredProjectDirName(name) || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(name)) continue;
+      if (await walk(path.join(directory, entry.name), depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(taskRoot, 0);
 }
 
 function pathContains(parent: string, child: string): boolean {
@@ -380,7 +431,7 @@ function uniqueSortedPaths(paths: readonly string[]): string[] {
  *
  * A path the runner changed against its branch tip, and any path the runner
  * holds without Git tracking it, is work this task did. Those entries carry
- * `changed`, which keeps a page inside a source-code directory listed.
+ * `changed`.
  */
 async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContextListing> {
   const gitOptions = { cwd: runnerRoot, ...GIT_CONTEXT_GIT_OPTIONS };
@@ -402,10 +453,7 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
   const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths])
     .filter(relativePath => !hasPreviewDistSegment(relativePath));
   const listed = await Promise.all(listedPaths
-    .filter(relativePath => isGitContextPagePath(
-      relativePath,
-      changedPaths.has(gitContextPathKey(relativePath)),
-    ))
+    .filter(relativePath => isGitContextPagePath(relativePath))
     .map(async (relativePath) => {
     const info = await stat(path.join(runnerRoot, ...relativePath.split('/'))).catch(() => null);
     return info?.isFile()
@@ -459,8 +507,7 @@ async function listObjectContextFiles(
 /**
  * Object-cache entries are authoritative for tracked paths. An existing
  * runner only fills gaps with its untracked context and compiled output. A
- * path either side reports as changed stays listed even inside a source-code
- * directory, so a task never loses sight of a page it edited.
+ * path either side reports as changed keeps its `changed` mark.
  */
 function mergeContextListings(
   objectListing: RunnerContextListing | null,
@@ -475,7 +522,7 @@ function mergeContextListings(
     for (const file of listing?.files ?? []) {
       const key = gitContextPathKey(file.relativePath);
       const changed = changedPaths.has(key);
-      if (!isGitContextPagePath(file.relativePath, changed)) continue;
+      if (!isGitContextPagePath(file.relativePath)) continue;
       if (!files.has(key)) {
         files.set(key, changed && file.changed !== true ? { ...file, changed: true } : file);
       }
@@ -1025,11 +1072,14 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         await reconcileRunnerChanges(taskId, task.metadata);
       }
       const objectContext = await resolveTaskGitObjectContext(task.metadata);
-      const [objectListing, runnerListing] = await Promise.all([
+      const [objectListing, runnerListing, taskHasSourceDirectory] = await Promise.all([
         objectContext ? listObjectContextFiles(objectContext) : null,
         runner.state === 'ready' && runner.root
           ? listRunnerContextFiles(runner.root)
           : null,
+        // The task directory decides whether repository source pages belong to
+        // this task, so it is read after the runner reconciliation above.
+        hasTaskSourceDirectory(requireTaskWorktreeRoot(taskId, task.metadata)),
       ]);
       const available = objectListing !== null || runnerListing !== null;
       const listing = available
@@ -1037,7 +1087,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         : { files: [], assetPaths: [] };
       const response: ProjectGitContextFilesResponse = {
         state: available ? 'ready' : 'unavailable',
-        files: listing.files,
+        files: listing.files.filter(file => isListedRepositoryPage(file, taskHasSourceDirectory)),
         assetPaths: listing.assetPaths,
         caseInsensitivePaths: process.platform === 'win32',
       };

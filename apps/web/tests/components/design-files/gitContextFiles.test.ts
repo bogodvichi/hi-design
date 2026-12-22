@@ -149,7 +149,7 @@ describe('mergeGitContextFiles', () => {
     expect(isGitContextFile(merged[0]!)).toBe(false);
   });
 
-  it('never surfaces repository pages inside src or source directories', () => {
+  it('surfaces every repository page the daemon listed, including src or source', () => {
     const merged = mergeGitContextFiles(
       [],
       [
@@ -164,6 +164,8 @@ describe('mergeGitContextFiles', () => {
     );
 
     expect(merged.map((file) => file.name)).toEqual([
+      'src/index.html',
+      'pages/source/detail.html',
       'docs\\Sources\\case.HTM',
       'source-code/index.html',
       'srcs/index.html',
@@ -171,7 +173,7 @@ describe('mergeGitContextFiles', () => {
     ]);
   });
 
-  it('keeps a changed repository page inside a source-code directory', () => {
+  it('keeps a changed repository source page and never a changed preview-dist page', () => {
     const merged = mergeGitContextFiles(
       [],
       [
@@ -188,6 +190,7 @@ describe('mergeGitContextFiles', () => {
     expect(merged.map((file) => file.name)).toEqual([
       'src/index.html',
       'pages/source/detail.html',
+      'src/pages/detail.html',
       'docs/Sources/case.html',
     ]);
   });
@@ -206,9 +209,9 @@ describe('isGitContextPagePath', () => {
     expect(isGitContextPagePath('preview-distribution/index.html')).toBe(true);
   });
 
-  it('hides pages inside src or source directories at any depth', () => {
-    expect(isGitContextPagePath('src/index.html')).toBe(false);
-    expect(isGitContextPagePath('pages/source/detail.html')).toBe(false);
+  it('keeps pages inside src or source directories the daemon listed', () => {
+    expect(isGitContextPagePath('src/index.html')).toBe(true);
+    expect(isGitContextPagePath('pages/source/detail.html')).toBe(true);
     expect(isGitContextPagePath('docs\\Sources\\case.HTM')).toBe(true);
     expect(isGitContextPagePath('sources/index.html')).toBe(true);
     expect(isGitContextPagePath('source-code/index.html')).toBe(true);
@@ -216,12 +219,9 @@ describe('isGitContextPagePath', () => {
     expect(isGitContextPagePath('docs/src.html')).toBe(true);
   });
 
-  it('keeps a changed source-directory page and never a changed preview-dist page', () => {
-    expect(isGitContextPagePath('src/index.html', true)).toBe(true);
-    expect(isGitContextPagePath('pages/source/detail.html', true)).toBe(true);
-    expect(isGitContextPagePath('docs\\Sources\\case.HTM', true)).toBe(true);
-    expect(isGitContextPagePath('preview-dist/index.html', true)).toBe(false);
-    expect(isGitContextPagePath('pages/preview-dist/case.html', true)).toBe(false);
+  it('never accepts a preview-dist page, changed or not', () => {
+    expect(isGitContextPagePath('preview-dist/index.html')).toBe(false);
+    expect(isGitContextPagePath('pages/preview-dist/case.html')).toBe(false);
   });
 });
 

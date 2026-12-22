@@ -256,6 +256,7 @@ import {
 import { ChatPane, type ComposerDraftSignal } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import { normalizeBrowserAddress } from './DesignBrowserPanel';
+import type { PreviewServiceCardState } from './DesignFilesPanel';
 import type { FocusDevelopmentResult } from './DevelopmentResults';
 import {
   CritiqueTheaterMount,
@@ -2480,18 +2481,48 @@ export function ProjectView({
   );
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  // A start or restart in flight is polled faster, so the service card swaps
+  // to the new preview URL without waiting out the idle interval.
+  const previewStateRef = useRef<string | undefined>(undefined);
   const developerToolsStatusSnapshot = useDeveloperToolsStatus({
     projectId: project.id,
     conversationId: activeConversationId ?? '',
     workspaceContext: projectRunWorkspaceContext,
     active: Boolean(activeConversationId),
-    interval: () => 10_000,
+    interval: () => (
+      previewStateRef.current === 'starting' || previewStateRef.current === 'stopping'
+        ? 2_500
+        : 10_000
+    ),
   });
-  const previewServiceUrl = developerToolsStatusSnapshot.status
-    && developerToolsStatusSnapshot.status.preview.state === 'running'
-    && developerToolsStatusSnapshot.status.preview.url
-    ? developerToolsStatusSnapshot.status.preview.url
+  const previewStatus = developerToolsStatusSnapshot.status?.preview ?? null;
+  previewStateRef.current = previewStatus?.state;
+  const previewServiceUrl = previewStatus
+    && previewStatus.state === 'running'
+    && previewStatus.url
+    ? previewStatus.url
     : null;
+  // The service card prefers a live frame while the service runs and shows
+  // the cover otherwise, so it stays listed once this conversation has had a
+  // service. A start/restart changes generation + instanceId, which remounts
+  // the frame so the card refreshes by itself.
+  const previewServiceGeneration = previewStatus?.generation ?? 0;
+  const previewServiceInstanceId = previewStatus?.instanceId ?? '';
+  const previewServiceKnown = Boolean(previewStatus)
+    && (Boolean(previewStatus?.url) || previewServiceGeneration > 0 || previewStatus?.canRestart === true);
+  const previewService = useMemo<PreviewServiceCardState | null>(() => (
+    previewServiceKnown
+      ? {
+        url: previewServiceUrl,
+        instanceKey: `${previewServiceGeneration}:${previewServiceInstanceId}`,
+      }
+      : null
+  ), [
+    previewServiceGeneration,
+    previewServiceInstanceId,
+    previewServiceKnown,
+    previewServiceUrl,
+  ]);
   const [pendingEmptyConversationSeed, setPendingEmptyConversationSeed] =
     useState<{ projectId: string; authorityKey: string } | null>(null);
   const activeConversation = useMemo(
@@ -4357,6 +4388,15 @@ export function ProjectView({
       console.warn('[preview] failed to refresh cover', error);
     });
   }, [project.id, projectRunWorkspaceContext]);
+  // A start or restart brings a new service instance, so the stored cover is
+  // stale. The card reports the moment its live frame really rendered, which is
+  // when a fresh screenshot is worth taking; every instance is captured once.
+  const previewCoverInstanceRef = useRef<string | null>(null);
+  const capturePreviewCoverForInstance = useCallback((instanceKey: string) => {
+    if (previewCoverInstanceRef.current === instanceKey) return;
+    previewCoverInstanceRef.current = instanceKey;
+    captureDevelopmentPreviewCover();
+  }, [captureDevelopmentPreviewCover]);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
     expandDesignFiles();
@@ -11876,8 +11916,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               : undefined;
           })()}
           previewServiceUrl={previewServiceUrl}
+          previewService={previewService}
           onOpenPreviewService={requestOpenDevelopmentPreview}
           onCapturePreviewCover={captureDevelopmentPreviewCover}
+          onPreviewServiceFrameReady={capturePreviewCoverForInstance}
           reloading={false}
           resolvedDir={projectDetail.resolvedDir}
           files={projectFiles}

@@ -1529,8 +1529,11 @@ describe('project git routes', () => {
       }
     });
 
-    it('hides repository pages inside src or source directories without breaking links', async () => {
-      const { app } = await createObjectContextFixture({ sourcePages: true });
+    it('hides repository pages inside src or source directories while only the repository has them', async () => {
+      const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
+      // Daemon namespaces are never task source, even when they hold `src`.
+      await mkdir(path.join(taskRoot, '.od-preview', 'src'), { recursive: true });
+      await mkdir(path.join(taskRoot, '.od-skills', 'source'), { recursive: true });
       const base = await listen(app);
 
       const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
@@ -1540,8 +1543,9 @@ describe('project git routes', () => {
         files: { relativePath: string }[];
         assetPaths: string[];
       };
-      // Pages under `src` or `source` never become session-view pages, while
-      // any other directory name stays listed even when it resembles source.
+      // Pages under `src` or `source` stay out of the session view while the
+      // task directory has no such directory, while any other directory name
+      // stays listed even when it resembles source.
       expect(body.files.map(file => file.relativePath)).toEqual([
         'docs/Sources/case.html',
         'pages/index.html',
@@ -1561,72 +1565,47 @@ describe('project git routes', () => {
       expect(raw.status).toBe(200);
     });
 
-    it('lists repository pages inside source-code directories that this task changed', async () => {
-      const { app, runnerRoot } = await createObjectContextFixture({
-        sourcePages: true,
-        createRunner: true,
-      });
-      // The agent edited a tracked source page and created a new one.
-      await writeFile(
-        path.join(runnerRoot, 'src', 'index.html'),
-        '<h1>edited source entry</h1>\n',
-        'utf8',
-      );
-      await writeFile(
-        path.join(runnerRoot, 'src', 'new.html'),
-        '<h1>new source page</h1>\n',
-        'utf8',
-      );
+    it('lists every repository page once the task directory has a src or source directory', async () => {
+      const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
+      await mkdir(path.join(taskRoot, 'source'), { recursive: true });
       const base = await listen(app);
 
       const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
 
       expect(response.status).toBe(200);
       const body = await response.json() as {
-        files: { relativePath: string; name: string; size: number; mtime: number; changed?: boolean }[];
+        files: { relativePath: string }[];
         assetPaths: string[];
       };
+      // The task directory owns source, so repository source pages are listed
+      // like any other page, at any depth.
       expect(body.files.map(file => file.relativePath)).toEqual([
         'docs/Sources/case.html',
         'pages/index.html',
         'pages/nested/detail.html',
-        'pages/untracked.html',
+        'pages/source/detail.html',
         'src/index.html',
-        'src/new.html',
+        'src/pages/detail.html',
       ]);
-      // Only the pages this task changed are listed, and they say so.
-      expect(body.files.filter(file => file.relativePath.startsWith('src/'))).toEqual([
-        {
-          relativePath: 'src/index.html',
-          name: 'index.html',
-          size: expect.any(Number),
-          mtime: expect.any(Number),
-          changed: true,
-        },
-        {
-          relativePath: 'src/new.html',
-          name: 'new.html',
-          size: expect.any(Number),
-          mtime: expect.any(Number),
-          changed: true,
-        },
-      ]);
-      // An unchanged source page stays hidden at any depth or case.
+      // Compiled output stays a task artifact, never a repository page.
       expect(body.files.map(file => file.relativePath))
-        .not.toContain('src/pages/detail.html');
-      expect(body.files.map(file => file.relativePath))
-        .not.toContain('pages/source/detail.html');
-      expect(body.files.map(file => file.relativePath))
-        .toContain('docs/Sources/case.html');
-      // Listing is the only thing that changes: assets stay reachable.
-      expect(body.assetPaths).toContain('src/pages/detail.html');
-      expect(body.assetPaths).toContain('pages/source/detail.html');
-      expect(body.assetPaths).toContain('docs/Sources/case.html');
+        .not.toContain('preview-dist/index.html');
+      expect(body.assetPaths).toContain('src/app.js');
+    });
 
-      const raw = await fetch(
-        `${base}/api/projects/${taskId}/git-context/raw/src/pages/detail.html`,
-      );
-      expect(raw.status).toBe(200);
+    it('lists repository source pages once a nested task directory holds src', async () => {
+      const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
+      await mkdir(path.join(taskRoot, 'app', 'src'), { recursive: true });
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+      };
+      expect(body.files.map(file => file.relativePath)).toContain('src/index.html');
+      expect(body.files.map(file => file.relativePath)).toContain('pages/source/detail.html');
     });
 
     it('serves object-cache HTML and resources without materializing them', async () => {

@@ -1086,6 +1086,15 @@ button.df-card-thumb:focus:not(:disabled) {
   line-height: 1;
   pointer-events: none;
 }
+/* Live preview-service frame: invisible until its first load so the cover
+   underneath keeps standing in, then it takes over the card thumb. */
+.df-preview-service-frame {
+  opacity: 0;
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.df-preview-service-frame[data-ready="true"] {
+  opacity: 1;
+}
 .df-card-title-row {
   position: relative;
   display: flex;
