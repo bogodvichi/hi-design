@@ -29,7 +29,6 @@ import { developmentResultMessage, recordDevelopmentResult } from '../storage/de
 import { checkRunnerOutput, assertCompiledOutputFile, CompiledArtifactInputsChangedError, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import { withCompiledOutputLock } from '../services/source-sync/compiled-output-lock.js';
 import type { SourceSyncRouteHost } from '../services/source-sync/host.js';
-import { SOURCE_SYNC_SUPERSEDED_BUILD_ERROR } from '../services/source-sync/scheduler.js';
 import {
   developerToolsGitContext,
   ensureProjectGitRuntimeCheckout,
@@ -533,6 +532,13 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const sourceSyncScope = toolGrant && ctx.sourceSync
       ? ctx.sourceSync.scopeForRun(toolGrant.runId)
       : null;
+    // A hidden source-sync run only folds a manual edit back into source. It
+    // never compiles, never registers a deliverable and never starts a
+    // preview, so every mutating action is refused for its run token.
+    if (method === 'post' && sourceSyncScope) {
+      return ctx.http.sendApiError(res, 403, 'FORBIDDEN',
+        'A source sync run edits source only; it must not compile, build, or start a preview.');
+    }
     const key = sourceSyncScope?.visibleConversationId ?? conversation.id;
     const developmentRunId = sourceSyncScope ? undefined : body?.runId;
     const statusRunId = sourceSyncScope
@@ -912,30 +918,19 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           // Mirroring the runner output tree into the task directory and a
           // manual edit of that tree replace the same bytes, so they queue.
           return await withCompiledOutputLock(root, async () => {
-            // A hidden source-sync run edited runner source itself. Mirroring
-            // the task directory back first would push the older task copy
-            // over the change the agent just made.
-            if (runtimeRoot && !sourceSyncScope) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
-            if (sourceSyncScope && ctx.sourceSync
-              && ctx.sourceSync.beforeBuildComplete(project.id, sourceSyncScope.jobId) === 'superseded') {
-              return await finish(
-                await ctx.developerTools.failBuild(key, root, body.buildId, SOURCE_SYNC_SUPERSEDED_BUILD_ERROR),
-                'build',
-              );
-            }
+            if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
             const status = await ctx.developerTools.completeBuild(
               key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined, toolGrant?.runId,
             );
             const completedBuild = status.build;
             if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
             ctx.onBuildCompleted?.(project.id, completedBuild);
-            await ctx.sourceSync?.afterBuildComplete(project.id, sourceSyncScope?.jobId);
+            await ctx.sourceSync?.afterBuildComplete(project.id);
             return await finish(status, 'build');
           });
         }
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
-          if (sourceSyncScope) ctx.sourceSync?.jobFailed(project.id, sourceSyncScope.jobId, body.error);
           return await finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }

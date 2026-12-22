@@ -12,6 +12,7 @@ const status = {
   state: 'pending',
   file: 'preview-dist/index.html',
   pendingEdits: 1,
+  awaitingCompile: false,
   lastError: null,
   lastCompletedAt: null,
 };

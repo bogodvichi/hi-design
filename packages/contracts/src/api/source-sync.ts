@@ -6,7 +6,8 @@
  * deliverable: the change has to reach the runner source and be recompiled,
  * otherwise the next compile silently drops it. The daemon therefore records
  * every such save, folds a burst of saves into one net change, and hands that
- * net change to an agent that edits source and rebuilds.
+ * net change to an agent that edits source. Compiling stays the user's call:
+ * source sync never starts a build on its own.
  */
 
 /** Conversation id prefix of the hidden sessions source sync runs in. */
@@ -23,7 +24,7 @@ export function isSourceSyncConversationId(conversationId: string): boolean {
 /**
  * `idle` — nothing to sync.
  * `pending` — manual edits are waiting for the quiet window to close.
- * `running` — a hidden agent run is editing source and rebuilding.
+ * `running` — a hidden agent run is editing source.
  * `failed` — the last attempt failed; the net change is still pending.
  */
 export type SourceSyncState = 'idle' | 'pending' | 'running' | 'failed';
@@ -36,6 +37,11 @@ export interface SourceSyncStatus {
   file: string | null;
   /** Compiled outputs whose net change has not been acknowledged by a build. */
   pendingEdits: number;
+  /**
+   * True once source carries a change this deliverable does not. Source sync
+   * never compiles: it only reports that a compile would now apply the change.
+   */
+  awaitingCompile: boolean;
   lastError: string | null;
   lastCompletedAt: number | null;
 }

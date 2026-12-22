@@ -19,8 +19,8 @@ interface Harness {
   disk: Map<string, string>;
   supported: { value: boolean };
   service: SourceSyncService;
-  /** Behaviour of the hidden run; the default rebuilds and confirms. */
-  onRun: (job: SourceSyncJob) => Promise<void>;
+  /** Behaviour of the hidden run; the default folds the change into source. */
+  onRun: (job: SourceSyncJob) => Promise<void | 'postpone'>;
   /** Advance the injected clock and fire every timer that came due. */
   advance: (ms: number) => Promise<void>;
   /** Let in-flight work settle without moving the clock. */
@@ -48,8 +48,9 @@ function createHarness(overrides: Partial<SourceSyncSchedulerDeps> = {}): Harnes
     service: null as unknown as SourceSyncService,
     onRun: async (job: SourceSyncJob) => {
       jobs.push(job);
-      for (const entry of job.files) disk.set(entry.file, 'built');
-      await harness.service.afterBuildComplete(job.projectId, job.jobId);
+      // Source sync never compiles: a successful run only settles the change
+      // it folded into source.
+      harness.service.afterSourceSync(job.projectId, job.jobId);
     },
     settle,
     advance: async (ms: number) => {
@@ -139,8 +140,7 @@ describe('source sync scheduler', () => {
     harness.onRun = async job => {
       harness.jobs.push(job);
       await started;
-      harness.disk.set(file, 'built');
-      await harness.service.afterBuildComplete('task', job.jobId);
+      harness.service.afterSourceSync('task', job.jobId);
     };
 
     harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });
@@ -158,29 +158,35 @@ describe('source sync scheduler', () => {
 
     harness.onRun = async job => {
       harness.jobs.push(job);
-      harness.disk.set(file, 'built-again');
-      await harness.service.afterBuildComplete('task', job.jobId);
+      harness.service.afterSourceSync('task', job.jobId);
     };
     await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
     expect(harness.jobs).toHaveLength(2);
     // The second run carries the whole net change, including the edit the
     // first run never saw.
     expect(harness.jobs[1]!.files[0]!.diff.diff).toContain('+c');
-    expect(harness.service.status('task')).toMatchObject({ state: 'idle', pendingEdits: 0 });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: true,
+    });
   });
 
-  it('refuses a build whose inputs moved and re-queues instead of failing', async () => {
+  it('re-queues the change without failing when a visible build owns the deliverable', async () => {
     const harness = createHarness();
     harness.onRun = async job => {
       harness.jobs.push(job);
-      harness.service.recordEdit('task', { file, baseContent: 'b', nextContent: 'c' });
-      expect(harness.service.beforeBuildComplete('task', job.jobId)).toBe('superseded');
+      return 'postpone';
     };
 
     harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });
     await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
     expect(harness.jobs).toHaveLength(1);
-    expect(harness.service.status('task')).toMatchObject({ state: 'pending', lastError: null });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'pending',
+      lastError: null,
+      pendingEdits: 1,
+    });
 
     await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
     expect(harness.jobs).toHaveLength(2);
@@ -202,24 +208,27 @@ describe('source sync scheduler', () => {
 
     harness.onRun = async job => {
       harness.jobs.push(job);
-      harness.disk.set(file, 'built');
-      await harness.service.afterBuildComplete('task', job.jobId);
+      harness.service.afterSourceSync('task', job.jobId);
     };
     expect(harness.service.retry('task')).toMatchObject({ state: 'running', lastError: null });
     await harness.settle();
     expect(harness.jobs).toHaveLength(2);
-    expect(harness.service.status('task').state).toBe('idle');
+    expect(harness.service.status('task')).toMatchObject({ state: 'idle', awaitingCompile: true });
   });
 
-  it('reports a run that never rebuilt the deliverable as a failure', async () => {
+  it('settles a run that never rebuilt the deliverable and only reports the compile', async () => {
     const harness = createHarness();
-    harness.onRun = async job => { harness.jobs.push(job); };
     harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });
     await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
+    expect(harness.jobs).toHaveLength(1);
     expect(harness.service.status('task')).toMatchObject({
-      state: 'failed',
-      lastError: 'Source sync finished without rebuilding the deliverable',
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: true,
+      lastError: null,
     });
+    // Nothing rebuilt the deliverable on its own.
+    expect(harness.disk.size).toBe(0);
   });
 
   it('hands a pending change to a visible session instead of a hidden run', async () => {
@@ -231,7 +240,11 @@ describe('source sync scheduler', () => {
 
     await harness.advance(SOURCE_SYNC_MAX_WAIT_MS);
     expect(harness.jobs).toHaveLength(0);
-    expect(harness.service.status('task')).toMatchObject({ state: 'idle', pendingEdits: 0 });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: true,
+    });
   });
 
   it('refuses to flush while a hidden run owns the change', async () => {
@@ -253,20 +266,51 @@ describe('source sync scheduler', () => {
     await harness.service.flush('task');
     harness.disk.set(file, 'built');
     await harness.service.afterBuildComplete('task');
-    expect(harness.service.status('task')).toMatchObject({ state: 'idle', pendingEdits: 0 });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: false,
+    });
+  });
+
+  it('clears the compile hint once a registered build mirrors the output', async () => {
+    const harness = createHarness();
+    harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });
+    await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
+    expect(harness.service.status('task').awaitingCompile).toBe(true);
+
+    harness.disk.set(file, 'built');
+    await harness.service.afterBuildComplete('task');
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: false,
+    });
   });
 
   it('gives a flushed change back to a hidden run when the caller cannot send it', async () => {
     const harness = createHarness();
     harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });
     expect((await harness.service.flush('task')).flushed).toBe(true);
-    expect(harness.service.status('task')).toMatchObject({ state: 'idle', pendingEdits: 0 });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: true,
+    });
 
-    expect(harness.service.release('task')).toMatchObject({ state: 'pending', pendingEdits: 1 });
+    expect(harness.service.release('task')).toMatchObject({
+      state: 'pending',
+      pendingEdits: 1,
+      awaitingCompile: false,
+    });
     await harness.advance(SOURCE_SYNC_QUIET_WINDOW_MS);
     expect(harness.jobs).toHaveLength(1);
     expect(harness.jobs[0]!.files[0]!.diff.diff).toContain('+b');
-    expect(harness.service.status('task')).toMatchObject({ state: 'idle', pendingEdits: 0 });
+    expect(harness.service.status('task')).toMatchObject({
+      state: 'idle',
+      pendingEdits: 0,
+      awaitingCompile: true,
+    });
   });
 
   it('keeps a hand-off that is still outstanding while another run is going', async () => {
@@ -276,8 +320,7 @@ describe('source sync scheduler', () => {
     harness.onRun = async job => {
       harness.jobs.push(job);
       await started;
-      harness.disk.set(file, 'built');
-      await harness.service.afterBuildComplete('task', job.jobId);
+      harness.service.afterSourceSync('task', job.jobId);
     };
 
     harness.service.recordEdit('task', { file, baseContent: 'a', nextContent: 'b' });

@@ -103,11 +103,11 @@ const execFileAsync = promisify(execFile);
 const GIT_CONTEXT_LIST_TIMEOUT_MS = 60_000;
 const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
 /**
- * Compiled output can be copied into the task directory and then belongs to
- * the task file surface. While it still comes from repository context it is
- * never a repository page, even when a repository happens to track it.
+ * A `preview-dist` directory at any depth is a compiled deliverable. It is an
+ * ordinary task-directory artifact, so it takes part in no repository action
+ * even when a repository happens to track the same path.
  */
-const GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS = new Set(['preview-dist']);
+const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -209,19 +209,17 @@ function hasGitContextReservedSegment(relativePath: string): boolean {
   ));
 }
 
-/** Whether a repository-context HTML path is hidden from the page surface. */
-function isHiddenGitContextPagePath(relativePath: string): boolean {
-  const normalized = relativePath.replaceAll('\\', '/');
-  return GIT_CONTEXT_HTML_PATTERN.test(normalized)
-    && normalized.split('/').some(segment => (
-      GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS.has(segment.toLowerCase())
-    ));
+/** Whether any segment of a repository-relative path is a `preview-dist` directory. */
+function hasPreviewDistSegment(relativePath: string): boolean {
+  return relativePath.replaceAll('\\', '/').split('/').some(segment => (
+    PREVIEW_DIST_DIRECTORY_NAMES.has(segment.toLowerCase())
+  ));
 }
 
 /** Every HTML path that may be exposed as a repository page. */
 function isGitContextPagePath(relativePath: string): boolean {
   return GIT_CONTEXT_HTML_PATTERN.test(relativePath)
-    && !isHiddenGitContextPagePath(relativePath);
+    && !hasPreviewDistSegment(relativePath);
 }
 
 function pathContains(parent: string, child: string): boolean {
@@ -296,6 +294,9 @@ function gitContextPathKey(relativePath: string): string {
 
 /** Whether a runner-relative path lives under a top-level output directory. */
 function isRunnerOutputPath(relativePath: string): boolean {
+  // A compiled deliverable is never repository context, so the runner never
+  // serves it through the repository surface.
+  if (hasPreviewDistSegment(relativePath)) return false;
   const segments = relativePath.split('/').filter(Boolean);
   if (segments.length < 2) return false;
   if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segments[0]!.toLowerCase())) return false;
@@ -319,6 +320,7 @@ async function listRunnerOutputPaths(runnerRoot: string): Promise<string[]> {
       if (entry.isSymbolicLink()) continue;
       const name = entry.name.toLowerCase();
       if (GIT_CONTEXT_OUTPUT_EXCLUDED_SEGMENTS.has(name)) continue;
+      if (PREVIEW_DIST_DIRECTORY_NAMES.has(name)) continue;
       const relative = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative);
       else if (entry.isFile()) collected.push(relative);
@@ -327,7 +329,9 @@ async function listRunnerOutputPaths(runnerRoot: string): Promise<string[]> {
   for (const entry of await readdir(runnerRoot, { withFileTypes: true }).catch(() => [])) {
     if (collected.length >= GIT_CONTEXT_OUTPUT_LIST_LIMIT) break;
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+    const name = entry.name.toLowerCase();
+    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(name)) continue;
+    if (PREVIEW_DIST_DIRECTORY_NAMES.has(name)) continue;
     await walk(path.join(runnerRoot, entry.name), entry.name);
   }
   return collected;
@@ -362,7 +366,7 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
     .filter(relativePath => !hasGitContextReservedSegment(relativePath));
   const outputPaths = await listRunnerOutputPaths(runnerRoot);
   const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths])
-    .filter(relativePath => !isHiddenGitContextPagePath(relativePath));
+    .filter(relativePath => !hasPreviewDistSegment(relativePath));
   const listed = await Promise.all(listedPaths
     .filter(relativePath => isGitContextPagePath(relativePath))
     .map(async (relativePath) => {
@@ -397,7 +401,7 @@ async function listObjectContextFiles(
   ]);
   const visible = entries.filter(entry => !hasGitContextReservedSegment(entry.path));
   const assetPaths = uniqueSortedPaths(visible.map(entry => entry.path))
-    .filter(relativePath => !isHiddenGitContextPagePath(relativePath));
+    .filter(relativePath => !hasPreviewDistSegment(relativePath));
   return {
     files: visible
       .filter(entry => isGitContextPagePath(entry.path))
@@ -434,7 +438,7 @@ function mergeContextListings(
     assetPaths: uniqueSortedPaths([
       ...(objectListing?.assetPaths ?? []),
       ...(runnerListing?.assetPaths ?? []),
-    ]).filter(relativePath => !isHiddenGitContextPagePath(relativePath)),
+    ]).filter(relativePath => !hasPreviewDistSegment(relativePath)),
   };
 }
 
@@ -1011,10 +1015,11 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       || !relativePath
       || hasGitContextReservedSegment(relativePath)
     ) return fail(400, 'INVALID_REQUEST');
-    // A stale card or a guessed URL must not reopen a repository page that
-    // the listing deliberately hides. Task-directory copies use the ordinary
-    // task file routes and are unaffected.
-    if (isHiddenGitContextPagePath(relativePath)) return fail(404, 'FILE_NOT_FOUND');
+    // A stale card or a guessed URL must not reopen anything under
+    // `preview-dist`: it is a compiled deliverable the task directory owns,
+    // never repository context. Task-directory copies use the ordinary task
+    // file routes and are unaffected.
+    if (hasPreviewDistSegment(relativePath)) return fail(404, 'FILE_NOT_FOUND');
     try {
       // An invalid existing runner is never bypassed through committed bytes:
       // doing so could make a broken runner appear healthy while hiding local

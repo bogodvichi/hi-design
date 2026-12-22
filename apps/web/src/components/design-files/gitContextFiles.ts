@@ -16,16 +16,24 @@ export function isGitContextFile(file: ProjectFile): boolean {
 const GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS = new Set(['preview-dist']);
 
 /**
+ * A `preview-dist` path at any depth is a compiled deliverable, never
+ * repository context. The task directory owns it, so it takes part in no
+ * repository action even when a repository happens to hold the same path.
+ */
+export function isPreviewDistPath(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/gu, '/');
+  return normalized.split('/').some((segment) => (
+    GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS.has(segment.toLowerCase())
+  ));
+}
+
+/**
  * Repository-context output is never a repository page. Once the same path is
  * copied into the task directory it is an ordinary task file and this helper
  * is not consulted for it.
  */
 export function isHiddenGitContextPagePath(relativePath: string): boolean {
-  const normalized = relativePath.replace(/\\/gu, '/');
-  return /\.html?$/iu.test(normalized)
-    && normalized.split('/').some((segment) => (
-      GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS.has(segment.toLowerCase())
-    ));
+  return /\.html?$/iu.test(relativePath) && isPreviewDistPath(relativePath);
 }
 
 /**

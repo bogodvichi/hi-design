@@ -9,7 +9,7 @@ export interface SourceSyncHiddenRunInput {
   projectId: string;
   /** Hidden conversation the run lives in. */
   conversationId: string;
-  /** Conversation whose compile receipt and deliverable this run updates. */
+  /** Conversation whose agent and build state this run follows. */
   visibleConversationId: string;
   jobId: string;
   prompt: string;
@@ -23,33 +23,23 @@ export interface SourceSyncServiceDeps {
   resolveVisibleConversationId(projectId: string): string | null;
   /** A visible build already owns the deliverable receipt. */
   isBuildInFlight(projectId: string, conversationId: string): Promise<boolean>;
-  /** Pre-create the build receipt the hidden run must complete. */
-  beginBuild(projectId: string, conversationId: string): Promise<{ id: string } | null>;
   startHiddenRun(input: SourceSyncHiddenRunInput): Promise<void>;
   /** Copy runner source changes back into the task directory. */
   writeback(projectId: string): Promise<void>;
   scopeForRun(runId: string): SourceSyncRunScope | null;
-  daemonUrl(): string;
-  platform?: NodeJS.Platform | undefined;
 }
 
 export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSyncRouteHost {
-  const activeHiddenJobs = new Map<string, string>();
-  const deferredBuildCompletions = new Set<string>();
-
   const runJob = async (job: SourceSyncJob): Promise<void | 'postpone'> => {
     const context = deps.gitContext(job.projectId);
     if (!context) throw new Error('The linked Git branch is no longer available');
     const visibleConversationId = deps.resolveVisibleConversationId(job.projectId);
-    if (!visibleConversationId) throw new Error('The task has no conversation to register the deliverable in');
-    // A visible build already owns the receipt: taking it over would make the
-    // user's own compile fail with a stale build id.
+    if (!visibleConversationId) throw new Error('The task has no conversation whose agent can edit source');
+    // A visible build already owns the deliverable: starting a hidden run now
+    // would make the user's own compile fail against a replaced build id.
     if (await deps.isBuildInFlight(job.projectId, visibleConversationId)) return 'postpone';
-    const build = await deps.beginBuild(job.projectId, visibleConversationId);
-    if (!build) return 'postpone';
     let runFailed = false;
     let runError: unknown;
-    activeHiddenJobs.set(job.projectId, job.jobId);
     try {
       await deps.startHiddenRun({
         projectId: job.projectId,
@@ -57,14 +47,9 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
         visibleConversationId,
         jobId: job.jobId,
         prompt: sourceSyncPrompt({
-          taskId: job.projectId,
-          conversationId: sourceSyncConversationId(job.projectId),
           taskRoot: context.taskRoot,
           runtimeRoot: context.runtimeRoot,
-          daemonUrl: deps.daemonUrl(),
-          buildId: build.id,
           files: job.files,
-          platform: deps.platform,
         }),
       });
     } catch (error) {
@@ -82,30 +67,21 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
       writebackFailed = true;
       writebackError = error;
     }
-    try {
-      if (runFailed && writebackFailed) {
-        const runMessage = runError instanceof Error ? runError.message : String(runError);
-        const writebackMessage = writebackError instanceof Error
-          ? writebackError.message
-          : String(writebackError);
-        throw new AggregateError(
-          [runError, writebackError],
-          `Source sync run failed: ${runMessage}; runner writeback failed: ${writebackMessage}`,
-        );
-      }
-      if (runFailed) throw runError;
-      if (writebackFailed) throw writebackError;
-      // Settling the scheduler is deliberately last: a build that completed
-      // before a failed writeback must stay pending and retryable.
-      if (deferredBuildCompletions.has(job.projectId)) {
-        await scheduler.afterBuildComplete(job.projectId, job.jobId);
-      }
-    } finally {
-      if (activeHiddenJobs.get(job.projectId) === job.jobId) {
-        activeHiddenJobs.delete(job.projectId);
-      }
-      deferredBuildCompletions.delete(job.projectId);
+    if (runFailed && writebackFailed) {
+      const runMessage = runError instanceof Error ? runError.message : String(runError);
+      const writebackMessage = writebackError instanceof Error
+        ? writebackError.message
+        : String(writebackError);
+      throw new AggregateError(
+        [runError, writebackError],
+        `Source sync run failed: ${runMessage}; runner writeback failed: ${writebackMessage}`,
+      );
     }
+    if (runFailed) throw runError;
+    if (writebackFailed) throw writebackError;
+    // Settling the scheduler is deliberately last: a change whose writeback
+    // failed must stay pending and retryable.
+    scheduler.afterSourceSync(job.projectId, job.jobId);
   };
 
   const scheduler = createSourceSyncScheduler({
@@ -122,17 +98,7 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
     flush: scheduler.flush,
     release: scheduler.release,
     retry: scheduler.retry,
-    beforeBuildComplete: scheduler.beforeBuildComplete,
-    async afterBuildComplete(projectId, jobId) {
-      if (jobId && activeHiddenJobs.get(projectId) === jobId) {
-        // The hidden run still has to write its runner edits back. Settling
-        // now would prune the retryable change before that write succeeds.
-        deferredBuildCompletions.add(projectId);
-        return;
-      }
-      await scheduler.afterBuildComplete(projectId, jobId);
-    },
-    jobFailed: scheduler.jobFailed,
+    afterBuildComplete: scheduler.afterBuildComplete,
     forget: scheduler.forget,
     scopeForRun: deps.scopeForRun,
   };

@@ -21,14 +21,10 @@ export interface SourceSyncRouteHost {
   release(projectId: string): SourceSyncStatus;
   retry(projectId: string): SourceSyncStatus;
   /**
-   * Compare-and-swap gate for a hidden run's `build-complete`: mirroring the
-   * runner output tree would overwrite a newer manual edit.
+   * Settle tracked outputs after a registered build mirrored the task
+   * directory. Source sync never builds, so this is only ever a user action.
    */
-  beforeBuildComplete(projectId: string, jobId: string): 'proceed' | 'superseded';
-  /** Settle tracked outputs after any build mirrored the task directory. */
-  afterBuildComplete(projectId: string, jobId?: string): Promise<void>;
-  /** Record why a hidden run's build failed. */
-  jobFailed(projectId: string, jobId: string, error: string): void;
+  afterBuildComplete(projectId: string): Promise<void>;
   /** Drop everything a deleted task left behind. */
   forget(projectId: string): void;
   /** Private identity of a hidden run, or null for every other run. */

@@ -9570,16 +9570,6 @@ const sourceSync = createSourceSyncService({
     if (!context) return false;
     return isCompiledArtifactBuilding(context.taskRoot, conversationId);
   },
-  beginBuild: async (projectId, conversationId) => {
-    const context = sourceSyncTaskContext(projectId);
-    if (!context) return null;
-    // A build that already owns this conversation's receipt must keep it: the
-    // user's own compile would fail against a replaced build id.
-    const current = await developerTools.status(conversationId, context.taskRoot, context.runtimeRoot);
-    if (current.build?.status === 'building') return null;
-    const started = await developerTools.beginBuild(conversationId, context.taskRoot, undefined, context.runtimeRoot);
-    return started.build ? { id: started.build.id } : null;
-  },
   startHiddenRun: async input => {
     const appConfig = await readAppConfig(RUNTIME_DATA_DIR);
     // The hidden run must edit source with the agent the user is already
@@ -9658,22 +9648,6 @@ const sourceSync = createSourceSyncService({
       }
     } finally {
       releaseSourceSyncRun(run);
-      // A hidden run that ends without registering its compile would leave the
-      // visible conversation's receipt building forever.
-      const context = sourceSyncTaskContext(input.projectId);
-      if (context) {
-        const status = await developerTools
-          .status(input.visibleConversationId, context.taskRoot, context.runtimeRoot)
-          .catch(() => null);
-        if (status?.build?.status === 'building') {
-          await developerTools.failBuild(
-            input.visibleConversationId,
-            context.taskRoot,
-            status.build.id,
-            'Source sync ended without a completed compile',
-          ).catch(() => {});
-        }
-      }
     }
   },
   // The agent edits source in the runner; the task directory is the record of
@@ -9697,8 +9671,6 @@ const sourceSync = createSourceSyncService({
     });
   },
   scopeForRun: runId => getSourceSyncRunScope(design.runs.get(runId)),
-  daemonUrl: () => daemonUrl,
-  platform: process.platform,
 });
 const projectRouteResult = registerProjectRoutes(app, {
     sourceSync,

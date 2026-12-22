@@ -336,7 +336,7 @@ describe('git runner writeback', () => {
     }
   });
 
-  it('refreshes compiled deliverables the task directory already owns', async () => {
+  it('never copies a runner build tree into the task directory', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     const taskFiles: Record<string, string> = {
       'preview-dist/index.html': '<h1>old</h1>\n',
@@ -360,12 +360,13 @@ describe('git runner writeback', () => {
 
     const result = await reconcile();
 
-    expect(result.written).toEqual(['preview-dist/assets/app.js', 'preview-dist/index.html']);
+    // Compiled deliverables reach the task directory only when a registered
+    // build mirrors them, never through a runner reconciliation.
+    expect(result.written).toEqual([]);
     expect(result.complete).toBe(true);
-    expect(await read(path.join(taskRoot, 'preview-dist', 'index.html'))).toBe('<h1>new</h1>\n');
+    expect(await read(path.join(taskRoot, 'preview-dist', 'index.html'))).toBe('<h1>old</h1>\n');
     expect(await read(path.join(taskRoot, 'preview-dist', 'assets', 'app.js')))
-      .toBe('console.log("new");\n');
-    // A build the task directory never held is not imported wholesale.
+      .toBe('console.log("old");\n');
     expect(await exists(path.join(taskRoot, 'preview-dist', 'only-runner.html'))).toBe(false);
   });
 });

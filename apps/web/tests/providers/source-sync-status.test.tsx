@@ -18,6 +18,7 @@ const status = (state: 'idle' | 'pending' | 'running' | 'failed') => ({
   state,
   file: 'preview-dist/index.html',
   pendingEdits: state === 'idle' ? 0 : 1,
+  awaitingCompile: false,
   lastError: null,
   lastCompletedAt: null,
 });

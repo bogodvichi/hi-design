@@ -5,8 +5,6 @@ import { computeNetDiff, type NetDiffResult } from './net-diff.js';
 export const SOURCE_SYNC_QUIET_WINDOW_MS = 8_000;
 /** A continuous stream of saves still starts one run after this long. */
 export const SOURCE_SYNC_MAX_WAIT_MS = 45_000;
-/** Build error reported to the agent when a newer manual edit invalidated its build. */
-export const SOURCE_SYNC_SUPERSEDED_BUILD_ERROR = 'source-sync-superseded';
 
 export interface SourceSyncEdit {
   /** Canonical task-relative compiled output, e.g. `preview-dist/index.html`. */
@@ -63,15 +61,13 @@ export interface SourceSyncService {
   /** Start a hidden run right now, whatever the quiet window says. */
   retry(projectId: string): SourceSyncStatus;
   /**
-   * Compare-and-swap gate for a hidden run's `build-complete`. Mirroring the
-   * runner output tree would overwrite a newer manual edit, so a job whose
-   * inputs moved must not complete.
+   * Settle the change a hidden run folded into source. Source sync never
+   * compiles: the deliverable keeps the hand edit until the user builds, and
+   * the status only reports that a build would now apply the change.
    */
-  beforeBuildComplete(projectId: string, jobId: string): 'proceed' | 'superseded';
-  /** Settle tracked outputs after any build mirrored the task directory. */
-  afterBuildComplete(projectId: string, jobId?: string): Promise<void>;
-  /** Record why a hidden run's build failed. */
-  jobFailed(projectId: string, jobId: string, error: string): void;
+  afterSourceSync(projectId: string, jobId: string): void;
+  /** Settle tracked outputs after a registered build mirrored the task directory. */
+  afterBuildComplete(projectId: string): Promise<void>;
   /** Drop everything a deleted task left behind. */
   forget(projectId: string): void;
 }
@@ -88,10 +84,6 @@ interface RunningJob {
   jobId: string;
   revision: number;
   files: string[];
-  /** A `build-complete` for this job was accepted. */
-  confirmed: boolean;
-  /** A `build-complete` for this job was rejected because inputs moved. */
-  superseded: boolean;
 }
 
 interface HandedOffEntry {
@@ -99,6 +91,8 @@ interface HandedOffEntry {
   tracked: TrackedFile;
   /** Revision the entry was acked at before the flush took it. */
   ackedRevision: number;
+  /** `awaitingCompile` before the flush took the change. */
+  awaitingCompile: boolean;
 }
 
 interface ProjectState {
@@ -111,6 +105,8 @@ interface ProjectState {
   lastError: string | null;
   lastCompletedAt: number | null;
   lastFile: string | null;
+  /** Source carries a change the deliverable does not; compiling is the user's call. */
+  awaitingCompile: boolean;
   /** What the last flush took, until a caller takes it back or a build settles it. */
   handOff: HandedOffEntry[] | null;
 }
@@ -137,6 +133,7 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
         lastError: null,
         lastCompletedAt: null,
         lastFile: null,
+        awaitingCompile: false,
         handOff: null,
       };
       states.set(projectId, state);
@@ -178,7 +175,15 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
     const supported = deps.supported ? deps.supported(projectId) : true;
     const state = states.get(projectId);
     if (!state) {
-      return { supported, state: 'idle', file: null, pendingEdits: 0, lastError: null, lastCompletedAt: null };
+      return {
+        supported,
+        state: 'idle',
+        file: null,
+        pendingEdits: 0,
+        awaitingCompile: false,
+        lastError: null,
+        lastCompletedAt: null,
+      };
     }
     const pending = pendingEntries(state);
     const name: SourceSyncState = state.running
@@ -191,6 +196,7 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
       state: name,
       file: state.running?.files[0] ?? pending[0]?.file ?? state.lastFile,
       pendingEdits: pending.length,
+      awaitingCompile: state.awaitingCompile,
       lastError: state.lastError,
       lastCompletedAt: state.lastCompletedAt,
     };
@@ -216,8 +222,6 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
       jobId: job.jobId,
       revision,
       files: files.map(entry => entry.file),
-      confirmed: false,
-      superseded: false,
     };
     state.pendingSince = null;
     state.lastError = null;
@@ -226,12 +230,10 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
     try {
       const outcome = await deps.runJob(job);
       if (state.running?.jobId !== job.jobId) return;
-      if (outcome === 'postpone' || state.running.superseded) {
-        // The run did nothing wrong: a newer manual edit landed mid-build and
-        // the whole net change has to go through a fresh run.
+      if (outcome === 'postpone') {
+        // The run did nothing wrong: a visible build already owns the
+        // deliverable receipt, so the net change goes back into the queue.
         requeue = true;
-      } else if (!state.running.confirmed) {
-        throw new Error('Source sync finished without rebuilding the deliverable');
       } else {
         succeeded = true;
         state.lastCompletedAt = now();
@@ -301,10 +303,19 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
       // be able to hand it back, otherwise the next compile drops the edit
       // nobody took.
       const handedOff = new Set(files.map(entry => entry.file));
+      const previousAwaitingCompile = state.awaitingCompile;
       state.handOff = entries
         .filter(({ file }) => handedOff.has(file))
-        .map(({ file, tracked }) => ({ file, tracked, ackedRevision: tracked.ackedRevision }));
+        .map(({ file, tracked }) => ({
+          file,
+          tracked,
+          ackedRevision: tracked.ackedRevision,
+          awaitingCompile: previousAwaitingCompile,
+        }));
       for (const { tracked } of entries) tracked.ackedRevision = tracked.latestRevision;
+      // The caller's session is about to edit source, so the deliverable is
+      // behind it from here on. Nothing compiles on its own.
+      state.awaitingCompile = true;
       return {
         status: statusOf(projectId),
         flushed: true,
@@ -321,10 +332,12 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
       if (!state || !handOff) return statusOf(projectId);
       for (const { file, tracked, ackedRevision } of handOff) {
         // A build that already mirrored the deliverable settled the entry, and
-        // a newer run owns whatever it rebuilt; only a hand-off nobody took
-        // goes back into the queue.
+        // a run that already folded it into source owns it; only a hand-off
+        // nobody took goes back into the queue.
         if (state.files.get(file) !== tracked) continue;
         tracked.ackedRevision = Math.min(tracked.ackedRevision, ackedRevision);
+        // Nothing reached source after all, so the hint has to go back too.
+        state.awaitingCompile = handOff[0]!.awaitingCompile;
       }
       // A run that is already going re-arms whatever is still pending once it
       // settles, so the hand-off survives it instead of being dropped.
@@ -341,21 +354,21 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
       if (!state.running) void startJob(state);
       return statusOf(projectId);
     },
-    beforeBuildComplete(projectId, jobId) {
+    afterSourceSync(projectId, jobId) {
       const state = states.get(projectId);
-      const job = state?.running;
-      if (!state || !job || job.jobId !== jobId) return 'proceed';
-      const superseded = job.files.some(file => {
-        const tracked = state.files.get(file);
-        return tracked ? tracked.latestRevision > job.revision : false;
-      });
-      if (superseded) job.superseded = true;
-      return superseded ? 'superseded' : 'proceed';
+      if (!state || state.running?.jobId !== jobId) return;
+      // Source now carries everything this run acknowledged. Saves that landed
+      // while it ran stay pending on top of it, and the deliverable keeps its
+      // hand edit until the user decides to compile.
+      for (const tracked of state.files.values()) {
+        if (tracked.latestRevision <= tracked.ackedRevision) tracked.baseContent = tracked.latestContent;
+      }
+      pruneSettled(state);
+      state.awaitingCompile = true;
     },
-    async afterBuildComplete(projectId, jobId) {
+    async afterBuildComplete(projectId) {
       const state = states.get(projectId);
       if (!state) return;
-      if (jobId && state.running?.jobId === jobId) state.running.confirmed = true;
       let stillPending = false;
       for (const [file, tracked] of [...state.files]) {
         const disk = await deps.readTaskFile(projectId, file);
@@ -367,12 +380,10 @@ export function createSourceSyncScheduler(deps: SourceSyncSchedulerDeps): Source
         if (tracked.baseContent !== tracked.latestContent) stillPending = true;
       }
       pruneSettled(state);
+      // A registered build produced this deliverable, so source and output
+      // agree again until the next manual edit.
+      state.awaitingCompile = false;
       if (stillPending && !state.running) arm(state);
-    },
-    jobFailed(projectId, jobId, error) {
-      const state = states.get(projectId);
-      if (!state || state.running?.jobId !== jobId) return;
-      state.lastError = error.slice(0, 4096);
     },
     forget(projectId) {
       const state = states.get(projectId);

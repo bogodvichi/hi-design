@@ -194,7 +194,7 @@ import {
   type PreviewAssetAccess,
 } from './project-preview-assets';
 import { createCombinedPreviewAssetIndex } from './git-context-preview-assets';
-import { isGitContextFile } from './design-files/gitContextFiles';
+import { isGitContextFile, isPreviewDistPath } from './design-files/gitContextFiles';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
@@ -7621,7 +7621,11 @@ function HtmlViewer({
  manualEditEntryAllowed?: boolean;
 }) {
   const { locale, t } = useI18n();
-  const gitContextFile = isGitContextFile(file);
+  // A `preview-dist` path is a compiled deliverable the task directory owns. It
+  // is an ordinary task file and never repository context, whatever a
+  // repository happens to track at the same path.
+  const previewDistFile = isPreviewDistPath(file.path || file.name);
+  const gitContextFile = isGitContextFile(file) && !previewDistFile;
   // Repository-context and task-directory files can intentionally have the
   // same relative path. Keep internal keep-alive/preview identities disjoint
   // while every API call continues to pass the real task id to projectId.
@@ -8104,10 +8108,10 @@ function HtmlViewer({
   });
   const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
     || vueShareCompileState === 'building';
-  // Hand-editing a compiled deliverable is only meaningful on the newest
-  // build: the next compile rewrites preview-dist, so an edit on a stale
-  // output would be dropped. The entry stays visible and hoverable with the
-  // reason, instead of silently doing nothing.
+  // Hand-editing a compiled deliverable is always allowed: the edit itself
+  // reaches source through source sync, so nothing about the build state may
+  // block it. A deliverable that no longer matches its source only earns a
+  // hint, never a gate and never a compile.
   const compiledOutputFile = isCompiledOutputHtmlPath(file.path || file.name);
   const compiledOutputBuildStatus = useDeveloperToolsStatus({
     projectId,
@@ -8116,8 +8120,6 @@ function HtmlViewer({
     active: compiledOutputFile && workspaceActive && !viewerOnly && Boolean(previewConversationId),
     interval: () => (compiledOutputBuildStatus.status?.build?.status === 'building' ? 2500 : 5000),
   });
-  const compiledOutputStale = compiledOutputFile
-    && compiledOutputBuildStatus.status?.build?.status === 'stale';
   const sourceSyncStatus = useSourceSyncStatus({
     projectId,
     workspaceContext,
@@ -8127,6 +8129,12 @@ function HtmlViewer({
       return state === 'running' || state === 'pending' ? 2000 : 10_000;
     },
   });
+  // The deliverable no longer matches the source behind it: a source-sync run
+  // already edited source, or the registered build was superseded. That is a
+  // hint only — the user decides when to compile.
+  const compiledOutputUpdateAvailable = compiledOutputFile
+    && (sourceSyncStatus.status?.awaitingCompile === true
+      || compiledOutputBuildStatus.status?.build?.status === 'stale');
   const retrySourceSync = useCallback(() => {
     const input = { projectId, workspaceContext };
     void requestSourceSyncRetry(projectId, workspaceContext)
@@ -9248,7 +9256,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     revisionIdentity: string;
     promise: Promise<string | null>;
   } | null>(null);
-  const runnerRevisionsRef = useRef<Map<string, string | null>>(new Map());
+  // Linked repository assets stay frozen at the bytes this viewer first read.
+  // A repository page is edited against the state it was opened with, so no
+  // later repository change is ever detected, rebased, or demanded.
+  const runnerLinkedTextRef = useRef<Map<string, string | null>>(new Map());
   const loadFullSource = (options?: { force?: boolean }): Promise<string | null> => {
     const revisionIdentity = currentSourceRevisionIdentityRef.current;
     const generation = manualSourceGeneration.current;
@@ -9268,14 +9279,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     const readSource = gitContextFile
       ? readProjectGitContextFile(projectId, file.name, {
           workspaceContext,
-        }).then((result) => {
-          if (!result) return null;
-          // The revision is the compare-and-swap base for the next save. Store
-          // it before publishing the bytes so an immediate edit cannot pair
-          // the new text with the previous revision.
-          runnerRevisionsRef.current.set(file.name, result.revision);
-          return result.content;
-        })
+        }).then((result) => (result ? result.content : null))
       : fetchProjectFileText(projectId, file.name, {
           cache: 'no-store',
           cacheBustKey,
@@ -9333,7 +9337,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setServerPoweredPreviewRequired(false);
     sourceRef.current = null;
     sourceFileKeyRef.current = null;
-    runnerRevisionsRef.current.clear();
+    runnerLinkedTextRef.current.clear();
     loadedSourceRevisionIdentityRef.current = null;
     fullSourceLoadInFlightRef.current = null;
     sourceEverLoadedRef.current = false;
@@ -9711,6 +9715,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     !drawOverlayOpen &&
     !isDeck;
 
+  // The reload key the repository-page load last acted on. A repository page
+  // is frozen at the state it was opened with, so only an explicit reload
+  // moves it onto newer repository bytes.
+  const lastReloadKeyRef = useRef(reloadKey);
+
   useEffect(() => {
     // Open HTML tabs stay mounted at the real viewport size. Keep refreshing
     // retained source snapshots in the background so activation is only a
@@ -9726,7 +9735,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const fileChanged = sourceFileKeyRef.current !== sourceFileKey;
       sourceFileKeyRef.current = sourceFileKey;
       if (fileChanged) {
-        runnerRevisionsRef.current.delete(file.name);
+        runnerLinkedTextRef.current.clear();
         sourceRef.current = null;
         setSource(null);
         setRoutingSource(null);
@@ -9735,6 +9744,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         lastGoodSourceForRoutingRef.current = null;
       }
       let cancelled = false;
+      // A repository page keeps the bytes it was opened with. This effect
+      // re-runs on every metadata, refresh, and workspace bump, and re-reading
+      // each time would silently move an open page onto newer repository
+      // content. Only a different file or an explicit reload reads again.
+      const reloadRequested = lastReloadKeyRef.current !== reloadKey;
+      lastReloadKeyRef.current = reloadKey;
+      if (!fileChanged && !reloadRequested && sourceRef.current !== null) {
+        return () => {
+          cancelled = true;
+        };
+      }
       const runnerGeneration = manualSourceGeneration.current;
       // Repository pages are always read in full from the repository-context
       // route. They must never enter the task's passive-preview or HTML
@@ -10546,15 +10566,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // decide which spelling shadows which. `null` while the task list is
   // unavailable: the preview then keeps the conservative repository-base
   // behavior instead of guessing an owner.
+  // `preview-dist` is a compiled deliverable the task directory owns. A
+  // repository that happens to hold the same path never contributes it here,
+  // so a repository page can never resolve one of its assets through it.
+  const gitContextPreviewAssetPaths = useMemo(
+    () => gitContextAssetPaths.filter(assetPath => !isPreviewDistPath(assetPath)),
+    [gitContextAssetPaths],
+  );
   const combinedPreviewAssetIndex = useMemo(() => (
     gitContextFile && projectFilePathSet !== null
       ? createCombinedPreviewAssetIndex({
           taskPaths: [...projectFilePathSet],
-          gitContextPaths: gitContextAssetPaths,
+          gitContextPaths: gitContextPreviewAssetPaths,
           caseInsensitivePaths: gitContextCaseInsensitivePaths,
         })
       : null
-  ), [gitContextFile, projectFilePathSet, gitContextAssetPaths, gitContextCaseInsensitivePaths]);
+  ), [gitContextFile, projectFilePathSet, gitContextPreviewAssetPaths, gitContextCaseInsensitivePaths]);
   // The membership view every HTML/CSS/JS rewrite helper consumes. Task-only
   // callers keep using `projectFilePathSet` so a virtual repository path can
   // never reach a task-directory operation.
@@ -14113,68 +14140,42 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // decides which source owns a linked path, so an already-taken-over task
   // file keeps using the ordinary task write.
   const runnerOwnedPath = (targetPath: string): boolean => (
-    gitContextFile && (
+    gitContextFile && !isPreviewDistPath(targetPath) && (
       targetPath === file.name
       || combinedPreviewAssetIndex?.resolve(targetPath)?.source === 'git-context'
     )
   );
 
   async function readRunnerLinkedText(targetPath: string): Promise<string | null> {
+    // The first read of a linked asset is the one this whole visit edits
+    // against: an open repository page never notices a later repository change.
+    const cached = runnerLinkedTextRef.current.get(targetPath);
+    if (cached !== undefined) return cached;
     const read = await readProjectGitContextFile(projectId, targetPath, { workspaceContext })
       .catch(() => null);
-    if (!read) return null;
-    runnerRevisionsRef.current.set(targetPath, read.revision);
-    return read.content;
+    const content = read?.content ?? null;
+    runnerLinkedTextRef.current.set(targetPath, content);
+    return content;
   }
 
   /**
    * Save a repository-context file. The daemon materializes a task-directory
    * copy and, when a runner exists, writes both sides as one atomic pair, so
-   * the page becomes a task page. The write is a compare-and-swap against the
-   * revision the edit was based on: repository context that changed in the
-   * meantime is reported as a conflict and the user's draft, history, and
-   * source stay untouched.
+   * the page becomes a task page. The write is unconditional: the page is
+   * edited against the state it was opened with, so a repository update can
+   * never turn a save into a conflict the user has to resolve.
    */
   async function saveRunnerSource(
     targetFile: string,
     next: string,
-    baseSource: string,
   ): Promise<{ ok: true } | { ok: false; message: string }> {
-    let expectedRevision = runnerRevisionsRef.current.get(targetFile);
-    if (expectedRevision === undefined) {
-      // This viewer never read the file through the repository-context route
-      // (a linked asset, or a read that failed). Re-read so the write carries
-      // a real revision, and never overwrite bytes the edit was not based on.
-      const latest = await readProjectGitContextFile(projectId, targetFile, { workspaceContext })
-        .catch(() => null);
-      if (!latest) return { ok: false, message: t('designFiles.gitContext.saveFailed') };
-      if (latest.content !== baseSource) {
-        return { ok: false, message: t('designFiles.gitContext.conflict') };
-      }
-      expectedRevision = latest.revision;
-      runnerRevisionsRef.current.set(targetFile, latest.revision);
-    }
-    const result = await writeProjectGitContextFile(
-      projectId,
-      targetFile,
-      next,
-      workspaceContext,
-      expectedRevision ? { expectedRevision } : {},
-    );
+    const result = await writeProjectGitContextFile(projectId, targetFile, next, workspaceContext);
     if (result.state === 'saved') {
-      runnerRevisionsRef.current.set(targetFile, result.file.revision);
+      runnerLinkedTextRef.current.set(targetFile, next);
       invalidateProjectFilesCache(projectId, workspaceContext);
       return { ok: true };
     }
-    // The stored base revision is deliberately left stale on conflict: every
-    // retry keeps failing until the user reloads the page, so a repository
-    // update can never be replaced by a draft that never saw it.
-    return {
-      ok: false,
-      message: result.state === 'conflict'
-        ? t('designFiles.gitContext.conflict')
-        : t('designFiles.gitContext.saveFailed'),
-    };
+    return { ok: false, message: t('designFiles.gitContext.saveFailed') };
   }
 
   async function copyManualEditHistory() {
@@ -14248,11 +14249,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (manualEditIdentityRef.current !== identity) return false;
       if (runnerOwned) {
-        const outcome = await saveRunnerSource(targetFile, result.source, baseSource);
+        const outcome = await saveRunnerSource(targetFile, result.source);
         if (manualEditIdentityRef.current !== identity) return false;
         if (!outcome.ok) {
-          // Keep the draft and the history: repository context moved under
-          // this edit.
           setManualEditError(outcome.message);
           return false;
         }
@@ -14428,18 +14427,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (!batch || from.current[0] !== latest) return false;
       const { group, initial } = batch;
       if (digest !== initial.baseDigest) {
+        // The recorded offsets belong to bytes the file no longer holds, so
+        // the stack is dropped onto what is there instead of failing.
         if (external) setManualEditError(t('manualEdit.variableConflict'));
-        else if (gitContextFile) setManualEditError(t('designFiles.gitContext.conflict'));
         else adoptConflictingManualEditSource(baseSource);
         return false;
       }
       const { next, textPatch } = batch.apply(baseSource);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
       if (runnerOwned) {
-        const outcome = await saveRunnerSource(targetFile, next, baseSource);
+        const outcome = await saveRunnerSource(targetFile, next);
         if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
         if (!outcome.ok) {
-          // Undo/redo stacks stay intact so the user can reload and retry.
           setManualEditError(outcome.message);
           return false;
         }
@@ -14791,7 +14790,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const css = serializeInspectOverrides(inspectOverrides).trim();
       const next = applyInspectOverridesToSource(source, css);
       if (gitContextFile) {
-        const outcome = await saveRunnerSource(file.name, next, source);
+        const outcome = await saveRunnerSource(file.name, next);
         if (!outcome.ok) throw new Error(outcome.message);
         // Adopt the saved bytes so a late runner read cannot restore the
         // pre-save document over the task copy the daemon just wrote.
@@ -15570,9 +15569,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   function activateManualEditTool() {
     if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
-    // Editing a stale compiled deliverable would be overwritten by the next
-    // compile, so the user has to rebuild before the editor opens.
-    if (!manualEditMode && compiledOutputStale) return;
     fireArtifactToolbarClick('edit');
     void capturePreviewScrollPosition();
     if (!manualEditMode) {
@@ -16651,9 +16647,6 @@ async function openReviewListModal() {
   const showPreviewToolbarControls = mode === 'preview';
   const manualEditEntryBlocked = viewerOnly || isTeamGuest
     || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading)));
-  // A stale compiled deliverable keeps the button hoverable: the reason it is
-  // blocked is the only way the user learns they have to compile first.
-  const manualEditEntryStaleBlocked = !manualEditMode && compiledOutputStale && !manualEditEntryBlocked;
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
     : null;
@@ -16674,9 +16667,14 @@ async function openReviewListModal() {
     <ManualEditPanel
       targets={manualEditTargets}
       frame={iframeRef}
-      sourceSync={sourceSyncStatus.status?.supported ? {
+      // Only a compiled deliverable edits source: every other page, the
+      // repository pages included, is an ordinary file edit and carries no
+      // sync notice. The status store keeps its last snapshot per project, so
+      // the current file decides whether the notice belongs here at all.
+      sourceSync={compiledOutputFile && sourceSyncStatus.status?.supported ? {
         state: sourceSyncStatus.status.state,
         lastError: sourceSyncStatus.status.lastError,
+        updateAvailable: compiledOutputUpdateAvailable,
         onRetry: retrySourceSync,
       } : null}
       fileVariables={editFileVariables}
@@ -17229,10 +17227,9 @@ async function openReviewListModal() {
           }}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
             disabled: manualEditEntryBlocked,
-            hoverDisabled: manualEditEntryStaleBlocked,
             title: viewerOnly || isTeamGuest
               ? viewerOnlyDisabledTitle
-              : (manualEditEntryStaleBlocked ? t('fileViewer.compiledOutputStale') : undefined),
+              : (compiledOutputUpdateAvailable ? t('fileViewer.compiledOutputUpdated') : undefined),
             onClick: activateManualEditTool } : undefined}
           present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
             disabled: !showPresent,

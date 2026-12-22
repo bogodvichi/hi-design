@@ -1,10 +1,9 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 import { isIgnoredProjectDirName, isProjectGitExcludedPath } from '../project-ignored-dirs.js';
 import { isTaskTempFilePath, readTaskTempFilePaths } from '../task-temp-files.js';
 import { gitContextFileRevision, resolveGitContextTaskFile } from './git-context-files.js';
@@ -15,7 +14,6 @@ const execFileAsync = promisify(execFile);
 const GIT_COMMAND_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const MAX_COMPILED_CANDIDATES = 5_000;
 const MIRROR_PROTECTION_TTL_MS = 5 * 60_000;
 const STATE_DIRECTORY_NAME = 'git-runner-writeback';
 const STATE_VERSION = 1;
@@ -290,61 +288,12 @@ function isSourceCandidate(relativePath: string): boolean {
   if (segments.some(segment => RESERVED_SEGMENTS.has(segment.toLowerCase()))) return false;
   if (segments.some(segment => isIgnoredProjectDirName(segment))) return false;
   // Build outputs, file versions, and daemon namespaces are never source
-  // changes; compiled deliverables are reconciled through the task directory.
+  // changes. Compiled deliverables never travel this way at all: they reach
+  // the task directory only when a registered build mirrors them.
   if (isProjectGitExcludedPath(relativePath)) return false;
   if (segments.length === 1 && RUNNER_OWNED_ROOT_FILES.has(segments[0]!)) return false;
   if (DAEMON_TEMP_FILE_PATTERN.test(path.posix.basename(relativePath))) return false;
   return true;
-}
-
-/** Compiled deliverable paths the task directory already owns. */
-function isCompiledCandidate(relativePath: string): boolean {
-  const segments = relativePath.split('/').filter(Boolean);
-  if (segments.length < 2 || hasUnsafeSegment(segments)) return false;
-  if (segments.some(segment => RESERVED_SEGMENTS.has(segment.toLowerCase()))) return false;
-  if (DAEMON_TEMP_FILE_PATTERN.test(path.posix.basename(relativePath))) return false;
-  return true;
-}
-
-async function collectTaskCompiledPaths(taskRoot: string): Promise<string[]> {
-  const collected: string[] = [];
-  const walk = async (directory: string, prefix: string): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (isMissingPathError(error)) return;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (collected.length >= MAX_COMPILED_CANDIDATES) return;
-      if (entry.isSymbolicLink()) continue;
-      const relative = `${prefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (RESERVED_SEGMENTS.has(entry.name.toLowerCase())) continue;
-        await walk(path.join(directory, entry.name), relative);
-      } else if (entry.isFile()) {
-        collected.push(relative);
-      }
-    }
-  };
-  const entries = await readdir(taskRoot, { withFileTypes: true });
-  for (const entry of entries) {
-    if (collected.length >= MAX_COMPILED_CANDIDATES) break;
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
-    await walk(path.join(taskRoot, entry.name), entry.name);
-  }
-  return collected;
-}
-
-interface CandidatePath {
-  relativePath: string;
-  /**
-   * Compiled deliverables follow the runner build the way a completed build
-   * replaces the task-side output tree; a task-side edit never wins over it.
-   */
-  compiled: boolean;
 }
 
 async function collectGitSourcePaths(runnerRoot: string): Promise<string[]> {
@@ -357,33 +306,22 @@ async function collectGitSourcePaths(runnerRoot: string): Promise<string[]> {
 
 async function collectCandidates(
   sourcePaths: readonly string[],
-  compiledPaths: readonly string[],
   previousPaths: readonly string[],
   tempFilePaths: ReadonlySet<string>,
-): Promise<CandidatePath[]> {
-  const candidates = new Map<string, CandidatePath>();
+): Promise<string[]> {
+  const candidates = new Map<string, string>();
   // Previous records stay candidates even after Git stops reporting them.
   // That is how a runner revert to HEAD is written back instead of leaving an
   // older agent edit behind in the task directory.
   for (const relativePath of [...sourcePaths, ...previousPaths]) {
     if (!isSourceCandidate(relativePath)) continue;
     if (isTaskTempFilePath(relativePath, tempFilePaths as Set<string>)) continue;
-    candidates.set(recordKey(relativePath), { relativePath, compiled: false });
+    candidates.set(recordKey(relativePath), relativePath);
   }
-  // Compiled deliverables follow the task directory: only files the task
-  // directory already holds are refreshed, never a whole runner build tree.
-  for (const relativePath of compiledPaths) {
-    if (!isCompiledCandidate(relativePath)) continue;
-    if (isTaskTempFilePath(relativePath, tempFilePaths as Set<string>)) continue;
-    const key = recordKey(relativePath);
-    if (!candidates.has(key)) {
-      candidates.set(key, { relativePath, compiled: true });
-    }
-  }
-  return [...candidates.values()].sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+  return [...candidates.values()].sort((left, right) => left.localeCompare(right));
 }
 
-type PathOutcome = 'written' | 'unchanged' | 'conflicted' | 'skipped' | 'failed' | 'ignored';
+type PathOutcome = 'written' | 'unchanged' | 'conflicted' | 'skipped' | 'failed';
 
 interface RegularFileState {
   content: Buffer;
@@ -473,17 +411,15 @@ async function reconcilePath(input: {
   runnerRoot: string;
   taskRoot: string;
   relativePath: string;
-  compiled: boolean;
   previous: WritebackRecord | undefined;
 }): Promise<{ outcome: PathOutcome; record?: WritebackRecord }> {
-  const { runnerRoot, taskRoot, relativePath, compiled, previous } = input;
+  const { runnerRoot, taskRoot, relativePath, previous } = input;
   const runnerFile = path.join(runnerRoot, ...relativePath.split('/'));
   const runner = await readRunnerFile(runnerFile);
   // A runner deletion never deletes task work. Source deletions stay
-  // unresolved and therefore gate strict callers; a compiled output the
-  // current build no longer emits is simply left alone.
+  // unresolved and therefore gate strict callers.
   if (runner.kind !== 'file') {
-    return { outcome: compiled ? 'ignored' : 'skipped' };
+    return { outcome: 'skipped' };
   }
   const runnerValue = runner.value;
   const digest = runnerValue.digest;
@@ -511,16 +447,14 @@ async function reconcilePath(input: {
       },
     };
   }
-  if (!compiled) {
-    const runnerUnchanged = previous?.digest === digest;
-    // A task deletion or edit is intentional until the runner changes again.
-    // Without history, an existing different task file is never overwritten.
-    if (
-      (task.kind === 'missing' && runnerUnchanged)
-      || (task.kind === 'file' && (!previous || previous.taskDigest !== task.value.digest))
-    ) {
-      return { outcome: 'conflicted' };
-    }
+  const runnerUnchanged = previous?.digest === digest;
+  // A task deletion or edit is intentional until the runner changes again.
+  // Without history, an existing different task file is never overwritten.
+  if (
+    (task.kind === 'missing' && runnerUnchanged)
+    || (task.kind === 'file' && (!previous || previous.taskDigest !== task.value.digest))
+  ) {
+    return { outcome: 'conflicted' };
   }
 
   // Close the read/decision/write window as far as the filesystem allows. A
@@ -530,10 +464,8 @@ async function reconcilePath(input: {
   if (latestRunner.kind !== 'file' || latestRunner.value.digest !== digest) {
     return { outcome: 'failed' };
   }
-  if (!compiled) {
-    const latestTask = await readTaskFile(taskFile);
-    if (!taskStateMatches(task, latestTask)) return { outcome: 'conflicted' };
-  }
+  const latestTask = await readTaskFile(taskFile);
+  if (!taskStateMatches(task, latestTask)) return { outcome: 'conflicted' };
   await writeTaskFile(taskFile, runnerValue.content);
   const verified = await verifyMatchingCopies(runnerFile, taskFile, digest);
   if (!verified) return { outcome: 'failed' };
@@ -565,14 +497,17 @@ function finishResult(result: GitRunnerWritebackResult): GitRunnerWritebackResul
 }
 
 /**
- * Copy runner changes the agent made into the task directory.
+ * Copy runner source changes the agent made into the task directory.
  *
  * The runner is where agents edit and build; the task directory is what gets
  * committed, previewed, and shared. This reconciliation only ever adds or
  * overwrites a path, never deletes. It records what it handled so a task file
  * the user deleted is not resurrected until the runner really changes again.
- * A source path the task directory changed on its own keeps the task bytes; a
- * compiled deliverable follows the runner build instead.
+ * A path the task directory changed on its own keeps the task bytes.
+ *
+ * Compiled deliverables never travel this way. A runner build tree, including
+ * `preview-dist`, reaches the task directory only when a registered build
+ * mirrors it, so a build output is never reconciled behind the user's back.
  *
  * Every unresolved source path makes the result incomplete. Strict callers
  * (the default) receive a `GitRunnerWritebackError`; read-only callers may
@@ -620,10 +555,8 @@ export async function reconcileGitRunnerWriteback(
         addPath(result.failed, GIT_STATUS_FAILURE);
         return;
       }
-      let compiledPaths: string[];
       let tempFilePaths: Set<string>;
       try {
-        compiledPaths = await collectTaskCompiledPaths(taskRoot);
         tempFilePaths = await readTaskTempFilePaths(taskRoot);
       } catch (error) {
         console.warn('[git-runner-writeback] task scan failed:', describeError(error));
@@ -632,17 +565,15 @@ export async function reconcileGitRunnerWriteback(
       }
       const candidates = await collectCandidates(
         sourcePaths,
-        compiledPaths,
         [...files.keys()],
         tempFilePaths,
       );
-      for (const { relativePath, compiled } of candidates) {
+      for (const relativePath of candidates) {
         const key = recordKey(relativePath);
         const outcome = await reconcilePath({
           runnerRoot,
           taskRoot,
           relativePath,
-          compiled,
           previous: files.get(key),
         }).catch((error: unknown) => {
           console.warn(

@@ -1696,7 +1696,7 @@ describe('project git routes', () => {
       }));
     });
 
-    it('keeps compiled runner resources without listing preview-dist pages', async () => {
+    it('keeps compiled runner resources without exposing any preview-dist path', async () => {
       const { app, runnerRoot } = await createGitContextFixture();
       await writeFile(
         path.join(runnerRoot, '.gitignore'),
@@ -1730,14 +1730,21 @@ describe('project git routes', () => {
         'pages/index.html',
         'pages/untracked.html',
       ]);
-      expect(body.assetPaths).toContain('preview-dist/assets/app.js');
+      expect(body.assetPaths).toContain('dist/site/index.html');
+      expect(body.assetPaths).not.toContain('preview-dist/assets/app.js');
       expect(body.assetPaths).not.toContain('preview-dist/index.html');
       expect(body.assetPaths).not.toContain('preview-dist/node_modules/skip.html');
 
-      const raw = await fetch(
-        `${base}/api/projects/${taskId}/git-context/raw/preview-dist/index.html`,
-      );
-      expect(raw.status).toBe(404);
+      for (const relativePath of [
+        'preview-dist/index.html',
+        'preview-dist/assets/app.js',
+        'preview-dist/node_modules/skip.html',
+      ]) {
+        const raw = await fetch(
+          `${base}/api/projects/${taskId}/git-context/raw/${relativePath}`,
+        );
+        expect(raw.status, relativePath).toBe(404);
+      }
     });
 
     it('copies runner edits into the task directory while listing pages', async () => {

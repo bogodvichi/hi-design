@@ -205,6 +205,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.sourceSync.running': string;
   'manualEdit.sourceSync.failed': string;
   'manualEdit.sourceSync.retry': string;
+  /** Source already carries the edit; the deliverable catches up on the next compile. */
+  'manualEdit.sourceSync.updated': string;
 
   'personalScope.folderMoveSummary': string;
   'personalScope.folderMoveFailed': string;
@@ -4444,8 +4446,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.gitContext.open': string;
   /** Saving a runner page (and its task-directory copy) failed. */
   'designFiles.gitContext.saveFailed': string;
-  /** The runner changed after this editor loaded and the draft is unsaved. */
-  'designFiles.gitContext.conflict': string;
   'designFiles.previewServiceTitle': string;
   'designFiles.sectionScripts': string;
   'designFiles.sectionVue': string;
@@ -4906,7 +4906,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.openComments': string;
   'fileViewer.closeComments': string;
   'fileViewer.edit': string;
-  'fileViewer.compiledOutputStale': string;
+  /** Source moved ahead of the deliverable; compiling is the user's call. */
+  'fileViewer.compiledOutputUpdated': string;
   'fileViewer.draw': string;
   'fileViewer.mark': string;
   'fileViewer.markTool': string;

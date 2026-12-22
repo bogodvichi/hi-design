@@ -233,7 +233,9 @@ describe('FileViewer repository (runner) pages', () => {
     expect(put).toBeTruthy();
     const request = JSON.parse(put!.body!) as { content: string; expectedRevision?: string };
     expect(request.content).toContain('Updated hero');
-    expect(request.expectedRevision).toBe('rev-1');
+    // The page is edited against the state it was opened with, so the write
+    // carries no revision for the daemon to reject.
+    expect(request.expectedRevision).toBeUndefined();
     // The viewer never writes the task directory itself; the daemon pairs it.
     expect(calls.some((call) => call.method === 'POST' && /\/api\/projects\/project-1\/files$/u.test(call.url))).toBe(false);
     await waitFor(() => {
@@ -241,13 +243,12 @@ describe('FileViewer repository (runner) pages', () => {
     });
   });
 
-  it('keeps the draft and refuses to overwrite when the runner changed underneath', async () => {
-    const onFileSaved = vi.fn();
+  it('never reports a repository change as an edit conflict', async () => {
     putResponder = () => new Response(
       JSON.stringify({ error: { code: 'GIT_CONTEXT_FILE_CHANGED' } }),
       { status: 409, headers: { 'Content-Type': 'application/json' } },
     );
-    renderRunnerPage({ onFileSaved });
+    renderRunnerPage();
     await enterManualEditMode();
     const textarea = await selectHeroTarget();
 
@@ -259,11 +260,12 @@ describe('FileViewer repository (runner) pages', () => {
       vi.useRealTimers();
     }
 
-    await waitFor(() => {
-      expect(screen.getByText(/changed while you were editing/i)).toBeTruthy();
-    });
+    const put = calls.find((call) => call.method === 'PUT' && call.url.includes('/git-context/files/docs/home.html'));
+    expect(put).toBeTruthy();
+    expect(JSON.parse(put!.body!) as { expectedRevision?: string }).not.toHaveProperty('expectedRevision');
+    // Even a daemon that still answers a revision conflict cannot surface the
+    // "the repository changed while you were editing" copy.
+    expect(screen.queryByText(/changed while you were editing/i)).toBeNull();
     expect(textarea.value).toBe('Updated hero');
-    expect(onFileSaved).not.toHaveBeenCalled();
-    expect(calls.some((call) => call.method === 'PUT' && call.url.includes('/git-context/files/docs/home.html'))).toBe(true);
   });
 });

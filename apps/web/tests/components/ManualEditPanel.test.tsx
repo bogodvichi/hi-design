@@ -846,6 +846,15 @@ describe('ManualEditPanel', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it('replaces the source sync explanation with the compile hint', () => {
+    renderPanel({ sourceSync: { state: 'idle', lastError: null, updateAvailable: true, onRetry: vi.fn() } });
+
+    const notice = sourceSyncNotice();
+    expect(notice.querySelector('[data-state="updated"]')?.textContent).toContain('compile to apply it');
+    expect(notice.textContent).not.toContain('Editing here also updates the source code');
+    expect(notice.querySelector('button')).toBeNull();
+  });
+
   function sourceSyncNotice(): HTMLElement {
     const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]');
     if (!notice) throw new Error('source sync notice not found');
@@ -963,7 +972,12 @@ describe('ManualEditPanel', () => {
     tokenSuggestionsLoading?: boolean;
     onApplyTokenSuggestion?: (prop: keyof ManualEditStyles, value: string) => void;
     onInspectValueSelect?: (prop: ProjectDesignTokenSuggestionProp, value: string) => void;
-    sourceSync?: { state: SourceSyncState; lastError: string | null; onRetry: () => void } | null;
+    sourceSync?: {
+      state: SourceSyncState;
+      lastError: string | null;
+      updateAvailable?: boolean;
+      onRetry: () => void;
+    } | null;
   } = {}) {
     const draft = {
       ...emptyManualEditDraft('<html></html>'),
