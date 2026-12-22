@@ -19,6 +19,7 @@ import type { RegisterMemoryRoutesDeps } from './routes/memory.js';
 import type { RegisterModelConnectionRoutesDeps } from './routes/model-connections.js';
 import type { RegisterOpenDesignPublicMetadataRoutesDeps } from './routes/open-design-public-metadata.js';
 import type { RegisterProjectArtifactRoutesDeps, RegisterProjectFileRoutesDeps, RegisterProjectRoutesDeps, RegisterProjectUploadRoutesDeps } from './routes/project/index.js';
+import type { RegisterSourceSyncRoutesDeps } from './routes/project/source-sync.js';
 import type { RegisterRoutineRoutesDeps } from './routes/routine.js';
 import type { RegisterRunRoutesDeps } from './routes/runs.js';
 import type { RegisterSocialShareRoutesDeps } from './routes/social-share.js';
@@ -56,6 +57,7 @@ type AllRegisteredRouteDeps =
   & RegisterProjectFileRoutesDeps
   & RegisterProjectRoutesDeps
   & RegisterProjectUploadRoutesDeps
+  & Omit<RegisterSourceSyncRoutesDeps, 'sourceSync' | 'authorizeProjectRequest'>
   & RegisterRoutineRoutesDeps
   & RegisterRunRoutesDeps
   & RegisterSocialShareRoutesDeps

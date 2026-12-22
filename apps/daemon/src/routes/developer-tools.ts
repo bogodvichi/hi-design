@@ -27,6 +27,9 @@ import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import { assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { withCompiledOutputLock } from '../services/source-sync/compiled-output-lock.js';
+import type { SourceSyncRouteHost } from '../services/source-sync/host.js';
+import { SOURCE_SYNC_SUPERSEDED_BUILD_ERROR } from '../services/source-sync/scheduler.js';
 import {
   developerToolsGitContext,
   ensureProjectGitRuntimeCheckout,
@@ -260,6 +263,11 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   notifyPreviewRefresh?: (projectId: string, payload: DevelopmentPreviewRefreshSsePayload) => void;
   /** The ready build receipt lets callers regenerate derived views, such as covers. */
   onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
+  /**
+   * Keeps a hand-edited compiled deliverable and the branch source in step.
+   * Absent in fixtures that never exercise manual edits of `preview-dist`.
+   */
+  sourceSync?: SourceSyncRouteHost;
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps) {
@@ -560,7 +568,17 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
     }
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
-    const key = conversation.id;
+    // A hidden source-sync run owns a private conversation but works on behalf
+    // of the conversation the user is looking at, so its compile receipt is
+    // the visible one and it never records development results of its own.
+    const sourceSyncScope = toolGrant && ctx.sourceSync
+      ? ctx.sourceSync.scopeForRun(toolGrant.runId)
+      : null;
+    const key = sourceSyncScope?.visibleConversationId ?? conversation.id;
+    const developmentRunId = sourceSyncScope ? undefined : body?.runId;
+    const statusRunId = sourceSyncScope
+      ? undefined
+      : (typeof req.query.runId === 'string' ? req.query.runId : undefined);
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
   const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
     || action === 'restart' || action === 'build-complete' || action === 'capture-offline-page';
@@ -595,8 +613,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       runtimeRoot ??= gitContext?.runtimeRoot ?? null;
       if (method === 'get') {
         const status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
-        if (typeof req.query.runId === 'string') {
-          const results = developmentResultMessage(ctx.db, key, req.query.runId).results;
+        if (statusRunId !== undefined) {
+          const results = developmentResultMessage(ctx.db, key, statusRunId).results;
           const build = results.find(item => item.kind === 'build');
           const currentBuild = status.build;
           status.build = build?.kind === 'build'
@@ -610,7 +628,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (!results.some(item => item.kind === 'preview')) {
             Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
           }
-          if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== req.query.runId) delete status.preview.representativePage;
+          if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== statusRunId) delete status.preview.representativePage;
         } else {
           const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id, metadata: project.metadata });
@@ -693,21 +711,21 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         const result = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
         return res.json(result);
       }
-      if (body?.runId !== undefined) {
-        if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
-        developmentResultMessage(ctx.db, key, body.runId);
+      if (developmentRunId !== undefined) {
+        if (typeof developmentRunId !== 'string' || !developmentRunId || developmentRunId.length > 128) throw new Error('Invalid runId');
+        developmentResultMessage(ctx.db, key, developmentRunId);
       }
       const finish = async (status: DeveloperToolsStatus, kind?: 'preview' | 'build') => {
-        if (body?.runId) {
+        if (developmentRunId) {
           if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
-            status = await ctx.developerTools.observeExpectedPage(key, root, body.runId, status, body.action === 'prompt-preview');
+            status = await ctx.developerTools.observeExpectedPage(key, root, developmentRunId, status, body?.action === 'prompt-preview');
             if (status.preview.state === 'running' && status.preview.url) {
-              recordDevelopmentResult(ctx.db, key, body.runId, { kind, url: status.preview.url,
+              recordDevelopmentResult(ctx.db, key, developmentRunId, { kind, url: status.preview.url,
                 generation: status.preview.generation, ownership: status.preview.ownership ?? 'managed',
                 ...(status.preview.instanceId ? { instanceId: status.preview.instanceId } : {}) });
             }
           }
-          if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
+          if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, developmentRunId, { kind, build: status.build });
         }
         if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
           mirrorTaskRootIntoRuntime(root, runtimeRoot);
@@ -902,17 +920,33 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (runtimeRoot && !await stat(runtimeRoot).catch(() => null)) {
             throw new Error('Git runtime runner is missing; run prompt-build again before completing this build');
           }
-          if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
-          const status = await ctx.developerTools.completeBuild(
-            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
-          );
-          const completedBuild = status.build;
-          if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
-          ctx.onBuildCompleted?.(project.id, completedBuild);
-          return await finish(status, 'build');
+          // Mirroring the runner output tree into the task directory and a
+          // manual edit of that tree replace the same bytes, so they queue.
+          return await withCompiledOutputLock(root, async () => {
+            // A hidden source-sync run edited runner source itself. Mirroring
+            // the task directory back first would push the older task copy
+            // over the change the agent just made.
+            if (runtimeRoot && !sourceSyncScope) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
+            if (sourceSyncScope && ctx.sourceSync
+              && ctx.sourceSync.beforeBuildComplete(project.id, sourceSyncScope.jobId) === 'superseded') {
+              return await finish(
+                await ctx.developerTools.failBuild(key, root, body.buildId, SOURCE_SYNC_SUPERSEDED_BUILD_ERROR),
+                'build',
+              );
+            }
+            const status = await ctx.developerTools.completeBuild(
+              key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
+            );
+            const completedBuild = status.build;
+            if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
+            ctx.onBuildCompleted?.(project.id, completedBuild);
+            await ctx.sourceSync?.afterBuildComplete(project.id, sourceSyncScope?.jobId);
+            return await finish(status, 'build');
+          });
         }
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
+          if (sourceSyncScope) ctx.sourceSync?.jobFailed(project.id, sourceSyncScope.jobId, body.error);
           return await finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }

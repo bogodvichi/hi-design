@@ -3,6 +3,7 @@ import type {
   PreviewComment,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
+import { isSourceSyncConversationId } from '@open-design/contracts';
 import type { RouteDeps } from '../../server-context.js';
 import type { BoundWorkspaceResourceMutationGate } from '../../collab/workspace-resource-mutation.js';
 import { readSsoConfigFile } from '../../http/hik_logins/hicoo.js';
@@ -169,6 +170,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
   } = ctx.conversations;
   const getRoutableConversation = (projectId: string, conversationId: string) => {
     if (isProjectCommentAnchorConversationId(conversationId)) return null;
+    if (isSourceSyncConversationId(conversationId)) return null;
     const conversation = getConversation(db, conversationId);
     return conversation?.projectId === projectId ? conversation : null;
   };

@@ -1,4 +1,4 @@
-import { isChatActionCard, parseConversationExecutionSelection } from '@open-design/contracts';
+import { isChatActionCard, isSourceSyncConversationId, parseConversationExecutionSelection } from '@open-design/contracts';
 import { continuesPreviousWrite, requestsLinkedFolderWrite, resolveConversationOutputTargets } from '../artifacts/conversation-output-folders.js';
 import { isInsideDirectory } from '../linked-dirs.js';
 import { ModelConnectionStore } from '../storage/model-connections.js';
@@ -4574,6 +4574,11 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       if (chatConversation && chatConversation.projectId !== requestBody.projectId) {
         return sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'conversation not found for project');
       }
+    }
+    // A source-sync conversation is created by the daemon for its own hidden
+    // run. It is not a chat surface: a public request may never append to it.
+    if (typeof requestBody.conversationId === 'string' && isSourceSyncConversationId(requestBody.conversationId)) {
+      return sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'conversation not found');
     }
     let authorizedBoundMutation = false;
     if (typeof requestBody.projectId === 'string' && requestBody.projectId) {

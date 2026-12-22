@@ -1,4 +1,4 @@
-import { parseConversationExecutionSelection } from '@open-design/contracts';
+import { isSourceSyncConversationId, parseConversationExecutionSelection } from '@open-design/contracts';
 import type { Express } from 'express';
 import { applyAgentLaunchEnv, resolveAgentLaunch, spawnEnvForAgent } from '../../agents.js';
 import { agentCliEnvForAgent } from '../../app-config.js';
@@ -89,6 +89,9 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
     ctx.authorizeProjectRequest ?? (async () => true);
   const getRoutableConversation = (projectId: string, conversationId: string) => {
     if (isProjectCommentAnchorConversationId(conversationId)) return null;
+    // Source sync runs in a private conversation; the user must never be able
+    // to address it, read it, or fork it through a project route.
+    if (isSourceSyncConversationId(conversationId)) return null;
     const conversation = getConversation(db, conversationId);
     return conversation?.projectId === projectId ? conversation : null;
   };

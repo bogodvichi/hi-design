@@ -785,6 +785,95 @@ describe('project git routes', () => {
       expect(authorize.mock.calls[0]?.[3]).toEqual({ mode: 'read' });
     });
 
+    it('lists compiled runner output pages that Git ignores', async () => {
+      const { app, runnerRoot } = await createGitContextFixture();
+      await writeFile(
+        path.join(runnerRoot, '.gitignore'),
+        'pages/ignored.html\npreview-dist/\n',
+        'utf8',
+      );
+      await mkdir(path.join(runnerRoot, 'preview-dist', 'assets'), { recursive: true });
+      await mkdir(path.join(runnerRoot, 'preview-dist', 'node_modules'), { recursive: true });
+      await writeFile(path.join(runnerRoot, 'preview-dist', 'index.html'), '<h1>compiled</h1>\n', 'utf8');
+      await writeFile(
+        path.join(runnerRoot, 'preview-dist', 'assets', 'app.js'),
+        'console.log(1);\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(runnerRoot, 'preview-dist', 'node_modules', 'skip.html'),
+        '<h1>dependency</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+        assetPaths: string[];
+      };
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'dist/site/index.html',
+        'pages/index.html',
+        'pages/untracked.html',
+        'preview-dist/index.html',
+      ]);
+      expect(body.assetPaths).toContain('preview-dist/assets/app.js');
+      expect(body.assetPaths).not.toContain('preview-dist/node_modules/skip.html');
+
+      const raw = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/preview-dist/index.html`,
+      );
+      expect(raw.status).toBe(200);
+      await expect(raw.text()).resolves.toBe('<h1>compiled</h1>\n');
+    });
+
+    it('copies runner edits into the task directory while listing pages', async () => {
+      const { app, runnerRoot, taskRoot } = await createGitContextFixture();
+      await writeFile(
+        path.join(runnerRoot, 'pages', 'index.html'),
+        '<h1>edited by the agent</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8'))
+        .toBe('<h1>edited by the agent</h1>\n');
+    });
+
+    it('copies runner edits into the task directory before a commit', async () => {
+      const { app, runnerRoot, taskRoot } = await createGitContextFixture();
+      createCommit.mockResolvedValue({
+        projectId: taskId,
+        branch: 'main',
+        selectedBranch: 'main',
+        commit: 'abc123',
+        changedFiles: 1,
+      });
+      await writeFile(
+        path.join(runnerRoot, 'pages', 'index.html'),
+        '<h1>edited by the agent</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git/commit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'Update task outputs' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(createCommit).toHaveBeenCalledTimes(1);
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8'))
+        .toBe('<h1>edited by the agent</h1>\n');
+    });
+
     it('serves a legitimate relative runner asset', async () => {
       const { app, authorize } = await createGitContextFixture();
       const base = await listen(app);

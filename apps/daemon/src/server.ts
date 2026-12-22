@@ -672,6 +672,7 @@ import {
   getMessageTelemetryFinalizationState,
   getPreviewComment,
   getProjectCommentAnchorConversationId,
+  getLatestConversationIdForProject,
   getProjectFolderId,
   getProjectPreviewComment,
   getProject,
@@ -795,6 +796,7 @@ import { registerMediaRoutes } from './routes/media.js';
 import { registerProjectRoutes, registerProjectArtifactRoutes, registerProjectFileRoutes, registerProjectUploadRoutes, createEnforceWorkspaceProjectMutation } from './routes/project/index.js';
 import { createApplicationPreviews } from './artifacts/application-preview.js';
 import { abortApplicationBuilds, shutdownApplicationBuilds } from './artifacts/application-build.js';
+import { isCompiledArtifactBuilding } from './artifacts/compiled-artifact.js';
 import { registerVelaRoutes } from './routes/vela.js';
 import { registerVela2HideSignRoutes } from './routes/vela-hidesign.js';
 import { registerCollabContextHideSignRoutes } from './routes/collab-context-hidesign.js';
@@ -807,6 +809,14 @@ import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
+import { createSourceSyncService } from './services/source-sync/service.js';
+import {
+  getSourceSyncRunScope,
+  markSourceSyncRun,
+  releaseSourceSyncRun,
+} from './services/source-sync/run-scope.js';
+import { reconcileGitRunnerWriteback } from './services/git-runner-writeback.js';
+import { registerSourceSyncRoutes } from './routes/project/source-sync.js';
 import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerLinkedFilePreviewRoutes } from './routes/linked-file-preview.js';
@@ -9511,7 +9521,174 @@ const waitForProjectContentSync = (projectId: string) =>
       );
     },
   });
+// Source sync keeps a linked Git branch's source in step with a compiled
+// deliverable the user edits by hand. It is created before the routes that
+// receive it by value; every dependency below only runs later, so each one
+// may close over a service that is built further down this function.
+const sourceSyncTaskContext = (projectId: string) => {
+  const project = getProject(db, projectId);
+  if (!project) return null;
+  const git = developerToolsGitContext({
+    projectsRoot: PROJECTS_DIR,
+    dataDir: RUNTIME_DATA_DIR,
+    projectId,
+    metadata: project.metadata,
+  });
+  if (!git) return null;
+  return {
+    taskRoot: resolveProjectDir(PROJECTS_DIR, projectId, project.metadata),
+    runtimeRoot: git.runtimeRoot,
+  };
+};
+const sourceSync = createSourceSyncService({
+  gitContext: projectId => {
+    const context = sourceSyncTaskContext(projectId);
+    return context ? { taskRoot: context.taskRoot, runtimeRoot: context.runtimeRoot } : null;
+  },
+  readTaskFile: async (projectId, file) => {
+    const project = getProject(db, projectId);
+    if (!project) return null;
+    try {
+      const saved = await readProjectFile(PROJECTS_DIR, projectId, file, project.metadata);
+      return saved.buffer.toString('utf8');
+    } catch {
+      return null;
+    }
+  },
+  // The hidden run never becomes the user's chat: this resolution already
+  // skips the private `source-sync:` conversation.
+  resolveVisibleConversationId: projectId => getLatestConversationIdForProject(db, projectId),
+  isBuildInFlight: async (projectId, conversationId) => {
+    const context = sourceSyncTaskContext(projectId);
+    if (!context) return false;
+    return isCompiledArtifactBuilding(context.taskRoot, conversationId);
+  },
+  beginBuild: async (projectId, conversationId) => {
+    const context = sourceSyncTaskContext(projectId);
+    if (!context) return null;
+    // A build that already owns this conversation's receipt must keep it: the
+    // user's own compile would fail against a replaced build id.
+    const current = await developerTools.status(conversationId, context.taskRoot, context.runtimeRoot);
+    if (current.build?.status === 'building') return null;
+    const started = await developerTools.beginBuild(conversationId, context.taskRoot, undefined, context.runtimeRoot);
+    return started.build ? { id: started.build.id } : null;
+  },
+  startHiddenRun: async input => {
+    const appConfig = await readAppConfig(RUNTIME_DATA_DIR);
+    let agentId = typeof appConfig.agentId === 'string' && appConfig.agentId
+      ? appConfig.agentId
+      : null;
+    if (!agentId) {
+      const agents = await detectAgents(appConfig.agentCliEnv ?? {}).catch(() => []);
+      agentId = agents.find((agent: { available?: boolean }) => agent.available)?.id ?? null;
+    }
+    if (!agentId) {
+      throw new Error('No available agent is configured for source sync. Choose an agent in Settings first.');
+    }
+    const now = Date.now();
+    if (!getConversation(db, input.conversationId)) {
+      insertConversation(db, {
+        id: input.conversationId,
+        projectId: input.projectId,
+        title: 'Source sync',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const assistantMessageId = `source-sync-assistant-${randomUUID()}`;
+    const run = design.runs.create({
+      projectId: input.projectId,
+      conversationId: input.conversationId,
+      assistantMessageId,
+      clientRequestId: `source-sync-${randomUUID()}`,
+      agentId,
+      mediaExecution: defaultMediaExecutionPolicy(),
+    });
+    upsertMessage(db, input.conversationId, {
+      id: `source-sync-user-${run.id}`,
+      role: 'user',
+      content: input.prompt,
+    });
+    upsertMessage(db, input.conversationId, {
+      id: assistantMessageId,
+      role: 'assistant',
+      content: '',
+      agentId,
+      agentName: getAgentDef(agentId)?.name ?? agentId,
+      runId: run.id,
+      runStatus: 'queued',
+      startedAt: now,
+    });
+    // The scope travels on the run object the daemon created, so nothing in a
+    // request body can claim it.
+    markSourceSyncRun(run, {
+      projectId: input.projectId,
+      conversationId: input.conversationId,
+      visibleConversationId: input.visibleConversationId,
+      jobId: input.jobId,
+    });
+    try {
+      design.runs.start(run, () => startChatRun({
+        agentId,
+        projectId: input.projectId,
+        conversationId: input.conversationId,
+        assistantMessageId,
+        clientRequestId: run.clientRequestId,
+        message: input.prompt,
+      }, run));
+      const finalStatus = await design.runs.wait(run);
+      db.prepare(
+        `UPDATE messages SET run_status = ?, ended_at = ? WHERE id = ?`,
+      ).run(finalStatus.status, Date.now(), assistantMessageId);
+      if (finalStatus.status !== 'succeeded') {
+        throw new Error(`Source sync run ${finalStatus.status}`);
+      }
+    } finally {
+      releaseSourceSyncRun(run);
+      // A hidden run that ends without registering its compile would leave the
+      // visible conversation's receipt building forever.
+      const context = sourceSyncTaskContext(input.projectId);
+      if (context) {
+        const status = await developerTools
+          .status(input.visibleConversationId, context.taskRoot, context.runtimeRoot)
+          .catch(() => null);
+        if (status?.build?.status === 'building') {
+          await developerTools.failBuild(
+            input.visibleConversationId,
+            context.taskRoot,
+            status.build.id,
+            'Source sync ended without a completed compile',
+          ).catch(() => {});
+        }
+      }
+    }
+  },
+  // The agent edits source in the runner; the task directory is the record of
+  // what this task changed, so it has to see those edits too.
+  writeback: async projectId => {
+    const project = getProject(db, projectId);
+    if (!project) return;
+    const git = developerToolsGitContext({
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      projectId,
+      metadata: project.metadata,
+    });
+    if (!git) return;
+    await reconcileGitRunnerWriteback({
+      runnerRoot: git.runtimeRoot,
+      taskRoot: resolveProjectWorktreeRoot(PROJECTS_DIR, projectId, project.metadata),
+      dataDir: RUNTIME_DATA_DIR,
+      projectId,
+      force: true,
+    });
+  },
+  scopeForRun: runId => getSourceSyncRunScope(design.runs.get(runId)),
+  daemonUrl: () => daemonUrl,
+  platform: process.platform,
+});
 const projectRouteResult = registerProjectRoutes(app, {
+    sourceSync,
     db,
     onLocalCommentsChanged: (projectId) => {
       emitProjectEvent(projectId, { type: 'comment-changed', projectId, at: Date.now() });
@@ -9882,7 +10059,7 @@ const projectRouteResult = registerProjectRoutes(app, {
   const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, design,
-    developerTools, taskBrowser, authorizeProjectRequest,
+    developerTools, taskBrowser, authorizeProjectRequest, sourceSync,
     noteRunActivity: (runId) => {
       const handle = activeChatRunHandles.get(runId);
       try { handle?.noteAgentActivity?.(); } catch { /* activity is best-effort */ }
@@ -9943,6 +10120,14 @@ const projectRouteResult = registerProjectRoutes(app, {
           })();
         })
     },
+  });
+  registerSourceSyncRoutes(app, {
+    db,
+    http: httpDeps,
+    paths: pathDeps,
+    projectStore: projectStoreDeps,
+    sourceSync,
+    authorizeProjectRequest,
   });
   registerTerminalRoutes(app, {
     db,
@@ -10079,6 +10264,7 @@ const projectRouteResult = registerProjectRoutes(app, {
   });
   const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
+    sourceSync,
     dependencyToolAuth: authDeps,
     dependencyActorIdentity: taskDependencyAccess.identity,
     authorizeProjectToolRequest,
@@ -11728,6 +11914,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     };
 
   const startChatRun = async (chatBody, run) => {
+    // A source-sync run is the daemon's own maintenance turn: it edits the
+    // linked branch's source and rebuilds, and must leave no chat-shaped
+    // trace in the user's task. The scope comes from the run object the
+    // daemon created, never from a request body.
+    const sourceSyncScope = getSourceSyncRunScope(run);
     const traceCodexResumeStart = (phase: string) => {
       const traceFile = process.env.OD_CODEX_RESUME_TRACE_FILE;
       if (traceFile && run.agentId === 'codex') {
@@ -11873,7 +12064,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       cleanupOdNextRunInputProjection();
       finalizeRunMessageEvents(db, run);
       const finished = design.runs.finish(run, status, code, signal);
-      if (status === 'succeeded' && titleGeneration !== true) {
+      if (status === 'succeeded' && titleGeneration !== true && !sourceSyncScope) {
         void inspectProjectVueAfterNormalConversation();
       }
       return finished;
@@ -11918,7 +12109,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       sessionMode === 'chat' || sessionMode === 'design' || sessionMode === 'plan'
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
-    const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(chatBody);
+    const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(chatBody) || sourceSyncScope !== null;
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(
@@ -12007,6 +12198,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // must never block the agent run.
    if (
       !nativePromptCore &&
+     !sourceSyncScope &&
      (run.retryAttemptCount ?? 0) === 0 &&
      typeof message === 'string' &&
      message.trim().length > 0
@@ -12539,9 +12731,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const retirePendingBuild = run.onFinalize;
     run.onFinalize = () => {
       retirePendingBuild?.();
-      if (cwd && typeof run.conversationId === 'string' && run.conversationId) {
+      // A hidden run owns the visible conversation's compile receipt, so a
+      // stopped source sync retires that receipt instead of its own.
+      const receiptConversationId = sourceSyncScope?.visibleConversationId ?? run.conversationId;
+      if (cwd && typeof receiptConversationId === 'string' && receiptConversationId) {
         void developerTools.abandonBuildIfNotStarted(
-          run.conversationId,
+          receiptConversationId,
           cwd,
           RUN_STOPPED_BUILD_ERROR,
         ).catch(() => { /* best-effort */ });
@@ -13201,6 +13396,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch (error) {
         console.warn('[runs] previous finalize hook failed:', error);
       }
+      // Tool-token revocation above still runs; everything below is
+      // deliverable bookkeeping a hidden maintenance run must not perform.
+      if (sourceSyncScope) return;
       if (projectOutputContainmentRoot && projectRecord) {
         try {
           await stageProjectGitWorktreeOutput(
@@ -15686,7 +15884,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       projectId: typeof projectId === 'string' ? projectId : null,
       runId: taskProcessEnabled ? run.id : null,
     });
-    await registerArtifactBaselineBeforeAgentStart();
+    if (!sourceSyncScope) await registerArtifactBaselineBeforeAgentStart();
     if (run.cancelRequested || design.runs.isTerminal(run.status)) {
       cleanupPromptFile();
       revokeToolToken('child_exit');
@@ -17836,6 +18034,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (
         status === 'succeeded' &&
         (def.streamFormat ?? 'plain') === 'plain' &&
+        !sourceSyncScope &&
         run.projectId
       ) {
         // Reconstruct the agent's stdout for artifact extraction from two
@@ -18022,7 +18221,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               return;
             }
           }
-          await snapshotAiHtmlVersionsBeforeSuccess();
+          if (!sourceSyncScope) await snapshotAiHtmlVersionsBeforeSuccess();
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const details = err instanceof AiHtmlVersionSnapshotError

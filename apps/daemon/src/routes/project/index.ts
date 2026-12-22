@@ -114,6 +114,9 @@ import type { ProjectPreviewWorkspace, PublishedProjectPreview, RouteDeps } from
 import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
+import { isCompiledOutputFile } from '../../artifacts/compiled-artifact.js';
+import { withCompiledOutputLock } from '../../services/source-sync/compiled-output-lock.js';
+import type { SourceSyncRouteHost } from '../../services/source-sync/host.js';
 import {
   completeVueArtifactDetectionFromMetadata,
   copyVueArtifactMetadata,
@@ -319,6 +322,8 @@ function sameLocalCatalogScopes(left: unknown, right: unknown): boolean {
 }
 
 export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync' | 'auth'> {
+  /** Drops a deleted task's pending source-sync state. */
+  sourceSync?: SourceSyncRouteHost;
   onLocalCommentsChanged?: (projectId: string) => void;
   /**
    * Push the `project-metadata-changed` thin signal after a background
@@ -7981,6 +7986,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             if (binding?.workspaceId === teamCtx.workspaceId && project) {
               await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
               if (!await stopTaskProcessesOrRespond(res, req.params.id, project.metadata)) return;
+              ctx.sourceSync?.forget(req.params.id);
               dbDeleteProject(db, req.params.id);
               await removeProjectGitWorktree({
                 metadata: project.metadata,
@@ -8083,6 +8089,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // billing and writes into a directory that no longer exists (#5468).
       await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
       if (!await stopTaskProcessesOrRespond(res, req.params.id, project.metadata)) return;
+      ctx.sourceSync?.forget(req.params.id);
       dbDeleteProject(db, req.params.id);
       await removeProjectGitWorktree({
         metadata: project.metadata,
@@ -8462,6 +8469,11 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
   notifyProjectMetadataChanged?: (projectId: string) => void;
   /** Injectable for route tests and for keeping Vue classification in one place. */
   inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
+  /**
+   * Records a hand edit of a compiled deliverable so the linked Git branch's
+   * source can follow it. Absent in fixtures that never edit `preview-dist`.
+   */
+  sourceSync?: SourceSyncRouteHost;
 }
 
 export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFileRoutesDeps) {
@@ -11254,6 +11266,18 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           encoding === 'base64'
             ? Buffer.from(content, 'base64')
             : Buffer.from(content, 'utf8');
+        // A hand edit of a compiled deliverable is a statement of intent, not a
+        // deliverable: the next compile would silently drop it, so the linked
+        // Git branch's source has to follow. Agent writes never count — they
+        // own the runner and register their own build.
+        const fileAuthorization = req.get('authorization');
+        const usesToolToken = Boolean(fileAuthorization)
+          && !ctx.isApiTokenAuthorization?.(fileAuthorization);
+        const recordsSourceSyncEdit = requestedSource === 'manual'
+          && !usesToolToken
+          && artifact !== true
+          && isCompiledOutputFile(desiredName)
+          && ctx.sourceSync?.supported(req.params.id) === true;
         const writeAndCapture = async (versionLock?: HtmlVersionLock) => {
           if (textPatch) {
             const current = await readProjectFile(PROJECTS_DIR, req.params.id, desiredName, uploadProject.metadata);
@@ -11321,7 +11345,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             : null;
           return { meta, versionCapture };
         };
-        const { meta, versionCapture } = uploadProject && (requestedSource || textPatch)
+        const readCompiledOutput = async (file: string): Promise<string> => {
+          try {
+            const saved = await readProjectFile(PROJECTS_DIR, req.params.id, file, uploadProject?.metadata);
+            return saved.buffer.toString('utf8');
+          } catch {
+            return '';
+          }
+        };
+        const runFileWrite = async () => (uploadProject && (requestedSource || textPatch)
           ? await withProjectFileVersionLock(
             PROJECTS_DIR,
             req.params.id,
@@ -11329,7 +11361,27 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             uploadProject.metadata,
             (versionLock) => writeAndCapture(versionLock),
           )
-          : await writeAndCapture();
+          : await writeAndCapture());
+        // A `build-complete` mirrors the runner output tree over the same
+        // bytes, so the manual write and that mirror queue instead of racing.
+        const { meta, versionCapture } = recordsSourceSyncEdit
+          ? await withCompiledOutputLock(
+            resolveProjectDir(PROJECTS_DIR, req.params.id, uploadProject?.metadata),
+            async () => {
+              const before = await readCompiledOutput(desiredName);
+              const result = await runFileWrite();
+              const written = await readCompiledOutput(result.meta.name);
+              // Recording only queues the net change; the agent run that
+              // edits source starts later, off this request's path.
+              ctx.sourceSync!.recordEdit(req.params.id, {
+                file: result.meta.name.replaceAll('\\', '/'),
+                baseContent: before,
+                nextContent: written,
+              });
+              return result;
+            },
+          )
+          : await runFileWrite();
         /** @type {import('@open-design/contracts').ProjectFileResponse} */
         const body = {
           file: meta,

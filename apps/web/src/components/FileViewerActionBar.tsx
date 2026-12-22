@@ -14,6 +14,12 @@ interface ToolbarAction {
   active?: boolean;
   disabled?: boolean;
   title?: string;
+  /**
+   * Block the action while keeping its tooltip reachable. A native `disabled`
+   * button never receives hover, so a reason the user has to read ("compile
+   * the deliverable first") would be unreachable on it.
+   */
+  hoverDisabled?: boolean;
   onClick: (button: HTMLButtonElement) => void;
 }
 
@@ -66,9 +72,15 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       onClick={event => { close(); present.onClick(event.currentTarget); }}><RemixIcon name="slideshow-3-line" size={16} /></button> : null}
     {edit ? <button type="button" data-testid="manual-edit-mode-toggle"
       className={`viewer-action viewer-action-icon od-tooltip${edit.active ? ' active' : ''}`}
-      aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
+      aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)}
+      disabled={edit.hoverDisabled ? undefined : edit.disabled}
+      aria-disabled={edit.hoverDisabled ? true : undefined}
       data-tooltip={edit.active ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
-      onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={16} /></button> : null}
+      onClick={event => {
+        if (edit.hoverDisabled) return;
+        close();
+        edit.onClick(event.currentTarget);
+      }}><RemixIcon name="edit-line" size={16} /></button> : null}
     {comments ? <FileViewerCommentButton ref={comments.ref} data-testid="chrome-comment-panel-toggle"
       className="viewer-action viewer-comment-toggle od-tooltip"
       count={comments.count}

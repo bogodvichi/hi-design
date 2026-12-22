@@ -1,6 +1,6 @@
 import type { Express } from 'express';
 import { execFile } from 'node:child_process';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
@@ -20,6 +20,7 @@ import type { RouteDeps } from '../../server-context.js';
 import type { AuthorizeProjectRequest } from '../../collab/project-request-authority.js';
 import { LanzAccountService } from '../../integrations/lanz-account.js';
 import { callFinalizeProviderWithRetry, extractDesignMd } from '../../design/finalize-design.js';
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../../artifact-output-dirs.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import {
   createProjectGitCommit,
@@ -32,7 +33,10 @@ import {
   ProjectGitOperationError,
   pushProjectGitBranch,
 } from '../../git-workspace.js';
-import { hasGitWorktreeMetadata, resolveProjectWorktreeRoot } from '../../projects.js';
+import {
+  hasGitWorktreeMetadata,
+  resolveProjectWorktreeRoot,
+} from '../../projects.js';
 import { isProjectGitExcludedPath } from '../../project-ignored-dirs.js';
 import {
   GitContextTaskPathError,
@@ -40,6 +44,7 @@ import {
   resolveGitContextTaskFile,
   writeGitContextFilePair,
 } from '../../services/git-context-files.js';
+import { reconcileGitRunnerWriteback } from '../../services/git-runner-writeback.js';
 import { withProjectGitRuntimeRunnerOperation } from '../../services/project-git-runtime-operation.js';
 
 export interface RegisterProjectGitRoutesDeps extends
@@ -77,6 +82,10 @@ const COMMIT_MESSAGE_MAX_CHARS = 2_000;
 const execFileAsync = promisify(execFile);
 const GIT_CONTEXT_LIST_TIMEOUT_MS = 60_000;
 const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
+/** Upper bound for one runner output-directory listing. */
+const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
+/** Panel polls must not re-read every runner change on each request. */
+const GIT_CONTEXT_WRITEBACK_DEBOUNCE_MS = 1_500;
 /**
  * Runner entries the daemon owns. They are never repository context and must
  * neither be served as page resources nor written through the page editor.
@@ -87,6 +96,18 @@ const GIT_CONTEXT_RESERVED_SEGMENTS = new Set([
   '.od-process',
   '.od-skills',
   '.od-resources',
+]);
+/**
+ * Entries a compiled output tree must never expose. Dependency installs and
+ * daemon namespaces are runtime state, not a deliverable page or resource.
+ */
+const GIT_CONTEXT_OUTPUT_EXCLUDED_SEGMENTS = new Set([
+  ...GIT_CONTEXT_RESERVED_SEGMENTS,
+  '.od',
+  '.live-artifacts',
+  '.od-preview',
+  '.open-design',
+  'node_modules',
 ]);
 const GIT_CONTEXT_MIME_BY_EXTENSION: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -120,6 +141,16 @@ const GIT_CONTEXT_MIME_BY_EXTENSION: Record<string, string> = {
 };
 /** Background runner warm-ups, keyed by runner directory. */
 const warmingGitContextRunners = new Map<string, Promise<unknown>>();
+/** Last opportunistic runner -> task reconciliation, keyed by runner directory. */
+const recentRunnerWritebacks = new Map<string, number>();
+
+/** Forget debounce entries of runners that stopped reconciling long ago. */
+function pruneRunnerWritebackDebounce(now: number): void {
+  if (recentRunnerWritebacks.size < 64) return;
+  for (const [key, at] of recentRunnerWritebacks) {
+    if (now - at >= GIT_CONTEXT_WRITEBACK_DEBOUNCE_MS) recentRunnerWritebacks.delete(key);
+  }
+}
 
 /**
  * Decode a request path into a repository-relative path. Traversal segments,
@@ -208,28 +239,91 @@ interface RunnerContextListing {
   assetPaths: string[];
 }
 
+const GIT_CONTEXT_GIT_OPTIONS = {
+  timeout: GIT_CONTEXT_LIST_TIMEOUT_MS,
+  maxBuffer: 32 * 1024 * 1024,
+  windowsHide: true,
+} as const;
+
+/** Repository-relative paths from a NUL-separated Git listing. */
+function runnerGitPaths(stdout: string): string[] {
+  return stdout.split('\0').filter(Boolean).map(entry => entry.split('\\').join('/'));
+}
+
+/** Path key that follows the daemon filesystem's own case semantics. */
+function gitContextPathKey(relativePath: string): string {
+  return process.platform === 'win32' ? relativePath.toLowerCase() : relativePath;
+}
+
+/** Whether a runner-relative path lives under a top-level output directory. */
+function isRunnerOutputPath(relativePath: string): boolean {
+  const segments = relativePath.split('/').filter(Boolean);
+  if (segments.length < 2) return false;
+  if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segments[0]!.toLowerCase())) return false;
+  return !segments.some(segment => (
+    GIT_CONTEXT_OUTPUT_EXCLUDED_SEGMENTS.has(segment.toLowerCase())
+  ));
+}
+
+/**
+ * Every file under the runner's top-level output directories.
+ *
+ * Build output is normally ignored by Git, so it is invisible to the context
+ * listing above, yet a compiled page is exactly what a user wants to open.
+ * Dependency installs and daemon-owned entries stay out of the listing.
+ */
+async function listRunnerOutputPaths(runnerRoot: string): Promise<string[]> {
+  const collected: string[] = [];
+  const walk = async (directory: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (collected.length >= GIT_CONTEXT_OUTPUT_LIST_LIMIT) return;
+      if (entry.isSymbolicLink()) continue;
+      const name = entry.name.toLowerCase();
+      if (GIT_CONTEXT_OUTPUT_EXCLUDED_SEGMENTS.has(name)) continue;
+      const relative = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative);
+      else if (entry.isFile()) collected.push(relative);
+    }
+  };
+  for (const entry of await readdir(runnerRoot, { withFileTypes: true }).catch(() => [])) {
+    if (collected.length >= GIT_CONTEXT_OUTPUT_LIST_LIMIT) break;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+    await walk(path.join(runnerRoot, entry.name), entry.name);
+  }
+  return collected;
+}
+
+/** Unique repository-relative paths, ordered the way the panel displays them. */
+function uniqueSortedPaths(paths: readonly string[]): string[] {
+  const unique = new Map<string, string>();
+  for (const relativePath of paths) {
+    const key = gitContextPathKey(relativePath);
+    if (!unique.has(key)) unique.set(key, relativePath);
+  }
+  return [...unique.values()].sort((left, right) => left.localeCompare(right));
+}
+
 /**
  * Every repository-context path the runner holds: tracked plus untracked,
  * never ignored build output or daemon-owned entries. HTML metadata remains
  * the page surface while `assetPaths` lets the web viewer resolve linked
  * repository resources without guessing whether a path exists.
+ *
+ * Compiled output directories are listed next to repository context: a build
+ * the runner produced is a page the user can open even though Git ignores it.
  */
 async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContextListing> {
   const { stdout } = await execFileAsync(
     'git',
     ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    {
-      cwd: runnerRoot,
-      timeout: GIT_CONTEXT_LIST_TIMEOUT_MS,
-      maxBuffer: 32 * 1024 * 1024,
-      windowsHide: true,
-    },
+    { cwd: runnerRoot, ...GIT_CONTEXT_GIT_OPTIONS },
   );
-  const contextPaths = [...new Set(
-    stdout.split('\0').filter(Boolean).map(entry => entry.split('\\').join('/')),
-  )].filter(relativePath => !hasGitContextReservedSegment(relativePath))
-    .sort((left, right) => left.localeCompare(right));
-  const listed = await Promise.all(contextPaths
+  const contextPaths = [...new Set(runnerGitPaths(stdout))]
+    .filter(relativePath => !hasGitContextReservedSegment(relativePath));
+  const outputPaths = await listRunnerOutputPaths(runnerRoot);
+  const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths]);
+  const listed = await Promise.all(listedPaths
     .filter(relativePath => GIT_CONTEXT_HTML_PATTERN.test(relativePath))
     .map(async (relativePath) => {
     const info = await stat(path.join(runnerRoot, ...relativePath.split('/'))).catch(() => null);
@@ -246,7 +340,7 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
     files: listed
     .filter((entry): entry is ProjectGitContextFile => entry !== null)
       .sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
-    assetPaths: contextPaths,
+    assetPaths: listedPaths,
   };
 }
 
@@ -355,6 +449,54 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
   };
 
   /**
+   * Copy what the agent changed in the runner into the task directory.
+   *
+   * The runner is where agents edit and build, but the task directory is what
+   * gets committed, previewed, and shared, so every surface that reads the task
+   * directory reconciles first. It is best-effort by design: a reconciliation
+   * problem must never fail a listing, a commit, a push, or a pull.
+   */
+  const reconcileRunnerChanges = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+    options: { force?: boolean } = {},
+  ): Promise<void> => {
+    const runnerRoot = resolveGitContextRunnerRoot(taskId, metadata);
+    if (!runnerRoot) return;
+    const runnerKey = gitContextPathKey(runnerRoot);
+    const now = Date.now();
+    pruneRunnerWritebackDebounce(now);
+    if (!options.force) {
+      const last = recentRunnerWritebacks.get(runnerKey);
+      if (last !== undefined && now - last < GIT_CONTEXT_WRITEBACK_DEBOUNCE_MS) return;
+    }
+    try {
+      const taskRoot = resolveProjectWorktreeRoot(ctx.paths.PROJECTS_DIR, taskId, metadata);
+      if (!await stat(taskRoot).then(entry => entry.isDirectory(), () => false)) return;
+      if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) return;
+      recentRunnerWritebacks.set(runnerKey, Date.now());
+      const result = await reconcileGitRunnerWriteback({
+        runnerRoot,
+        taskRoot,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+        projectId: taskId,
+        force: options.force === true,
+      });
+      if (result.conflicted.length > 0) {
+        console.warn(
+          `[git-runner-writeback] ${taskId} kept task copies over runner changes:`,
+          result.conflicted.join(', '),
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `[git-runner-writeback] reconcile failed for ${taskId}:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  };
+
+  /**
    * Whether this task's runner can already serve repository pages. A runner
    * that does not exist yet is warmed in the background without fetching, so
    * the panel's next poll can list its pages.
@@ -415,6 +557,11 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
       const runner = await gitContextRunnerState(taskId, task.metadata);
+      // Agent work lives in the runner; the panel hides a repository page as
+      // soon as the task directory owns the same path, so reconcile first.
+      if (runner.state === 'ready' && runner.root) {
+        await reconcileRunnerChanges(taskId, task.metadata);
+      }
       const listing = runner.state === 'ready' && runner.root
         ? await listRunnerContextFiles(runner.root)
         : { files: [], assetPaths: [] };
@@ -453,7 +600,12 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       if (!await isGitContextRunnerReady(taskId, task.metadata, runnerRoot)) {
         return fail(409, 'GIT_CONTEXT_RUNNER_PENDING');
       }
-      if (!await isRunnerContextPath(runnerRoot, relativePath)) {
+      // Compiled output is ignored by Git but is exactly what a preview needs;
+      // it is served from the runner's own output directories only.
+      if (
+        !isRunnerOutputPath(relativePath)
+        && !await isRunnerContextPath(runnerRoot, relativePath)
+      ) {
         return fail(404, 'FILE_NOT_FOUND');
       }
       const file = await resolveRunnerFile(runnerRoot, relativePath);
@@ -616,6 +768,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
+      // Agent edits land in the runner first; a pull, a commit, and a push all
+      // operate on the task directory, so it must hold them before they run.
+      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
       const gitWorkspaceActive = isActiveProjectGitWorktreeState(
         task.metadata?.defaultGitBranch?.worktreeState,
       );
@@ -695,6 +850,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
+      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
       const result = await createProjectGitCommit({
         projectId: taskId,
         metadata: task.metadata,
@@ -721,6 +877,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
+      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
       const result = await pushProjectGitBranch({
         projectId: taskId,
         metadata: task.metadata,
@@ -751,6 +908,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     res.on('close', abort);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
     try {
+      // The draft summarizes the task directory, so agent work still sitting
+      // in the runner has to reach it first.
+      await reconcileRunnerChanges(taskId, task.metadata);
       const changeContext = await getProjectGitCommitMessageContext({
         projectId: taskId,
         metadata: task.metadata,

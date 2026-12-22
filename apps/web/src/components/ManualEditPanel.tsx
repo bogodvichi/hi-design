@@ -1,4 +1,5 @@
 import { Button } from '@open-design/components';
+import type { SourceSyncState } from '@open-design/contracts';
 import type { ManualEditSaveState } from '../edit-mode/use-manual-edit-autosave';
 import panelStyles from './ManualEditPanel.module.css';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -67,9 +68,19 @@ export function ManualEditPanel({
   onApplyTokenSuggestion,
   onInspectValueSelect,
   pageStylesEnabled = true,
+  sourceSync = null,
 }: {
   targets: ManualEditTarget[];
   frame?: React.RefObject<HTMLIFrameElement | null>;
+  /**
+   * Source sync of a Git-backed task: editing a compiled deliverable has to
+   * reach the runner source, which takes a visible amount of time.
+   */
+  sourceSync?: {
+    state: SourceSyncState;
+    lastError: string | null;
+    onRetry: () => void;
+  } | null;
   fileVariables?: EditVariable[];
   pageName?: string;
   onSaveVariable?: SaveVariable;
@@ -237,6 +248,33 @@ export function ManualEditPanel({
           saveStyles(selectedTarget.id, patch, 'Style: ' + selectedTarget.label);
         }}>
         {(layers, configuration) => <section className={`manual-edit-modal cc-panel ${panelStyles.surface}`}>
+        {sourceSync ? (
+          <div
+            className={panelStyles.sourceSyncNotice}
+            data-testid="manual-edit-source-sync-notice"
+            role="status"
+            aria-live="polite"
+          >
+            <span className={panelStyles.sourceSyncNoticeText}>{t('manualEdit.sourceSync.notice')}</span>
+            {sourceSync.state === 'pending' || sourceSync.state === 'running' ? (
+              <span className={panelStyles.sourceSyncState} data-state={sourceSync.state}>
+                {t(`manualEdit.sourceSync.${sourceSync.state}`)}
+              </span>
+            ) : null}
+            {sourceSync.state === 'failed' ? (
+              <span className={panelStyles.sourceSyncState} data-state="failed">
+                {t('manualEdit.sourceSync.failed')}
+                <button
+                  type="button"
+                  className={panelStyles.sourceSyncRetry}
+                  onClick={sourceSync.onRetry}
+                >
+                  {t('manualEdit.sourceSync.retry')}
+                </button>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {configuration ?? <>
         <div className="manual-edit-titlebar">
           <span title={panelTitle}>{panelTitle}</span>

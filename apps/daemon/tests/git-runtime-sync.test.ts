@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createGitRuntimeSync } from '../src/git-runtime-sync.js';
+import { gitContextFileRevision } from '../src/services/git-context-files.js';
+import { protectRunnerFileFromTaskMirror } from '../src/services/git-runner-writeback.js';
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -13,7 +15,15 @@ const syncs: ReturnType<typeof createGitRuntimeSync>[] = [];
 
 afterEach(async () => {
   await Promise.all(syncs.splice(0).map(sync => sync.shutdown()));
-  await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+  // A fixture `git commit` can leave a short-lived background maintenance
+  // child holding the seed repo on Windows, so a single-shot `rm` reports
+  // EBUSY while that handle drains.
+  await Promise.all(temporaryRoots.splice(0).map(root => rm(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  })));
 });
 
 async function tempRoot(prefix: string): Promise<string> {
@@ -212,6 +222,59 @@ describe('git runtime sync', () => {
     await writeFile(path.join(taskRoot, 'later.txt'), 'later\n', 'utf8');
     await waitFor(async () => (
       await readFile(path.join(runtimeRoot, 'later.txt'), 'utf8').catch(() => '') === 'later\n'
+    ));
+  });
+
+  it('never overwrites runner bytes that are newer than the last writeback', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-writeback-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-writeback-runner-');
+    const runnerRoot = await realpath(runtimeRoot);
+    await mkdir(path.join(taskRoot, 'src'), { recursive: true });
+    await mkdir(path.join(runnerRoot, 'src'), { recursive: true });
+    // A writeback copied the runner bytes into the task directory...
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
+    await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
+    protectRunnerFileFromTaskMirror(
+      runnerRoot,
+      'src/a.txt',
+      gitContextFileRevision(Buffer.from('written back\n', 'utf8')),
+    );
+    // ...and the agent edited the runner again before the next reconciliation.
+    await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'newer runner work\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runnerRoot);
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'stale task edit\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'src', 'marker.txt'), 'marker\n', 'utf8');
+    // The marker proves the mirror already flushed the batch that carried the
+    // stale task edit, so the protected path really was skipped.
+    await waitFor(async () => (
+      await readFile(path.join(runnerRoot, 'src', 'marker.txt'), 'utf8').catch(() => '') === 'marker\n'
+    ));
+
+    expect(await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8')).toBe('newer runner work\n');
+  });
+
+  it('still mirrors a task edit over runner bytes a writeback already holds', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-writeback-fresh-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-writeback-fresh-runner-');
+    const runnerRoot = await realpath(runtimeRoot);
+    await mkdir(path.join(taskRoot, 'src'), { recursive: true });
+    await mkdir(path.join(runnerRoot, 'src'), { recursive: true });
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
+    await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
+    protectRunnerFileFromTaskMirror(
+      runnerRoot,
+      'src/a.txt',
+      gitContextFileRevision(Buffer.from('written back\n', 'utf8')),
+    );
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runnerRoot);
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'task edit\n', 'utf8');
+
+    await waitFor(async () => (
+      await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8').catch(() => '') === 'task edit\n'
     ));
   });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from '../../src/components/FileViewerActionBar';
 import { I18nProvider } from '../../src/i18n';
 import { FileViewerZoomControls } from '../../src/components/FileViewerZoomControls';
@@ -78,4 +78,46 @@ it('dismisses portaled menus when a retained viewer becomes inactive and keeps t
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   rerender(example(true));
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+});
+
+describe('FileViewerActionBar edit action', () => {
+  it('keeps a blocked edit hoverable, readable and inert', () => {
+    const onClick = vi.fn();
+    render(<I18nProvider initial="en"><FileViewerActionBar groups={[]}
+      edit={{ hoverDisabled: true, title: 'Compile the deliverable to the latest first', onClick }} /></I18nProvider>);
+
+    const button = screen.getByTestId('manual-edit-mode-toggle') as HTMLButtonElement;
+    // A native `disabled` button never receives hover, so the reason the user
+    // has to read must survive on an aria-disabled button.
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('data-tooltip')).toBe('Compile the deliverable to the latest first');
+    expect(button.classList.contains('od-tooltip')).toBe(true);
+
+    fireEvent.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('runs the edit action when it is not blocked', () => {
+    const onClick = vi.fn();
+    render(<I18nProvider initial="en"><FileViewerActionBar groups={[]} edit={{ onClick }} /></I18nProvider>);
+
+    const button = screen.getByTestId('manual-edit-mode-toggle') as HTMLButtonElement;
+    expect(button.hasAttribute('aria-disabled')).toBe(false);
+    expect(button.getAttribute('data-tooltip')).toBe('Edit');
+
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick.mock.calls[0]![0]).toBe(button);
+  });
+
+  it('keeps a natively disabled edit unreachable', () => {
+    const onClick = vi.fn();
+    render(<I18nProvider initial="en"><FileViewerActionBar groups={[]} edit={{ disabled: true, onClick }} /></I18nProvider>);
+
+    const button = screen.getByTestId('manual-edit-mode-toggle') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+  });
 });
