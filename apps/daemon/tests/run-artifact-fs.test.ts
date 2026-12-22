@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { test } from 'vitest';
 import {
   createRunArtifactBaselines,
@@ -9,11 +11,53 @@ import {
   primaryArtifactChangeForRun,
   snapshotProjectArtifacts,
   snapshotProjectArtifactsAsync,
+  unchangedGitHeadInputs,
   unchangedGitInputs,
 } from '../src/run-artifact-fs.js';
 
+const execFileAsync = promisify(execFile);
+
 function tmpProject(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'od-artifact-fs-'));
+}
+
+async function git(args: string[], cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true });
+  return stdout.trim();
+}
+
+async function gitRepositoryWithBase(): Promise<string> {
+  const root = tmpProject();
+  await git(['init', '-b', 'main'], root);
+  await git(['config', 'user.name', 'Test User'], root);
+  await git(['config', 'user.email', 'test@example.com'], root);
+  fs.mkdirSync(path.join(root, 'source'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'source', 'clean.html'), '<html>base</html>\n');
+  fs.writeFileSync(path.join(root, 'source', 'clean.png'), 'base image\n');
+  fs.writeFileSync(path.join(root, 'source', 'edited.html'), '<html>base</html>\n');
+  await git(['add', 'source'], root);
+  await git(['commit', '-m', 'base'], root);
+  await git(['update-ref', 'refs/od/context-base/main', 'HEAD'], root);
+  return root;
+}
+
+async function hideTrackedFiles(root: string, paths: string[]): Promise<void> {
+  await git(['update-index', '--skip-worktree', '--', ...paths], root);
+  for (const relative of paths) fs.rmSync(path.join(root, relative));
+}
+
+async function materializeTrackedFiles(root: string, paths: string[]): Promise<void> {
+  await git(['update-index', '--no-skip-worktree', '--', ...paths], root);
+  await git(['checkout-index', '--', ...paths], root);
+}
+
+function removeRepository(root: string): void {
+  fs.rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  });
 }
 
 test('Git materialization excludes identical inputs and keeps edited or newly produced files', () => {
@@ -43,6 +87,81 @@ test('Git materialization excludes identical inputs and keeps edited or newly pr
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test('Git object baseline excludes clean tracked files without a runner', async () => {
+  const root = await gitRepositoryWithBase();
+  const trackedPaths = ['source/clean.html', 'source/clean.png', 'source/edited.html'];
+  try {
+    await hideTrackedFiles(root, trackedPaths);
+    const before = snapshotProjectArtifacts(root);
+    await materializeTrackedFiles(root, trackedPaths);
+    fs.writeFileSync(path.join(root, 'source', 'edited.html'), '<html>task edit</html>\n');
+    fs.mkdirSync(path.join(root, 'preview-dist'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'preview-dist', 'index.html'), '<html>built</html>\n');
+    const after = snapshotProjectArtifacts(root);
+
+    const inputs = await unchangedGitHeadInputs(
+      root,
+      root,
+      'refs/od/context-base/main',
+      before,
+      after,
+    );
+
+    assert.deepEqual([...inputs.values()].sort(), ['source/clean.html', 'source/clean.png']);
+    const diff = diffRunArtifacts(before, after, inputs);
+    assert.deepEqual(diff.touchedPaths.sort(), [
+      path.join(root, 'preview-dist', 'index.html'),
+      path.join(root, 'source', 'edited.html'),
+    ].sort());
+    assert.equal(diff.touched, 2);
+  } finally {
+    removeRepository(root);
+  }
+});
+
+test('Git object baseline keeps a task change committed after the repository baseline', async () => {
+  const root = await gitRepositoryWithBase();
+  const trackedPaths = ['source/clean.html', 'source/clean.png', 'source/edited.html'];
+  try {
+    await hideTrackedFiles(root, trackedPaths);
+    const before = snapshotProjectArtifacts(root);
+    await materializeTrackedFiles(root, trackedPaths);
+    fs.writeFileSync(path.join(root, 'source', 'edited.html'), '<html>committed task edit</html>\n');
+    await git(['add', 'source/edited.html'], root);
+    await git(['commit', '-m', 'task change'], root);
+    const after = snapshotProjectArtifacts(root);
+
+    const inputs = await unchangedGitHeadInputs(
+      root,
+      root,
+      'refs/od/context-base/main',
+      before,
+      after,
+    );
+
+    assert.deepEqual([...inputs.values()].sort(), ['source/clean.html', 'source/clean.png']);
+    assert.deepEqual(diffRunArtifacts(before, after, inputs).touchedPaths, [
+      path.join(root, 'source', 'edited.html'),
+    ]);
+  } finally {
+    removeRepository(root);
+  }
+});
+
+test('Git object baseline filtering fails closed when the baseline ref is unavailable', async () => {
+  const root = await gitRepositoryWithBase();
+  try {
+    const before = snapshotProjectArtifacts(root);
+    const after = snapshotProjectArtifacts(root);
+    assert.deepEqual(
+      await unchangedGitHeadInputs(root, root, 'refs/od/context-base/missing', before, after),
+      new Map(),
+    );
+  } finally {
+    removeRepository(root);
   }
 });
 

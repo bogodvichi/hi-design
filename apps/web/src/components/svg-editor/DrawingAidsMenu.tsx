@@ -44,13 +44,8 @@ export function DrawingAidsMenu({ aids, change, host }: AidProps & { host: RefOb
     return <label className={css.toggle} title={key === 'coordinates' ? t('svgEditor.coordsHelp') : undefined}>
       {label}
       <span className="toggle-switch toggle-switch-sm">
-        <input type="checkbox" role="switch" aria-label={label} checked={aids[key]} onChange={event => {
-          const checked = event.target.checked;
-          const next = { ...aids, [key]: checked };
-          if (key === 'gridSnap' && checked) next.grid = true;
-          if (key === 'grid' && !checked) next.gridSnap = false;
-          change(next);
-        }}/>
+        <input type="checkbox" role="switch" aria-label={label} checked={aids[key]}
+          onChange={event => change({ ...aids, [key]: event.target.checked })}/>
         <span className="toggle-slider" aria-hidden="true"/>
       </span>
     </label>;
@@ -58,7 +53,7 @@ export function DrawingAidsMenu({ aids, change, host }: AidProps & { host: RefOb
   const label = t('svgEditor.drawingAids');
   return <>
     <Button ref={trigger} variant="ghost" size="icon" aria-label={label} title={label} aria-haspopup="dialog"
-      aria-expanded={open} aria-pressed={open || aids.rulers || aids.grid || aids.coordinates || (aids.showGuides && !!aids.guides.length)}
+      aria-expanded={open} aria-pressed={open}
       onClick={() => setOpen(!open)}><Ruler size={16}/></Button>
     {open && host.current && createPortal(<div className={css.menu} ref={popup} role="dialog" aria-label={label}
       onKeyDown={event => event.stopPropagation()}>
@@ -69,10 +64,10 @@ export function DrawingAidsMenu({ aids, change, host }: AidProps & { host: RefOb
       </div>
       <div className={css.card}>
         {toggle('grid')}
-        {aids.grid && <div className={styles.field}><span>{t('svgEditor.gridStep')}</span>
+        <div className={styles.field}><span>{t('svgEditor.gridStep')}</span>
           <NumberBox label={t('svgEditor.gridStep')} value={aids.spacing} min={.001} max={1e9} suffix=""
             change={spacing => change({ ...aids, spacing })}/>
-        </div>}
+        </div>
         {toggle('gridSnap')}
       </div>
       <strong>{t('svgEditor.manualGuides')}</strong>

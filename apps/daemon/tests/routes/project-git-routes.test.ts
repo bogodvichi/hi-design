@@ -1,6 +1,15 @@
 import http from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -11,7 +20,10 @@ import type {
   ProjectGitRunnerRefreshResult,
 } from '@open-design/contracts';
 
-import { gitContextRunnerPath } from '../../src/git-cache-paths.js';
+import {
+  gitContextRunnerPath,
+  repositoryObjectCachePath,
+} from '../../src/git-cache-paths.js';
 import {
   createProjectGitCommit,
   ensureProjectGitRuntimeCheckout,
@@ -98,22 +110,15 @@ function incompleteWritebackResult() {
   };
 }
 
-/** Make the mocked fetch honor the daemon-owned runner refresh callback. */
+/** Mock the origin fetch without coupling it to this task's runner refresh. */
 function mockManagedFetch(): void {
-  getFetchSelected.mockImplementation(async (input) => {
-    const runnerRefresh = await input.refreshRuntimeRunner?.();
-    return {
-      projectId: input.projectId,
-      branch: 'main',
-      selectedBranch: 'main',
-      upstreamCommit: 'abc123',
-      fetchedAt: '2026-01-01T00:00:00.000Z',
-      ...(runnerRefresh?.state === 'refreshed' && runnerRefresh.runner
-        ? { runner: runnerRefresh.runner }
-        : {}),
-      ...(runnerRefresh ? { runnerRefresh } : {}),
-    };
-  });
+  getFetchSelected.mockImplementation(async (input) => ({
+    projectId: input.projectId,
+    branch: 'main',
+    selectedBranch: 'main',
+    upstreamCommit: 'abc123',
+    fetchedAt: '2026-01-01T00:00:00.000Z',
+  }));
 }
 
 function mockCompleteWriteback(): void {
@@ -376,11 +381,21 @@ describe('project git routes', () => {
       },
     };
     const updateProject = vi.fn();
+    const root = await temporaryRoot('od-first-runner-refresh-');
+    const projectsRoot = path.join(root, 'projects');
+    const dataRoot = path.join(root, 'data');
+    await mkdir(gitContextRunnerPath(
+      dataRoot,
+      metadata.defaultGitBranch.repositoryUrl,
+      metadata.defaultGitBranch.branch,
+      'project-git',
+    ), { recursive: true });
     const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
       state: 'failed' as const,
       error: 'runner refresh failed',
     }));
     mockManagedFetch();
+    mockCompleteWriteback();
 
     const app = express();
     app.use(express.json());
@@ -388,8 +403,8 @@ describe('project git routes', () => {
       db: {},
       http: { sendApiError: sendTestApiError },
       paths: {
-        PROJECTS_DIR: '/tmp/unused-projects',
-        RUNTIME_DATA_DIR: '/tmp/unused-data',
+        PROJECTS_DIR: projectsRoot,
+        RUNTIME_DATA_DIR: dataRoot,
       },
       projectStore: {
         getProject: () => ({ id: 'project-git', metadata }),
@@ -401,6 +416,7 @@ describe('project git routes', () => {
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
       refreshProjectGitRuntimeRunner,
+      syncProjectGitRuntimeRunnerStrict: vi.fn(async () => undefined),
     } as never);
 
     const base = await listen(app);
@@ -560,29 +576,25 @@ describe('project git routes', () => {
       state: 'refreshed' as const,
       runner,
     }));
-    getFetchSelected.mockImplementation(async (input) => {
-      const refreshed = await input.refreshRuntimeRunner?.();
-      return {
-        projectId: input.projectId,
-        branch: 'main',
-        selectedBranch: 'main',
-        upstreamCommit: 'abc123',
-        fetchedAt: '2026-01-01T00:00:00.000Z',
-        ...(refreshed?.state === 'refreshed' && refreshed.runner
-          ? { runner: refreshed.runner }
-          : {}),
-        ...(refreshed ? { runnerRefresh: refreshed } : {}),
-      };
-    });
+    mockManagedFetch();
     mockCompleteWriteback();
+    const root = await temporaryRoot('od-runner-conflict-paths-');
+    const projectsRoot = path.join(root, 'projects');
+    const dataRoot = path.join(root, 'data');
+    await mkdir(gitContextRunnerPath(
+      dataRoot,
+      metadata.defaultGitBranch.repositoryUrl,
+      metadata.defaultGitBranch.branch,
+      'project-git',
+    ), { recursive: true });
     const app = express();
     app.use(express.json());
     registerProjectGitRoutes(app, {
       db: {},
       http: { sendApiError: sendTestApiError },
       paths: {
-        PROJECTS_DIR: '/tmp/unused-projects',
-        RUNTIME_DATA_DIR: '/tmp/unused-data',
+        PROJECTS_DIR: projectsRoot,
+        RUNTIME_DATA_DIR: dataRoot,
       },
       projectStore: {
         getProject: () => ({ id: 'project-git', metadata }),
@@ -590,6 +602,7 @@ describe('project git routes', () => {
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
       refreshProjectGitRuntimeRunner,
+      syncProjectGitRuntimeRunnerStrict: vi.fn(async () => undefined),
     } as never);
 
     const base = await listen(app);
@@ -617,10 +630,10 @@ describe('project git routes', () => {
     expect(getFetchSelected).toHaveBeenCalledWith(expect.objectContaining({
       projectId: 'project-git',
       metadata,
-      projectsRoot: '/tmp/unused-projects',
-      dataDir: '/tmp/unused-data',
-      refreshRuntimeRunner: expect.any(Function),
+      projectsRoot,
+      dataDir: dataRoot,
     }));
+    expect(getFetchSelected.mock.calls[0]?.[0]).not.toHaveProperty('refreshRuntimeRunner');
   });
 
   describe('runner origin reconciliation', () => {
@@ -642,23 +655,32 @@ describe('project git routes', () => {
 
     async function createFixture(options: {
       generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
+      createRunner?: boolean;
     } = {}): Promise<{
       app: express.Express;
       dataRoot: string;
       projectsRoot: string;
       refreshProjectGitRuntimeRunner: ReturnType<typeof vi.fn>;
       root: string;
+      runnerRoot: string;
+      syncProjectGitRuntimeRunnerStrict: ReturnType<typeof vi.fn>;
       taskRoot: string;
     }> {
       const root = await temporaryRoot('od-runner-origin-routes-');
       const projectsRoot = path.join(root, 'projects');
       const dataRoot = path.join(root, 'data');
       const taskRoot = path.join(projectsRoot, taskId, '.worktree');
+      const runnerRoot = gitContextRunnerPath(dataRoot, repositoryUrl, 'main', taskId);
+      const { createRunner = true, ...routeOptions } = options;
       await mkdir(taskRoot, { recursive: true });
+      if (createRunner) {
+        await mkdir(runnerRoot, { recursive: true });
+      }
       const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
         state: 'refreshed' as const,
         runner: EMPTY_RUNNER_CHANGE,
       }));
+      const syncProjectGitRuntimeRunnerStrict = vi.fn(async () => undefined);
       const app = express();
       app.use(express.json());
       registerProjectGitRoutes(app, {
@@ -674,7 +696,8 @@ describe('project git routes', () => {
         validation: { isSafeId: (id: string) => id === taskId },
         authorizeProjectRequest: async () => true,
         refreshProjectGitRuntimeRunner,
-        ...options,
+        syncProjectGitRuntimeRunnerStrict,
+        ...routeOptions,
       } as never);
       return {
         app,
@@ -682,6 +705,8 @@ describe('project git routes', () => {
         projectsRoot,
         refreshProjectGitRuntimeRunner,
         root,
+        runnerRoot,
+        syncProjectGitRuntimeRunnerStrict,
         taskRoot,
       };
     }
@@ -738,13 +763,13 @@ describe('project git routes', () => {
           strict: true,
         }));
         expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
-        expect(getFetchSelected).not.toHaveBeenCalled();
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
       },
     );
 
     it.each(mutations)(
-      'stops $name when the task runner is still unavailable after preparation',
+      'stops $name when an existing task runner is invalid',
       async (mutation) => {
         isRunnerReady.mockResolvedValue(false);
         const { app } = await createFixture();
@@ -756,10 +781,10 @@ describe('project git routes', () => {
         await expect(response.json()).resolves.toMatchObject({
           error: { code: 'GIT_RUNNER_NOT_READY' },
         });
-        expect(isRunnerReady).toHaveBeenCalledTimes(2);
-        expect(vi.mocked(ensureProjectGitRuntimeCheckout)).toHaveBeenCalledTimes(1);
+        expect(isRunnerReady).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
         expect(reconcileRunnerWriteback).not.toHaveBeenCalled();
-        expect(getFetchSelected).not.toHaveBeenCalled();
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
       },
     );
@@ -790,7 +815,7 @@ describe('project git routes', () => {
             },
           },
         });
-        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(2);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(1);
         expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expect(refreshProjectGitRuntimeRunner).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
@@ -801,7 +826,6 @@ describe('project git routes', () => {
       'stops $name when refreshed runner changes cannot reach the task directory',
       async (mutation) => {
         reconcileRunnerWriteback
-          .mockResolvedValueOnce(completeWritebackResult())
           .mockResolvedValueOnce(completeWritebackResult())
           .mockRejectedValueOnce(
             new GitRunnerWritebackError(incompleteWritebackResult()),
@@ -825,7 +849,7 @@ describe('project git routes', () => {
             },
           },
         });
-        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(2);
         expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
       },
@@ -865,13 +889,13 @@ describe('project git routes', () => {
             },
           },
         });
-        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(2);
         expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
       },
     );
 
-    it('writes back before and after refreshing only this task runner on pull', async () => {
+    it('fetches, then writes back before and after refreshing only this task runner on pull', async () => {
       const calls: string[] = [];
       reconcileRunnerWriteback.mockImplementation(async () => {
         calls.push('writeback');
@@ -889,14 +913,12 @@ describe('project git routes', () => {
       });
       getFetchSelected.mockImplementation(async (input) => {
         calls.push('fetch');
-        const runnerRefresh = await input.refreshRuntimeRunner?.();
         return {
           projectId: input.projectId,
           branch: 'main',
           selectedBranch: 'main',
           upstreamCommit: 'abc123',
           fetchedAt: '2026-01-01T00:00:00.000Z',
-          ...(runnerRefresh ? { runnerRefresh } : {}),
         };
       });
       const base = await listen(app);
@@ -905,13 +927,12 @@ describe('project git routes', () => {
 
       expect(response.status).toBe(200);
       expect(calls).toEqual([
-        'writeback',
-        'writeback',
         'fetch',
+        'writeback',
         `refresh:${taskId}`,
         'writeback',
       ]);
-      expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+      expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(2);
       for (const [input] of reconcileRunnerWriteback.mock.calls) {
         expect(input).toMatchObject({
           projectId: taskId,
@@ -932,10 +953,51 @@ describe('project git routes', () => {
         metadata,
         projectsRoot,
         dataDir: dataRoot,
-        refreshRuntimeRunner: expect.any(Function),
       }));
+      expect(getFetchSelected.mock.calls[0]?.[0]).not.toHaveProperty('refreshRuntimeRunner');
       expectNoCommitOrPush();
     });
+
+    it.each(mutations)(
+      'completes $name without creating or synchronizing a runner',
+      async (mutation) => {
+        mockManagedFetch();
+        createCommit.mockResolvedValue({
+          projectId: taskId,
+          branch: 'main',
+          selectedBranch: 'main',
+          commit: 'abc123',
+          changedFiles: 1,
+        });
+        pushLinkedBranch.mockResolvedValue({
+          projectId: taskId,
+          branch: 'main',
+          selectedBranch: 'main',
+          commit: 'abc123',
+          pushed: true,
+        });
+        const {
+          app,
+          refreshProjectGitRuntimeRunner,
+          runnerRoot,
+          syncProjectGitRuntimeRunnerStrict,
+        } = await createFixture({ createRunner: false });
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(200);
+        await expect(lstat(runnerRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
+        expect(isRunnerReady).not.toHaveBeenCalled();
+        expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
+        expect(reconcileRunnerWriteback).not.toHaveBeenCalled();
+        expect(syncProjectGitRuntimeRunnerStrict).not.toHaveBeenCalled();
+        expect(refreshProjectGitRuntimeRunner).not.toHaveBeenCalled();
+        expect(createCommit).toHaveBeenCalledTimes(mutation.name === 'commit' ? 1 : 0);
+        expect(pushLinkedBranch).toHaveBeenCalledTimes(mutation.name === 'push' ? 1 : 0);
+      },
+    );
 
     it('stops a commit-message draft before reading context when strict writeback fails', async () => {
       const generateCommitMessageDraft = vi.fn(async () => 'draft');
@@ -1204,6 +1266,7 @@ describe('project git routes', () => {
       ensureProjectGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
       releaseProjectGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
       refreshProjectGitRuntimeRunner?: () => Promise<ProjectGitRunnerRefreshResult>;
+      syncProjectGitRuntimeRunnerStrict?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
     } = {}): Promise<{
       app: express.Express;
       authorize: ReturnType<typeof vi.fn>;
@@ -1262,10 +1325,317 @@ describe('project git routes', () => {
           isSafeId: (id: string) => id === taskId,
         },
         authorizeProjectRequest: authorize,
+        syncProjectGitRuntimeRunnerStrict: async () => undefined,
         ...options,
       } as never);
       return { app, authorize, dataRoot, projectsRoot, runnerRoot, taskRoot };
     }
+
+    async function createObjectContextFixture(options: {
+      createCache?: boolean;
+      createRunner?: boolean;
+    } = {}): Promise<{
+      app: express.Express;
+      cachePath: string;
+      dataRoot: string;
+      repositoryRoot: string;
+      runnerRoot: string;
+      taskRoot: string;
+    }> {
+      const root = await temporaryRoot('od-git-object-context-routes-');
+      const repositoryRoot = path.join(root, 'repository');
+      const projectsRoot = path.join(root, 'projects');
+      const dataRoot = path.join(root, 'data');
+      const taskRoot = path.join(projectsRoot, taskId, '.worktree');
+      const runnerRoot = gitContextRunnerPath(dataRoot, repositoryRoot, 'main', taskId);
+      const cachePath = repositoryObjectCachePath(dataRoot, repositoryRoot);
+      await mkdir(repositoryRoot, { recursive: true });
+      await mkdir(taskRoot, { recursive: true });
+      await git(['init', '-b', 'main'], repositoryRoot);
+      await git(['config', 'user.name', 'Test User'], repositoryRoot);
+      await git(['config', 'user.email', 'test@example.com'], repositoryRoot);
+      await mkdir(path.join(repositoryRoot, 'pages', 'nested'), { recursive: true });
+      await mkdir(path.join(repositoryRoot, 'assets'), { recursive: true });
+      await writeFile(
+        path.join(repositoryRoot, 'pages', 'index.html'),
+        '<link rel="stylesheet" href="../assets/style.css"><h1>object page</h1>\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(repositoryRoot, 'pages', 'nested', 'detail.html'),
+        '<h1>nested object page</h1>\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(repositoryRoot, 'assets', 'style.css'),
+        'body { color: blue; }\n',
+        'utf8',
+      );
+      await mkdir(path.join(repositoryRoot, 'preview-dist'), { recursive: true });
+      await mkdir(path.join(repositoryRoot, 'pages', 'preview-dist'), { recursive: true });
+      await mkdir(path.join(repositoryRoot, 'pages', 'Preview-Dist'), { recursive: true });
+      await writeFile(
+        path.join(repositoryRoot, 'preview-dist', 'index.html'),
+        '<h1>committed output</h1>\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(repositoryRoot, 'pages', 'preview-dist', 'nested.html'),
+        '<h1>nested committed output</h1>\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(repositoryRoot, 'pages', 'Preview-Dist', 'case.html'),
+        '<h1>case variant output</h1>\n',
+        'utf8',
+      );
+      await writeFile(path.join(repositoryRoot, 'README.txt'), 'context\n', 'utf8');
+      await git(['add', '.'], repositoryRoot);
+      await git(['commit', '-m', 'initial'], repositoryRoot);
+
+      if (options.createCache !== false) {
+        await mkdir(path.dirname(cachePath), { recursive: true });
+        await git(['clone', '--bare', repositoryRoot, cachePath], root);
+      }
+      if (options.createRunner) {
+        await git(['clone', repositoryRoot, runnerRoot], root);
+        await writeFile(
+          path.join(runnerRoot, 'pages', 'untracked.html'),
+          '<h1>runner untracked</h1>\n',
+          'utf8',
+        );
+        await mkdir(path.join(runnerRoot, 'preview-dist'), { recursive: true });
+        await writeFile(
+          path.join(runnerRoot, 'preview-dist', 'index.html'),
+          '<h1>runner output</h1>\n',
+          'utf8',
+        );
+      }
+
+      const objectMetadata = {
+        kind: 'prototype',
+        defaultGitBranch: {
+          repositoryUrl: repositoryRoot,
+          branch: 'main',
+          worktreeState: 'active',
+        },
+      } as const;
+      const app = express();
+      app.use(express.json());
+      registerProjectGitRoutes(app, {
+        db: {},
+        http: { sendApiError: sendTestApiError },
+        paths: {
+          PROJECTS_DIR: projectsRoot,
+          RUNTIME_DATA_DIR: dataRoot,
+        },
+        projectStore: {
+          getProject: () => ({ id: taskId, metadata: objectMetadata }),
+        },
+        validation: { isSafeId: (id: string) => id === taskId },
+        authorizeProjectRequest: async () => true,
+        syncProjectGitRuntimeRunnerStrict: async () => undefined,
+      } as never);
+      return { app, cachePath, dataRoot, repositoryRoot, runnerRoot, taskRoot };
+    }
+
+    it('lists object-cache pages without creating a runner or task files', async () => {
+      const { app, runnerRoot, taskRoot } = await createObjectContextFixture();
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        state: string;
+        files: { relativePath: string; size: number }[];
+        assetPaths: string[];
+      };
+      expect(body.state).toBe('ready');
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'pages/index.html',
+        'pages/nested/detail.html',
+      ]);
+      expect(body.assetPaths).toHaveLength(4);
+      expect([...body.assetPaths].sort()).toEqual([
+        'README.txt',
+        'assets/style.css',
+        'pages/index.html',
+        'pages/nested/detail.html',
+      ].sort());
+      await expect(lstat(runnerRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readdir(taskRoot)).toEqual([]);
+    });
+
+    it('never lists or serves committed preview-dist pages at any depth', async () => {
+      const { app } = await createObjectContextFixture();
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+        assetPaths: string[];
+      };
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'pages/index.html',
+        'pages/nested/detail.html',
+      ]);
+      expect(body.assetPaths).not.toContain('preview-dist/index.html');
+      expect(body.assetPaths).not.toContain('pages/preview-dist/nested.html');
+      expect(body.assetPaths).not.toContain('pages/Preview-Dist/case.html');
+
+      for (const relativePath of [
+        'preview-dist/index.html',
+        'pages/preview-dist/nested.html',
+        'pages/Preview-Dist/case.html',
+      ]) {
+        const raw = await fetch(
+          `${base}/api/projects/${taskId}/git-context/raw/${relativePath}`,
+        );
+        expect(raw.status, relativePath).toBe(404);
+      }
+    });
+
+    it('serves object-cache HTML and resources without materializing them', async () => {
+      const { app, runnerRoot, taskRoot } = await createObjectContextFixture();
+      const base = await listen(app);
+
+      const page = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/pages/index.html`,
+      );
+      expect(page.status).toBe(200);
+      expect(page.headers.get('content-type')).toContain('text/html');
+      expect(page.headers.get('x-od-git-context-revision')).toMatch(/^[a-f0-9]{64}$/u);
+      await expect(page.text()).resolves.toContain('<h1>object page</h1>');
+
+      const stylesheet = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/assets/style.css`,
+      );
+      expect(stylesheet.status).toBe(200);
+      expect(stylesheet.headers.get('content-type')).toContain('text/css');
+      await expect(stylesheet.text()).resolves.toBe('body { color: blue; }\n');
+
+      await expect(lstat(runnerRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readdir(taskRoot)).toEqual([]);
+    });
+
+    it('materializes only the edited object-cache page', async () => {
+      const { app, runnerRoot, taskRoot } = await createObjectContextFixture();
+      const base = await listen(app);
+      const raw = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/pages/index.html`,
+      );
+      const revision = raw.headers.get('x-od-git-context-revision');
+      const content = '<h1>edited without a runner</h1>\n';
+
+      const response = await fetch(
+        `${base}/api/projects/${taskId}/git-context/files/pages/index.html`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ content, expectedRevision: revision }),
+        },
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        relativePath: 'pages/index.html',
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8')).toBe(content);
+      await expect(
+        readFile(path.join(taskRoot, 'pages', 'nested', 'detail.html'), 'utf8'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(lstat(runnerRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('rejects a stale object-cache edit before materializing it', async () => {
+      const { app, taskRoot } = await createObjectContextFixture();
+      const base = await listen(app);
+
+      const response = await fetch(
+        `${base}/api/projects/${taskId}/git-context/files/pages/index.html`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            content: '<h1>stale</h1>\n',
+            expectedRevision: '0'.repeat(64),
+          }),
+        },
+      );
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'GIT_CONTEXT_FILE_CHANGED' },
+      });
+      expect(await readdir(taskRoot)).toEqual([]);
+    });
+
+    it('never replaces a task-owned file with an object-cache edit', async () => {
+      const { app, taskRoot } = await createObjectContextFixture();
+      await mkdir(path.join(taskRoot, 'pages'), { recursive: true });
+      await writeFile(
+        path.join(taskRoot, 'pages', 'index.html'),
+        '<h1>task-owned</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(
+        `${base}/api/projects/${taskId}/git-context/files/pages/index.html`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            content: '<h1>repository overwrite</h1>\n',
+            overwrite: true,
+          }),
+        },
+      );
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'GIT_CONTEXT_TASK_FILE_EXISTS' },
+      });
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8'))
+        .toBe('<h1>task-owned</h1>\n');
+    });
+
+    it('merges object and runner context without preview-dist repository pages', async () => {
+      const { app } = await createObjectContextFixture({ createRunner: true });
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+        assetPaths: string[];
+      };
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'pages/index.html',
+        'pages/nested/detail.html',
+        'pages/untracked.html',
+      ]);
+      expect(body.assetPaths).not.toContain('preview-dist/index.html');
+    });
+
+    it('reports unavailable when neither object context nor runner exists', async () => {
+      const { app } = await createObjectContextFixture({ createCache: false });
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        state: 'unavailable',
+        files: [],
+        assetPaths: [],
+      });
+    });
 
     it('lists only runner HTML while preserving paths and hiding the runner root', async () => {
       const { app, authorize } = await createGitContextFixture();
@@ -1326,7 +1696,7 @@ describe('project git routes', () => {
       }));
     });
 
-    it('lists compiled runner output pages that Git ignores', async () => {
+    it('keeps compiled runner resources without exposing any preview-dist path', async () => {
       const { app, runnerRoot } = await createGitContextFixture();
       await writeFile(
         path.join(runnerRoot, '.gitignore'),
@@ -1359,16 +1729,22 @@ describe('project git routes', () => {
         'dist/site/index.html',
         'pages/index.html',
         'pages/untracked.html',
-        'preview-dist/index.html',
       ]);
-      expect(body.assetPaths).toContain('preview-dist/assets/app.js');
+      expect(body.assetPaths).toContain('dist/site/index.html');
+      expect(body.assetPaths).not.toContain('preview-dist/assets/app.js');
+      expect(body.assetPaths).not.toContain('preview-dist/index.html');
       expect(body.assetPaths).not.toContain('preview-dist/node_modules/skip.html');
 
-      const raw = await fetch(
-        `${base}/api/projects/${taskId}/git-context/raw/preview-dist/index.html`,
-      );
-      expect(raw.status).toBe(200);
-      await expect(raw.text()).resolves.toBe('<h1>compiled</h1>\n');
+      for (const relativePath of [
+        'preview-dist/index.html',
+        'preview-dist/assets/app.js',
+        'preview-dist/node_modules/skip.html',
+      ]) {
+        const raw = await fetch(
+          `${base}/api/projects/${taskId}/git-context/raw/${relativePath}`,
+        );
+        expect(raw.status, relativePath).toBe(404);
+      }
     });
 
     it('copies runner edits into the task directory while listing pages', async () => {
@@ -1484,21 +1860,23 @@ describe('project git routes', () => {
       await expect(response.text()).resolves.toBe('<h1>tracked</h1>\n');
     });
 
-    it('keeps list, raw, and write endpoints pending until the runner is ready', async () => {
+    it('rejects repository pages when an existing runner is invalid', async () => {
       isRunnerReady.mockResolvedValue(false);
       const { app } = await createGitContextFixture();
       const base = await listen(app);
 
       const list = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
-      expect(list.status).toBe(200);
-      await expect(list.json()).resolves.toMatchObject({ state: 'pending', files: [] });
+      expect(list.status).toBe(409);
+      await expect(list.json()).resolves.toMatchObject({
+        error: { code: 'GIT_RUNNER_NOT_READY' },
+      });
 
       const raw = await fetch(
         `${base}/api/projects/${taskId}/git-context/raw/pages/index.html`,
       );
       expect(raw.status).toBe(409);
       await expect(raw.json()).resolves.toMatchObject({
-        error: { code: 'GIT_CONTEXT_RUNNER_PENDING' },
+        error: { code: 'GIT_RUNNER_NOT_READY' },
       });
 
       const write = await fetch(
@@ -1511,34 +1889,9 @@ describe('project git routes', () => {
       );
       expect(write.status).toBe(409);
       await expect(write.json()).resolves.toMatchObject({
-        error: { code: 'GIT_CONTEXT_RUNNER_PENDING' },
+        error: { code: 'GIT_RUNNER_NOT_READY' },
       });
-    });
-
-    it('starts mirroring and releases a stale runner during panel warm-up', async () => {
-      isRunnerReady.mockResolvedValue(false);
-      const ensureProjectGitRuntimeMirror = vi.fn(async () => undefined);
-      const releaseProjectGitRuntimeRoot = vi.fn(async () => undefined);
-      const { app, runnerRoot, taskRoot } = await createGitContextFixtureWithHooks({
-        ensureProjectGitRuntimeMirror,
-        releaseProjectGitRuntimeRoot,
-      });
-      let checkoutInput: Parameters<typeof ensureProjectGitRuntimeCheckout>[0] | null = null;
-      vi.mocked(ensureProjectGitRuntimeCheckout).mockImplementationOnce(async (input) => {
-        checkoutInput = input;
-        return runnerRoot;
-      });
-      const base = await listen(app);
-
-      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
-
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toMatchObject({ state: 'pending', files: [] });
-      await vi.waitFor(() => expect(checkoutInput).not.toBeNull());
-      await checkoutInput!.onStale?.(runnerRoot);
-      await checkoutInput!.onReady?.(runnerRoot, taskRoot);
-      expect(releaseProjectGitRuntimeRoot).toHaveBeenCalledWith(runnerRoot);
-      expect(ensureProjectGitRuntimeMirror).toHaveBeenCalledWith(taskRoot, runnerRoot);
+      expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
     });
 
     it('rejects daemon-owned runner paths and encoded traversal before serving', async () => {

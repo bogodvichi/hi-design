@@ -298,7 +298,7 @@ it('offers compilation for a branch that can only start a local service', async 
   expect(screen.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
 });
 
-it('compiles automatically after a service-only preview has started', async () => {
+it('never compiles automatically after a service-only preview has started', async () => {
   state.capabilities = { preview: false, build: false, service: true, checkoutPending: false };
   view(); await settle(); menu();
   vi.mocked(requestDeveloperTools).mockResolvedValueOnce({
@@ -307,14 +307,14 @@ it('compiles automatically after a service-only preview has started', async () =
   });
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
   expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
-  expect(onPrompt).not.toHaveBeenCalledWith('AI:prompt-build', 'build');
 
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/', generation: 1 });
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   const buildRequests = vi.mocked(requestDeveloperTools).mock.calls
     .filter(([, , , action]) => action?.action === 'prompt-build');
-  expect(buildRequests).toHaveLength(1);
-  expect(onPrompt).toHaveBeenNthCalledWith(2, 'AI:prompt-build', 'build');
+  // A running preview only reports itself; compilation stays a manual action.
+  expect(buildRequests).toHaveLength(0);
+  expect(onPrompt).not.toHaveBeenCalledWith('AI:prompt-build', 'build');
 });
 
 it('does not compile automatically after restarting a service-only preview', async () => {

@@ -19,6 +19,7 @@ const status = {
   state: 'pending',
   file: 'preview-dist/index.html',
   pendingEdits: 1,
+  awaitingCompile: false,
   lastError: null,
   lastCompletedAt: null,
 };
@@ -43,6 +44,17 @@ it('reads the status of a task from the daemon', async () => {
   await runSourceSyncCli(['--task', 'task-1'], resolveBase);
   expect(output.mock.calls[1]![0]).toContain('source sync: pending');
   expect(output.mock.calls[1]![0]).toContain('preview-dist/index.html');
+});
+
+it('reports that a compile is needed once source is ahead of the output', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(
+    JSON.stringify({ status: { ...status, state: 'idle', pendingEdits: 0, awaitingCompile: true } }),
+  )));
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+  await runSourceSyncCli(['status', '--task', 'task-1'], resolveBase);
+
+  expect(output.mock.calls[0]![0]).toContain('compile to apply it');
 });
 
 it('merges the source-sync directive into a prompt the caller already wrote', async () => {

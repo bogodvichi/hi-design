@@ -303,6 +303,7 @@ export const REPLAY_OBSERVER = String.raw`
     // shadow host as an obstruction toggles the marker on every refresh.
     var hits = document.elementsFromPoint?.(point.x,point.y) || [document.elementFromPoint?.(point.x,point.y)];
     var hit = hits.find(function(node){ return node && !pinLayer.ownsHost(node); });
+    if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
     if (!hit || (plan.kind === 'point' ? hit !== el : !el.contains(hit))
       || plan.hit && displayNode(hit).identity !== plan.hit) return null;
     var selector = plan.kind === 'point' ? coordinatePinSelector(data) : data.selector;
@@ -422,6 +423,17 @@ export const REPLAY_OBSERVER = String.raw`
     return routes;
   }
   async function replayDisplayPosition(data, request, signal, plan){
+    // Navigation can reveal identical controls in separate groups. Recheck
+    // the saved scope before taking another action or waiting for a global match.
+    function replayTarget(){
+      var anchor = data.position.artifactAnchor;
+      if (plan.kind === 'element' && anchor?.scope && !anchor.row && !popupEntry(anchor.display)
+        && anchor.sourceRevision === artifactSourceRevision) {
+        var scoped = declaredCommentTarget(data.position).el;
+        if (scoped?.localName === plan.target.tag && matchesDisplayNode(scoped, plan.target)) return scoped;
+      }
+      return displayTarget(plan);
+    }
     async function until(read){
       var end = performance.now() + commentRenderWait;
       while (!signal.aborted && performance.now() < end) {
@@ -443,7 +455,7 @@ export const REPLAY_OBSERVER = String.raw`
       var view = replayState(states);
       // The page shell may mount before the target. Recheck local evidence
       // while waiting, even if unrelated controls changed the global digest.
-      var target = displayTarget(plan);
+      var target = replayTarget();
       if (target && displayPositionMatches(data, target)) {
         var page = activeCommentPage();
         if (page?.contains(target) && commentPageId(page) === data.position.pageId) shortenReplayMotion(page, 'page');
@@ -458,7 +470,8 @@ export const REPLAY_OBSERVER = String.raw`
     if (!start || start.mismatch) return null;
     var replayed = { steps:plan.steps.slice(0, start.next), path:[] };
     for (var step of plan.steps.slice(start.next)) {
-      if (displayHit(data)) break;
+      var current = replayTarget();
+      if (current && displayHit(data, current)) break;
       if (step.reveals && reached(step, replayState(step.effect))) {
         replayed.steps.push(step);
         continue;
@@ -504,7 +517,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
     var previous, scrolled;
     return until(async function(){
-      var el = displayTarget(plan);
+      var el = replayTarget();
       if (!el) return;
       var payload = displayHit(data, el);
       if (!payload && el !== scrolled && mediaReady(el)) {

@@ -499,13 +499,13 @@ export function buildPreviewSelectionBridge(
     return null;
   }
   // A scope can own visible descendants without a box of its own (display:contents).
-  function commentElementHidden(el){
+  function commentElementHidden(el, ignoreOpacity){
     if (!el?.isConnected) return true;
     var target = el;
     for (; el; el = el.parentElement) {
       var style = window.getComputedStyle(el);
       if (el === target && (style.visibility === 'hidden' || style.visibility === 'collapse')) return true;
-      if (style.display === 'none' || Number(style.opacity) === 0 || style.contentVisibility === 'hidden') return true;
+      if (style.display === 'none' || (!ignoreOpacity && Number(style.opacity) === 0) || style.contentVisibility === 'hidden') return true;
       if (el.matches(commentStateSelector)) {
         var kind = commentStateKind(el);
         if (kind === 'details' && (el === target || target.closest('summary')?.parentElement === el)) continue;
@@ -1055,6 +1055,12 @@ function meaningfulDomFallbackTarget(el) {
   var currentDeclaredContainers = [];
   var closingDeclaredContainers = new WeakMap();
   var focusedCommentDisplay = null;
+  var focusedTicker = null;
+  function releaseCommentTicker(){
+    if (focusedTicker) focusedTicker.clip.scrollLeft = focusedTicker.scrollLeft;
+    if (focusedTicker?.resume && focusedTicker.animation.playState === 'paused') focusedTicker.animation.play();
+    focusedTicker = null;
+  }
   var declaredMarkerKey = /^[a-zA-Z0-9_:.~-]{1,180}$/;
   function stopCommentFocus(){
     declaredFocus?.abort();
@@ -1062,6 +1068,7 @@ function meaningfulDomFallbackTarget(el) {
     commentFocusRequest += 1;
   }
   function clearCommentReveal(){
+    releaseCommentTicker();
     focusedCommentDisplay = null;
     activeReferenceComment = null;
     historicalCommentNotice?.notice.remove();
@@ -1131,6 +1138,32 @@ function meaningfulDomFallbackTarget(el) {
         commentScrollableOverflow.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight ? ancestor.clientHeight : 0);
     }
     await scrollPoint(root, 0, 0, root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
+  }
+  // A scroll-triggered entrance can keep a laid-out element transparent until
+  // it intersects the viewport. This candidate is only for scrolling, never a hit.
+  function scrollRevealCandidate(position){
+    var anchor = position.artifactAnchor, plan = position.replay;
+    if (!artifactSourceRevision || anchor?.sourceRevision !== artifactSourceRevision
+      || anchor.display || anchor.row || anchor.objectView || position.presentation
+      || plan && (plan.kind !== 'element' || plan.steps.length || plan.sourceRevision !== artifactSourceRevision)) return;
+    var target = resolveCommentFingerprint(anchor.target);
+    if (!target || commentElementRendered(target) || commentElementHidden(target, true)
+      || target.closest('[hidden],[inert],[aria-hidden="true"],' + displayPopupSelector)) return;
+    var rect = target.getBoundingClientRect();
+    if (!rect.width || !rect.height || activeCommentModal() || !commentViewMatches(anchor, activeCommentPage())
+      || plan && !matchesDisplayNode(target, plan.target)) return;
+    var owner = anchor.owner && readOwner(anchor.owner);
+    // The owning section itself may fade in. Its key must still identify
+    // the same section, without relaxing record or collection bindings.
+    if (owner && !owner.root && anchor.owner.root.key && !anchor.owner.record && !anchor.owner.itemKey) {
+      var section = resolveCommentFingerprint(anchor.owner.root);
+      if (!section || resolveCommentFingerprint(captureOwner(target)?.root) !== section) return;
+      owner = { root:section };
+    }
+    var root = anchor.scope ? resolveCommentFingerprint(anchor.scope) : owner?.root || document;
+    if (!root?.contains(target) || !matchesContext(anchor, target, owner)) return;
+    var matches = Array.from(root.getElementsByTagName(anchor.target.tag)).filter(node => matchesFingerprint(node, anchor.target));
+    if (matches.length === 1 && matches[0] === target) return target;
   }
   function commentGeometryAnimating(target){
     for (var node = target; node; node = node.parentElement) {
@@ -2207,7 +2240,11 @@ function meaningfulDomFallbackTarget(el) {
     var observed = displayOpenings.get(popup);
     if (observed?.control.isConnected || navigatesToPopup(observed?.path[0])) {
       var last = observed.path.at(-1);
-      return observed.path.slice(0, -1).concat(Object.assign({}, last, { container:displayIdentity(popup, observed.control) }));
+      var step = { ...last, container:displayIdentity(popup, observed.control) };
+      if (observed.hoverOwnerHash && !step.view && transparentDialogButton(observed.control)) {
+        step.hoverOwnerHash = observed.hoverOwnerHash;
+      }
+      return observed.path.slice(0, -1).concat(step);
     }
     var control = controlForDisplayPopup(popup);
     var trigger = control && displayIdentity(control);
@@ -2250,6 +2287,21 @@ function meaningfulDomFallbackTarget(el) {
   }
   function renderedDisplayTrigger(control, inline){
     return validDisplayTrigger(control, inline) && commentElementRendered(control);
+  }
+  function transparentDialogButton(control){
+    if (!control.matches('button') || !validDisplayTrigger(control) || control.closest('[hidden],[aria-hidden="true"]')
+      || commentElementHidden(control.parentElement)) return false;
+    var style = getComputedStyle(control);
+    var rect = control.getBoundingClientRect();
+    return style.opacity === '0' && style.visibility === 'visible' && style.contentVisibility !== 'hidden'
+      && rect.width > 0 && rect.height > 0;
+  }
+  function hoverOwnerHash(control){
+    var parent = commentFingerprint(control.parentElement);
+    if (!parent) return;
+    // Identical siblings must remain ambiguous even if their DOM indices differ.
+    delete parent.selector;
+    return digestDisplay([displayNode(control).identity, parent]);
   }
   function compactDisplayTabSteps(steps){
     var result = [], previousGroup = null, previousView = null;
@@ -2623,6 +2675,7 @@ function meaningfulDomFallbackTarget(el) {
       }
       var opening = rememberDisplayOpening(popup, gesture.control, gesture.parentPath.concat(step), gesture.parent);
       if (opening && step.kind === 'dialog') {
+        opening.hoverOwnerHash = gesture.hoverOwnerHash;
         if (gesture.navigation && !gesture.parent) pendingDialogNavigation = {
           popup:popup, opening:opening, deadline:gesture.deadline, view:gesture.view,
         };
@@ -2680,6 +2733,8 @@ function meaningfulDomFallbackTarget(el) {
     var panels = trackInline && !previousPanel && inlineControl(control) ? visibleBranches(control) : null;
     if (pendingDisplay?.element === control && panels) pendingDisplay.visible = panels.visible;
     displayGestures.push({ control:control, trigger:trigger, owner:owner, navigation:navigation, action:action, view:view, viewPath:viewPath, parent:parent,
+      hoverOwnerHash:action === 'click' && event.detail > 0 && control.matches('button:hover') && commentElementRendered(control)
+        ? hoverOwnerHash(control) : undefined,
       panels:panels,
       object:action === 'click' && !parent && namedObjectEntry(control),
       previousPanel:previousPanel,
@@ -2936,8 +2991,49 @@ function meaningfulDomFallbackTarget(el) {
     var identity = commentFingerprint(image);
     return identity?.resourceHash && uniqueScopeTarget(page, identity) === image ? image : null;
   }
-  function referenceTarget(position, page, selector){
+  // A decorative ticker repeats one group to loop seamlessly. Verify both
+  // copies and the moving track, never pick a record by its sibling index.
+  function repeatedTickerText(position){
+    var reference = position.reference, pending = reference?.unresolved;
+    var target = reference?.fingerprint;
+    if (position.anchorId || pending?.reason !== 'targetInsufficient' || !artifactSourceRevision
+      || pending.sourceRevision !== artifactSourceRevision || !target?.text || target.key
+      || pending.owner?.record || pending.owner?.itemKey || popupEntry(pending.candidate)) return;
+    var group = reference.ancestorChain?.[0]?.identity;
+    var track = resolveCommentFingerprint(reference.ancestorChain?.[1]?.identity);
+    if (!group?.text || !track?.parentElement?.closest('[aria-hidden="true"]') || track.childElementCount !== 2
+      || track.querySelector('a, button, input, select, textarea, [role], [tabindex], [contenteditable]')) return;
+    var motion = track.getAnimations().filter(function(animation){
+      return animation.effect?.getTiming().iterations === Infinity
+        && animation.effect.getKeyframes().some(frame => frame.transform?.includes('translateX(') || frame.translate);
+    });
+    if (motion.length !== 1) return;
+    var copies = Array.from(track.children, function(child){
+      return matchesFingerprint(child, group) && uniqueScopeTarget(child, target);
+    });
+    var owner = pending.owner && readOwner(pending.owner);
+    if (!copies.every(el => el && el.parentElement.parentElement === track && !el.childElementCount
+      && matchesContext({ owner:pending.owner, view:reference.view }, el, owner))) return;
+    var clip = track.parentElement;
+    var region = clip.getBoundingClientRect();
+    function visibleWidth(el){
+      var box = el.getBoundingClientRect();
+      // A translated copy past the start of the scroll range cannot be revealed.
+      if (box.right <= region.left - clip.scrollLeft) return -Infinity;
+      return Math.min(region.right, window.innerWidth, box.right) - Math.max(region.left, 0, box.left);
+    }
+    var original = resolveCommentFingerprint(target);
+    if (!copies.includes(original)) return;
+    var other = copies.find(el => el !== original);
+    return { element:visibleWidth(other) > visibleWidth(original) ? other : original, animation:motion[0],
+      clip:clip, scrollLeft:clip.scrollLeft, view:reference.view, display:pending.candidate };
+  }
+  function referenceTarget(position, page, selector, commentId){
     var reference = position.reference;
+    if (focusedTicker && focusedTicker.id === commentId && commentViewMatches(focusedTicker, page)) {
+      var ticker = repeatedTickerText(position);
+      if (ticker?.animation === focusedTicker.animation && ticker.element === focusedTicker.element) return ticker.element;
+    }
     if (!commentViewMatches(reference, page)) return null;
     if (reference.unresolved) {
       var pending = reference.unresolved;
@@ -3131,7 +3227,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!cell || step.ownerRegion && hui.displayRowRegion(cell) !== step.ownerRegion) return null;
       if (step.trigger.selector === step.owner?.selector) cell = cell.closest('tr, [role="row"]');
     }
-    var control = resolveDisplayTrigger(step.trigger, scope, step.owner, step.ownerRegion, step.container, cell, failure);
+    var control = resolveDisplayTrigger(step.trigger, scope, step.owner, step.ownerRegion, step.container, cell, failure, step);
     if (control && !step.table && step.ownerRegion) {
       // Old row openers only carry the row text. A data set switch can reuse
       // both that text and the same DOM control, without changing the URL.
@@ -3140,7 +3236,9 @@ function meaningfulDomFallbackTarget(el) {
     }
     return control;
   }
-  function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container, cell, failure){
+  function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container, cell, failure, step){
+    var hoverHash = step?.hoverOwnerHash;
+    var click = recordedDialogClicks.get(step);
     var root = cell || scope || document;
     if (!cell && owner && !ownerRegion && owner.tag !== 'tr') {
       var groups = scopeTargets(root, owner, 'scope');
@@ -3168,7 +3266,8 @@ function meaningfulDomFallbackTarget(el) {
     var matches = candidates.filter(function(control){
       if (control?.localName !== identity.tag || key && control.getAttribute(key.attribute) !== key.value) return false;
       if (!matchesAttributes(control, identity) || identity.text && !matchesDisplayTriggerCaption(control, identity, container)) return false;
-      if (!renderedDisplayTrigger(control)) return false;
+      if (!renderedDisplayTrigger(control) && !((hoverHash || click) && transparentDialogButton(control))) return false;
+      if (hoverHash && hoverOwnerHash(control) !== hoverHash) return false;
       var linked = container?.key && linkedDisplayPopup(control);
       if (linked && linked.getAttribute(container.key.attribute) !== container.key.value) return false;
       if (scope) {
@@ -3191,6 +3290,7 @@ function meaningfulDomFallbackTarget(el) {
       return null;
     }
     var match = matches[0];
+    if (click && !renderedDisplayTrigger(match) && !matchesDisplayNode(match, click.control)) return null;
     if (!cell && !key && !owner && !scope && match !== queryCommentElement(identity.selector)
       && !(container?.key && linkedDisplayPopup(match))) return null;
     return match;
@@ -3709,6 +3809,7 @@ function meaningfulDomFallbackTarget(el) {
   }
   async function restoreDisplaySteps(display, signal, sameSource, failure, evidence){
     var scope = null, resolved = [], steps = activeDisplayChain(display), control;
+    if (steps.some(step => step.hoverOwnerHash) && (!sameSource || !restoredDisplays.has(signal))) return false;
     var replayed = [];
     var fromHome = location.protocol === 'about:' && !location.hash && display.view.hash
       && commentHomeView?.landmark && displayViewMatches(commentHomeView);
@@ -3808,9 +3909,17 @@ function meaningfulDomFallbackTarget(el) {
           resolved = [];
           continue;
         }
-        // Once dispatched, the popup can open even if the focus is replaced.
+        if (step.hoverOwnerHash && !displayViewMatches(display.view)) return false;
+        var click = recordedDialogClicks.get(step);
+        var verifyClick = click && !renderedDisplayTrigger(control);
+        if (verifyClick && (!sameSource || !restoredDisplays.has(signal) || !displayViewMatches(display.view)
+          || displayState(click.before) !== click.before)) return false;
+        // Adopt the popup transition along with the navigation only after an exact hit.
+        var input = restoredInput(signal, control, step.action);
         popup = await beginArtifactOpening(step, control, scope, signal);
         if (!popup || popup === 'aborted' || popup === 'error' || signal.aborted) return false;
+        if (verifyClick && displayState(click.effect) !== click.effect) return false;
+        confirmRestoredInput(signal, input);
       }
       scope = popup;
       resolved.push(popup);
@@ -4646,8 +4755,18 @@ function meaningfulDomFallbackTarget(el) {
     draftArtifactAnchor = anchor;
     return draftArtifactAnchor;
   }
-  function rememberSavedArtifactAnchor(anchorId, evidence, selected, reference){
+  // A storage version can omit hoverOwnerHash while preserving both the keyed
+  // dialog entry and its observed click. Keep that association local to this message.
+  var recordedDialogClicks = new WeakMap();
+  function rememberSavedArtifactAnchor(position, selected){
+    var { anchorId, artifactAnchor:evidence, reference, replay } = position || {};
     if (!/^auto_[0-9a-f]{16}$/.test(anchorId || '') || !evidence?.target || !evidence.view) return;
+    var entry = evidence.display?.steps.at(-1);
+    var click = replay?.steps.at(-1);
+    if (entry?.kind === 'dialog' && !entry.view && !entry.hoverOwnerHash && entry.action === 'click'
+      && entry.trigger.tag === 'button' && entry.trigger.key && click?.action === 'click' && click.control.tag === 'button'
+      && artifactSourceRevision && evidence.sourceRevision === artifactSourceRevision && replay.sourceRevision === artifactSourceRevision
+      && click.before && click.effect !== click.before && continuousReplay(replay)) recordedDialogClicks.set(entry, click);
     if (reference?.ancestorChain && !evidence.objectView) legacyObjectReferences.set(evidence, reference.ancestorChain);
     if (savedRuntimeAnchors.has(anchorId) && !selected) return;
     if (evidence.row && !evidence.row.category && evidence.sourceRevision === artifactSourceRevision) {
@@ -4819,6 +4938,20 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { el:element };
   }
+  // A gradient pseudo-element reports its parent as the hit. Only accept the
+  // image directly beneath it when the picker still selects that same image.
+  function imageUnderDecoration(element, hit, point){
+    if (element.localName !== 'img' || hit !== element.parentElement || !hit || hit.onclick
+      || hit.closest(${JSON.stringify(COMMENT_ACTION_SELECTOR)} + ', [tabindex], dialog, [role="dialog"], [aria-modal="true"]')) return false;
+    var overlay = ['::before', '::after'].some(function(pseudo){
+      var style = getComputedStyle(hit, pseudo);
+      return style.content === '""' && style.position === 'absolute' && style.pointerEvents !== 'none'
+        && style.backgroundImage.includes('gradient(');
+    });
+    if (!overlay) return false;
+    var stack = document.elementsFromPoint(point.x, point.y).filter(node => !pinLayer.ownsHost(node));
+    return stack[1] === element && closestTarget({ target:hit, clientX:point.x, clientY:point.y })?.target === element;
+  }
   function declaredViewportPoint(element, preferred, onClipped){
     var bounds = element?.getBoundingClientRect();
     if (!elementVisibleForComment(element, bounds)) return null;
@@ -4846,7 +4979,7 @@ function meaningfulDomFallbackTarget(el) {
     if (pinLayer.ownsHost(hit)) {
       hit = document.elementsFromPoint(point.x, point.y).find(function(node){ return !pinLayer.ownsHost(node); });
     }
-    if (!document.elementFromPoint || element.contains(hit)) return point;
+    if (!document.elementFromPoint || element.contains(hit) || imageUnderDecoration(element, hit, point)) return point;
     // A fixed header or footer can cover a point inside the viewport. Move
     // the original element once and let the next samples verify the same hit.
     if (onClipped && hit && !owningDisplayPopup(hit)) {
@@ -5027,6 +5160,7 @@ function meaningfulDomFallbackTarget(el) {
       var outcome = { exact:'located', historical:'historicalEcho', reference:'referenceArea', text:'textOnly' };
       var locationKind = kind || (payload ? 'exact' : 'text');
       if (locationKind === 'exact') adoptRestoredDisplay(signal);
+      else releaseCommentTicker();
       // A dialog's last animation frame may have moved its scroller since
       // the previous origins broadcast. Publish the point and transform together.
       var contentPoint = payload?.position?.contentPoint;
@@ -5052,7 +5186,33 @@ function meaningfulDomFallbackTarget(el) {
       && steps.length === 1 && steps[0]?.key === 'page' && anchor.view.pageId && steps[0].value === anchor.view.pageId
       && (!presentation.pageKey || presentation.pageKey === anchor.view.pageId) && route?.page?.sideEffect === 'display'
       && typeof route.page.read === 'function' && typeof route.page.verify === 'function' && typeof route.page.set === 'function';
-    if (position.replay) {
+    var scrollTarget = platformAnchor && released && !unowned && scrollRevealCandidate(position);
+    if (scrollTarget) {
+      await revealCommentAnchor(scrollTarget, request, position, true);
+      // IntersectionObserver runs asynchronously. Let the page reveal its
+      // section before the normal owner and hit checks run again.
+      var revealDeadline = Date.now() + commentRenderWait;
+      while (!signal.aborted && request === commentFocusRequest && scrollTarget.isConnected
+        && (!commentElementRendered(scrollTarget) || commentGeometryAnimating(scrollTarget))) {
+        if (Date.now() >= revealDeadline) { post(null, 'renderTimeout'); return; }
+        await nextGeometrySample();
+      }
+      if (signal.aborted || request !== commentFocusRequest) return;
+    }
+    var ticker = repeatedTickerText(position);
+    // A cold preview can still be fading in the heading that verifies a section link.
+    if (ticker && ticker.display?.view.landmark && ticker.view.hash && !location.hash && !displayLandmark()) {
+      var headingDeadline = Date.now() + 500;
+      do {
+        await nextGeometrySample();
+        if (signal.aborted || request !== commentFocusRequest) return;
+      } while (!displayLandmark() && Date.now() < headingDeadline);
+      ticker = repeatedTickerText(position);
+    }
+    if (ticker && commentViewMatches(ticker, activeCommentPage())) {
+      focusedTicker = { ...ticker, id:data.commentId, resume:ticker.animation.playState === 'running' };
+      if (focusedTicker.resume) ticker.animation.pause();
+    } else if (position.replay) {
       var tabStep = platformAnchor && anchor?.row?.key && !position.replay.steps.length
         && anchor.display?.steps.length === 1 && anchor.display.steps[0];
       var rowTab = tabStep && tabStep.kind === 'view' && tabStep.action === 'click' && tabStep.trigger.attributes?.role === 'tab'
@@ -5084,7 +5244,9 @@ function meaningfulDomFallbackTarget(el) {
       var localPopup = opener && position.replay.steps.length && matchesDisplayNode(opener, position.replay.steps.at(-1).control);
       var preferEntry = declaredPath || localPopup || entry?.table && displayViewMatches(anchor.display.view)
         || anchor?.row && !navigatesToRow;
-      if (!scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
+      // Only the verified dialog path can check the hover button's owner before activation.
+      var hoverDialog = anchor?.display?.steps.some(step => step.hoverOwnerHash);
+      if (!hoverDialog && !scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
         var candidate = displayTarget(position.replay);
         var direct = candidate && displayHit(data, candidate);
         var routes = direct ? [] : replayCandidates(data, preferEntry);
@@ -5190,7 +5352,7 @@ function meaningfulDomFallbackTarget(el) {
     if (restoredField) {
       if (!legacyTextField(data, activeCommentPage(), restoredField)?.el) { post(null, 'stateMismatch'); return; }
     } else if (unresolved?.reason) {
-      if (!referenceTarget(position, activeCommentPage(), data.selector)) { post(null, unresolved.reason); return; }
+      if (!referenceTarget(position, activeCommentPage(), data.selector, data.commentId)) { post(null, unresolved.reason); return; }
     } else if (unresolved && !position.presentation) {
       var ready = unresolved.sourceRevision === artifactSourceRevision && (!unresolved.display
         || await restoreDisplaySteps(unresolved.display, signal, true));
@@ -5247,7 +5409,7 @@ function meaningfulDomFallbackTarget(el) {
         var option = { ...position.reference.fingerprint, key:undefined };
         return { el:findArtifactAnchor({ display:selectDisplay, view:selectDisplay.view, target:option }, page) };
       }
-      return legacyTextField(data, page, restoredField) || { el:referenceTarget(position, page, data.selector) };
+      return legacyTextField(data, page, restoredField) || { el:referenceTarget(position, page, data.selector, data.commentId) };
     }
     async function echoNotice(allowMissingContainer){
       var page = activeCommentPage();
@@ -5559,7 +5721,7 @@ function meaningfulDomFallbackTarget(el) {
     clearCommentReveal();
     var controller = new AbortController();
     declaredFocus = controller;
-    rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true, data.position?.reference);
+    rememberSavedArtifactAnchor(data.position, true);
     // A retained frame may have rerendered while hidden. Recheck it without
     // opening or dismissing anything. A miss goes back to normal replay.
     if (data.mountedOnly) {
@@ -5609,6 +5771,7 @@ function meaningfulDomFallbackTarget(el) {
       if (request === commentFocusRequest) await focusDeclaredComment(data, request, controller.signal, released);
     } finally {
       window.clearTimeout(timeout);
+      if (request === commentFocusRequest && controller.signal.aborted) releaseCommentTicker();
       if (controller.signal.aborted && watchedTargetsOnly) schedulePostTargets(true);
     }
   }
@@ -5962,7 +6125,8 @@ function meaningfulDomFallbackTarget(el) {
       return observed.isConnected && displayNode(observed).identity === comment.position.replay.target.identity
         ? displayHit(comment, observed) : null;
     }
-    if (comment.position.replay && !comment.position.anchorId) return displayHit(comment);
+    var commentId = comment.commentId || comment.id;
+    if (comment.position.replay && !comment.position.anchorId && (!focusedTicker || focusedTicker.id !== commentId)) return displayHit(comment);
     var activeReference = activeReferenceComment && activeReferenceComment.id === (comment.id || comment.commentId);
     if (activeReference && activeReferenceComment.home && displayViewMatches(activeReferenceComment.view)) {
       return homeCommentTarget(activeReferenceComment.data, page);
@@ -5976,7 +6140,7 @@ function meaningfulDomFallbackTarget(el) {
       if (historicalBinding === false || historicalBinding && readOwner(historicalBinding).status !== 'verified') return null;
     }
     var marker = comment.position.anchorId ? declaredCommentTarget(comment.position) : {
-      el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector)
+      el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector, commentId)
     };
     if (!mediaReady(marker.el)) return null;
     var point = marker.el && declaredViewportPoint(marker.el, markerPreferredPoint(marker.el, comment.position));
@@ -6519,7 +6683,8 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (data.type === 'od:comment-projection' && ev.source === window.parent) {
       projectionPaused = data.paused === true;
-      if (!projectionPaused) schedulePostTargets(true);
+      if (projectionPaused) releaseCommentTicker();
+      else schedulePostTargets(true);
       return;
     }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
@@ -6534,7 +6699,7 @@ function meaningfulDomFallbackTarget(el) {
         if (!updated) pinRegions.delete(previous.elementId);
         if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id
-          || focusedCommentDisplay?.id === previous.id) clearCommentReveal();
+          || focusedCommentDisplay?.id === previous.id || focusedTicker?.id === previous.id) clearCommentReveal();
         var removed = previous.position?.anchorId;
         if (!removed || retained.has(removed)
           || !previous.position.artifactAnchor && !previous.position.noticePresentation) continue;
@@ -6547,7 +6712,7 @@ function meaningfulDomFallbackTarget(el) {
         for (var node of declaredNodes('data-comment-anchor', removed)) node.removeAttribute('data-comment-anchor');
       }
       for (var comment of watchedComments) {
-        rememberSavedArtifactAnchor(comment.position?.anchorId, comment.position?.artifactAnchor, false, comment.position?.reference);
+        rememberSavedArtifactAnchor(comment.position, false);
       }
       // Keyed targets can be verified directly, without a mutation to trigger projection.
       if (artifactProjectionDirty && artifactAnchors.size) projectArtifactAnchors();
@@ -6562,7 +6727,7 @@ function meaningfulDomFallbackTarget(el) {
       if (/^auto_[0-9a-f]{16}$/.test(data.anchorId) && data.evidence?.sourceRevision === artifactSourceRevision
         && data.evidence.target && data.evidence.view) {
         if (draftArtifactAnchor?.id === data.anchorId) clearDraftArtifactAnchor();
-        rememberSavedArtifactAnchor(data.anchorId, data.evidence, true);
+        rememberSavedArtifactAnchor({ anchorId:data.anchorId, artifactAnchor:data.evidence }, true);
         projectArtifactAnchors();
         schedulePostTargets();
       }
@@ -6571,7 +6736,7 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
       if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
       if (data.readOnly === true) {
-        rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true, data.position?.reference);
+        rememberSavedArtifactAnchor(data.position, true);
         var found = liveMarkedPayload(data, activeCommentPage());
         window.parent.postMessage(Object.assign({}, found, {
           type:'od:comment-focus-result', requestId:data.requestId, hidden:!found,
@@ -6650,6 +6815,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-active-target') {
+      if (focusedTicker && focusedTicker.id !== data.commentId) releaseCommentTicker();
       if (draftArtifactAnchor && data.selector !== '[data-comment-anchor="' + draftArtifactAnchor.id + '"]') clearDraftArtifactAnchor();
       if (historicalCommentNotice && data.commentId !== historicalCommentNotice.id) clearCommentReveal();
       activeCommentElementId = data.elementId ? String(data.elementId) : null;

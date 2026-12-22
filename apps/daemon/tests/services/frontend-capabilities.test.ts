@@ -216,7 +216,7 @@ it('offers service compilation only for a linked branch that can start a local s
     const git = { directory: path.join(runtime, 'missing-reference'), preparing: false };
     expect(await frontendCapabilities(root, git, runtime))
       .toEqual({ preview: false, build: false, service: true, checkoutPending: false });
-    // The Git reference checkout alone is enough evidence when no runner exists yet.
+    // A linked Git task with an available execution root is enough evidence.
     expect((await frontendCapabilities(root, { directory: runtime, preparing: false })).service).toBe(true);
     expect(await localServiceCapability(runtime)).toBe(true);
     // The same tree without a linked repository never offers service compilation.

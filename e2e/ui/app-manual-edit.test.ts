@@ -600,6 +600,75 @@ async function expectCanvasFit(page: Page) {
   expect(await canvas.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 }
 
+test('[P1] Alt opens native surfaces and inspector edits survive a reload', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Edit native surfaces');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'settings.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+    <style>
+      body{margin:40px;background:#f1f5fb;font:16px system-ui;color:#192d49}
+      button{display:block;min-width:200px;background:white;color:#192d49;font:inherit;padding:14px 22px;border:1px solid #c6d4e6;border-radius:8px;margin:12px 0}
+      dialog,#cities{border:0;border-radius:14px;padding:24px;background:white;box-shadow:0 10px 36px #153d6526;width:260px}
+      dialog::backdrop{background:#20365355}#save{background:#285bc4;color:white}
+    </style></head><body><main><h2>项目设置</h2>
+    <button id="open" onclick="document.querySelector('dialog').showModal()">打开弹窗</button>
+    <button id="toggle" popovertarget="cities">选择城市 ▾</button>
+    <div role="listbox" id="cities" popover>
+      <button id="option" role="option" onpointerdown="this.dataset.fired='yes'" onclick="this.parentElement.hidePopover()">上海</button>
+      <button role="option">杭州</button>
+    </div>
+    <dialog><h2>编辑项目</h2><button id="save" onclick="this.dataset.fired='yes';this.closest('dialog').close()">保存修改</button></dialog>
+  </main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  const frame = artifactPreviewFrame(page);
+  const scenarios = [
+    { trigger: '#open', surface: 'dialog', id: 'save', size: '24' },
+    { trigger: '#toggle', surface: '#cities', id: 'option', size: '21' },
+  ];
+  for (const editing of [true, false]) {
+    if (!editing) await page.reload();
+    await openDesignFile(page, file);
+    await page.addStyleTag({ content: 'nextjs-portal { display:none; }' });
+    const edit = page.getByTestId('manual-edit-mode-toggle');
+    await expect(frame.locator('#open')).toBeVisible();
+    if (editing) {
+      await edit.click();
+      await expect(frame.locator('html')).toHaveAttribute('data-od-edit-mode', '');
+    }
+    for (const { trigger, surface, id, size } of scenarios) {
+      const popup = frame.locator(surface);
+      const item = frame.locator('#' + id);
+      if (editing) {
+        await frame.locator(trigger).click();
+        await expect(frame.locator(trigger)).toHaveAttribute('data-od-edit-selected', 'true');
+        await expect(popup).toBeHidden();
+      }
+      await frame.locator(trigger).click({ modifiers: editing ? ['Alt'] : [] });
+      await expect(popup).toBeVisible();
+      if (editing) {
+        await item.click();
+        await expect(item).toHaveAttribute('data-od-edit-selected', 'true');
+        await expect(item).not.toHaveAttribute('data-fired', 'yes');
+        await expect(popup.locator('[data-od-edit-guides-layer]:popover-open .od-edit-guide-box-selected')).toBeVisible();
+        const field = inspectorRow(page, 'Font size').locator('input').first();
+        await expect(field).toHaveValue('16');
+        await field.fill(size);
+        await field.press('Enter');
+        await expectFileSource(page, projectId, file, ['font-size: ' + size + 'px']);
+      }
+      await expect(item).toBeVisible();
+      await expect(item).toHaveCSS('font-size', size + 'px');
+      await page.screenshot({ path: testInfo.outputPath(id + (editing ? '-edited' : '-reloaded') + '.png') });
+      await item.click({ modifiers: editing ? ['Alt'] : [] });
+      await expect(popup).toBeHidden();
+      await expect(item).toHaveAttribute('data-fired', 'yes');
+    }
+    if (editing) await edit.click();
+  }
+  await expectFileSourceExcludes(page, projectId, file, ['data-od-edit-guides-layer', 'data-od-edit-selected', 'data-od-edit-interacting']);
+});
+
 test('[P1] manual edit adapts to window resizing and full view without resetting the page', async ({ page }, testInfo) => {
   await routeMockAgents(page);
   await page.setViewportSize({ width: 1280, height: 780 });

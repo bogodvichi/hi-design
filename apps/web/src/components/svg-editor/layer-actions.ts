@@ -127,9 +127,12 @@ function preservePlacement(node: Element, parent: Element, rendered: Map<Element
   return true;
 }
 
-function groupReferences(doc: Document) {
+export function groupReferences(doc: Document) {
   const ids = new Set<string>();
   for (const element of doc.querySelectorAll('*')) {
+    if (element.localName === 'style') {
+      for (const match of (element.textContent ?? '').matchAll(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/gi)) ids.add(match[1]!);
+    }
     for (const attr of element.attributes) {
       if (attr.localName === 'href' && attr.value.startsWith('#')) ids.add(attr.value.slice(1));
       for (const match of attr.value.matchAll(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/gi)) ids.add(match[1]!);

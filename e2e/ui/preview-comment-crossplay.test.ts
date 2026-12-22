@@ -17,6 +17,9 @@ const fixture = `<!doctype html><html><body>
 <dialog id="loan"><h2>Reserve</h2><form id="booking">
 <label>Start<input id="start" type="text"></label><label>End<input id="end" type="text" size="60"></label>
 </form><img id="code" alt="Collection code" width="180" height="48"></dialog>
+<style>article button {opacity:0} article:hover button {opacity:1}</style>
+<article>November <button aria-label="Remove November" onclick="document.querySelector('#confirm').showModal()">Remove</button></article>
+<dialog id="confirm"><h2>Confirm</h2><p id="warning">Remove the November reservation?</p></dialog>
 <script>document.querySelector('#reserve').onclick = () => {
   location.hash = '#/loans';
   const project = new URL(document.baseURI).pathname.match(/^\\/api\\/projects\\/[^/]+/);
@@ -109,7 +112,9 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
     const open = async (client: Page) => {
       const review = client === shared;
       await client.goto(review ? shareUrl : url);
-      if (!review) await expect(client.getByTestId('file-workspace')).toBeVisible({ timeout: T.long });
+      // The artifact can be interactive before the first review response grants comment creation.
+      if (review) await expect(client.locator('#previewAccountAvatar')).toBeVisible({ timeout: T.long });
+      else await expect(client.getByTestId('file-workspace')).toBeVisible({ timeout: T.long });
       const shell = client.frameLocator('iframe[title="分享预览"]');
       const toggle = review ? client.getByRole('button', { name: '打开评论' }) : client.getByTestId('chrome-comment-panel-toggle');
       if (review || await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
@@ -117,7 +122,7 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
         '[data-testid^="artifact-preview-frame"]:not([aria-hidden="true"]), [data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])',
       );
       await expect(frame.locator('#reserve')).toBeVisible({ timeout: T.long });
-      await expect(frame.locator('dialog')).toBeHidden();
+      await expect(frame.locator('dialog[open]')).toHaveCount(0);
       const card = (note: string) => (review ? shell.locator('[data-comment-card]') : client.getByTestId('comment-side-item')).filter({ hasText: note });
       async function save(field: string, note: string) {
         // Keep each follow-up clear of the pins left by preceding clients.
@@ -126,7 +131,9 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
         const position = { x: 16 + 48 * index, y: 8 };
         await frame.locator(field).click({ modifiers: ['Alt'], position });
         const popup = shell.locator('#comment-popover');
-        await (review ? popup.getByRole('textbox') : client.getByTestId('comment-popover-input')).fill(note);
+        const input = review ? popup.getByRole('textbox') : client.getByTestId('comment-popover-input');
+        await expect(input).toBeVisible();
+        await input.fill(note);
         const persisted = client.waitForResponse(response => response.request().method() === 'POST'
           && new URL(response.url()).pathname.endsWith(review ? '/review' : '/comments')
           && response.request().postDataJSON()?.note === note, { timeout: T.long });
@@ -164,6 +171,21 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       return { frame, card, save, focus, toggle };
     };
     for (const [source, destination] of [['Share', 'Desktop'], ['Desktop', 'Web'], ['Web', 'Share']] as const) {
+      await test.step('Hover dialog ' + source + ' → ' + destination, async () => {
+        const note = 'Warning from ' + source;
+        const ui = await open(clients[source]);
+        await ui.frame.locator('article').hover();
+        await ui.frame.getByRole('button', { name: 'Remove November' }).click();
+        await ui.frame.locator('#warning').hover();
+        await expect(ui.frame.locator('article button')).toHaveCSS('opacity', '0');
+        await ui.save('#warning', note);
+        const stored = (await (await page.request.get(api)).json()).comments.find((item: { note: string }) => item.note === note);
+        expect(stored.position.artifactAnchor?.display?.steps.at(-1)?.hoverOwnerHash).toMatch(/^[0-9a-f]{16}$/);
+        await clients[source].goto('about:blank');
+        const replay = await open(clients[destination]);
+        await replay.focus(note, '#warning');
+        await clients[destination].goto('about:blank');
+      });
       await test.step('Dialog image ' + source + ' → ' + destination, async () => {
         const note = 'Image from ' + source;
         const ui = await open(clients[source]);

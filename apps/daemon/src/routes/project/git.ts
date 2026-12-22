@@ -1,6 +1,6 @@
-import type { Express } from 'express';
+import type { Express, Request, Response } from 'express';
 import { execFile } from 'node:child_process';
-import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
@@ -25,12 +25,10 @@ import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../../artifact-output-dirs.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import {
   createProjectGitCommit,
-  ensureProjectGitRuntimeCheckout,
   fetchSelectedProjectGitBranch,
   getProjectGitCommitMessageContext,
   isProjectGitRuntimeRunnerReady,
-  projectWorktreePreparationState,
-  projectWorktreePreparations,
+  PROJECT_GIT_RUNNER_REFRESH_ERROR,
   ProjectGitOperationError,
   pushProjectGitBranch,
 } from '../../git-workspace.js';
@@ -44,7 +42,16 @@ import {
   gitContextFileRevision,
   resolveGitContextTaskFile,
   writeGitContextFilePair,
+  writeGitContextTaskFile,
 } from '../../services/git-context-files.js';
+import {
+  findGitObjectTreeEntry,
+  listGitObjectTree,
+  readGitObjectBlob,
+  readGitObjectCommitTimestamp,
+  resolveGitObjectContext,
+  type GitObjectContext,
+} from '../../services/git-object-context.js';
 import {
   GitRunnerWritebackError,
   reconcileGitRunnerWriteback,
@@ -77,6 +84,12 @@ export interface RegisterProjectGitRoutesDeps extends
   ensureProjectGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
   /** Stop previews and mirroring before a panel warm-up rebuilds a stale runner. */
   releaseProjectGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+  /**
+   * Strictly mirror the task directory into an already-existing runner.
+   * Git mutations stop when this fails: the runner is an execution copy, not
+   * an optional side channel that may silently keep older source.
+   */
+  syncProjectGitRuntimeRunnerStrict?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
 }
 
 export const COMMIT_MESSAGE_DRAFT_SYSTEM = `根据当前 HEAD 中任务成果物与关联分支之间的 Git diff，生成一条简洁的提交信息。
@@ -89,6 +102,12 @@ const COMMIT_MESSAGE_MAX_CHARS = 2_000;
 const execFileAsync = promisify(execFile);
 const GIT_CONTEXT_LIST_TIMEOUT_MS = 60_000;
 const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
+/**
+ * A `preview-dist` directory at any depth is a compiled deliverable. It is an
+ * ordinary task-directory artifact, so it takes part in no repository action
+ * even when a repository happens to track the same path.
+ */
+const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -146,8 +165,6 @@ const GIT_CONTEXT_MIME_BY_EXTENSION: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.wasm': 'application/wasm',
 };
-/** Background runner warm-ups, keyed by runner directory. */
-const warmingGitContextRunners = new Map<string, Promise<unknown>>();
 /** Last opportunistic runner -> task reconciliation, keyed by runner directory. */
 const recentRunnerWritebacks = new Map<string, number>();
 
@@ -190,6 +207,19 @@ function hasGitContextReservedSegment(relativePath: string): boolean {
   return relativePath.split('/').some(segment => (
     GIT_CONTEXT_RESERVED_SEGMENTS.has(segment.toLowerCase())
   ));
+}
+
+/** Whether any segment of a repository-relative path is a `preview-dist` directory. */
+function hasPreviewDistSegment(relativePath: string): boolean {
+  return relativePath.replaceAll('\\', '/').split('/').some(segment => (
+    PREVIEW_DIST_DIRECTORY_NAMES.has(segment.toLowerCase())
+  ));
+}
+
+/** Every HTML path that may be exposed as a repository page. */
+function isGitContextPagePath(relativePath: string): boolean {
+  return GIT_CONTEXT_HTML_PATTERN.test(relativePath)
+    && !hasPreviewDistSegment(relativePath);
 }
 
 function pathContains(parent: string, child: string): boolean {
@@ -264,6 +294,9 @@ function gitContextPathKey(relativePath: string): string {
 
 /** Whether a runner-relative path lives under a top-level output directory. */
 function isRunnerOutputPath(relativePath: string): boolean {
+  // A compiled deliverable is never repository context, so the runner never
+  // serves it through the repository surface.
+  if (hasPreviewDistSegment(relativePath)) return false;
   const segments = relativePath.split('/').filter(Boolean);
   if (segments.length < 2) return false;
   if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segments[0]!.toLowerCase())) return false;
@@ -287,6 +320,7 @@ async function listRunnerOutputPaths(runnerRoot: string): Promise<string[]> {
       if (entry.isSymbolicLink()) continue;
       const name = entry.name.toLowerCase();
       if (GIT_CONTEXT_OUTPUT_EXCLUDED_SEGMENTS.has(name)) continue;
+      if (PREVIEW_DIST_DIRECTORY_NAMES.has(name)) continue;
       const relative = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative);
       else if (entry.isFile()) collected.push(relative);
@@ -295,7 +329,9 @@ async function listRunnerOutputPaths(runnerRoot: string): Promise<string[]> {
   for (const entry of await readdir(runnerRoot, { withFileTypes: true }).catch(() => [])) {
     if (collected.length >= GIT_CONTEXT_OUTPUT_LIST_LIMIT) break;
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+    const name = entry.name.toLowerCase();
+    if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(name)) continue;
+    if (PREVIEW_DIST_DIRECTORY_NAMES.has(name)) continue;
     await walk(path.join(runnerRoot, entry.name), entry.name);
   }
   return collected;
@@ -329,9 +365,10 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
   const contextPaths = [...new Set(runnerGitPaths(stdout))]
     .filter(relativePath => !hasGitContextReservedSegment(relativePath));
   const outputPaths = await listRunnerOutputPaths(runnerRoot);
-  const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths]);
+  const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths])
+    .filter(relativePath => !hasPreviewDistSegment(relativePath));
   const listed = await Promise.all(listedPaths
-    .filter(relativePath => GIT_CONTEXT_HTML_PATTERN.test(relativePath))
+    .filter(relativePath => isGitContextPagePath(relativePath))
     .map(async (relativePath) => {
     const info = await stat(path.join(runnerRoot, ...relativePath.split('/'))).catch(() => null);
     return info?.isFile()
@@ -349,6 +386,85 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
       .sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
     assetPaths: listedPaths,
   };
+}
+
+/**
+ * Every committed repository page and resource at one pinned object-cache
+ * revision. Nothing is checked out or copied into a task directory.
+ */
+async function listObjectContextFiles(
+  context: GitObjectContext,
+): Promise<RunnerContextListing> {
+  const [entries, mtime] = await Promise.all([
+    listGitObjectTree(context),
+    readGitObjectCommitTimestamp(context),
+  ]);
+  const visible = entries.filter(entry => !hasGitContextReservedSegment(entry.path));
+  const assetPaths = uniqueSortedPaths(visible.map(entry => entry.path))
+    .filter(relativePath => !hasPreviewDistSegment(relativePath));
+  return {
+    files: visible
+      .filter(entry => isGitContextPagePath(entry.path))
+      .map(entry => ({
+        relativePath: entry.path,
+        name: path.posix.basename(entry.path),
+        size: entry.size,
+        mtime,
+      })),
+    assetPaths,
+  };
+}
+
+/**
+ * Object-cache entries are authoritative for tracked paths. An existing
+ * runner only fills gaps with its untracked context and compiled output.
+ */
+function mergeContextListings(
+  objectListing: RunnerContextListing | null,
+  runnerListing: RunnerContextListing | null,
+): RunnerContextListing {
+  const files = new Map<string, ProjectGitContextFile>();
+  for (const listing of [objectListing, runnerListing]) {
+    for (const file of listing?.files ?? []) {
+      if (!isGitContextPagePath(file.relativePath)) continue;
+      const key = gitContextPathKey(file.relativePath);
+      if (!files.has(key)) files.set(key, file);
+    }
+  }
+  return {
+    files: [...files.values()].sort((left, right) => (
+      left.relativePath.localeCompare(right.relativePath)
+    )),
+    assetPaths: uniqueSortedPaths([
+      ...(objectListing?.assetPaths ?? []),
+      ...(runnerListing?.assetPaths ?? []),
+    ]).filter(relativePath => !hasPreviewDistSegment(relativePath)),
+  };
+}
+
+/** Send repository bytes with the validators the editor uses for CAS saves. */
+function sendGitContextBody(
+  req: Request,
+  res: Response,
+  relativePath: string,
+  body: Buffer,
+): Response {
+  const revision = gitContextFileRevision(body);
+  // A sandboxed srcDoc iframe sends `Origin: null`; same-origin asset
+  // navigation from it is a cross-origin request that needs CORS.
+  if (req.headers.origin === 'null') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-OD-Git-Context-Revision', revision);
+  res.setHeader('ETag', `"${revision}"`);
+  res.setHeader(
+    'Content-Type',
+    GIT_CONTEXT_MIME_BY_EXTENSION[path.posix.extname(relativePath).toLowerCase()]
+      ?? 'application/octet-stream',
+  );
+  return res.send(body);
 }
 
 type GitRouteFailure = {
@@ -390,6 +506,9 @@ function gitRouteFailure(error: unknown): GitRouteFailure {
       code: error.code,
       ...(error.details ? { details: error.details } : {}),
     };
+  }
+  if (error instanceof GitContextTaskPathError) {
+    return { status: 400, code: error.code };
   }
   if (error instanceof GitRunnerWritebackError) {
     return {
@@ -499,6 +618,25 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     });
   };
 
+  /**
+   * Distinguish an absent runner from a present-but-unusable one. Git
+   * operations skip only the former; an unreadable path is a hard gate and
+   * must never be mistaken for "no runner exists".
+   */
+  const gitContextRunnerPathExists = async (runnerRoot: string): Promise<boolean> => {
+    try {
+      await lstat(runnerRoot);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw new GitRouteOperationError(
+        'the task Git runner could not be inspected',
+        409,
+        'GIT_RUNNER_NOT_READY',
+      );
+    }
+  };
+
   const requireGitContextRunnerRoot = (
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
@@ -595,51 +733,56 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
   };
 
   /**
-   * Guarantee that this task owns a usable runner before a Git mutation.
-   * Existing runner work is written back before `ensure` may update or rebuild
-   * it; a newly created runner is reconciled once more before it is used.
+   * Reconcile an already-existing runner before a Git mutation.
+   *
+   * Missing is a normal state: Git then uses only the object cache and the
+   * task worktree, and this function never creates a runner. A present runner
+   * must have the exact task identity; its work is written back first and the
+   * task directory is then mirrored into it strictly.
    */
   const prepareRunnerForGitOperation = async (
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
-  ): Promise<void> => {
-    if (!hasGitWorktreeMetadata(metadata)) return;
+  ): Promise<boolean> => {
+    if (!hasGitWorktreeMetadata(metadata)) return false;
     const runnerRoot = requireGitContextRunnerRoot(taskId, metadata);
-    if (await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
-      await reconcileRunnerChangesStrict(taskId, metadata);
-    }
-    try {
-      await ensureProjectGitRuntimeCheckout({
-        metadata,
-        projectId: taskId,
-        projectsRoot: ctx.paths.PROJECTS_DIR,
-        dataDir: ctx.paths.RUNTIME_DATA_DIR,
-        ...(ctx.ensureProjectGitRuntimeMirror
-          ? {
-            onReady: (readyRunnerRoot: string, readyTaskRoot: string) =>
-              ctx.ensureProjectGitRuntimeMirror!(readyTaskRoot, readyRunnerRoot),
-          }
-          : {}),
-        ...(ctx.releaseProjectGitRuntimeRoot
-          ? { onStale: (staleRunnerRoot: string) => ctx.releaseProjectGitRuntimeRoot!(staleRunnerRoot) }
-          : {}),
-      });
-    } catch (error) {
-      console.warn(
-        `[project-git] runner preparation failed for ${taskId}:`,
-        error instanceof Error ? error.message : error,
-      );
+    if (!await gitContextRunnerPathExists(runnerRoot)) return false;
+    if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
       throw new GitRouteOperationError(
-        'the task Git runner could not be prepared',
+        'the task Git runner is not ready',
         409,
         'GIT_RUNNER_NOT_READY',
       );
     }
     await reconcileRunnerChangesStrict(taskId, metadata);
+    if (!ctx.syncProjectGitRuntimeRunnerStrict) {
+      throw new GitRouteOperationError(
+        'the task Git runner cannot be synchronized',
+        409,
+        'GIT_RUNNER_SYNC_FAILED',
+      );
+    }
+    try {
+      await ctx.syncProjectGitRuntimeRunnerStrict(
+        requireTaskWorktreeRoot(taskId, metadata),
+        runnerRoot,
+      );
+    } catch (error) {
+      console.warn(
+        `[project-git] task to runner synchronization failed for ${taskId}:`,
+        error instanceof Error ? error.message : error,
+      );
+      throw new GitRouteOperationError(
+        'the task directory could not be synchronized to the Git runner',
+        409,
+        'GIT_RUNNER_SYNC_FAILED',
+      );
+    }
+    return true;
   };
 
-  /** Fetch origin and ask the daemon to move only this task's runner to it. */
-  const fetchAndRefreshRunner = async (
+  /** Fetch origin without touching any runner. */
+  const fetchOrigin = async (
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
   ) => await fetchSelectedProjectGitBranch({
@@ -647,16 +790,39 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     metadata,
     projectsRoot: ctx.paths.PROJECTS_DIR,
     dataDir: ctx.paths.RUNTIME_DATA_DIR,
-    // The daemon owns the runner merge; the agent never merges or pulls
-    // inside the runner itself.
-    ...(ctx.refreshProjectGitRuntimeRunner
-      ? {
-        refreshRuntimeRunner: () => ctx.refreshProjectGitRuntimeRunner!({
-          projectId: taskId,
-          metadata,
-        }),
-      }
+  });
+
+  /** Move only this task's existing runner to the already-fetched origin tip. */
+  const refreshExistingRunner = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<ProjectGitRunnerRefreshResult> => {
+    if (!ctx.refreshProjectGitRuntimeRunner) {
+      return { state: 'failed', error: PROJECT_GIT_RUNNER_REFRESH_ERROR };
+    }
+    try {
+      return await ctx.refreshProjectGitRuntimeRunner({
+        projectId: taskId,
+        metadata,
+      });
+    } catch (error) {
+      console.warn(
+        `[project-git] runner refresh failed for ${taskId}:`,
+        error instanceof Error ? error.message : error,
+      );
+      return { state: 'failed', error: PROJECT_GIT_RUNNER_REFRESH_ERROR };
+    }
+  };
+
+  const withRunnerRefresh = (
+    result: Awaited<ReturnType<typeof fetchSelectedProjectGitBranch>>,
+    runnerRefresh: ProjectGitRunnerRefreshResult | undefined,
+  ): Awaited<ReturnType<typeof fetchSelectedProjectGitBranch>> => ({
+    ...result,
+    ...(runnerRefresh?.state === 'refreshed' && runnerRefresh.runner
+      ? { runner: runnerRefresh.runner }
       : {}),
+    ...(runnerRefresh ? { runnerRefresh } : {}),
   });
 
   /**
@@ -669,8 +835,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
     result: { runnerRefresh?: ProjectGitRunnerRefreshResult },
+    runnerExists: boolean,
   ): Promise<void> => {
-    if (!hasGitWorktreeMetadata(metadata)) return;
+    if (!hasGitWorktreeMetadata(metadata) || !runnerExists) return;
     const runnerRefresh = result.runnerRefresh;
     if (!runnerRefresh) {
       throw new GitRouteOperationError(
@@ -715,57 +882,82 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
   };
 
   /**
-   * Whether this task's runner can already serve repository pages. A runner
-   * that does not exist yet is warmed in the background without fetching, so
-   * the panel's next poll can list its pages.
+   * Whether this task already has a usable runner. Reading repository pages
+   * never creates one: committed context comes from the object cache and only
+   * preview/build preparation owns runner materialization.
    */
   const gitContextRunnerState = async (
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
-  ): Promise<{ state: 'ready' | 'pending' | 'unavailable'; root: string | null }> => {
+  ): Promise<{ state: 'missing' | 'ready'; root: string | null }> => {
     const runnerRoot = resolveGitContextRunnerRoot(taskId, metadata);
-    if (!runnerRoot) return { state: 'unavailable', root: null };
+    if (!runnerRoot) return { state: 'missing', root: null };
+    if (!await gitContextRunnerPathExists(runnerRoot)) {
+      return { state: 'missing', root: null };
+    }
     if (await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
       return { state: 'ready', root: runnerRoot };
     }
-    const preparing = projectWorktreePreparationState(projectWorktreePreparations, {
-      projectsRoot: ctx.paths.PROJECTS_DIR,
-      dataDir: ctx.paths.RUNTIME_DATA_DIR,
-      projectId: taskId,
-      metadata,
-    });
-    if (!preparing && !warmingGitContextRunners.has(runnerRoot)) {
-      const operation = ensureProjectGitRuntimeCheckout({
-        metadata,
-        projectId: taskId,
-        projectsRoot: ctx.paths.PROJECTS_DIR,
-        dataDir: ctx.paths.RUNTIME_DATA_DIR,
-        ...(ctx.ensureProjectGitRuntimeMirror
-          ? {
-            onReady: (runnerRoot: string, taskRoot: string) =>
-              ctx.ensureProjectGitRuntimeMirror!(taskRoot, runnerRoot),
-          }
-          : {}),
-        ...(ctx.releaseProjectGitRuntimeRoot
-          ? { onStale: (runnerRoot: string) => ctx.releaseProjectGitRuntimeRoot!(runnerRoot) }
-          : {}),
-      }).catch((error: unknown) => {
-        console.warn(
-          `[git-context] runner preparation failed for ${taskId}:`,
-          error instanceof Error ? error.message : error,
-        );
-      }).finally(() => {
-        if (warmingGitContextRunners.get(runnerRoot) === operation) {
-          warmingGitContextRunners.delete(runnerRoot);
-        }
-      });
-      warmingGitContextRunners.set(runnerRoot, operation);
-    }
-    return { state: 'pending', root: null };
+    // A path that exists but fails identity validation is not a background
+    // preparation state. Treating it as absent would silently bypass a
+    // conflicting directory through the object cache, so it is a hard gate.
+    throw new GitRouteOperationError(
+      'the task Git runner exists but is not ready',
+      409,
+      'GIT_RUNNER_NOT_READY',
+    );
   };
 
-  // Repository pages the runner owns. They are listed and served from the
-  // runner itself and are never copied into the task directory for display.
+  /**
+   * Resolve the committed read-only context without fetching or writing refs.
+   * A missing cache/branch is a normal no-context state; a conflicting or
+   * malformed cache is surfaced because falling back could expose the wrong
+   * repository.
+   */
+  const resolveTaskGitObjectContext = async (
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<GitObjectContext | null> => {
+    if (!hasGitWorktreeMetadata(metadata)) return null;
+    const selection = metadata!.defaultGitBranch!;
+    try {
+      return await resolveGitObjectContext({
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+        repositoryUrl: selection.repositoryUrl.trim(),
+        branch: selection.branch.trim(),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        message === 'git object cache is not available'
+        || message.startsWith('selected git branch does not exist:')
+      ) {
+        return null;
+      }
+      if (message.includes('git object cache key collision')) {
+        throw new GitRouteOperationError(
+          'the git object cache belongs to a different repository',
+          409,
+          'GIT_OBJECT_CACHE_CONFLICT',
+        );
+      }
+      if (message.startsWith('invalid git branch:')) {
+        throw new GitRouteOperationError(
+          'the task Git branch selection is invalid',
+          409,
+          'GIT_WORKSPACE_INVALID',
+        );
+      }
+      throw new GitRouteOperationError(
+        'the git object cache could not be read',
+        409,
+        'GIT_OBJECT_CACHE_INVALID',
+      );
+    }
+  };
+
+  // Repository pages are virtual task files backed by one pinned object-cache
+  // commit. An existing runner only contributes untracked context and compiled
+  // output; reading this endpoint never checks anything out or copies it.
   app.get(/^\/api\/projects\/([^/]+)\/git-context\/files$/u, async (req, res) => {
     const taskId = String((req.params as unknown as { 0?: string })[0] ?? '');
     const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
@@ -775,16 +967,25 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
       const runner = await gitContextRunnerState(taskId, task.metadata);
-      // Agent work lives in the runner; the panel hides a repository page as
-      // soon as the task directory owns the same path, so reconcile first.
+      // Agent work may live in an already-existing runner. The panel hides a
+      // repository page as soon as the task directory owns the same path, so
+      // reconcile before merging the two read-only listings.
       if (runner.state === 'ready' && runner.root) {
         await reconcileRunnerChanges(taskId, task.metadata);
       }
-      const listing = runner.state === 'ready' && runner.root
-        ? await listRunnerContextFiles(runner.root)
+      const objectContext = await resolveTaskGitObjectContext(task.metadata);
+      const [objectListing, runnerListing] = await Promise.all([
+        objectContext ? listObjectContextFiles(objectContext) : null,
+        runner.state === 'ready' && runner.root
+          ? listRunnerContextFiles(runner.root)
+          : null,
+      ]);
+      const available = objectListing !== null || runnerListing !== null;
+      const listing = available
+        ? mergeContextListings(objectListing, runnerListing)
         : { files: [], assetPaths: [] };
       const response: ProjectGitContextFilesResponse = {
-        state: runner.state,
+        state: available ? 'ready' : 'unavailable',
         files: listing.files,
         assetPaths: listing.assetPaths,
         caseInsensitivePaths: process.platform === 'win32',
@@ -814,45 +1015,52 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       || !relativePath
       || hasGitContextReservedSegment(relativePath)
     ) return fail(400, 'INVALID_REQUEST');
+    // A stale card or a guessed URL must not reopen anything under
+    // `preview-dist`: it is a compiled deliverable the task directory owns,
+    // never repository context. Task-directory copies use the ordinary task
+    // file routes and are unaffected.
+    if (hasPreviewDistSegment(relativePath)) return fail(404, 'FILE_NOT_FOUND');
     try {
-      if (!await isGitContextRunnerReady(taskId, task.metadata, runnerRoot)) {
-        return fail(409, 'GIT_CONTEXT_RUNNER_PENDING');
+      // An invalid existing runner is never bypassed through committed bytes:
+      // doing so could make a broken runner appear healthy while hiding local
+      // work that has not reached the task directory.
+      const runner = await gitContextRunnerState(taskId, task.metadata);
+      const objectContext = await resolveTaskGitObjectContext(task.metadata);
+      if (objectContext) {
+        const entry = await findGitObjectTreeEntry(objectContext, relativePath);
+        if (entry) {
+          return sendGitContextBody(
+            req,
+            res,
+            relativePath,
+            await readGitObjectBlob(objectContext, entry.oid),
+          );
+        }
+      }
+      if (runner.state !== 'ready' || !runner.root) {
+        return fail(404, 'FILE_NOT_FOUND');
       }
       // Compiled output is ignored by Git but is exactly what a preview needs;
       // it is served from the runner's own output directories only.
       if (
         !isRunnerOutputPath(relativePath)
-        && !await isRunnerContextPath(runnerRoot, relativePath)
+        && !await isRunnerContextPath(runner.root, relativePath)
       ) {
         return fail(404, 'FILE_NOT_FOUND');
       }
-      const file = await resolveRunnerFile(runnerRoot, relativePath);
+      const file = await resolveRunnerFile(runner.root, relativePath);
       if (!file) return fail(404, 'FILE_NOT_FOUND');
       const body = await readFile(file);
-      const revision = gitContextFileRevision(body);
-      // A sandboxed srcDoc iframe sends `Origin: null`; same-origin asset
-      // navigation from it is a cross-origin request that needs CORS.
-      if (req.headers.origin === 'null') {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-OD-Git-Context-Revision', revision);
-      res.setHeader('ETag', `"${revision}"`);
-      res.setHeader(
-        'Content-Type',
-        GIT_CONTEXT_MIME_BY_EXTENSION[path.extname(file).toLowerCase()]
-          ?? 'application/octet-stream',
-      );
-      return res.send(body);
+      return sendGitContextBody(req, res, relativePath, body);
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);
     }
   });
 
-  // Editing a repository page writes the runner file and keeps a task copy at
-  // the same relative path, so both surfaces stay consistent.
+  // Editing materializes exactly one task-owned file. With a runner both
+  // surfaces stay identical; without one the committed blob is the compare
+  // base and only the task directory is written.
   app.put(/^\/api\/projects\/([^/]+)\/git-context\/files\/(.+)$/u, async (req, res) => {
     const params = req.params as unknown as { 0?: string; 1?: string };
     const taskId = String(params[0] ?? '');
@@ -885,17 +1093,65 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         return fail(409, 'GIT_WORKSPACE_NOT_ACTIVE');
       }
       const content = Buffer.from(body.content, 'utf8');
-      let pending = false;
       let missing = false;
       let conflict = false;
+      let taskConflict = false;
       let operationError: unknown = null;
       let resumeError: unknown = null;
       let response: ProjectGitContextFileWriteResponse | null = null;
 
       await withProjectGitRuntimeRunnerOperation(runnerRoot, async () => {
-        if (!await isGitContextRunnerReady(taskId, task.metadata, runnerRoot)) {
-          pending = true;
+        const runner = await gitContextRunnerState(taskId, task.metadata);
+        if (runner.state === 'missing') {
+          const objectContext = await resolveTaskGitObjectContext(task.metadata);
+          if (!objectContext) {
+            throw new GitRouteOperationError(
+              'repository context is unavailable for this task',
+              409,
+              'GIT_CONTEXT_UNAVAILABLE',
+            );
+          }
+          const entry = await findGitObjectTreeEntry(objectContext, relativePath);
+          if (!entry) {
+            missing = true;
+            return;
+          }
+          const currentRevision = gitContextFileRevision(
+            await readGitObjectBlob(objectContext, entry.oid),
+          );
+          if (
+            body.expectedRevision !== undefined
+            && body.expectedRevision !== currentRevision
+          ) {
+            conflict = true;
+            return;
+          }
+          const taskFile = await resolveGitContextTaskFile(taskRoot, relativePath);
+          if (await lstat(taskFile).then(() => true, () => false)) {
+            // Task-owned bytes always win. A repository page must never
+            // replace a file that another surface already materialized.
+            taskConflict = true;
+            return;
+          }
+          const written = await writeGitContextTaskFile({
+            taskFile,
+            content,
+            mustNotExist: true,
+          });
+          response = {
+            relativePath,
+            size: written.size,
+            mtime: written.mtime,
+            revision: written.revision,
+          };
           return;
+        }
+        if (!runner.root) {
+          throw new GitRouteOperationError(
+            'the task Git runner is unavailable',
+            409,
+            'GIT_RUNNER_NOT_READY',
+          );
         }
         const runnerFile = await resolveRunnerFile(runnerRoot, relativePath);
         if (!runnerFile) {
@@ -947,8 +1203,8 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         }
       });
 
-      if (pending) return fail(409, 'GIT_CONTEXT_RUNNER_PENDING');
       if (missing) return fail(404, 'FILE_NOT_FOUND');
+      if (taskConflict) return fail(409, 'GIT_CONTEXT_TASK_FILE_EXISTS');
       if (conflict) {
         if (resumeError) return fail(500, 'GIT_OPERATION_FAILED');
         return fail(409, 'GIT_CONTEXT_FILE_CHANGED');
@@ -1005,20 +1261,11 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         task.metadata?.defaultGitBranch
         && !gitWorkspaceActive,
       );
-      const taskRoot = hasGitWorktreeMetadata(task.metadata)
-        ? requireTaskWorktreeRoot(taskId, task.metadata)
-        : null;
-      const taskRootReady = taskRoot
-        ? await stat(taskRoot).then(entry => entry.isDirectory(), () => false)
-        : false;
-      // An already-materialized task must preserve runner edits before the
-      // origin refresh mirrors the task directory into the runner. A first
-      // activation deliberately skips this step: runner failure must never
-      // prevent `fetchSelectedProjectGitBranch` from creating `.worktree`.
-      if (gitWorkspaceActive && taskRootReady) {
-        await prepareRunnerForGitOperation(taskId, task.metadata);
-      }
-      const result = await fetchAndRefreshRunner(taskId, task.metadata);
+      // Fetch and first-time `.worktree` materialization are independent from
+      // the runner. This lets a task without a runner complete normally and
+      // guarantees a first activation has a task directory before any strict
+      // runner reconciliation runs.
+      const fetched = await fetchOrigin(taskId, task.metadata);
       if (
         task.metadata?.defaultGitBranch
         && !gitWorkspaceActive
@@ -1060,9 +1307,17 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
           );
         }
       }
-      // The task worktree is now materialized even when the runner refresh
-      // failed, so activation side effects above intentionally run first.
-      await settleRunnerRefresh(taskId, settledMetadata, result);
+      // Only an already-existing runner participates. Missing is a supported
+      // state and never creates one; present-but-invalid fails without any
+      // deletion or rebuild.
+      const runnerExists = await prepareRunnerForGitOperation(taskId, settledMetadata);
+      const runnerRefresh = runnerExists
+        ? await refreshExistingRunner(taskId, settledMetadata)
+        : undefined;
+      const result = withRunnerRefresh(fetched, runnerRefresh);
+      // The task worktree is now materialized even when a later runner gate
+      // fails, so activation side effects above intentionally run first.
+      await settleRunnerRefresh(taskId, settledMetadata, result, runnerExists);
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
     } catch (error) {
@@ -1103,11 +1358,17 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     try {
       if (hasGitWorktreeMetadata(task.metadata)) {
         // A commit must never use stale repository context or omit runner
-        // edits. Fetch origin, refresh only this task's runner, and prove the
-        // resulting task directory is complete before staging anything.
-        await prepareRunnerForGitOperation(taskId, task.metadata);
-        const refreshed = await fetchAndRefreshRunner(taskId, task.metadata);
-        await settleRunnerRefresh(taskId, task.metadata, refreshed);
+        // edits. Fetch origin first; reconcile and refresh only when this task
+        // already owns a runner, then prove the task directory is complete.
+        const fetched = await fetchOrigin(taskId, task.metadata);
+        const runnerExists = await prepareRunnerForGitOperation(taskId, task.metadata);
+        const refreshed = withRunnerRefresh(
+          fetched,
+          runnerExists
+            ? await refreshExistingRunner(taskId, task.metadata)
+            : undefined,
+        );
+        await settleRunnerRefresh(taskId, task.metadata, refreshed, runnerExists);
       }
       const result = await createProjectGitCommit({
         projectId: taskId,
@@ -1147,10 +1408,17 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     try {
       if (hasGitWorktreeMetadata(task.metadata)) {
         // Pushing stale runner context can omit runner-only work or report a
-        // false success after origin advanced. Reconcile and refresh first.
-        await prepareRunnerForGitOperation(taskId, task.metadata);
-        const refreshed = await fetchAndRefreshRunner(taskId, task.metadata);
-        await settleRunnerRefresh(taskId, task.metadata, refreshed);
+        // false success after origin advanced. Fetch first and reconcile only
+        // an already-existing runner.
+        const fetched = await fetchOrigin(taskId, task.metadata);
+        const runnerExists = await prepareRunnerForGitOperation(taskId, task.metadata);
+        const refreshed = withRunnerRefresh(
+          fetched,
+          runnerExists
+            ? await refreshExistingRunner(taskId, task.metadata)
+            : undefined,
+        );
+        await settleRunnerRefresh(taskId, task.metadata, refreshed, runnerExists);
       }
       const result = await pushProjectGitBranch({
         projectId: taskId,

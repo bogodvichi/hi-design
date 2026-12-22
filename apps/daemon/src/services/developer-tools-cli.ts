@@ -20,6 +20,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     'daemon-url': { type: 'string' }, 'config-file': { type: 'string' }, file: { type: 'string' },
     path: { type: 'string' },
     'build-id': { type: 'string' }, 'source-file': { type: 'string' }, 'recipe-file': { type: 'string' }, error: { type: 'string' },
+    volatile: { type: 'string', multiple: true },
     url: { type: 'string' }, 'run-id': { type: 'string' }, 'instance-id': { type: 'string' },
     pnpm: { type: 'string' }, 'check-only': { type: 'boolean' },
     'scratch-id': { type: 'string' }, 'approval-id': { type: 'string' }, decision: { type: 'string' },
@@ -41,7 +42,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'capture-offline-page --file <preview-dist/x.html> [--path <route>]   Convert the running preview page into an offline document\n'
       + 'browser --config-file <path|-> [--screenshot-file <new-png-path>]   Send a JSON operation to the current Run\'s task browser\n'
       + 'prompt-build   Start an offline HTML compilation attempt and return the build instructions\n'
-      + 'begin-build --build-id <id> --file <output.html> --source-file <entry>   Capture inputs for the current build attempt\n'
+      + 'begin-build --build-id <id> --file <output.html> --source-file <entry> [--volatile <untracked-path>...]   Capture inputs for the current build attempt\n'
       + 'set-build-output --build-id <id> --file <output.html>   Declare the final output location of an in-progress build\n'
       + 'use-build   Reuse the verified current build for this Run\n'
       + 'Optional: --workspace <id> --workspace-member <id> --workspace-type <personal|team> --daemon-url <url> --run-id <id> --instance-id <id>');
@@ -166,7 +167,8 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } else if (action === 'begin-build') {
     if (!values['build-id']?.trim()) throw new Error('begin-build requires the --build-id from prompt-build.');
     if (!values.file || !values['source-file']) throw new Error('begin-build requires --file and --source-file');
-    body = { action, file: values.file, sourceFile: values['source-file'], buildId: values['build-id'] };
+    body = { action, file: values.file, sourceFile: values['source-file'], buildId: values['build-id'],
+      ...(values.volatile?.length ? { volatile: values.volatile } : {}) };
   } else if (action === 'set-build-output') {
     if (!values['build-id']?.trim()) throw new Error('set-build-output requires the --build-id from prompt-build.');
     if (!values.file) throw new Error('set-build-output requires --file');

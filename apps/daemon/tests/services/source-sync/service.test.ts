@@ -28,15 +28,11 @@ function createHarness(overrides: Partial<SourceSyncServiceDeps> = {}): Harness 
     readTaskFile: async () => 'built',
     resolveVisibleConversationId: () => 'visible-conversation',
     isBuildInFlight: async () => false,
-    beginBuild: async () => ({ id: 'build-1' }),
-    startHiddenRun: async input => {
-      await service?.afterBuildComplete(input.projectId, input.jobId);
-    },
+    startHiddenRun: async () => {},
     writeback: async project => {
       writebacks.push(project);
     },
     scopeForRun: () => null,
-    daemonUrl: () => 'http://127.0.0.1:1',
     ...overrides,
   };
   service = createSourceSyncService(deps);
@@ -60,6 +56,7 @@ describe('source sync service writeback', () => {
       state: 'idle',
       lastError: null,
       pendingEdits: 0,
+      awaitingCompile: true,
     });
   });
 
@@ -100,34 +97,25 @@ describe('source sync service writeback', () => {
     });
   });
 
-  it('keeps a completed build retryable when the hidden run fails afterwards', async () => {
-    let service: SourceSyncRouteHost | null = null;
-    const writebacks: string[] = [];
-    service = createSourceSyncService({
-      gitContext: () => ({ taskRoot: 'task-root', runtimeRoot: 'runner-root' }),
-      readTaskFile: async () => 'built',
-      resolveVisibleConversationId: () => 'visible-conversation',
-      isBuildInFlight: async () => false,
-      beginBuild: async () => ({ id: 'build-1' }),
+  it('postpones the run while a visible build owns the deliverable', async () => {
+    const runs: string[] = [];
+    const harness = createHarness({
+      isBuildInFlight: async () => true,
       startHiddenRun: async input => {
-        await service?.afterBuildComplete(input.projectId, input.jobId);
-        throw new Error('run exploded after build');
+        runs.push(input.jobId);
       },
-      writeback: async project => {
-        writebacks.push(project);
-      },
-      scopeForRun: () => null,
-      daemonUrl: () => 'http://127.0.0.1:1',
     });
 
-    recordEdit(service);
+    recordEdit(harness.service);
     await settle();
 
-    expect(writebacks).toEqual([projectId]);
-    expect(service.status(projectId)).toMatchObject({
-      state: 'failed',
-      lastError: 'run exploded after build',
+    expect(runs).toEqual([]);
+    expect(harness.writebacks).toEqual([]);
+    expect(harness.service.status(projectId)).toMatchObject({
+      state: 'pending',
+      lastError: null,
       pendingEdits: 1,
+      awaitingCompile: false,
     });
   });
 
@@ -142,6 +130,7 @@ describe('source sync service writeback', () => {
       state: 'idle',
       lastError: null,
       pendingEdits: 0,
+      awaitingCompile: false,
     });
     expect(harness.writebacks).toEqual([]);
   });

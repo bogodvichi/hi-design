@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,6 +20,7 @@ import {
   gitContextFileRevision,
   resolveGitContextTaskFile,
   writeGitContextFilePair,
+  writeGitContextTaskFile,
   type GitContextFileOperations,
 } from '../../src/services/git-context-files.js';
 
@@ -62,6 +64,7 @@ function fileOperations(overrides: Partial<GitContextFileOperations> = {}): GitC
     readFile: file => readFile(file),
     writeFile: (file, content) => writeFile(file, content),
     rename: (from, to) => rename(from, to),
+    link: (from, to) => link(from, to),
     remove: file => rm(file, { force: true }),
     ...overrides,
   };
@@ -147,6 +150,43 @@ describe('git context file revisions', () => {
     expect(gitContextFileRevision(content)).toBe(
       createHash('sha256').update(content).digest('hex'),
     );
+  });
+});
+
+describe('git context task-only writes', () => {
+  it('materializes one task file without a runner copy', async () => {
+    const root = await temporaryRoot();
+    const taskRoot = path.join(root, 'task');
+    await mkdir(path.join(taskRoot, 'pages'), { recursive: true });
+    const taskFile = path.join(taskRoot, 'pages', 'index.html');
+    const content = Buffer.from('<h1>edited without a runner</h1>\n', 'utf8');
+
+    const result = await writeGitContextTaskFile({ taskFile, content });
+
+    expect(result).toMatchObject({
+      taskFile,
+      revision: gitContextFileRevision(content),
+      size: content.byteLength,
+    });
+    expect(await readFile(taskFile, 'utf8')).toBe(content.toString('utf8'));
+    await expectNoTemporaryFiles(path.dirname(taskFile));
+  });
+
+  it('atomically refuses to replace an existing task file', async () => {
+    const root = await temporaryRoot();
+    const taskRoot = path.join(root, 'task');
+    await mkdir(taskRoot);
+    const taskFile = path.join(taskRoot, 'index.html');
+    await writeFile(taskFile, '<h1>task-owned</h1>\n', 'utf8');
+
+    await expect(writeGitContextTaskFile({
+      taskFile,
+      content: Buffer.from('<h1>repository overwrite</h1>\n', 'utf8'),
+      mustNotExist: true,
+    })).rejects.toMatchObject({ code: 'EEXIST' });
+
+    expect(await readFile(taskFile, 'utf8')).toBe('<h1>task-owned</h1>\n');
+    await expectNoTemporaryFiles(taskRoot);
   });
 });
 

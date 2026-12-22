@@ -58,6 +58,11 @@
 /* Pinned above the inspector chrome: the panel must keep saying that an edit
    here rewrites the source, however far the user scrolls. */
 .sourceSyncNotice {
+  /* Light-blue information band: this strip reports on the sync, so it reads
+     as guidance rather than panel chrome. The inks stay a few steps darker
+     than --blue so 12px text keeps its contrast on the tinted surface. */
+  --source-sync-ink: color-mix(in srgb, var(--blue) 62%, var(--text-strong));
+  --source-sync-link: color-mix(in srgb, var(--blue) 80%, var(--text-strong));
   position: sticky;
   top: 0;
   z-index: 2;
@@ -66,15 +71,15 @@
   flex-direction: column;
   gap: 4px;
   padding: 8px 12px;
-  border-bottom: var(--stroke-thin) solid var(--content-divider);
-  background: var(--bg-subtle);
-  color: var(--text-muted);
+  border-bottom: var(--stroke-thin) solid var(--blue-border);
+  background: var(--blue-bg);
+  color: var(--source-sync-ink);
   font-size: 12px;
   line-height: 16px;
 }
 
 .sourceSyncNoticeText {
-  color: var(--text);
+  color: inherit;
 }
 
 .sourceSyncState {
@@ -84,7 +89,7 @@
 }
 
 .sourceSyncState[data-state='failed'] {
-  color: var(--danger, var(--text));
+  color: color-mix(in srgb, var(--red) 72%, var(--text-strong));
 }
 
 .sourceSyncRetry {
@@ -92,7 +97,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent-strong);
+  color: var(--source-sync-link);
   font: inherit;
   cursor: pointer;
   text-decoration: underline;

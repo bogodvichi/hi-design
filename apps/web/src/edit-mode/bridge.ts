@@ -1,3 +1,4 @@
+import { COMMENT_POINTER_FACTORY } from '@open-design/preview-comments/selection';
 import { MANUAL_EDIT_STYLE_PROPS } from './types';
 import { interactionBridgeScript } from './interaction-bridge';
 import { variableOriginsScript } from './variable-origins';
@@ -27,6 +28,7 @@ export const MANUAL_EDIT_HOST_NODE_SELECTOR = [
   '[data-od-edit-bridge-style]',
   '[data-od-deck-fix]',
   '[data-od-edit-guides-layer]',
+  '[data-od-edit-alt-hint]',
   '[data-od-preview-scrollbars]',
   '[data-od-overlay-scrollbars]',
   '.od-scrollbar-layer',
@@ -488,30 +490,37 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     return hasHiddenAncestorDisplayState(el);
   }
   function targetFrom(el, includeOuterHtml, bindings){
+    // A modal can itself be inspected. Its guide labels and handles are not
+    // authored text or HTML, so read content from a clean copy in that case.
+    var content = el;
+    if (surfaceGuides && el.contains(surfaceGuides)) {
+      content = el.cloneNode(true);
+      content.querySelector('[data-od-edit-guides-layer]')?.remove();
+    }
     var rect = el.getBoundingClientRect();
     var ownRect = rectFor(el);
     var parentRect = rectFor(el.parentElement);
     var siblingRects = siblingRectsFor(el);
-    var kind = inferKind(el);
+    var kind = inferKind(content);
     var id = stableId(el);
     var hidden = isHiddenTarget(el, rect);
     var fields = {};
     if (kind === 'link') {
-      fields.text = (el.textContent || '').trim();
+      fields.text = (content.textContent || '').trim();
       fields.href = el.getAttribute('href') || '';
     } else if (kind === 'image') {
       fields.src = el.getAttribute('src') || '';
       fields.alt = el.getAttribute('alt') || '';
     } else {
-      fields.text = (el.textContent || '').trim();
+      fields.text = (content.textContent || '').trim();
     }
     return {
       id: id,
       kind: kind,
-      label: labelFor(el, id, kind),
+      label: labelFor(content, id, kind),
       tagName: el.tagName ? el.tagName.toLowerCase() : 'element',
       className: typeof el.className === 'string' ? el.className : '',
-      text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 180),
+      text: (content.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 180),
       rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       fields: fields,
       attributes: attrsFor(el),
@@ -523,7 +532,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       alignmentGuides: alignmentGuidesFor(ownRect, parentRect),
       isLayoutContainer: isLayoutContainer(el),
       isHidden: hidden,
-      outerHtml: includeOuterHtml ? (el.outerHTML || '').replace(/\\sdata-od-runtime-id="[^"]*"/g, '').replace(/\\sdata-od-source-path="[^"]*"/g, '').replace(/\\sdata-od-id="path-[^"]*"/g, '').replace(/\\sdata-od-edit-(selected|state)="[^"]*"/g, '') : ''
+      outerHtml: includeOuterHtml ? (content.outerHTML || '').replace(/\\sdata-od-runtime-id="[^"]*"/g, '').replace(/\\sdata-od-source-path="[^"]*"/g, '').replace(/\\sdata-od-id="path-[^"]*"/g, '').replace(/\\sdata-od-edit-(selected|state)="[^"]*"/g, '') : ''
     };
   }
   function allTargets(bindings){
@@ -613,25 +622,85 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }).observe(document.body || document.documentElement, {childList:true, subtree:true, attributeFilter:nestedKeys});
   }
   ${layoutDragScript(runtimeOnly)}
+  // The same controls that need Alt to comment need Alt to interact in edit mode.
+  // Keep selection and the live document intact while hiding editor chrome.
+  var interacting = false;
+  var editPointer = (${COMMENT_POINTER_FACTORY})(document, null, false, {
+    hint: '按住 {key} 可交互',
+    ignore: hostNodeSelector + ',[data-od-editing="true"]',
+    onAlt: function(pressed, point){
+      if (pressed === interacting) return;
+      interacting = pressed;
+      document.documentElement.toggleAttribute('data-od-edit-interacting', pressed);
+      clearHoverTracking();
+      if (pressed) {
+        cancelDrag();
+        clearGuidesLayer();
+      } else if (enabled) {
+        var hovered = point && point.target.isConnected && !activeTextEdit && closestTarget(point);
+        if (hovered) postHoverTarget(hovered);
+        else renderSelectedChromeForCurrent();
+      }
+    }
+  });
+  editPointer.setEnabled(enabled);
+  // Layout drag sees the gesture first. Keep page controls from opening on
+  // pointerdown or taking focus before the editor receives the click.
+  function guardEditGesture(ev){
+    if (!enabled || ev.altKey || ev.button !== 0 || ev.target.closest?.(hostNodeSelector)
+      || ev.target.closest?.('[data-od-editing="true"]')) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }
+  ['pointerdown','pointerup','mousedown','mouseup','dblclick'].forEach(function(type){
+    document.addEventListener(type, guardEditGesture, true);
+  });
   function clearHoverTracking(){
     if (lastHoverEl) guidesMemoryClearedAt = Date.now();
     lastHoverId = null;
     lastHoverEl = null;
   }
-  function ensureGuidesLayer(){
+  var surfaceGuides = null;
+  function guideSurface(el){
+    if (!el || !HTMLElement.prototype.showPopover) return null;
+    return el.closest(':modal, :popover-open');
+  }
+  function ensureGuidesLayer(surface){
     var layer = document.querySelector('[data-od-edit-guides-layer]');
-    if (layer) return layer;
-    layer = document.createElement('div');
-    layer.setAttribute('data-od-edit-guides-layer', 'true');
-    document.body.appendChild(layer);
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.setAttribute('data-od-edit-guides-layer', 'true');
+    }
+    // Keep the layer menu inside the modal's non-inert subtree. A manual
+    // popover escapes the surface's clipping and preserves viewport coordinates.
+    var host = surface || document.body;
+    surfaceGuides = surface ? layer : null;
+    if (layer.parentElement !== host) {
+      layer.removeAttribute('popover');
+      host.appendChild(layer);
+    }
+    if (surface && !interacting && !layer.matches(':popover-open')) {
+      layer.setAttribute('popover', 'manual');
+      layer.showPopover();
+    }
     return layer;
   }
   function clearGuidesLayer(){
     dragOutline = null;
+    surfaceGuides = null;
     clearGrabCursor();
     var layer = document.querySelector('[data-od-edit-guides-layer]');
-    if (layer) layer.replaceChildren();
+    if (!layer) return;
+    layer.replaceChildren();
+    if (layer.hasAttribute('popover')) layer.remove();
   }
+  document.addEventListener('beforetoggle', function(ev){
+    if (!surfaceGuides || ev.newState !== 'closed') return;
+    if (ev.target !== surfaceGuides && ev.target.contains(surfaceGuides)) {
+      clearHoverTracking();
+      clearGuidesLayer();
+    }
+  }, true);
   function addGuideNode(layer, className, style, text){
     var node = document.createElement('div');
     node.className = className;
@@ -652,6 +721,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }
   function renderSelectedChrome(layer, el){
     var target = targetFrom(el, false);
+    if (target.isHidden) { dragOutline = null; return; }
     dragOutline = { el: el, rect: target.rect };
     renderBox(layer, target, 'selected');
     var label = addGuideNode(layer, 'od-edit-guide-label', {
@@ -664,6 +734,12 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     button.type = 'button';
     button.textContent = '▾';
     button.setAttribute('aria-label', treeLabel);
+    // The editor menu is outside custom dropdowns. Don't let a press on it
+    // dismiss the dropdown through a document-level outside-click listener.
+    button.addEventListener('pointerdown', function(ev){
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     button.addEventListener('click', function(ev){
       ev.stopPropagation();
       postLocalTree(target.id, rectFor(button));
@@ -697,7 +773,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       clearGuidesLayer();
       return;
     }
-    var layer = ensureGuidesLayer();
+    var layer = ensureGuidesLayer(guideSurface(selectedEl));
     layer.replaceChildren();
     renderSelectedChrome(layer, selectedEl);
   }
@@ -790,7 +866,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       });
     });
   }
-  function renderHoverRelation(hoverTarget){
+  function renderHoverRelation(hoverTarget, hoverEl){
     if (!enabled || !guidesEnabled || !hoverTarget || !hoverTarget.rect) {
       renderSelectedChromeForCurrent();
       return;
@@ -802,7 +878,10 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       renderSelectedChromeForCurrent();
       return;
     }
-    var layer = ensureGuidesLayer();
+    var hoverSurface = guideSurface(hoverEl);
+    var selectedSurface = guideSurface(selectedEl);
+    if (hoverSurface && hoverSurface !== selectedSurface) selectedEl = null;
+    var layer = ensureGuidesLayer(hoverSurface || selectedSurface);
     layer.replaceChildren();
     renderReferenceGuides(layer, hoverTarget.rect);
     if (selectedEl) {
@@ -822,7 +901,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     guidesMemoryEl = el;
     guidesMemoryId = id;
     var target = targetFrom(el, true);
-    renderHoverRelation(target);
+    renderHoverRelation(target, el);
     window.parent.postMessage({ type: 'od-edit-hover', target: target }, '*');
     window.parent.postMessage({ type: 'od-edit-inspect-hover', target: target }, '*');
   }
@@ -834,7 +913,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     lastHoverEl = el;
     guidesMemoryEl = el;
     guidesMemoryId = id;
-    renderHoverRelation(targetFrom(el, false));
+    renderHoverRelation(targetFrom(el, false), el);
   }
   function clearSelectedTarget(){
     var selected = document.querySelectorAll('[data-od-edit-selected]');
@@ -1075,8 +1154,13 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       }
       return;
     }
+    if (ev.data.type === 'od-edit-modifiers' && ev.source === window.parent && enabled) {
+      editPointer.setAlt(ev.data.altKey === true);
+      return;
+    }
     if (ev.data.type === 'od-edit-mode') {
       enabled = !!ev.data.enabled;
+      editPointer.setEnabled(enabled, typeof ev.data.altHint === 'string' ? ev.data.altHint : '');
       if (ev.data.treeLabel) treeLabel = ev.data.treeLabel;
       document.documentElement.toggleAttribute('data-od-edit-mode', enabled);
       if (!enabled) {
@@ -1167,7 +1251,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
         }
         var restoreEl = liveHoverEl || memoryEl;
         if (restoreEl) {
-          renderHoverRelation(targetFrom(restoreEl, false));
+          renderHoverRelation(targetFrom(restoreEl, false), restoreEl);
           restored = true;
         }
       }
@@ -1234,12 +1318,12 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
   });
   document.addEventListener('click', function(ev){
-    if (!enabled) return;
+    if (!enabled || ev.altKey) return;
     if (ev.target && ev.target.closest && ev.target.closest(hostNodeSelector)) return;
     if (justDragged) { justDragged = false; ev.preventDefault(); ev.stopPropagation(); return; }
     if (ev.target && ev.target.closest && ev.target.closest('[data-od-editing="true"]')) return;
     ev.preventDefault();
-    ev.stopPropagation();
+    ev.stopImmediatePropagation();
     var el = closestTarget(ev);
     if (!el) {
       // Clicking empty canvas (no source-mapped ancestor) is the gesture for
@@ -1254,7 +1338,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     // previous edit is never silently dropped.
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
     var kind = selectElement(el);
-    if (kind === 'text' || kind === 'link') {
+    if ((kind === 'text' || kind === 'link') && (ev.detail === 2 || !editPointer.controlAt(el))) {
       makeEditable(el, ev);
       return;
     }
@@ -1317,7 +1401,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   // document (and therefore this bridge) with a raw URL response; a later Edit
   // toggle then looks active in the toolbar but cannot draw/select anything.
   document.addEventListener('click', function(ev){
-    if (enabled || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+    if (enabled ? !ev.altKey : ev.altKey) return;
     var origin = ev.target;
     var link = origin && origin.closest ? origin.closest('a[href]') : null;
     var destination = previewHtmlFileForLink(link);
@@ -1331,7 +1416,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }, '*');
   }, true);
   document.addEventListener('pointerover', function(ev){
-    if (!enabled) return;
+    if (!enabled || ev.altKey) return;
     if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;
     // A drag in progress owns the overlay (selection chrome only); pointerover
     // must not surface hover reference guides that would clutter the move.
@@ -1355,7 +1440,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     postHoverTarget(el);
   }, true);
   document.addEventListener('pointermove', function(ev){
-    if (!enabled) return;
+    if (!enabled || ev.altKey) return;
     if (dragPending) { trackLayoutDrag(ev); return; }
     document.documentElement.toggleAttribute('data-od-layout-grab', !!edgeDragSource(ev));
     if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;
@@ -1396,7 +1481,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
         renderSelectedChromeForCurrent();
         return;
       }
-      renderHoverRelation(targetFrom(lastHoverEl, false));
+      renderHoverRelation(targetFrom(lastHoverEl, false), lastHoverEl);
     });
   }, true);
   // Double-tap Command screenshot hotkey (edit mode only). Keyboard focus can
@@ -1457,7 +1542,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
 
 export function buildManualEditBridgeStyle(): string {
   return `<style data-od-edit-bridge-style>
-html[data-od-edit-mode] body * { cursor: pointer !important; }
+html[data-od-edit-interacting] [data-od-edit-guides-layer] { display: none !important; }
 html[data-od-edit-mode] [data-od-edit-state] { transition: none !important; }
 html[data-od-edit-mode] [data-od-edit-selected] {
   outline: none !important;
@@ -1472,6 +1557,20 @@ html[data-od-edit-mode] [data-od-editing="true"] {
   z-index: 2147483646;
   pointer-events: none;
   font: 11px/1.2 Inter, system-ui, sans-serif;
+}
+[data-od-edit-guides-layer][popover] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+[data-od-edit-guides-layer][popover]::backdrop {
+  background: transparent;
+  pointer-events: none;
 }
 html[data-od-layout-grab], html[data-od-layout-grab] body, html[data-od-layout-grab] body * {
   cursor: grab !important;

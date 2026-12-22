@@ -1,3 +1,4 @@
+import { visibleBounds } from './svg-masks';
 import { Matrix } from '@svgdotjs/svg.js';
 import { boundsOf, mapBounds, type Bounds, type Grip } from './selection-geometry';
 import { canvasLength, svgSize, viewAspect, type ViewAlignment } from './svg-document';
@@ -188,7 +189,7 @@ export function artworkBounds(root: SVGSVGElement, nodes: SVGGraphicsElement[], 
     const stroke = style.stroke !== 'none' && Number(style.strokeOpacity) > 0 ? parseFloat(style.strokeWidth) / 2 : 0;
     const filled = style.fill !== 'none' && Number(style.fillOpacity) > 0 && node.localName !== 'line';
     if (!stroke && !filled && !['image', 'use'].includes(node.localName)) continue;
-    const rect = node.getBoundingClientRect();
+    const rect = visibleBounds(node, true);
     if (!rect.width && !rect.height) continue;
     const box = mapBounds(rect, inverse);
     if (stroke) {

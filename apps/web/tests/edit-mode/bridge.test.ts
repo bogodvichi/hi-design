@@ -11,6 +11,112 @@ import {
   manualEditStableIdForElement,
 } from '../../src/edit-mode/bridge';
 
+describe('manual edit temporary interaction', () => {
+  it('keeps the guide menu inside a native surface and removes it when the surface closes', () => {
+    const dom = new JSDOM(
+      `<dialog open><button>Save</button></dialog><main>Outside</main>${buildManualEditBridge(true)}`,
+      { runScripts: 'dangerously' },
+    );
+    try {
+      const win = dom.window;
+      const { document } = win;
+      const surface = document.querySelector('dialog')!;
+      const button = surface.querySelector('button')!;
+      // jsdom lacks the top layer. Model only its boundary and show operation.
+      const show = vi.fn();
+      win.HTMLElement.prototype.showPopover = show;
+      const closest = button.closest.bind(button);
+      vi.spyOn(button, 'closest').mockImplementation(selector =>
+        selector === ':modal, :popover-open' ? surface : closest(selector));
+      const post = vi.spyOn(win.parent, 'postMessage');
+      button.click();
+      expect(show).toHaveBeenCalled();
+      expect(surface.querySelector('[data-od-edit-guides-layer][popover="manual"] .od-edit-guide-label button')).toBeTruthy();
+      surface.dispatchEvent(new win.MouseEvent('pointerover', { bubbles: true }));
+      expect(post).toHaveBeenCalledWith({
+        type: 'od-edit-hover', target: expect.objectContaining({
+          text: 'Save', outerHtml: expect.not.stringContaining('data-od-edit-guides-layer'),
+        }),
+      }, '*');
+      button.click();
+      surface.dispatchEvent(Object.assign(new win.Event('beforetoggle'), { newState: 'closed' }));
+      expect(document.querySelector('[data-od-edit-guides-layer]')).toBeNull();
+      document.querySelector('main')!.click();
+      expect(document.querySelector('body > [data-od-edit-guides-layer]:not([popover]) .od-edit-guide-box-selected')).toBeTruthy();
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('syncs the host modifier without changing selection and resets on blur or exit', () => {
+    const dom = new JSDOM(`<a href="#details">Details</a>${buildManualEditBridge(false)}`, { runScripts: 'dangerously' });
+    try {
+      const win = dom.window;
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const link = win.document.querySelector('a')!;
+      const root = win.document.documentElement;
+      send({ type: 'od-edit-mode', enabled: true, altHint: 'Hold {key} to interact' });
+      link.dispatchEvent(new win.MouseEvent('pointerover', { bubbles: true }));
+      link.click();
+      expect(link.hasAttribute('data-od-editing')).toBe(false);
+      const hint = win.document.querySelector<HTMLElement>('[data-od-edit-alt-hint]')!;
+      expect(hint.textContent).toMatch(/^Hold .* to interact$/);
+      send({ type: 'od-edit-modifiers', altKey: true });
+      expect(root.hasAttribute('data-od-edit-interacting')).toBe(true);
+      expect(link.hasAttribute('data-od-edit-selected')).toBe(true);
+      win.dispatchEvent(new win.Event('blur'));
+      expect(root.hasAttribute('data-od-edit-interacting')).toBe(false);
+      send({ type: 'od-edit-modifiers', altKey: true });
+      send({ type: 'od-edit-mode', enabled: false });
+      expect(root.hasAttribute('data-od-edit-interacting')).toBe(false);
+      expect(hint.hidden).toBe(true);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it.each([['MacIntel', '⌥ Option'], ['Win32', 'Alt'], ['Linux x86_64', 'Alt']])(
+    'selects by default and passes gestures through while holding the modifier on %s',
+    (platform, key) => {
+      const dom = new JSDOM(
+        `<button data-od-id="open">Open</button><aside hidden></aside>${buildManualEditBridgeStyle()}${buildManualEditBridge(true)}`,
+        { runScripts: 'dangerously', beforeParse(win) {
+          Object.defineProperty(win.navigator, 'platform', { value: platform });
+        } },
+      );
+      try {
+        const { document, MouseEvent, KeyboardEvent } = dom.window;
+        const button = document.querySelector('button')!;
+        const menu = document.querySelector('aside')!;
+        const events: string[] = [];
+        const dispatch = (type: string, altKey = false) =>
+          button.dispatchEvent(new MouseEvent(type, { altKey, bubbles: true, cancelable: true }));
+        for (const type of ['pointerdown', 'pointerup', 'click']) {
+          button.addEventListener(type, () => events.push(type));
+        }
+        button.onclick = () => { menu.hidden = false; };
+        dispatch('pointerover');
+        const hint = document.querySelector<HTMLElement>('[data-od-edit-alt-hint]')!;
+        expect(hint.textContent).toContain(key);
+        for (const type of ['pointerdown', 'pointerup', 'click']) dispatch(type);
+        expect(events).toEqual([]);
+        expect(button.hasAttribute('data-od-edit-selected')).toBe(true);
+        dom.window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+        expect(hint.hidden).toBe(true);
+        expect(dispatch('dragstart', true)).toBe(true);
+        for (const type of ['pointerdown', 'pointerup', 'click']) dispatch(type, true);
+        expect(events).toEqual(['pointerdown', 'pointerup', 'click']);
+        dom.window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+        expect(menu.hidden).toBe(false);
+        expect(dispatch('click')).toBe(false);
+        expect(events).toHaveLength(3);
+      } finally {
+        dom.window.close();
+      }
+    },
+  );
+});
+
 describe('manual edit bridge target normalization', () => {
   it('includes the direct parent, siblings and descendants in the local hierarchy', () => {
     const dom = new JSDOM(
@@ -23,6 +129,10 @@ describe('manual edit bridge target normalization', () => {
       document.querySelector('div')!.click();
       const trigger = document.querySelector<HTMLButtonElement>('.od-edit-guide-label button')!;
       expect(trigger).toBeTruthy();
+      const outsidePress = vi.fn();
+      document.addEventListener('pointerdown', outsidePress);
+      trigger.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+      expect(outsidePress).not.toHaveBeenCalled();
       trigger.click();
       const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
       expect(tree.nodes.map(({ id, depth }: { id: string; depth: number }) => [id, depth]))
@@ -659,10 +769,10 @@ describe('manual edit bridge target normalization', () => {
     dom.window.close();
   });
 
-  it('hands same-project HTML links to the host instead of losing the srcDoc edit bridge', () => {
+  it.each([false, true])('hands same-project HTML links to the host (editing %s)', (editing) => {
     const posts: Array<{ type?: string; fileName?: string }> = [];
     const dom = new JSDOM(
-      `<base href="http://localhost/api/projects/project-1/raw/today.html"><main data-od-source-path="path-0"><a href="discover.html?variant=a">Discover</a></main>${buildManualEditBridge(false)}`,
+      `<base href="http://localhost/api/projects/project-1/raw/today.html"><main data-od-source-path="path-0"><a href="discover.html?variant=a">Discover</a></main>${buildManualEditBridge(editing)}`,
       { runScripts: 'dangerously', url: 'http://localhost' },
     );
     dom.window.parent.postMessage = ((message: unknown) => {
@@ -670,6 +780,7 @@ describe('manual edit bridge target normalization', () => {
     }) as typeof dom.window.parent.postMessage;
     const link = dom.window.document.querySelector('a')!;
     const click = new dom.window.MouseEvent('click', {
+      altKey: editing,
       bubbles: true,
       cancelable: true,
       button: 0,

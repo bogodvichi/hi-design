@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseSvg } from '../../src/components/svg-editor/parse-svg';
-import { addShape, editSvg, svgLayers, displaySvg } from '../../src/components/svg-editor/svg-document';
+import { parseSvg, svgDeclaration, withSvgDeclaration } from '../../src/components/svg-editor/parse-svg';
+import { addShape, editSvg, svgLayers, displaySvg, shapeDimensions } from '../../src/components/svg-editor/svg-document';
 import { layerName, layerStateReader, layerTree, layerOrder, renameLayer, toggleLayerLock, toggleLayerVisibility } from '../../src/components/svg-editor/svg-layers';
 import { changeLayers } from '../../src/components/svg-editor/layer-actions';
 import { applyPatch, editIndex, preparePatch } from '../../src/components/svg-editor/svg-patches';
@@ -15,6 +15,22 @@ function layerStates(layers: SVGGraphicsElement[]) {
 }
 
 describe('SVG document edits', () => {
+  it('restores the original XML declaration exactly once across parsed documents and clones', () => {
+    const prefix = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\r\n";
+    const body = '<?xml-stylesheet type="text/css" href="#style"?><!--title--><svg xmlns="http://www.w3.org/2000/svg"/>';
+    const original = svgDeclaration(prefix + body);
+    expect(original).toBe(prefix);
+    expect(svgDeclaration(body)).toBe('');
+    for (const xml of [body, '<?xml version="1.0" encoding="UTF-8"?>' + body]) {
+      const restored = withSvgDeclaration(xml, original);
+      expect(restored).toBe(prefix + body);
+      expect(withSvgDeclaration(restored, original)).toBe(restored);
+      expect(withSvgDeclaration(xml, '')).toBe(body);
+      expect(parseSvg(restored)).not.toBeNull();
+    }
+    expect(parseSvg(prefix + prefix + body)).toBeNull();
+  });
+
   it('patches only affected nodes and reverses inline priority, text and absent attributes', () => {
     const doc = parseSvg('<svg xmlns="http://www.w3.org/2000/svg"><style>path{fill:blue}</style><path style="fill:red!important"/><text>Hello</text><rect/></svg>')!;
     const { layers } = editIndex(doc);
@@ -200,6 +216,15 @@ describe('SVG document edits', () => {
     expect(svgLayers(edited)[0]!.style.fill).toBe('rgb(255, 0, 0)');
     expect(svgLayers(edited)[1]!.isEqualNode(svgLayers(doc)[1]!)).toBe(true);
     expect(edited.querySelector('style')!.textContent).toBe('.a{fill:green}');
+  });
+
+  it('uses the inserted size for flat shape drags while keeping horizontal and vertical lines flat', () => {
+    const start = { x: 60, y: -10 }, up = { x: 60, y: -70 }, left = { x: 20, y: -10 };
+    expect(shapeDimensions('line', start, up, 2)).toEqual({ width: 0, height: 60 });
+    expect(shapeDimensions('line', start, left, 2)).toEqual({ width: 40, height: 0 });
+    expect(shapeDimensions('line', start, start, 2)).toEqual({ width: 40, height: 0 });
+    expect(shapeDimensions('rect', start, up, 2)).toEqual({ width: 40, height: 60 });
+    expect(shapeDimensions('ellipse', start, left, 2)).toEqual({ width: 40, height: 28 });
   });
 
   it.each(['rect', 'ellipse', 'text', 'line'] as const)('adds and removes a %s in SVG space', tool => {

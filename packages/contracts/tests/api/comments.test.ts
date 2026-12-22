@@ -117,6 +117,17 @@ it('distinguishes an empty parent path from missing historical evidence', () => 
   expect(normalizePreviewCommentMarker(JSON.parse(JSON.stringify(saved))).artifactAnchor).toEqual(artifactAnchor);
 });
 
+it('keeps hover opener evidence only for a button click that opens a dialog', () => {
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'Edit' },
+    container: { selector: 'dialog', tag: 'dialog', text: 'Editor' }, hoverOwnerHash: '1234567890abcdef' };
+  const save = (change: object) => normalizePreviewCommentMarker({ ...marker,
+    artifactAnchor: { ...marker.artifactAnchor, display: { steps: [{ ...step, ...change }], view: { hash: '' } } },
+  }).artifactAnchor;
+  expect(save({})?.display?.steps[0]).toEqual(step);
+  for (const change of [{ hoverOwnerHash: 'wrong' }, { kind: 'menu' }, { action: 'focus' },
+    { trigger: { ...step.trigger, tag: 'a' } }]) expect(save(change)).toBeUndefined();
+});
+
 it('rejects malformed layer ownership instead of replaying a partial path', () => {
   const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'Edit' },
     container: { selector: 'dialog', tag: 'dialog', text: 'Editor' } };

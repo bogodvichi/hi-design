@@ -1,8 +1,11 @@
 /** The task-local build record and its temporary writes never belong in the runner. */
 export const COMPILED_ARTIFACT_RECEIPT_FILE = '.od-compiled-artifacts.json';
+/** Captured build inputs of the newest attempt, stored beside the receipt. */
+export const COMPILED_ARTIFACT_INPUTS_FILE = `${COMPILED_ARTIFACT_RECEIPT_FILE}.inputs.json`;
 
 export function isCompiledArtifactReceiptFile(name: string): boolean {
   return name === COMPILED_ARTIFACT_RECEIPT_FILE
+    || name === COMPILED_ARTIFACT_INPUTS_FILE
     || (name.startsWith(`${COMPILED_ARTIFACT_RECEIPT_FILE}.`) && name.endsWith('.tmp'));
 }
 

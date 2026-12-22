@@ -3753,7 +3753,7 @@ describe('FileViewer SVG artifacts', () => {
       }));
     });
     expect(srcDocPostSpy).toHaveBeenCalledWith(
-      { type: 'od-edit-mode', enabled: true, treeLabel: 'Nearby layers' },
+      { type: 'od-edit-mode', enabled: true, treeLabel: 'Nearby layers', altHint: 'Hold {key} to interact' },
       '*',
     );
     fireEvent.load(srcDocFrameAfter!);

@@ -53,4 +53,32 @@ describe('createCombinedPreviewAssetIndex', () => {
     expect(index.resolve('pages/index.html')).toEqual({ path: 'pages\\index.html', source: 'task' });
     expect(index.paths.has('assets/logo.svg')).toBe(true);
   });
+
+  it('never resolves preview-dist repository pages from repository context', () => {
+    const index = createCombinedPreviewAssetIndex({
+      taskPaths: ['preview-dist/task-copy.html'],
+      gitContextPaths: [
+        'preview-dist/index.html',
+        'pages/preview-dist/detail.HTM',
+        'preview-dist/assets/app.js',
+        'pages/home.html',
+      ],
+      caseInsensitivePaths: false,
+    });
+
+    expect(index.resolve('preview-dist/index.html')).toBeNull();
+    expect(index.resolve('pages/preview-dist/detail.HTM')).toBeNull();
+    expect(index.resolve('preview-dist/assets/app.js')).toEqual({
+      path: 'preview-dist/assets/app.js',
+      source: 'git-context',
+    });
+    expect(index.resolve('pages/home.html')).toEqual({
+      path: 'pages/home.html',
+      source: 'git-context',
+    });
+    expect(index.resolve('preview-dist/task-copy.html')).toEqual({
+      path: 'preview-dist/task-copy.html',
+      source: 'task',
+    });
+  });
 });

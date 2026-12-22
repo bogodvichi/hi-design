@@ -1,4 +1,5 @@
-import { gestureMatrix, mapBounds, type Bounds, type TransformMode } from './selection-geometry';
+import type { Matrix } from '@svgdotjs/svg.js';
+import { gestureMatrix, mapBounds, mapPoint, type Bounds, type Grip, type TransformMode } from './selection-geometry';
 import type { Point } from './svg-document';
 import { intersectsCanvas, pageBounds } from './canvas-layout';
 import { gridPosition, nearestGuide, type Axes } from './drawing-aids';
@@ -65,7 +66,41 @@ function closest(lines: Line[], value: number) {
   return before && (!after || value - before.value < after.value - value) ? before : after;
 }
 
-export function snapDrag(index: Index | undefined, bounds: Bounds, mode: TransformMode, delta: Point, locked: boolean, axes?: Axes) {
+// A rotated grip moves along one line (the side normal or the diagonal).
+// Choose the nearest intersection along that line, keeping the opposite grip fixed.
+function snapRotated(index: Index | undefined, box: Bounds, grip: Grip, delta: Point, turn: Matrix, axes?: Axes) {
+  const dx = grip.includes('w') ? -box.width : grip.includes('e') ? box.width : 0;
+  const dy = grip.includes('n') ? -box.height : grip.includes('s') ? box.height : 0;
+  const held = mapPoint({ x: box.left + (box.width + dx) / 2, y: box.top + (box.height + dy) / 2 }, turn);
+  const vector = { x: turn.a * dx + turn.c * dy, y: turn.b * dx + turn.d * dy };
+  const length = Math.hypot(vector.x, vector.y);
+  if (!length) return { delta, guides: [] };
+  const factor = (delta.x * vector.x + delta.y * vector.y) / (length * length);
+  let best: { distance: number; scale: number; guide?: Guide } | undefined;
+  for (const axis of ['x', 'y'] as const) {
+    if (Math.abs(vector[axis]) < .0001) continue;
+    const at = held[axis] + vector[axis] * factor;
+    const scaleAxis = axes?.[axis];
+    const candidate = index && closest(index[axis].edges, at);
+    const line = candidate && Math.abs(candidate.value - at) * length / Math.abs(vector[axis]) <= tolerance ? candidate : undefined;
+    const fixed = scaleAxis && (nearestGuide(scaleAxis, at) ?? (!line && scaleAxis.step ? gridPosition(scaleAxis, at) : undefined));
+    const value = fixed ?? line?.value;
+    if (value === undefined) continue;
+    const scale = (value - held[axis]) / vector[axis];
+    const distance = Math.abs(scale - factor) * length;
+    if (scale < -.99 || (best && best.distance <= distance) || (!scaleAxis?.step && distance > tolerance)) continue;
+    const other = axis === 'x' ? 'y' : 'x';
+    const cross = held[other] + vector[other] * scale;
+    best = { distance, scale, guide: fixed === undefined && line ? { axis, value,
+      from: Math.min(line.from, cross), to: Math.max(line.to, cross) } : undefined };
+  }
+  return best ? { delta: { x: vector.x * best.scale, y: vector.y * best.scale }, guides: best.guide ? [best.guide] : [] }
+    : { delta, guides: [] };
+}
+
+export function snapDrag(index: Index | undefined, bounds: Bounds, mode: TransformMode, delta: Point, locked: boolean,
+  axes?: Axes, turn?: Matrix) {
+  if (turn && mode !== 'move' && mode !== 'rotate') return snapRotated(index, bounds, mode, delta, turn, axes);
   const origin = { x: 0, y: 0 };
   const preview = (d: Point) => mapBounds(bounds, gestureMatrix(mode, bounds, origin, d, false, locked));
   const proposed = preview(delta);
@@ -86,20 +121,20 @@ export function snapDrag(index: Index | undefined, bounds: Bounds, mode: Transfo
           best = { axis, diff: value - mark.value, line: { ...mark, value }, position, fixed: true };
         }
       }
-      if (!best && scale.step && positions.length) {
-        const position = mode === 'move' ? 0 : positions[0]!;
-        const mark = points[position]!, value = gridPosition(scale, mark.value);
-        best = { axis, diff: value - mark.value, line: { ...mark, value }, position, fixed: true };
-      }
     }
     if (best) { matches.push(best); continue; }
-    if (!index) continue;
-    for (const position of positions) {
+    if (index) for (const position of positions) {
       const value = points[position]!.value;
       const line = closest(position === 1 ? index[axis].centers : index[axis].edges, value);
       if (!line) continue;
       const diff = line.value - value;
       if (Math.abs(diff) <= tolerance && (!best || Math.abs(diff) < Math.abs(best.diff) - .01)) best = { axis, diff, line, position };
+    }
+    // The default one-unit grid must not suppress nearby alignment targets.
+    if (!best && scale?.step && positions.length) {
+      const position = mode === 'move' ? 0 : positions[0]!;
+      const mark = points[position]!, value = gridPosition(scale, mark.value);
+      best = { axis, diff: value - mark.value, line: { ...mark, value }, position, fixed: true };
     }
     if (best) matches.push(best);
   }

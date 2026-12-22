@@ -4717,6 +4717,29 @@ export function getLatestConversationIdForProject(
   return row && typeof row.id === 'string' ? row.id : null;
 }
 
+/**
+ * Return the agent the conversation most recently ran with.
+ *
+ * A hidden maintenance run has no client to choose an agent, so it has to
+ * follow the conversation the user is actually working in.
+ */
+export function getLatestConversationAgentId(
+  db: SqliteDb,
+  conversationId: string,
+): string | null {
+  const row = db
+    .prepare(
+      `SELECT agent_id AS agentId FROM messages
+        WHERE conversation_id = ?
+          AND agent_id IS NOT NULL
+          AND agent_id != ''
+        ORDER BY position DESC
+        LIMIT 1`,
+    )
+    .get(conversationId) as DbRow | undefined;
+  return row && typeof row.agentId === 'string' && row.agentId ? row.agentId : null;
+}
+
 const PROJECT_COMMENT_ANCHOR_PREFIX = 'comment-anchor-';
 
 export function isProjectCommentAnchorConversationId(

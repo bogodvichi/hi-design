@@ -132,7 +132,7 @@ export function layoutDragScript(runtimeOnly: boolean) {
     var drop = dropAt(drag, ev);
     renderSelectedChromeForCurrent();
     if (!drop) return;
-    var layer = ensureGuidesLayer();
+    var layer = ensureGuidesLayer(guideSurface(drag.el));
     var r = drop.parent.getBoundingClientRect();
     addGuideNode(layer, 'od-edit-drop-zone', {
       left: r.left+'px', top: r.top+'px', width: r.width+'px', height: r.height+'px'
@@ -141,7 +141,7 @@ export function layoutDragScript(runtimeOnly: boolean) {
   }
   document.addEventListener('pointerdown', function(ev){
     justDragged = false;
-    if (!enabled || ev.target.closest?.(hostNodeSelector)) return;
+    if (!enabled || ev.altKey || ev.target.closest?.(hostNodeSelector)) return;
     window.parent.postMessage({ type:'od-edit-dismiss' }, '*');
     if (${runtimeOnly} || activeTextEdit || ev.button !== 0 || ev.isPrimary === false
       || ev.target.closest?.('[data-od-editing=true],[contenteditable=true]')) return;
@@ -155,7 +155,7 @@ export function layoutDragScript(runtimeOnly: boolean) {
     dragPending = { el: el, id: sourceId(el), startX: ev.clientX, startY: ev.clientY, pointer: ev.pointerId, started: false };
   }, true);
   document.addEventListener('dragstart', function(ev){
-    if (enabled && !activeTextEdit) ev.preventDefault();
+    if (enabled && !ev.altKey && !activeTextEdit) ev.preventDefault();
   }, true);
   document.addEventListener('pointerup', function(ev){
     var drag = dragPending;

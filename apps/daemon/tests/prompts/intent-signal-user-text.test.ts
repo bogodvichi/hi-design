@@ -9,7 +9,10 @@ import {
   extractUserAuthoredSignalText,
   renderPageDeliveryHint,
 } from '../../src/prompts/system.js';
-import { shouldPrepareProjectGitWorkspace } from '../../src/runtimes/project-git-workspace-intent.js';
+import {
+  shouldPrepareProjectGitRuntimeRunner,
+  shouldPrepareProjectGitWorkspace,
+} from '../../src/runtimes/project-git-workspace-intent.js';
 import { renderProjectGitWorktreeHint } from '../../src/git-workspace.js';
 
 describe('detectProjectGitWorkspaceIntent', () => {
@@ -149,6 +152,16 @@ describe('shouldPrepareProjectGitWorkspace', () => {
     expect(shouldPrepareProjectGitWorkspace({
       currentPrompt: '继续修改', context, titleGeneration: true,
     })).toBe(false);
+  });
+});
+
+describe('shouldPrepareProjectGitRuntimeRunner', () => {
+  it('requires a runner only when repository code must execute', () => {
+    expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: 'preview' })).toBe(true);
+    expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: 'build' })).toBe(true);
+    expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: 'commit' })).toBe(false);
+    expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: undefined })).toBe(false);
+    expect(shouldPrepareProjectGitRuntimeRunner({})).toBe(false);
   });
 });
 

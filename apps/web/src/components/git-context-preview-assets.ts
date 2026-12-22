@@ -1,4 +1,7 @@
-import { gitContextPathKey } from './design-files/gitContextFiles';
+import {
+  gitContextPathKey,
+  isHiddenGitContextPagePath,
+} from './design-files/gitContextFiles';
 
 export type PreviewAssetSource = 'task' | 'git-context';
 
@@ -41,6 +44,7 @@ export function createCombinedPreviewAssetIndex({
     if (!resolutions.has(key)) resolutions.set(key, { path, source: 'task' });
   }
   for (const path of gitContextPaths) {
+    if (isHiddenGitContextPagePath(path)) continue;
     const key = gitContextPathKey(path, caseInsensitivePaths);
     if (!resolutions.has(key)) resolutions.set(key, { path, source: 'git-context' });
   }

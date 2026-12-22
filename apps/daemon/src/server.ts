@@ -30,8 +30,15 @@ import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/
 import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
 import { developmentResultMessage } from './storage/development-results.js';
-import { listGitReferenceFiles } from './git-workspace.js';
-import { unchangedGitInputs } from './run-artifact-fs.js';
+import {
+  listGitReferenceFiles,
+  normalizeProjectGitTaskWorktree,
+} from './git-workspace.js';
+import {
+  unchangedGitHeadInputs,
+  unchangedGitInputs,
+} from './run-artifact-fs.js';
+import { withGitSparseCheckoutDisabled } from './runtimes/project-git-sparse-guard.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -88,7 +95,10 @@ import {
   resolvePromptCoreVariant,
   selectNativeSkillContext,
 } from './prompts/system.js';
-import { shouldPrepareProjectGitWorkspace } from './runtimes/project-git-workspace-intent.js';
+import {
+  shouldPrepareProjectGitRuntimeRunner,
+  shouldPrepareProjectGitWorkspace,
+} from './runtimes/project-git-workspace-intent.js';
 import { detectSkillInstallIntent } from './prompts/skill-install-contract.js';
 import {
   relocateStraySkills,
@@ -682,6 +692,7 @@ import {
   getPreviewComment,
   getProjectCommentAnchorConversationId,
   getLatestConversationIdForProject,
+  getLatestConversationAgentId,
   getProjectFolderId,
   getProjectPreviewComment,
   getProject,
@@ -791,6 +802,7 @@ import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
 import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
 import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
+import { registerSvgPathRoutes } from './routes/svg-paths.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
 import { registerPluginMarketplaceRoutes } from './routes/plugins/marketplaces.js';
@@ -819,6 +831,7 @@ import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
 import { createSourceSyncService } from './services/source-sync/service.js';
+import { resolveSourceSyncAgentId } from './services/source-sync/agent.js';
 import {
   getSourceSyncRunScope,
   markSourceSyncRun,
@@ -8571,8 +8584,10 @@ const teamResourceListByKind = {
   });
 
   // Earlier daemon versions kept a shared read-only checkout per branch below
-  // `git-context-cache/<repoKey>/`. The runner is the only checkout now, so
-  // those directories are dead weight; reclaim them without blocking startup.
+  // `git-context-cache/<repoKey>/`. The object cache plus sparse task worktree
+  // now provide read-only context, and a runner is the only full execution
+  // checkout, so those directories are dead weight; reclaim them without
+  // blocking startup.
   void removeLegacySharedProjectGitContextCheckouts({
     dataDir: RUNTIME_DATA_DIR,
   }).catch((error) => {
@@ -9382,9 +9397,8 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     refreshProjectGitRuntimeRunner: input => refreshProjectGitRuntimeRunner(input),
     suspendProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.suspend(runtimeRoot),
     resumeProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.resume(runtimeRoot),
-    ensureProjectGitRuntimeMirror: (taskRoot, runtimeRoot) =>
-      gitRuntimeSync.ensure(taskRoot, runtimeRoot),
-    releaseProjectGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    syncProjectGitRuntimeRunnerStrict: (taskRoot, runtimeRoot) =>
+      gitRuntimeSync.syncNowStrict(taskRoot, runtimeRoot),
     inspectProjectVueAfterWorktreeInit: async (projectId) => {
       const project = getProject(db, projectId);
       if (!project || !usesProjectGitWorktree(project.metadata)) return;
@@ -9557,25 +9571,21 @@ const sourceSync = createSourceSyncService({
     if (!context) return false;
     return isCompiledArtifactBuilding(context.taskRoot, conversationId);
   },
-  beginBuild: async (projectId, conversationId) => {
-    const context = sourceSyncTaskContext(projectId);
-    if (!context) return null;
-    // A build that already owns this conversation's receipt must keep it: the
-    // user's own compile would fail against a replaced build id.
-    const current = await developerTools.status(conversationId, context.taskRoot, context.runtimeRoot);
-    if (current.build?.status === 'building') return null;
-    const started = await developerTools.beginBuild(conversationId, context.taskRoot, undefined, context.runtimeRoot);
-    return started.build ? { id: started.build.id } : null;
-  },
   startHiddenRun: async input => {
     const appConfig = await readAppConfig(RUNTIME_DATA_DIR);
-    let agentId = typeof appConfig.agentId === 'string' && appConfig.agentId
-      ? appConfig.agentId
-      : null;
-    if (!agentId) {
-      const agents = await detectAgents(appConfig.agentCliEnv ?? {}).catch(() => []);
-      agentId = agents.find((agent: { available?: boolean }) => agent.available)?.id ?? null;
-    }
+    // The hidden run must edit source with the agent the user is already
+    // working with in the visible conversation; an agent picked by detection
+    // order can be one the user never signed in to.
+    const agentId = await resolveSourceSyncAgentId({
+      conversationAgentId: getLatestConversationAgentId(db, input.visibleConversationId),
+      configuredAgentId: typeof appConfig.agentId === 'string' ? appConfig.agentId : null,
+      detectAvailableAgentIds: async () => {
+        const agents = await detectAgents(appConfig.agentCliEnv ?? {});
+        return agents
+          .filter((agent: { available?: boolean }) => agent.available)
+          .map((agent: { id: string }) => agent.id);
+      },
+    });
     if (!agentId) {
       throw new Error('No available agent is configured for source sync. Choose an agent in Settings first.');
     }
@@ -9639,22 +9649,6 @@ const sourceSync = createSourceSyncService({
       }
     } finally {
       releaseSourceSyncRun(run);
-      // A hidden run that ends without registering its compile would leave the
-      // visible conversation's receipt building forever.
-      const context = sourceSyncTaskContext(input.projectId);
-      if (context) {
-        const status = await developerTools
-          .status(input.visibleConversationId, context.taskRoot, context.runtimeRoot)
-          .catch(() => null);
-        if (status?.build?.status === 'building') {
-          await developerTools.failBuild(
-            input.visibleConversationId,
-            context.taskRoot,
-            status.build.id,
-            'Source sync ended without a completed compile',
-          ).catch(() => {});
-        }
-      }
     }
   },
   // The agent edits source in the runner; the task directory is the record of
@@ -9678,8 +9672,6 @@ const sourceSync = createSourceSyncService({
     });
   },
   scopeForRun: runId => getSourceSyncRunScope(design.runs.get(runId)),
-  daemonUrl: () => daemonUrl,
-  platform: process.platform,
 });
 const projectRouteResult = registerProjectRoutes(app, {
     sourceSync,
@@ -10009,7 +10001,7 @@ const projectRouteResult = registerProjectRoutes(app, {
    * this service exists.
    */
   const projectGitRuntimeRunnerMirror = {
-    syncNow: (taskRoot: string, runtimeRoot: string) => gitRuntimeSync.syncNow(taskRoot, runtimeRoot),
+    syncNow: (taskRoot: string, runtimeRoot: string) => gitRuntimeSync.syncNowStrict(taskRoot, runtimeRoot),
     suspend: (runtimeRoot: string) => gitRuntimeSync.suspend(runtimeRoot),
     resume: (runtimeRoot: string) => gitRuntimeSync.resume(runtimeRoot),
   };
@@ -10024,6 +10016,7 @@ const projectRouteResult = registerProjectRoutes(app, {
       projectId: input.projectId,
       projectsRoot: PROJECTS_DIR,
       dataDir: RUNTIME_DATA_DIR,
+      requireExisting: true,
       refreshToOrigin: true,
       mirror: projectGitRuntimeRunnerMirror,
       onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
@@ -10948,6 +10941,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     assembleExample,
   });
 
+  registerSvgPathRoutes(app);
   registerGenuiRoutes(app, {
     db,
     design,
@@ -12102,6 +12096,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
     const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(chatBody) || sourceSyncScope !== null;
+    const projectGitRunnerIntent =
+      shouldPrepareProjectGitRuntimeRunner(chatBody) || sourceSyncScope !== null;
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(
@@ -12429,27 +12425,31 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           dataDir: RUNTIME_DATA_DIR,
           preserveExistingFiles: true,
         });
-        // The worktree is independent from the runner. A runner failure may
-        // fail this repository-context run, but it must leave `.worktree`
-        // created and reusable for the next attempt.
-        const runtimeRoot = await ensureProjectGitRuntimeCheckout({
-          metadata: projectRecord!.metadata,
-          projectId: projectRecord!.id,
-          projectsRoot: PROJECTS_DIR,
-          dataDir: RUNTIME_DATA_DIR,
-          refreshToOrigin: true,
-          mirror: projectGitRuntimeRunnerMirror,
-          onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
-          onStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
-          onRefreshResult: (result) => {
-            // A successful refresh always re-scans repository pages, including
-            // a no-op refresh, so the right-hand panel cannot keep a stale list.
-            if (result.state === 'refreshed') {
-              emitProjectEvent(projectRecord!.id, { type: 'file-changed', path: '', kind: 'change' });
-            }
-          },
-        });
-        if (!runtimeRoot) throw new Error('git runtime runner is unavailable for this task');
+        // The worktree is independent from the runner. Repository reads and
+        // source edits only need the object cache plus this sparse worktree.
+        // A runner is prepared exclusively for operations that execute code.
+        const runtimeRoot = projectGitRunnerIntent
+          ? await ensureProjectGitRuntimeCheckout({
+            metadata: projectRecord!.metadata,
+            projectId: projectRecord!.id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+            refreshToOrigin: true,
+            mirror: projectGitRuntimeRunnerMirror,
+            onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+            onStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
+            onRefreshResult: (result) => {
+              // A successful refresh always re-scans repository pages, including
+              // a no-op refresh, so the right-hand panel cannot keep a stale list.
+              if (result.state === 'refreshed') {
+                emitProjectEvent(projectRecord!.id, { type: 'file-changed', path: '', kind: 'change' });
+              }
+            },
+          })
+          : null;
+        if (projectGitRunnerIntent && !runtimeRoot) {
+          throw new Error('git runtime runner is unavailable for this task');
+        }
         return { preparedGitWorktree, runtimeRoot };
       });
       projectGitContextRoot = prepared.runtimeRoot;
@@ -12463,7 +12463,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // while this task's Git worktree selection was still pending. Grant that
     // runner for this run even though the normal worktree gate is inactive;
     // otherwise headless OpenCode auto-rejects the platform's own runner path.
-    if (!projectGitRuntimeRoot && projectRecord && hasGitWorktreeMetadata(projectRecord.metadata)) {
+    if (
+      projectGitRunnerIntent
+      && !projectGitRuntimeRoot
+      && projectRecord
+      && hasGitWorktreeMetadata(projectRecord.metadata)
+    ) {
       const advertisedRuntimeRoot = developerToolsGitContext({
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
@@ -12574,6 +12579,51 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectRecord.metadata,
       )
       : null;
+    const managedProjectGitRepositoryUrl =
+      projectRecord?.metadata?.defaultGitBranch?.repositoryUrl?.trim() ?? '';
+    const managedProjectGitBranch =
+      projectRecord?.metadata?.defaultGitBranch?.branch?.trim() ?? '';
+    const managedProjectGitBaseRef = managedProjectGitRoot && managedProjectGitBranch
+      ? `refs/od/context-base/${managedProjectGitBranch}`
+      : null;
+    let managedProjectGitNormalizationAttempts = 0;
+    let managedProjectGitNormalized = false;
+    let managedProjectGitNormalization: Promise<void> | null = null;
+    const normalizeManagedProjectGitTaskWorktree = async () => {
+      if (!managedProjectGitRoot || managedProjectGitNormalized) return;
+      if (managedProjectGitNormalization) return managedProjectGitNormalization;
+      if (managedProjectGitNormalizationAttempts >= 2) return;
+      managedProjectGitNormalizationAttempts += 1;
+      managedProjectGitNormalization = (async () => {
+        try {
+          const normalized = await normalizeProjectGitTaskWorktree({
+            worktreeRoot: managedProjectGitRoot,
+            ...(managedProjectGitRepositoryUrl
+              ? { repositoryUrl: managedProjectGitRepositoryUrl }
+              : {}),
+            ...(managedProjectGitBranch ? { branch: managedProjectGitBranch } : {}),
+          });
+          managedProjectGitNormalized = true;
+          if (normalized.removedPaths.length > 0) {
+            console.log(
+              `[project-git-worktree] removed ${normalized.removedPaths.length}`
+              + ` accidentally materialized repository file(s) for ${projectRecord?.id}`,
+            );
+          }
+        } catch (error) {
+          // Cleanup is a safety boundary, not a reason to fail an otherwise
+          // valid conversation. The second attempt covers the success path
+          // followed by the terminal hook; every failure stays conservative.
+          console.warn(
+            '[project-git-worktree] task directory normalization failed:',
+            error instanceof Error ? error.message : error,
+          );
+        } finally {
+          managedProjectGitNormalization = null;
+        }
+      })();
+      return managedProjectGitNormalization;
+    };
     const internalOutputRoots = [cwd, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean)
       .flatMap(root => [root, ...(validateLinkedDirs([root]).dirs ?? [])]);
     const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
@@ -13355,7 +13405,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       return requestPrompt ? { prompt: requestPrompt, promptSource: 'message' as const } : { prompt: null };
     };
     let visionResultPath: string | undefined;
-    const resolveRunArtifactOutcomeBeforeFinish = (afterSnapshot?: ReturnType<typeof snapshotProjectArtifacts>) => {
+    const resolveRunArtifactOutcomeBeforeFinish = (
+      afterSnapshot?: ReturnType<typeof snapshotProjectArtifacts>,
+      resolvedGitInputs?: ReadonlyMap<string, string>,
+    ) => {
       if (!run?.id) return null;
       if (run.artifactOutcome) return run.artifactOutcome;
 
@@ -13372,9 +13425,25 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } else {
         try {
           const after = afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd);
-          const gitInputs = gitReferenceFiles && projectGitContextRoot
-            ? unchangedGitInputs(artifactBaseline.cwd, projectGitContextRoot, gitReferenceFiles, artifactBaseline.before, after)
-            : undefined;
+          // A managed task worktree is authoritative: compare against the
+          // daemon-owned object baseline so task edits mirrored into a runner
+          // can never be mistaken for unchanged repository input. The runner
+          // comparison remains only for legacy contexts without that binding.
+          const gitInputs = resolvedGitInputs ?? (
+            managedProjectGitRoot
+              && managedProjectGitBaseRef
+              && path.relative(managedProjectGitRoot, artifactBaseline.cwd) === ''
+              ? new Map<string, string>()
+              : gitReferenceFiles && projectGitContextRoot
+                ? unchangedGitInputs(
+                  artifactBaseline.cwd,
+                  projectGitContextRoot,
+                  gitReferenceFiles,
+                  artifactBaseline.before,
+                  after,
+                )
+                : undefined
+          );
           if (gitInputs?.size) run.gitInputPaths = [...gitInputs.values()];
           const diff = diffRunArtifacts(artifactBaseline.before, after, gitInputs);
           outcome = {
@@ -13418,7 +13487,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       // cancellation may finalize synchronously in the meantime; the resolver
       // below then observes run.artifactOutcome and discards this late result.
       const afterSnapshot = await snapshotProjectArtifactsAsync(artifactBaseline.cwd);
-      return resolveRunArtifactOutcomeBeforeFinish(afterSnapshot);
+      const gitInputs = managedProjectGitRoot
+        && managedProjectGitBaseRef
+        && path.relative(managedProjectGitRoot, artifactBaseline.cwd) === ''
+        ? await unchangedGitHeadInputs(
+          artifactBaseline.cwd,
+          managedProjectGitRoot,
+          managedProjectGitBaseRef,
+          artifactBaseline.before,
+          afterSnapshot,
+        )
+        : undefined;
+      return resolveRunArtifactOutcomeBeforeFinish(afterSnapshot, gitInputs);
     };
     const snapshotAiHtmlVersionsBeforeSuccess = async () => {
       const origin = artifactOriginForRun({
@@ -13477,6 +13557,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch (error) {
         console.warn('[runs] previous finalize hook failed:', error);
       }
+      await normalizeManagedProjectGitTaskWorktree();
       // Tool-token revocation above still runs; everything below is
       // deliverable bookkeeping a hidden maintenance run must not perform.
       if (sourceSyncScope) return;
@@ -13495,7 +13576,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         }
       }
       try {
-        resolveRunArtifactOutcomeBeforeFinish();
+        await resolveRunArtifactOutcomeBeforeFinishAsync();
       } catch (error) {
         console.warn('[runs] artifact outcome resolution failed:', error);
       }
@@ -16122,6 +16203,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ? { OD_TASK_INPUT_DIR: odNextTaskInputSnapshot.projectionDir }
           : {}),
       }, agentLaunch);
+      if (
+        managedProjectGitRoot
+        && path.relative(managedProjectGitRoot, effectiveCwd) === ''
+      ) {
+        // Managed task directories stay sparse. Command-scoped Git config
+        // blocks the common accidental materialization path while preserving
+        // every read-only object command (`ls-tree`, `show`, `cat-file`, …).
+        Object.assign(env, withGitSparseCheckoutDisabled(env));
+      }
       if (def.id === 'codex' || managedOpenCode) {
         env.GIT_CEILING_DIRECTORIES = [path.dirname(effectiveCwd), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(path.delimiter);
       }
@@ -18392,7 +18482,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               return;
             }
           }
-          if (!sourceSyncScope) await snapshotAiHtmlVersionsBeforeSuccess();
+          if (!sourceSyncScope) {
+            await normalizeManagedProjectGitTaskWorktree();
+            await snapshotAiHtmlVersionsBeforeSuccess();
+          }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const details = err instanceof AiHtmlVersionSnapshotError

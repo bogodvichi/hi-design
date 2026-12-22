@@ -31,6 +31,7 @@ function describeStatus(status: SourceSyncStatus): string {
   if (!status.supported) lines.push('  this task has no linked Git branch; manual edits need no source sync');
   if (status.file) lines.push(`  file: ${status.file}`);
   if (status.pendingEdits > 0) lines.push(`  pending outputs: ${status.pendingEdits}`);
+  if (status.awaitingCompile) lines.push('  source is ahead of the compiled output; compile to apply it');
   if (status.lastError) lines.push(`  last error: ${status.lastError}`);
   if (status.lastCompletedAt) lines.push(`  last completed: ${new Date(status.lastCompletedAt).toISOString()}`);
   return lines.join('\n');

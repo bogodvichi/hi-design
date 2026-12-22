@@ -6,6 +6,7 @@ import { rebuild, type RebuildOptions } from "@electron/rebuild";
 
 import type { ToolPackConfig } from "../config/index.js";
 import { resolvePackagedAppName } from "../config/index.js";
+import { svgWorkerArgs } from "../resources/svg-path-worker.js";
 import {
   MAC_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER,
   MAC_PREBUNDLE_COPIED_RUNTIME_DEPENDENCIES,
@@ -135,6 +136,7 @@ async function buildPrebundledStandaloneRuntime(
     metafilePath: paths.daemonPrebundleMetaPath,
     policyName: "daemonCli",
   });
+  await runEsbuild(config, svgWorkerArgs(config.workspaceRoot, paths.daemonPrebundleRoot));
 }
 
 export async function copyResourceTree(config: ToolPackConfig, paths: MacPaths): Promise<void> {

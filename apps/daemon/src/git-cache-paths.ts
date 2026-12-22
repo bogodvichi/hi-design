@@ -77,9 +77,9 @@ function assertRunnerProjectId(projectId: string): void {
 }
 
 /**
- * Writable per-task runner. It is both the runtime environment (install,
- * build, preview) and the repository context source for the task; there is no
- * separate shared read-only checkout.
+ * Writable per-task runner used only to execute repository code (install,
+ * build, preview). Repository reads use the shared object cache plus the
+ * sparse task worktree, so a runner is not required for context.
  */
 export function gitContextRunnerPath(
   dataDir: string,

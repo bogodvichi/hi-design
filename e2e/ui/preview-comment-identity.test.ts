@@ -512,6 +512,52 @@ test('[P1] a revealed element skips a menu and a page round trip before its own 
   await expect(ui.frame.getByRole('listbox')).toBeHidden();
 });
 
+test('[P1] the same payment button in two groups resolves on arrival without replaying a dialog round trip', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1>December</h1><button id="month">September</button><section hidden>'
+    + '<div>Invoiced<button class="probe">Alipay</button></div>'
+    + '<div>Pending<button>Alipay</button></div>'
+    + '<button id="code">Show code</button><dialog><button>Close</button></dialog></section>',
+    `<script>
+      const dialog = document.querySelector('dialog');
+      document.querySelector('#month').onclick = () => {
+        document.querySelector('h1').textContent = 'September';
+        document.querySelector('section').hidden = false;
+      };
+      document.querySelector('#code').onclick = () => {
+        document.body.dataset.opened = 'yes';
+        dialog.showModal();
+      };
+      dialog.querySelector('button').onclick = () => dialog.close();
+    </script>`,
+  );
+  await render();
+  for (const name of ['September', 'Show code', 'Close']) await ui.frame.getByText(name).click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.scope?.text).toContain('Invoiced');
+  expect(saved.position.replay?.steps).toHaveLength(3);
+  for (const replayAttempt of [undefined, 'full'] as const) {
+    await render();
+    await ui.frame.locator('.probe').evaluate(button => {
+      const group = button.parentElement!;
+      group.parentElement!.append(group);
+    });
+    const request = { ...saved, replayAttempt };
+    await ui.verify(request, true);
+    await expect(ui.frame.locator('body')).not.toHaveAttribute('data-opened');
+    expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  }
+  await render();
+  await ui.frame.locator('.probe').evaluate(button => {
+    const group = button.parentElement!;
+    group.after(group.cloneNode(true));
+  });
+  const ambiguous = await ui.focus(saved, false, false, true);
+  expect(ambiguous.locationKind).not.toBe('exact');
+  expect(ambiguous.retryReplay).toBe('full');
+});
+
 test('[P1] a failed shortcut retries the recorded route in a clean preview and ignores stale results', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(
@@ -1187,6 +1233,114 @@ test('[P1] replays the demo handler that opens a linked confirmation', async ({ 
   await expect(ui.frame.locator('body')).toHaveAttribute('data-action-called', 'true');
 });
 
+test('[P1] a keyed hover dialog survives storage that kept the click but dropped the hover metadata', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<style>article button {opacity:0} article:hover button {opacity:1}</style>'
+    + '<h1>December</h1><article><button aria-label="Remove November">×</button></article>'
+    + '<article><button aria-label="Remove October">×</button></article><div id="modals"></div>',
+    `<script>
+      document.addEventListener('click', event => {
+        if (!event.target.matches('article button')) return;
+        const label = event.target.getAttribute('aria-label');
+        document.querySelector('#modals').innerHTML = '<section role="dialog" aria-label="Confirm">'
+          + '<p class="probe">' + label + '?</p></section>';
+      });
+    </script>`,
+  );
+  await render();
+  const opener = ui.frame.getByRole('button', { name: 'Remove October' });
+  await opener.hover();
+  await opener.click();
+  await ui.frame.locator('.probe').hover();
+  const saved = await ui.capture();
+  const step = saved.position.artifactAnchor!.display!.steps[0]!;
+  expect(step.hoverOwnerHash).toBeTruthy();
+  delete step.hoverOwnerHash;
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.getByRole('dialog')).toHaveText('Remove October?');
+  await expect(opener).toHaveCSS('opacity', '0');
+  expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+
+  await render();
+  await opener.evaluate(button => button.after(button.cloneNode(true)));
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.getByRole('dialog')).toHaveCount(0);
+  await render();
+  saved.position.replay!.steps[0]!.control.identity = '0000000000000000';
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.getByRole('dialog')).toHaveCount(0);
+});
+
+test('[P1] a follow-up pin after dialog replay reopens a hover-only action on the right month', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<style>article button {opacity:0} article:hover button {opacity:1}</style>'
+    + '<h1>December</h1><button id="month">November</button><button id="create">New</button>'
+    + '<article>November <button>Remove</button></article>'
+    + '<article>October <button>Remove</button></article>'
+    + '<div id="modals"></div>',
+    `<script>
+      const root = document.querySelector('#modals');
+      function show(title, content) {
+        root.innerHTML = '<section role="dialog" aria-modal="true" aria-label="' + title + '">'
+          + '<button onclick="this.parentNode.remove()">Close</button>' + content + '</section>';
+      }
+      document.querySelector('#month').onclick = () => document.querySelector('h1').textContent = 'November';
+      document.querySelector('#create').onclick = () => show('New', '<input name="deadline" class="probe">');
+      for (const button of document.querySelectorAll('article button')) button.onclick = () => {
+        const month = button.parentNode.firstChild.textContent.trim();
+        document.body.dataset.opened = month;
+        show('Confirm', '<p class="probe">Remove ' + month + '?</p>');
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#month').click();
+  await ui.frame.locator('#create').click();
+  const first = await ui.capture();
+  expect(first.position.artifactAnchor?.display?.steps.map(step => step.kind)).toEqual(['view', 'dialog']);
+  const route = first.position.replay!.steps;
+  // Restore through the declared view and popup, without a raw input replay.
+  delete first.position.replay;
+  await render();
+  await ui.verify(first, true);
+  await ui.frame.getByText('Close').click();
+  const opener = ui.frame.locator('article button').first();
+  await ui.frame.locator('article').first().hover();
+  await opener.click();
+  await ui.frame.locator('.probe').hover();
+  await expect(opener).toHaveCSS('opacity', '0');
+  const follow = await ui.capture();
+  expect(follow.position.replay?.steps.slice(0, 2)).toEqual(route);
+  expect(follow.position.replay?.steps).toHaveLength(4);
+  expect(follow.position.artifactAnchor?.display?.steps.map(step => step.kind)).toEqual(['view', 'dialog']);
+  await render();
+  await ui.verify(follow, true);
+  await expect(ui.frame.locator('h1')).toHaveText('November');
+  await expect(ui.frame.getByRole('dialog')).toContainText('Remove November?');
+  await expect(opener).toHaveCSS('opacity', '0');
+
+  for (const change of ['different owner', 'duplicate', 'disabled', 'hidden ancestor', 'hidden button', 'wrong view']) {
+    await render();
+    await ui.frame.locator('article button').first().evaluate((button, change) => {
+      const parent = button.parentElement!;
+      if (change === 'different owner') parent.firstChild!.textContent = 'October ';
+      if (change === 'duplicate') parent.after(parent.cloneNode(true));
+      if (change === 'disabled') button.setAttribute('disabled', '');
+      if (change === 'hidden ancestor') parent.style.opacity = '0';
+      if (change === 'hidden button') button.style.visibility = 'hidden';
+      if (change === 'wrong view') document.querySelector<HTMLElement>('#month')!.onclick = () => {
+        document.querySelector('h1')!.textContent = 'October';
+      };
+    }, change);
+    expect((await ui.focus(follow, false, false, true)).locationKind, change).not.toBe('exact');
+    await expect(ui.frame.locator('body'), change).not.toHaveAttribute('data-opened');
+  }
+});
+
 test('[P1] reopens a demo confirmation with its interactive controls', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render('<button type="button" id="apply">Delete subscription</button>'
@@ -1244,6 +1398,141 @@ for (const action of ['dblclick', 'contextmenu']) {
     await ui.verify(saved);
   });
 }
+
+test('[P1] first focus scrolls a transparent section into view and verifies its revealed text', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (fadeSection = false) => ui.render(
+    '<div style="height:1100px"></div><section id="about"' + (fadeSection ? ' class="reveal"' : '') + '>'
+      + '<div class="reveal"><p class="probe">Reply hours</p></div></section>',
+    `<style>
+      .reveal { opacity:0; transform:translateY(22px); transition:opacity .2s, transform .2s }
+      .reveal.shown { opacity:1; transform:none }
+    </style><script>
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) entry.target.classList.add('shown');
+      });
+      document.querySelectorAll('.reveal').forEach(node => observer.observe(node));
+    </script>`,
+  );
+  const note = ui.frame.locator('.probe');
+  await render();
+  await note.scrollIntoViewIfNeeded();
+  await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  const saved = await ui.capture();
+  expect(saved.position.anchorId).toBeTruthy();
+  for (const staged of [false, true]) {
+    await render();
+    await expect(note).not.toBeInViewport();
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '0');
+    await ui.verify(saved, staged);
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  }
+  await render(true);
+  await ui.verify(saved);
+  for (const change of ['duplicate', 'hidden', 'permanent']) {
+    await render();
+    await note.evaluate((el, change) => {
+      if (change === 'duplicate') el.after(el.cloneNode(true));
+      if (change === 'hidden') el.style.visibility = 'hidden';
+      if (change === 'permanent') el.style.opacity = '0';
+    }, change);
+    expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+    if (change !== 'permanent') expect(await ui.frame.locator('body').evaluate(() => scrollY)).toBe(0);
+  }
+});
+
+test('[P1] a decorative gradient preserves the image hit without piercing a control or dialog', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (extra = '') => ui.render(
+    '<section class="probe"><img id="cover" alt="Landscape" src="' + image + '">' + extra + '</section>',
+    `<style>
+      section {position:relative}
+      img,section::after,button,dialog {position:absolute;inset:0;width:100%;height:100%;margin:0}
+      section::after {content:"";background:linear-gradient(transparent,rgba(0,0,0,.4))}
+    </style>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.tag).toBe('img');
+  await render();
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  expect(result.position.anchorId).toBe(saved.position.anchorId);
+  expect(await ui.frame.locator('#cover').evaluate((el, point) =>
+    document.elementsFromPoint(point!.x, point!.y)[1] === el, result.hoverPoint)).toBe(true);
+  expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  for (const blocker of ['<button>Open</button>', '<dialog open>Confirm</dialog>']) {
+    await render(blocker);
+    expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] a decorative ticker freezes only the verified repeating text while its comment is open', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1 id="home">Studio</h1><a href="#contact">Contact</a><div style="height:700px"></div>'
+    + '<div aria-hidden="true" style="overflow:hidden"><div class="track">'
+    + '<div>Welcome<span class="probe">Hello</span></div><div>Welcome<span>Hello</span></div>'
+    + '</div></div><section id="contact">Contact us</section>',
+    `<style>
+      .track {display:flex;width:1800px;animation:slide 30s linear infinite}
+      .track div {width:900px}
+      .track span {display:block;width:120px;height:48px}
+      @keyframes slide {to {transform:translateX(-50%)}}
+    </style><script>
+      document.querySelector('a').onclick = event => { event.preventDefault(); location.hash = 'contact'; };
+    </script>`,
+  );
+  const track = ui.frame.locator('.track');
+  const state = () => track.evaluate(el => el.getAnimations()[0]!.playState);
+  const close = () => ui.iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.postMessage({ type: 'od:comment-active-target' }, '*'));
+  await render();
+  await ui.frame.locator('a').click();
+  await track.evaluate(el => el.getAnimations()[0]!.pause());
+  const saved = await ui.capture();
+  expect(saved.position.reference?.unresolved?.reason).toBe('targetInsufficient');
+  const legacy = { ...saved, position: { ...saved.position } };
+  delete legacy.position.replay;
+  for (const comment of [legacy, saved]) {
+    await render();
+    if (comment === legacy) await ui.frame.locator('h1').evaluate(el => {
+      el.animate([{ opacity: 0 }, { opacity: 1 }], { delay: 120, duration: 100, fill: 'backwards' });
+    });
+    await ui.verify(comment, true);
+    expect(await state()).toBe('paused');
+    expect((await ui.focus(comment, true)).locationKind).toBe('exact');
+    if (comment === legacy) await close();
+    else await ui.iframe.evaluate((el: HTMLIFrameElement) =>
+      el.contentWindow!.postMessage({ type: 'od:comment-projection', paused: true }, '*'));
+    await expect.poll(state).toBe('running');
+  }
+  await render();
+  await track.evaluate(el => {
+    // Both copies are clipped. Only the second can scroll into this narrow view.
+    el.parentElement!.style.width = '300px';
+    const animation = el.getAnimations()[0]!;
+    animation.pause();
+    animation.currentTime = 12000;
+  });
+  const result = await ui.focus(saved);
+  expect(result.locationKind).toBe('exact');
+  expect(await track.locator('span').last().evaluate((el, point) =>
+    document.elementFromPoint(point!.x, point!.y) === el, result.hoverPoint)).toBe(true);
+  await close();
+  await expect.poll(() => track.evaluate(el => el.parentElement!.scrollLeft)).toBe(0);
+  expect(await state()).toBe('paused');
+
+  for (const change of ['interactive', 'different', 'ordinary']) {
+    await render();
+    await track.evaluate((el, change) => {
+      if (change === 'interactive') el.lastElementChild!.setAttribute('tabindex', '0');
+      if (change === 'different') el.lastElementChild!.prepend('Other');
+      if (change === 'ordinary') el.parentElement!.removeAttribute('aria-hidden');
+    }, change);
+    expect((await ui.focus(legacy)).locationKind).not.toBe('exact');
+    expect(await state()).toBe('running');
+  }
+});
 
 test('[P1] replay settles its own popup without changing unrelated motion or invoking a second action', async ({ page }) => {
   const ui = await preview(page);

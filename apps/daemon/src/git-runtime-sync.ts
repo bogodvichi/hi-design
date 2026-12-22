@@ -47,6 +47,12 @@ export interface GitRuntimeSync {
   ensure(taskRoot: string, runtimeRoot: string): Promise<void>;
   /** Mirror the whole task directory into the runner right now. */
   syncNow(taskRoot: string, runtimeRoot: string): Promise<void>;
+  /**
+   * Mirror the whole task directory into the runner right now and surface
+   * every failure. Git mutations use this seam as a correctness gate; the
+   * best-effort watcher path must never be allowed to hide a missed copy.
+   */
+  syncNowStrict(taskRoot: string, runtimeRoot: string): Promise<void>;
   /** Stop mirroring while the daemon rewrites runner content. */
   suspend(runtimeRoot: string): Promise<void>;
   /** Resume mirroring after the rewrite and catch up on missed changes. */
@@ -236,7 +242,7 @@ export function createGitRuntimeSync(): GitRuntimeSync {
   const entries = new Map<string, SyncEntry>();
   const ensuring = new Map<string, Promise<void>>();
 
-  const fullSync = (entry: SyncEntry): Promise<void> => {
+  const fullSync = (entry: SyncEntry, strict = false): Promise<void> => {
     const operation = entry.queue.then(async () => {
       await copyTaskTree(entry, entry.taskRoot, '');
       // A suspended mirror misses watcher deletions. Reconcile every file it
@@ -252,11 +258,23 @@ export function createGitRuntimeSync(): GitRuntimeSync {
       for (const relative of await deletedTrackedFiles(entry.taskRoot)) {
         if (!isIgnoredRelativePath(relative)) await removeSyncFile(entry, relative);
       }
-    }).catch((error) => {
+    });
+    if (strict) {
+      // Keep the shared queue usable after a strict failure while still
+      // rejecting this caller. A later best-effort sync must not inherit the
+      // rejected promise and stop processing forever.
+      const strictOperation = operation.catch((error) => {
+        console.warn('[git-runtime-sync] strict task sync failed:', error instanceof Error ? error.message : error);
+        throw error;
+      });
+      entry.queue = strictOperation.catch(() => undefined);
+      return strictOperation;
+    }
+    const bestEffortOperation = operation.catch((error) => {
       console.warn('[git-runtime-sync] full task sync failed:', error instanceof Error ? error.message : error);
     });
-    entry.queue = operation;
-    return operation;
+    entry.queue = bestEffortOperation;
+    return bestEffortOperation;
   };
 
   const waitForWatcher = (entry: SyncEntry): Promise<void> => new Promise<void>(resolve => {
@@ -332,13 +350,22 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     }
   };
 
-  const syncNow = async (taskRootInput: string, runtimeRootInput: string): Promise<void> => {
+  const syncNowWithMode = async (
+    taskRootInput: string,
+    runtimeRootInput: string,
+    strict: boolean,
+  ): Promise<void> => {
     const taskRoot = await realpath(taskRootInput).catch(() => null);
     const runtimeRoot = await realpath(runtimeRootInput).catch(() => null);
-    if (!taskRoot || !runtimeRoot) return;
+    if (!taskRoot || !runtimeRoot) {
+      if (strict) {
+        throw new Error('task directory or Git runtime runner is unavailable');
+      }
+      return;
+    }
     const existing = entries.get(`${pathKey(taskRoot)}\0${pathKey(runtimeRoot)}`);
     if (existing) {
-      await fullSync(existing);
+      await fullSync(existing, strict);
       return;
     }
     // No watcher yet: a one-shot copy still guarantees the runner sees every
@@ -352,7 +379,15 @@ export function createGitRuntimeSync(): GitRuntimeSync {
       timer: null,
       queue: Promise.resolve(),
       suspended: false,
-    });
+    }, strict);
+  };
+
+  const syncNow = async (taskRoot: string, runtimeRoot: string): Promise<void> => {
+    await syncNowWithMode(taskRoot, runtimeRoot, false);
+  };
+
+  const syncNowStrict = async (taskRoot: string, runtimeRoot: string): Promise<void> => {
+    await syncNowWithMode(taskRoot, runtimeRoot, true);
   };
 
   const suspend = async (runtimeRoot: string): Promise<void> => {
@@ -441,5 +476,5 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     }
   };
 
-  return { ensure, syncNow, suspend, resume, release, shutdown };
+  return { ensure, syncNow, syncNowStrict, suspend, resume, release, shutdown };
 }
