@@ -108,6 +108,16 @@ const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
  * even when a repository happens to track the same path.
  */
 const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
+/**
+ * Directories that only ever hold source code. An unchanged repository page
+ * inside one is context rather than task work, so the session view does not
+ * list it; a page this task changed stays listed, exactly like any other
+ * changed repository path. The bytes always stay in `assetPaths` and stay
+ * servable, so an already-open page and a link from a visible page keep
+ * working. Only `src` and `source` qualify: every other directory name stays
+ * listed, because a page the user can see is safer than a page guessed away.
+ */
+const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -216,10 +226,20 @@ function hasPreviewDistSegment(relativePath: string): boolean {
   ));
 }
 
+/** Whether a repository-context HTML path lives in a source-code directory. */
+function isSourceDirectoryGitContextPagePath(relativePath: string): boolean {
+  const normalized = relativePath.replaceAll('\\', '/');
+  return GIT_CONTEXT_HTML_PATTERN.test(normalized)
+    && normalized.split('/').some(segment => (
+      GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(segment.toLowerCase())
+    ));
+}
+
 /** Every HTML path that may be exposed as a repository page. */
-function isGitContextPagePath(relativePath: string): boolean {
+function isGitContextPagePath(relativePath: string, changed = false): boolean {
   return GIT_CONTEXT_HTML_PATTERN.test(relativePath)
-    && !hasPreviewDistSegment(relativePath);
+    && !hasPreviewDistSegment(relativePath)
+    && (changed || !isSourceDirectoryGitContextPagePath(relativePath));
 }
 
 function pathContains(parent: string, child: string): boolean {
@@ -274,6 +294,8 @@ async function isRunnerContextPath(runnerRoot: string, relativePath: string): Pr
 interface RunnerContextListing {
   files: ProjectGitContextFile[];
   assetPaths: string[];
+  /** Path keys this task changed in the source this listing read. */
+  changedPaths: Set<string>;
 }
 
 const GIT_CONTEXT_GIT_OPTIONS = {
@@ -355,20 +377,35 @@ function uniqueSortedPaths(paths: readonly string[]): string[] {
  *
  * Compiled output directories are listed next to repository context: a build
  * the runner produced is a page the user can open even though Git ignores it.
+ *
+ * A path the runner changed against its branch tip, and any path the runner
+ * holds without Git tracking it, is work this task did. Those entries carry
+ * `changed`, which keeps a page inside a source-code directory listed.
  */
 async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContextListing> {
-  const { stdout } = await execFileAsync(
-    'git',
-    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    { cwd: runnerRoot, ...GIT_CONTEXT_GIT_OPTIONS },
-  );
-  const contextPaths = [...new Set(runnerGitPaths(stdout))]
+  const gitOptions = { cwd: runnerRoot, ...GIT_CONTEXT_GIT_OPTIONS };
+  const [tracked, untracked, modified] = await Promise.all([
+    execFileAsync('git', ['ls-files', '-z', '--cached'], gitOptions),
+    execFileAsync('git', ['ls-files', '-z', '--others', '--exclude-standard'], gitOptions),
+    // A branch without commits has no tip to compare against; every path is
+    // untracked there, so an unavailable comparison changes nothing.
+    execFileAsync('git', ['diff', '--name-only', '-z', '--no-renames', 'HEAD'], gitOptions)
+      .catch(() => ({ stdout: '' })),
+  ]);
+  const untrackedPaths = runnerGitPaths(untracked.stdout);
+  const contextPaths = [...new Set([...runnerGitPaths(tracked.stdout), ...untrackedPaths])]
     .filter(relativePath => !hasGitContextReservedSegment(relativePath));
+  const changedPaths = new Set(
+    [...untrackedPaths, ...runnerGitPaths(modified.stdout)].map(gitContextPathKey),
+  );
   const outputPaths = await listRunnerOutputPaths(runnerRoot);
   const listedPaths = uniqueSortedPaths([...contextPaths, ...outputPaths])
     .filter(relativePath => !hasPreviewDistSegment(relativePath));
   const listed = await Promise.all(listedPaths
-    .filter(relativePath => isGitContextPagePath(relativePath))
+    .filter(relativePath => isGitContextPagePath(
+      relativePath,
+      changedPaths.has(gitContextPathKey(relativePath)),
+    ))
     .map(async (relativePath) => {
     const info = await stat(path.join(runnerRoot, ...relativePath.split('/'))).catch(() => null);
     return info?.isFile()
@@ -377,6 +414,7 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
           name: path.posix.basename(relativePath),
           size: info.size,
           mtime: Math.round(info.mtimeMs),
+          ...(changedPaths.has(gitContextPathKey(relativePath)) ? { changed: true } : {}),
         }
       : null;
     }));
@@ -385,12 +423,14 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
     .filter((entry): entry is ProjectGitContextFile => entry !== null)
       .sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
     assetPaths: listedPaths,
+    changedPaths,
   };
 }
 
 /**
  * Every committed repository page and resource at one pinned object-cache
- * revision. Nothing is checked out or copied into a task directory.
+ * revision. Nothing is checked out or copied into a task directory, so no
+ * entry here is a change this task made.
  */
 async function listObjectContextFiles(
   context: GitObjectContext,
@@ -412,23 +452,33 @@ async function listObjectContextFiles(
         mtime,
       })),
     assetPaths,
+    changedPaths: new Set<string>(),
   };
 }
 
 /**
  * Object-cache entries are authoritative for tracked paths. An existing
- * runner only fills gaps with its untracked context and compiled output.
+ * runner only fills gaps with its untracked context and compiled output. A
+ * path either side reports as changed stays listed even inside a source-code
+ * directory, so a task never loses sight of a page it edited.
  */
 function mergeContextListings(
   objectListing: RunnerContextListing | null,
   runnerListing: RunnerContextListing | null,
 ): RunnerContextListing {
+  const changedPaths = new Set([
+    ...(objectListing?.changedPaths ?? []),
+    ...(runnerListing?.changedPaths ?? []),
+  ]);
   const files = new Map<string, ProjectGitContextFile>();
   for (const listing of [objectListing, runnerListing]) {
     for (const file of listing?.files ?? []) {
-      if (!isGitContextPagePath(file.relativePath)) continue;
       const key = gitContextPathKey(file.relativePath);
-      if (!files.has(key)) files.set(key, file);
+      const changed = changedPaths.has(key);
+      if (!isGitContextPagePath(file.relativePath, changed)) continue;
+      if (!files.has(key)) {
+        files.set(key, changed && file.changed !== true ? { ...file, changed: true } : file);
+      }
     }
   }
   return {
@@ -439,6 +489,7 @@ function mergeContextListings(
       ...(objectListing?.assetPaths ?? []),
       ...(runnerListing?.assetPaths ?? []),
     ]).filter(relativePath => !hasPreviewDistSegment(relativePath)),
+    changedPaths,
   };
 }
 

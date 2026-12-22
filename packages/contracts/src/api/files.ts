@@ -107,6 +107,16 @@ export interface ProjectGitContextFile {
   name: string;
   size: number;
   mtime: number;
+  /**
+   * True when this task changed the path: the runner holds a modification
+   * against the branch tip, or the file is new there. A page inside an
+   * obvious source-code directory is listed only then, because an unchanged
+   * one is repository context rather than task work.
+   *
+   * Optional for compatibility with daemons that predate the flag; a missing
+   * value means the daemon reported no change.
+   */
+  changed?: boolean;
 }
 
 /**

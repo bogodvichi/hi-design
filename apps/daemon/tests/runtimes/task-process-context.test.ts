@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -54,8 +54,8 @@ it('keeps complete command logs while returning bounded tails and the child exit
   expect(result.stdout).toMatchObject({ bytes: 6014 });
   expect(result.stdout.tail).toHaveLength(4096);
   expect(result.stdout.tail.endsWith('--browser-flag')).toBe(true);
-  expect(await readFile(path.join(cwd, result.stdout.file), 'utf8')).toBe('x'.repeat(6000) + '--browser-flag');
-  expect(await readFile(path.join(cwd, result.stderr.file), 'utf8')).toBe('diagnostic');
+  expect(await readFile(result.stdout.file, 'utf8')).toBe('x'.repeat(6000) + '--browser-flag');
+  expect(await readFile(result.stderr.file, 'utf8')).toBe('diagnostic');
   expect(await readFile(path.join(cwd, 'stdout.log'), 'utf8')).toBe('deliverable');
   expect(another.logDirectory).not.toBe(scope.logDirectory);
   await expect(runTaskCommandWithLogs({ command: 'node', args: ['-v'], cwd, scope })).rejects.toThrow('EEXIST');
@@ -91,6 +91,29 @@ it('allows Git-linked command logging from the task runtime directory', async ()
   });
   expect(result.exitCode).toBe(0);
   expect(result.stdout.tail).toBe('runtime-ok');
+});
+
+it('keeps process storage in the task root when the run works inside .worktree', async () => {
+  const taskRoot = await fixture();
+  const cwd = path.join(taskRoot, '.worktree');
+  await mkdir(cwd, { recursive: true });
+  const outerRoot = await realpath(taskRoot);
+
+  expect(await prepareTaskProcessDirectory(cwd, 'run-1'))
+    .toBe(path.join(outerRoot, '.od-process', 'run-1'));
+  const scope = await allocateTaskCommandLogs(cwd, 'run-1');
+  expect(scope.taskRoot).toBe(outerRoot);
+  expect(scope.logDirectory).toMatch(/^\.od-process\/run-1\/command-[a-zA-Z0-9]+$/);
+
+  const result = await runTaskCommandWithLogs({
+    command: 'node', cwd, scope,
+    args: ['-e', "process.stdout.write('worktree-ok')"],
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.file).toBe(path.join(outerRoot, ...scope.logDirectory.split('/'), 'stdout.log'));
+  expect(await readFile(result.stdout.file, 'utf8')).toBe('worktree-ok');
+  // The worktree holds business files only; process storage never lands in it.
+  await expect(lstat(path.join(cwd, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it.each(['../outside', 'nested/run', '', 'a\\b'])('rejects unsafe run identity %j', id => {

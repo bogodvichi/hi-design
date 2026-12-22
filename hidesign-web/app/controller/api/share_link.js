@@ -18,6 +18,15 @@ const Controller = require('egg').Controller;
 const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 
+// Static tree directory name used by generate(). The hash inputs must stay
+// identical so revoke() and re-share can locate the tree of a share_links row.
+function shareBundleName(workspaceId, projectId, versionId) {
+  if (!workspaceId || !projectId || !versionId) return null;
+  return 'share-' + crypto.createHash('sha256')
+    .update(JSON.stringify([ workspaceId, projectId, versionId ]))
+    .digest('hex');
+}
+
 // Share link endpoints: generate, view, get, revoke.
 //
 // A share link is a public-facing preview shell around a project's materialized
@@ -427,6 +436,8 @@ class ShareLinkController extends Controller {
     const workspaceId = body.workspace_id;
     const displayName = body.display_name || null;
     const publicBase = this._publicBase(body.public_base);
+    // Remembered once the static tree exists so a failed generate can clean it up.
+    let createdBundle = null;
 
     if (body.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET) {
       ctx.set('Cache-Control', 'no-store');
@@ -551,9 +562,11 @@ class ShareLinkController extends Controller {
       const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
       const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
       await this._rebuildStaticProject(bundle, staticEntries, entryMap);
+      createdBundle = { workspaceId, projectId, versionId: versionRow.id };
 
       const htmlEntries = staticEntries.filter(e => /\.html?$/i.test(e.path));
       if (htmlEntries.length === 0) {
+        await this._discardFailedShareBundle(createdBundle);
         ctx.body = fail('No HTML files found in the project manifest');
         return;
       }
@@ -637,6 +650,11 @@ class ShareLinkController extends Controller {
             updated_at: new Date(),
           });
         const updated = await k('share_links').where({ id: existing.id }).first();
+        try {
+          await this._releaseShareBundle(existing.workspace_id, existing.project_id, existing.version_id);
+        } catch (err) {
+          ctx.logger.warn('[hdw] share bundle cleanup skipped:', err);
+        }
         const url = this._shareBaseUrl(publicBase) + '/' + updated.token;
         ctx.body = ok({ token: updated.token, url });
       } else {
@@ -656,6 +674,7 @@ class ShareLinkController extends Controller {
         ctx.body = ok({ token, url });
       }
     } catch (err) {
+      await this._discardFailedShareBundle(createdBundle);
       ctx.logger.error('[hdw] share-link generate error:', err);
       ctx.body = fail(err.message);
     }
@@ -762,6 +781,36 @@ class ShareLinkController extends Controller {
     }
   }
 
+  // Remove the static tree of a share bundle once no share_links row
+  // references it. Referenced bundles are never touched, so existing share
+  // links keep working.
+  async _releaseShareBundle(workspaceId, projectId, versionId) {
+    const bundle = shareBundleName(workspaceId, projectId, versionId);
+    if (!bundle) return false;
+
+    const referenced = await this.getKnex()('share_links')
+      .where({ workspace_id: workspaceId, project_id: projectId, version_id: versionId })
+      .first();
+    if (referenced) return false;
+
+    const bundleRoot = this._staticProjectRoot(bundle);
+    if (!(await pathExists(bundleRoot))) return false;
+
+    await fs.rm(bundleRoot, { recursive: true, force: true });
+    this.ctx.logger.info('[hdw] removed unreferenced share bundle ' + bundle);
+    return true;
+  }
+
+  // Best-effort cleanup for a generate() that failed after the tree existed.
+  async _discardFailedShareBundle(triple) {
+    if (!triple) return;
+    try {
+      await this._releaseShareBundle(triple.workspaceId, triple.projectId, triple.versionId);
+    } catch (err) {
+      this.ctx.logger.warn('[hdw] share bundle cleanup skipped:', err);
+    }
+  }
+
   // ---- Revoke: DELETE /hdw/api/share-link ----
   async revoke() {
     const { ctx } = this;
@@ -776,6 +825,11 @@ class ShareLinkController extends Controller {
     try {
       const k = this.getKnex();
       if (isOverview) ctx.set('Cache-Control', 'no-store');
+      const sharedRows = await k('share_links')
+        .select('workspace_id', 'project_id', 'version_id')
+        .where({
+          workspace_id: ctx.query.workspace_id, project_id: isOverview ? null : projectId,
+        });
       const deleted = await k('share_links').where({
         workspace_id: ctx.query.workspace_id, project_id: isOverview ? null : projectId,
       }).del();
@@ -783,6 +837,15 @@ class ShareLinkController extends Controller {
       if (deleted === 0) {
         ctx.body = fail('Share link not found');
         return;
+      }
+
+      // Drop the static trees that no share_links row references any more.
+      for (const row of sharedRows) {
+        try {
+          await this._releaseShareBundle(row.workspace_id, row.project_id, row.version_id);
+        } catch (err) {
+          ctx.logger.warn('[hdw] share bundle cleanup skipped:', err);
+        }
       }
 
       ctx.body = ok({ deleted: true });

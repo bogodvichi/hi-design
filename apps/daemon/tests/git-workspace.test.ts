@@ -17,6 +17,7 @@ import {
   normalizeProjectGitTaskWorktree,
   prepareProjectGitWorktree,
   projectGitWorktreeNeedsRebuild,
+  relocateProjectGitWorktreeProcessEntries,
   renderProjectGitWorktreeHint,
   renderProjectGitWorktreeHintForRun,
   settlePulledProjectGitWorktree,
@@ -991,6 +992,7 @@ describe('prepareProjectGitWorktree', () => {
     const projectsRoot = path.join(dataDir, 'projects');
     const { remoteDir } = await makeBareRemote(dataDir);
     const projectId = 'git-workspace-process-storage';
+    const outerRoot = path.join(projectsRoot, projectId);
     const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const processRoot = path.join(worktreeRoot, '.od-process', 'run-1');
     await mkdir(processRoot, { recursive: true });
@@ -1007,9 +1009,47 @@ describe('prepareProjectGitWorktree', () => {
     });
 
     expect(result?.worktreeRoot).toBe(worktreeRoot);
-    expect((await stat(path.join(processRoot, 'command.json'))).isFile()).toBe(true);
+    // Process storage belongs to the task root, so the stranded copy lands
+    // beside `.worktree` instead of inside the rebuilt worktree.
+    expect((await stat(path.join(outerRoot, '.od-process', 'run-1', 'command.json'))).isFile()).toBe(true);
+    await expect(stat(path.join(worktreeRoot, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await git(['check-ignore', '.od-process/run-1/command.json'], worktreeRoot))
       .toBe('.od-process/run-1/command.json');
+  });
+
+  it('never copies outer process storage into a new worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-outer-process-storage';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(path.join(outerRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(path.join(outerRoot, '.od-process', 'run-1', 'command.json'), '{}\n', 'utf8');
+    await mkdir(path.join(outerRoot, '.file-versions', 'digest'), { recursive: true });
+    await writeFile(
+      path.join(outerRoot, '.file-versions', 'digest', '0001-version.html'),
+      '<html></html>\n',
+      'utf8',
+    );
+
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+    });
+
+    expect(result?.worktreeRoot).toBe(worktreeRoot);
+    // Both entries keep their fixed home in the task root.
+    expect(await readFile(path.join(outerRoot, '.od-process', 'run-1', 'command.json'), 'utf8')).toBe('{}\n');
+    expect(await readFile(path.join(outerRoot, '.file-versions', 'digest', '0001-version.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    await expect(stat(path.join(worktreeRoot, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(path.join(worktreeRoot, '.file-versions'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
   });
 
   it('rebuilds a partial nested worktree that has invalid Git metadata', { timeout: 120_000 }, async () => {
@@ -1612,31 +1652,54 @@ describe('runner refresh merge semantics', () => {
       .toContain('page.html');
   });
 
-  it('does not replace an untouched task-owned copy with newer origin content', { timeout: 120_000 }, async () => {
+  it('merges newer origin content into an untouched task-owned copy', { timeout: 120_000 }, async () => {
     const fixture = await makeRunnerFixture('git-runner-untouched-task-copy');
     await writeFile(path.join(fixture.worktreeRoot, 'page.html'), RUNNER_PAGE_SEED, 'utf8');
+    const originContent = RUNNER_PAGE_SEED.replace('<p>three</p>', '<p>origin</p>');
     await commitOriginPage(
       fixture,
-      RUNNER_PAGE_SEED.replace('<p>three</p>', '<p>origin</p>'),
+      originContent,
       'change page',
     );
 
     const { changes, result } = await pullRunner(fixture);
 
-    expect(await readNormalized(path.join(fixture.runnerRoot, 'page.html'))).toBe(RUNNER_PAGE_SEED);
-    expect(await readNormalized(path.join(fixture.worktreeRoot, 'page.html'))).toBe(RUNNER_PAGE_SEED);
+    expect(await readNormalized(path.join(fixture.runnerRoot, 'page.html'))).toBe(originContent);
+    expect(await readNormalized(path.join(fixture.worktreeRoot, 'page.html'))).toBe(originContent);
     expect(changes.flatMap(change => change.updatedPaths)).not.toContain('page.html');
     expect(result.runnerRefresh).toEqual({
       state: 'refreshed',
       runner: {
         updatedPaths: [],
-        mergedPaths: [],
+        mergedPaths: ['page.html'],
         conflictedPaths: [],
         removedPaths: [],
       },
     });
-    expect(await git(['status', '--porcelain', '--', 'page.html'], fixture.runnerRoot))
-      .toContain('page.html');
+  });
+
+  it('merges an edited task-owned copy with newer origin content', { timeout: 120_000 }, async () => {
+    const fixture = await makeRunnerFixture('git-runner-edited-task-copy');
+    const taskContent = RUNNER_PAGE_SEED.replace('<h1>one</h1>', '<h1>task</h1>');
+    const originContent = RUNNER_PAGE_SEED.replace('<p>three</p>', '<p>origin</p>');
+    const expected = RUNNER_PAGE_SEED
+      .replace('<h1>one</h1>', '<h1>task</h1>')
+      .replace('<p>three</p>', '<p>origin</p>');
+    await writeFile(path.join(fixture.worktreeRoot, 'page.html'), taskContent, 'utf8');
+    await commitOriginPage(fixture, originContent, 'change another line');
+
+    const { changes, result } = await pullRunner(fixture);
+
+    expect(await readNormalized(path.join(fixture.runnerRoot, 'page.html'))).toBe(expected);
+    expect(await readNormalized(path.join(fixture.worktreeRoot, 'page.html'))).toBe(expected);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({
+      updatedPaths: [],
+      mergedPaths: ['page.html'],
+      conflictedPaths: [],
+      removedPaths: [],
+    });
+    expect(result.runnerRefresh?.state).toBe('refreshed');
   });
 });
 
@@ -1835,6 +1898,102 @@ describe('projectGitWorktreeNeedsRebuild', () => {
     })).resolves.toBe(false);
   });
 
+  it('moves process storage out of a healthy worktree on task entry', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/process-repair');
+    const projectId = 'git-workspace-process-repair';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    const metadata = (await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/process-repair', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    }))!;
+
+    // An older daemon or an agent left process storage inside the worktree,
+    // next to the copy the task root already owns.
+    await mkdir(path.join(worktreeRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(
+      path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'),
+      '{"stranded":true}\n',
+      'utf8',
+    );
+    await writeFile(
+      path.join(worktreeRoot, '.od-process', 'run-1', 'recovered.txt'),
+      'recovered\n',
+      'utf8',
+    );
+    await mkdir(path.join(outerRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(
+      path.join(outerRoot, '.od-process', 'run-1', 'command.json'),
+      '{"authoritative":true}\n',
+      'utf8',
+    );
+    await mkdir(path.join(worktreeRoot, '.file-versions', 'digest'), { recursive: true });
+    await writeFile(
+      path.join(worktreeRoot, '.file-versions', 'digest', '0001-version.html'),
+      '<html></html>\n',
+      'utf8',
+    );
+
+    const repaired = await activateProjectGitWorktreeSelection({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    // The task was healthy, so entry repairs process storage without
+    // rebuilding the worktree or persisting a new selection.
+    expect(repaired).toBe(metadata);
+    expect(await readFile(path.join(outerRoot, '.od-process', 'run-1', 'command.json'), 'utf8'))
+      .toBe('{"authoritative":true}\n');
+    expect(await readFile(path.join(outerRoot, '.od-process', 'run-1', 'recovered.txt'), 'utf8'))
+      .toBe('recovered\n');
+    expect(await readFile(path.join(outerRoot, '.file-versions', 'digest', '0001-version.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    await expect(stat(path.join(worktreeRoot, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(path.join(worktreeRoot, '.file-versions'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/process-repair');
+    await expect(projectGitWorktreeNeedsRebuild({ metadata, projectId, projectsRoot })).resolves.toBe(false);
+  });
+
+  it('leaves process storage in place while a run still writes into it', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const projectId = 'git-workspace-process-busy';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(path.join(worktreeRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'), '{}\n', 'utf8');
+    await mkdir(path.join(worktreeRoot, '.file-versions', 'digest'), { recursive: true });
+    await writeFile(
+      path.join(worktreeRoot, '.file-versions', 'digest', '0001-version.html'),
+      '<html></html>\n',
+      'utf8',
+    );
+
+    await relocateProjectGitWorktreeProcessEntries({
+      projectsRoot,
+      projectId,
+      metadata: activeMetadata('main', 'https://example.com/team/repo.git'),
+      isProcessStorageBusy: () => true,
+    });
+
+    // The next entry retries the busy entry instead of pulling files out from
+    // under a live Run.
+    expect(await readFile(path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'), 'utf8'))
+      .toBe('{}\n');
+    await expect(stat(path.join(outerRoot, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(path.join(outerRoot, '.file-versions', 'digest', '0001-version.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    await expect(stat(path.join(worktreeRoot, '.file-versions'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('rejects a strict preparation without touching a leftover worktree', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -2001,6 +2160,9 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('refs/remotes/origin/feature/object-context');
     expect(hint).toContain('Do not create or request a runner for repository reading or source editing');
     expect(hint).toContain('Repository source edit rule (system rule)');
+    expect(hint).toContain('Task-directory authority rule (system rule)');
+    expect(hint).toContain('Runner merge rule (system rule)');
+    expect(hint).toContain('writes the same merged result back into the task directory');
     expect(hint).toContain('write each changed or added repository file to the task directory');
     expect(hint).toContain('updates only this task\'s runner when that runner already exists');
     expect(hint).toContain('it never creates a runner and never updates another task\'s runner');
@@ -2088,6 +2250,8 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('Never read or write another task\'s runner');
     expect(hint).toContain('mirrors task-directory changes into the runner automatically');
     expect(hint).toContain('tracked deletions are mirrored too');
+    expect(hint).toContain('overwrites the runner bytes for that path, even bytes the runner gained after the last writeback');
+    expect(hint).toContain('so the runner reflects both this task\'s new changes and the remote\'s new changes');
     expect(hint).not.toContain('first copy every modified and untracked task file');
     expect(hint).toContain('build registration mirrors the runner\'s root `preview-dist` directory into the task directory');
     expect(hint).toContain('Compiled deliverables always live in `preview-dist/index.html` at the task root');

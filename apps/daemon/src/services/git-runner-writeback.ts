@@ -14,7 +14,6 @@ const execFileAsync = promisify(execFile);
 const GIT_COMMAND_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const MIRROR_PROTECTION_TTL_MS = 5 * 60_000;
 const STATE_DIRECTORY_NAME = 'git-runner-writeback';
 const STATE_VERSION = 1;
 
@@ -117,9 +116,6 @@ const TASK_SCAN_FAILURE = '<task-scan>';
 const STATE_FAILURE = '<state>';
 const RUNNER_OPERATION_FAILURE = '<runner-operation>';
 
-/** Runner digests the task -> runner mirror must not overwrite, with expiry. */
-const protectedRunnerDigests = new Map<string, { digest: string; expiresAt: number }>();
-
 function pathKey(value: string): string {
   const resolved = path.resolve(value);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -127,43 +123,6 @@ function pathKey(value: string): string {
 
 function recordKey(relativePath: string): string {
   return process.platform === 'win32' ? relativePath.toLowerCase() : relativePath;
-}
-
-function protectionKey(runnerRoot: string, relativePath: string): string {
-  return `${pathKey(runnerRoot)}\0${recordKey(relativePath)}`;
-}
-
-/**
- * Remember the runner bytes a writeback just copied so the task -> runner
- * mirror cannot push older task bytes over a runner the agent edited again.
- */
-export function protectRunnerFileFromTaskMirror(
-  runnerRoot: string,
-  relativePath: string,
-  digest: string,
-): void {
-  protectedRunnerDigests.set(protectionKey(runnerRoot, relativePath), {
-    digest,
-    expiresAt: Date.now() + MIRROR_PROTECTION_TTL_MS,
-  });
-}
-
-/**
- * The digest the last writeback copied for this path, or null when the path is
- * unprotected or the protection expired.
- */
-export function writebackProtectedRunnerDigest(
-  runnerRoot: string,
-  relativePath: string,
-): string | null {
-  const key = protectionKey(runnerRoot, relativePath);
-  const entry = protectedRunnerDigests.get(key);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    protectedRunnerDigests.delete(key);
-    return null;
-  }
-  return entry.digest;
 }
 
 function assertSafeProjectId(projectId: string): void {
@@ -469,7 +428,6 @@ async function reconcilePath(input: {
   await writeTaskFile(taskFile, runnerValue.content);
   const verified = await verifyMatchingCopies(runnerFile, taskFile, digest);
   if (!verified) return { outcome: 'failed' };
-  protectRunnerFileFromTaskMirror(runnerRoot, relativePath, digest);
   return {
     outcome: 'written',
     record: {

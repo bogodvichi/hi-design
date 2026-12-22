@@ -254,6 +254,22 @@ export async function ensureProject(projectsRoot, projectId, metadata?) {
   return dir;
 }
 
+/**
+ * `.od-process` is platform state whose fixed home is the outer task root, so
+ * a Git-backed task resolves root-level process paths there instead of inside
+ * `.worktree`. Returns null for every other path, and for a task that uses no
+ * managed worktree. A legacy task root that owns `.git` directly resolves to
+ * itself here, exactly as `resolveProjectDir` already does.
+ */
+function resolveProcessStorageDir(projectsRoot, projectId, metadata, name) {
+  if (!usesProjectGitWorktree(metadata)) return null;
+  const first = String(name ?? '').replace(/\\/g, '/').split('/').filter(Boolean)[0];
+  if (first?.toLowerCase() !== TASK_PROCESS_DIRECTORY) return null;
+  return hasExternalProjectRoot(metadata)
+    ? path.normalize(metadata.baseDir)
+    : projectDir(projectsRoot, projectId);
+}
+
 export async function listFiles(projectsRoot, projectId, opts = {}) {
   const metadata = opts?.metadata;
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
@@ -357,8 +373,11 @@ async function assertResolvedDependencyWritable(dir, target, metadata?) {
 export async function createProjectFolder(projectsRoot, projectId, name, metadata?) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
-  const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
+  const projectDirPath = await ensureProject(projectsRoot, projectId, metadata);
+  const processDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, safeName);
+  const dir = processDir ?? projectDirPath;
+  if (processDir) await mkdir(processDir, { recursive: true });
   const target = await resolveSafeReal(dir, safeName);
   await assertResolvedDependencyWritable(dir, target, metadata);
   await mkdir(target, { recursive: true });
@@ -400,8 +419,10 @@ export async function ensureProjectSubdir(projectsRoot, projectId, subdir, metad
 export async function deleteProjectFolder(projectsRoot, projectId, name, metadata?) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
-  const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
+  const projectDirPath = resolveProjectDir(projectsRoot, projectId, metadata);
+  const processDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, safeName);
+  const dir = processDir ?? projectDirPath;
   const target = await resolveSafeReal(dir, safeName);
   await assertResolvedDependencyWritable(dir, target, metadata);
   const dirReal = await realpath(dir).catch(() => dir);
@@ -417,12 +438,14 @@ export async function deleteProjectFolder(projectsRoot, projectId, name, metadat
     throw err;
   }
   await rm(target, { recursive: true, force: true });
-  await stageProjectGitWorktreeOutput(
-    projectsRoot,
-    projectId,
-    metadata,
-    { includeDeletions: true },
-  );
+  if (!processDir) {
+    await stageProjectGitWorktreeOutput(
+      projectsRoot,
+      projectId,
+      metadata,
+      { includeDeletions: true },
+    );
+  }
 }
 
 // Best-effort entry-file detector — looks for index.html at the root,
@@ -1301,7 +1324,8 @@ ${list(assetFiles)}
 export async function readProjectFile(projectsRoot, projectId, name, metadata?, dependencyAccess?) {
   assertDependencyReadable(name, metadata?.runtimeDependencies);
   if (!dependencyForPath(name, metadata?.runtimeDependencies)) assertVisibleForImportedProject(name, metadata);
-  const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+  const projectDirPath = resolveProjectDir(projectsRoot, projectId, metadata);
+  const dir = resolveProcessStorageDir(projectsRoot, projectId, metadata, name) ?? projectDirPath;
   const file = await resolveSafeReal(dir, name);
   const rootReal = await realpath(dir).catch(() => dir);
   const rel = toProjectPath(path.relative(rootReal, file));
@@ -1333,7 +1357,8 @@ export async function resolveProjectFilePath(projectsRoot, projectId, name, meta
   assertDependencyReadable(name, metadata?.runtimeDependencies);
   const dependency = dependencyForPath(name, metadata?.runtimeDependencies);
   if (!dependency) assertVisibleForImportedProject(name, metadata);
-  const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+  const projectDirPath = resolveProjectDir(projectsRoot, projectId, metadata);
+  const dir = resolveProcessStorageDir(projectsRoot, projectId, metadata, name) ?? projectDirPath;
   const file = await resolveSafeReal(dir, name);
   const st = await stat(file);
   const rootReal = await realpath(dir).catch(() => dir);
@@ -1364,8 +1389,11 @@ export async function writeProjectFile(
 ) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
-  const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
+  const projectDirPath = await ensureProject(projectsRoot, projectId, metadata);
+  const processDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, safeName);
+  const dir = processDir ?? projectDirPath;
+  if (processDir) await mkdir(processDir, { recursive: true });
   const target = await resolveSafeReal(dir, safeName);
   await assertResolvedDependencyWritable(dir, target, metadata);
   if (!preserveArtifactSource) body = normalizeArtifactRuntimeImports(safeName, body);
@@ -1466,7 +1494,7 @@ export async function writeProjectFile(
     artifactManifest: persistedManifest,
   };
   if (stubGuardWarning) result.stubGuardWarning = stubGuardWarning;
-  await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
+  if (!processDir) await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
   return result;
 }
 
@@ -1562,16 +1590,20 @@ function parseManifest(raw) {
 export async function deleteProjectFile(projectsRoot, projectId, name, metadata?) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
-  const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+  const projectDirPath = resolveProjectDir(projectsRoot, projectId, metadata);
+  const processDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, name);
+  const dir = processDir ?? projectDirPath;
   const file = await resolveSafeReal(dir, name);
   await assertResolvedDependencyWritable(dir, file, metadata);
   await unlink(file);
-  await stageProjectGitWorktreeOutput(
-    projectsRoot,
-    projectId,
-    metadata,
-    { includeDeletions: true },
-  );
+  if (!processDir) {
+    await stageProjectGitWorktreeOutput(
+      projectsRoot,
+      projectId,
+      metadata,
+      { includeDeletions: true },
+    );
+  }
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
@@ -1579,11 +1611,15 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   assertDependencyWritable(toName, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(fromName, metadata);
   assertVisibleForImportedProject(toName, metadata);
-  const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+  const projectDirPath = resolveProjectDir(projectsRoot, projectId, metadata);
   const oldName = validateProjectPath(fromName);
   const newName = sanitizePath(toName);
+  // A rename may cross the process namespace boundary, so each side resolves
+  // against the root that owns it.
+  const sourceDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, oldName) ?? projectDirPath;
+  const targetDir = resolveProcessStorageDir(projectsRoot, projectId, metadata, newName) ?? projectDirPath;
   try {
-    await stat(dir);
+    await stat(sourceDir);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       const missing = new Error('source file not found');
@@ -1592,8 +1628,8 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     }
     throw err;
   }
-  const source = await resolveSafeReal(dir, oldName);
-  await assertResolvedDependencyWritable(dir, source, metadata);
+  const source = await resolveSafeReal(sourceDir, oldName);
+  await assertResolvedDependencyWritable(sourceDir, source, metadata);
   const sourceStat = await stat(source);
   if (!sourceStat.isFile()) {
     const err = new Error('source is not a regular file');
@@ -1602,7 +1638,7 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   }
 
   if (oldName === newName) {
-    const manifest = await readManifestForPath(dir, oldName);
+    const manifest = await readManifestForPath(sourceDir, oldName);
     return {
       file: {
         name: oldName,
@@ -1619,9 +1655,9 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     };
   }
 
-  const target = await resolveSafeReal(dir, newName);
-  await assertResolvedDependencyWritable(dir, target, metadata);
-  const targetPath = source === target ? resolveSafe(dir, newName) : target;
+  const target = await resolveSafeReal(targetDir, newName);
+  await assertResolvedDependencyWritable(targetDir, target, metadata);
+  const targetPath = source === target ? resolveSafe(targetDir, newName) : target;
 
   if (source !== target) {
     try {
@@ -1634,22 +1670,24 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     }
   }
 
-  const manifestRename = await prepareArtifactManifestRename(dir, oldName, newName);
+  const manifestRename = await prepareArtifactManifestRename(sourceDir, targetDir, oldName, newName);
 
   await mkdir(path.dirname(targetPath), { recursive: true });
   await projectFileRenameTestHooks.beforeCommit?.({ source, target: targetPath });
   await renameFilePath(source, targetPath, { noOverwrite: true });
   await commitArtifactManifestRename(manifestRename, newName);
-  await updateArtifactManifestRefsForRename(dir, oldName, newName);
-  await stageProjectGitWorktreeOutput(
-    projectsRoot,
-    projectId,
-    metadata,
-    { includeDeletions: true },
-  );
+  await updateArtifactManifestRefsForRename(sourceDir, oldName, newName);
+  if (sourceDir === projectDirPath || targetDir === projectDirPath) {
+    await stageProjectGitWorktreeOutput(
+      projectsRoot,
+      projectId,
+      metadata,
+      { includeDeletions: true },
+    );
+  }
 
   const st = await stat(targetPath);
-  const manifest = await readManifestForPath(dir, newName);
+  const manifest = await readManifestForPath(targetDir, newName);
   return {
     file: {
       name: newName,
@@ -1795,9 +1833,9 @@ async function uniqueRenameTempPath(source) {
   throw err;
 }
 
-async function prepareArtifactManifestRename(dir, oldName, newName) {
+async function prepareArtifactManifestRename(sourceDir, targetDir, oldName, newName) {
   const oldManifestName = artifactManifestNameFor(oldName);
-  const oldManifestPath = await resolveSafeReal(dir, oldManifestName).catch((err) => {
+  const oldManifestPath = await resolveSafeReal(sourceDir, oldManifestName).catch((err) => {
     if (err && err.code === 'ENOENT') return null;
     throw err;
   });
@@ -1812,9 +1850,9 @@ async function prepareArtifactManifestRename(dir, oldName, newName) {
   }
 
   const newManifestName = artifactManifestNameFor(newName);
-  const newManifestPath = await resolveSafeReal(dir, newManifestName);
+  const newManifestPath = await resolveSafeReal(targetDir, newManifestName);
   const targetManifestPath = oldManifestPath === newManifestPath
-    ? resolveSafe(dir, newManifestName)
+    ? resolveSafe(targetDir, newManifestName)
     : newManifestPath;
   if (oldManifestPath !== newManifestPath) {
     try {

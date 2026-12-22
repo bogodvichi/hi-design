@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import {
   cp,
+  copyFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -58,6 +59,7 @@ import {
 } from './git-cache-paths.js';
 import { gitRemoteUrlAttempts } from './services/git-remote-url.js';
 import { withProjectGitRuntimeRunnerOperation } from './services/project-git-runtime-operation.js';
+import { TASK_TEMP_FILES_MANIFEST_NAME } from './task-temp-files.js';
 
 const GIT_COMMAND_TIMEOUT_MS = 120_000;
 const GIT_CLONE_TIMEOUT_MS = 600_000;
@@ -87,7 +89,34 @@ const DAEMON_PRIVATE_OUTER_ENTRIES = new Set([
   '.transcript.lock',
   '.cover.png',
   '.cover.tmp.png',
+  '.file-versions',
+  TASK_PROCESS_DIRECTORY,
+  TASK_TEMP_FILES_MANIFEST_NAME,
 ]);
+/**
+ * Process storage with exactly one fixed home outside `.worktree`. Only
+ * entries the daemon reads and writes at one known place belong here: a
+ * runtime that resolves its state relative to the working directory has to
+ * keep that state where the runtime can find it.
+ */
+const PROCESS_STORAGE_OUTER_ENTRIES = new Set([TASK_PROCESS_DIRECTORY, '.file-versions']);
+
+/**
+ * Fixed home of one process-storage entry. The version store always reads and
+ * writes under the managed project directory, while `.od-process` follows the
+ * task root that owns `.worktree`.
+ */
+function processStorageHome(
+  projectsRoot: string,
+  projectId: string,
+  metadata: ProjectMetadata | null | undefined,
+  entry: string,
+): string {
+  if (entry === '.file-versions') return projectDir(projectsRoot, projectId);
+  return typeof metadata?.baseDir === 'string' && path.isAbsolute(metadata.baseDir)
+    ? path.normalize(metadata.baseDir)
+    : projectDir(projectsRoot, projectId);
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -119,6 +148,11 @@ export interface PrepareProjectGitWorktreeInput {
    * untouched instead of cleaning up content it no longer owns.
    */
   shouldProceed?: () => boolean | Promise<boolean>;
+  /**
+   * See `relocateProjectGitWorktreeProcessEntries`. A preparation leaves
+   * `.od-process` inside `.worktree` while a Run still writes into it.
+   */
+  isProcessStorageBusy?: () => boolean | Promise<boolean>;
 }
 
 export interface PrepareProjectGitWorktreeResult {
@@ -141,6 +175,8 @@ export interface ActivatePendingProjectGitWorktreeInput {
   dataDir: string;
   /** See `PrepareProjectGitWorktreeInput.shouldProceed`. */
   shouldProceed?: () => boolean | Promise<boolean>;
+  /** See `PrepareProjectGitWorktreeInput.isProcessStorageBusy`. */
+  isProcessStorageBusy?: () => boolean | Promise<boolean>;
 }
 
 export interface ProjectGitPullResult {
@@ -285,6 +321,8 @@ export function renderProjectGitWorktreeHint(
     `Read the complete committed tree and blobs with read-only Git object commands from the task directory, such as \`git ls-tree -r --name-only <revision>\`, \`git show <revision>:<path>\`, \`git cat-file\`, and \`git grep <pattern> <revision> -- <path>\`. After a managed pull, use \`refs/remotes/origin/${branch}\` for the latest fetched origin revision and \`HEAD\` for the task baseline or local commits. Never infer that a base file is missing from the repository merely because the sparse task directory does not contain it.`,
     'Do not manually checkout, clone, pull, or materialize base repository files into the task directory merely to read context. Do not create or request a runner for repository reading or source editing; the platform prepares one only when an operation must execute repository code, such as preview or build.',
     'Repository source edit rule (system rule): write each changed or added repository file to the task directory at its exact repository-relative path. Do not write a source change only to a runner. When this task already has a runner, the daemon mirrors task-directory changes into it automatically; when it does not, leave runner creation to the platform, which prepares and synchronizes it before preview or build.',
+    'Task-directory authority rule (system rule): the task-directory copy is the authority for every path it owns. Mirroring pushes that copy into the runner every time and overwrites the runner bytes for that path, even bytes the runner gained after the last writeback, so an edit that exists only in the runner never survives on its own. Runner-side source changes reach the task directory only through the daemon writeback that runs before Git operations, during source sync, and while repository pages are listed.',
+    'Runner merge rule (system rule): only a managed pull or refresh merges instead of overwriting. When the incoming origin version changed a path the task directory owns, the daemon three-way merges the incoming version with the task copy, writes the merged result into the runner, and writes the same merged result back into the task directory, so the runner reflects both this task\'s new changes and the remote\'s new changes. A conflicted merge is written back into the task directory together with its conflict markers; resolve the same-relative-path task-directory copy, and mirroring then pushes the resolved content into the runner.',
     ...(runtimeRoot ? [
       `This task already has its own runner at ${JSON.stringify(runtimeRoot)} (git-context-cache/<repoKey>/runners/<branchHash>/<projectId>).`,
       'The runner is an execution environment, not the repository context source. Use it only for dependency installation, compilation, builds, previews, and development servers; read repository context from the shared object cache plus the task directory. It is a full checkout for execution, belongs to this task only, and must never be created or recreated manually. Never read or write another task\'s runner.',
@@ -1946,9 +1984,9 @@ const EMPTY_RUNNER_UPDATE: RunnerUpdateOutcome = {
  * - paths only the repository changed take the incoming version;
  * - paths this task changed are three-way merged with the incoming version,
  *   and the merged result lands in the runner and in the task directory;
- * - paths the task directory owns keep their task copy, because a refresh
- *   never writes new repository content into the task directory and the
- *   mirror pushes that copy back into the runner;
+ * - paths the task directory owns are merged with the incoming version, with
+ *   the task copy as the local side, so a repository change never silently
+ *   disappears behind a task file and never replaces one either;
  * - ignored files, dependency installs, and build outputs are never touched;
  * - a repository deletion never removes local work, so a deleted path stays
  *   behind as an uncommitted change.
@@ -1993,25 +2031,34 @@ async function updateProjectGitRuntimeRunnerToCommit(input: {
   for (const relative of upstreamChanged) {
     const key = runnerPathKey(relative);
     if (local.keep.has(key)) continue;
+    // A task-directory copy is task-owned work. The repository moved on, so the
+    // incoming version is merged into that copy instead of replacing it or
+    // being silently shadowed by it: the task copy stays the local side, and
+    // the merged result lands in the runner and in the task directory.
+    if (await taskDirectoryOwnsPath(taskRoot, relative)) {
+      // Dependency installs and build outputs stay exactly as the task
+      // produced them; only source content is merged.
+      if (isRunnerLocalOnlyPath(relative)) continue;
+      const taskFile = path.join(taskRoot, ...relative.split('/'));
+      if (await fileMatchesCommit(runtimeRoot, taskFile, relative, commit)) {
+        // Nothing to merge: the task copy already is the incoming version, so
+        // the runner only has to reach it.
+        updatedPaths.push(relative);
+        continue;
+      }
+      const runnerFile = path.join(runtimeRoot, ...relative.split('/'));
+      // The mirror normally leaves the runner holding the task copy. Copying it
+      // here keeps the task directory the local side even for a refresh that
+      // runs without one, and restores a path the runner lost.
+      await mkdir(path.dirname(runnerFile), { recursive: true });
+      await copyFile(taskFile, runnerFile);
+      mergeCandidates.push(relative);
+      continue;
+    }
     if (local.mergeable.has(key)) {
       // Dependency installs and build outputs stay exactly as the task
       // produced them; only source content is merged.
       if (!isRunnerLocalOnlyPath(relative)) mergeCandidates.push(relative);
-      continue;
-    }
-    // A task-directory copy is task-owned work: a refresh never rewrites it,
-    // so the runner keeps that copy instead of taking the incoming version.
-    // A copy that already matches the incoming commit needs no protection,
-    // and a path the runner is missing must still be restored.
-    if (await taskDirectoryOwnsPath(taskRoot, relative)
-      && !(await fileMatchesCommit(
-        runtimeRoot,
-        path.join(taskRoot, ...relative.split('/')),
-        relative,
-        commit,
-      ))
-      && (await stat(path.join(runtimeRoot, ...relative.split('/'))).catch(() => null))?.isFile()
-    ) {
       continue;
     }
     updatedPaths.push(relative);
@@ -2159,8 +2206,8 @@ export async function ensureProjectGitRuntimeCheckout(
   /**
    * Bring the runner up to the fetched origin tip. Local work always wins:
    * paths this task changed are merged with the incoming version, paths the
-   * task directory owns keep their task copy, and only paths nothing local
-   * touches take the incoming version.
+   * task directory owns are merged with it too (the task copy is the local
+   * side), and only paths nothing local touches take the incoming version.
    */
   const refreshRunnerToOrigin = async (): Promise<ProjectGitRunnerRefreshResult> => {
     let result: ProjectGitRunnerRefreshResult;
@@ -2602,6 +2649,66 @@ async function migrateOuterTaskEntries(
 }
 
 /**
+ * Move `.od-process` and `.file-versions` that ended up inside `.worktree`
+ * back to their fixed home, which is the only place the daemon reads and
+ * writes them. Every other platform entry is left exactly where it is: a
+ * runtime resolves it from the working directory, or it is transient state of
+ * a live run. The outer copy always wins, so a repair fills gaps instead of
+ * overwriting authoritative state, and the source is removed only after a
+ * complete copy. Copying rather than renaming keeps a directory a watcher may
+ * hold open readable for the whole move.
+ *
+ * Repairs never throw: a task stays usable and the next entry retries.
+ */
+export async function relocateProjectGitWorktreeProcessEntries(input: {
+  projectsRoot: string;
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  /** `.od-process` stays in place while a Run still writes into it. */
+  isProcessStorageBusy?: () => boolean | Promise<boolean>;
+}): Promise<void> {
+  const metadata = input.metadata;
+  if (!metadata || !hasGitWorktreeMetadata(metadata)) return;
+  if (!isSafeId(input.projectId)) return;
+  const outerRoot = processStorageHome(input.projectsRoot, input.projectId, metadata, TASK_PROCESS_DIRECTORY);
+  const worktreeRoot = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    metadata,
+  );
+  // A legacy task root that owns `.git` directly is its own worktree.
+  if (samePath(worktreeRoot, outerRoot)) return;
+  for (const entry of PROCESS_STORAGE_OUTER_ENTRIES) {
+    const source = path.join(worktreeRoot, entry);
+    try {
+      const sourceStat = await lstat(source).catch(() => null);
+      // A task that never leaked process storage has nothing to repair.
+      if (!sourceStat) continue;
+      if (sourceStat.isSymbolicLink()) {
+        console.warn(
+          `[project-git-worktree] retained symlinked ${entry} inside .worktree for ${input.projectId}`,
+        );
+        continue;
+      }
+      if (entry === TASK_PROCESS_DIRECTORY && await input.isProcessStorageBusy?.()) continue;
+      const home = processStorageHome(input.projectsRoot, input.projectId, metadata, entry);
+      await mkdir(home, { recursive: true });
+      await cp(source, path.join(home, entry), {
+        recursive: true,
+        force: false,
+        errorOnExist: false,
+      });
+      await rm(source, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn(
+        `[project-git-worktree] could not move ${entry} out of .worktree for ${input.projectId}:`,
+        error,
+      );
+    }
+  }
+}
+
+/**
  * Ensure a selected branch is represented by the shared object cache plus a
  * sparse task worktree. Runner creation stays with callers that explicitly
  * need to execute repository code for preview or build.
@@ -2688,6 +2795,12 @@ async function prepareProjectGitWorktreeUnlocked(
       await migrateOuterTaskEntries(outerRoot, worktreeRoot, {
         overwriteExisting: false,
       });
+      await relocateProjectGitWorktreeProcessEntries({
+        projectsRoot: input.projectsRoot,
+        projectId: input.projectId,
+        metadata,
+        ...(input.isProcessStorageBusy ? { isProcessStorageBusy: input.isProcessStorageBusy } : {}),
+      });
     }
     return {
       gitDir: path.join(worktreeRoot, '.git'),
@@ -2733,10 +2846,21 @@ async function prepareProjectGitWorktreeUnlocked(
     if (!await preparationShouldProceed(input)) return null;
     await mkdir(outerRoot, { recursive: true });
     for (const entry of strandedWorktreeEntries) {
+      // The outer task root owns process storage, so its existing files are
+      // authoritative and a stranded copy only fills the gaps.
+      const outerOwned = PROCESS_STORAGE_OUTER_ENTRIES.has(entry);
+      const destination = outerOwned
+        ? processStorageHome(input.projectsRoot, input.projectId, metadata, entry)
+        : outerRoot;
+      // A configured project location keeps `.file-versions` in the managed
+      // project directory, which a rebuild does not otherwise create.
+      if (outerOwned) await mkdir(destination, { recursive: true });
       await cp(
         path.join(worktreeRoot, entry),
-        path.join(outerRoot, entry),
-        { recursive: true, force: true },
+        path.join(destination, entry),
+        outerOwned
+          ? { recursive: true, force: false, errorOnExist: false }
+          : { recursive: true, force: true },
       );
     }
     await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
@@ -3183,6 +3307,14 @@ export async function activateProjectGitWorktreeSelection(
   const metadata = input.metadata!;
   const defaultGitBranch = metadata?.defaultGitBranch;
   if (!defaultGitBranch) return metadata;
+  // A healthy task still needs its process storage back in the task root, so
+  // this runs before the shape probe decides nothing else has to happen.
+  await relocateProjectGitWorktreeProcessEntries({
+    projectsRoot: input.projectsRoot,
+    projectId: input.projectId,
+    metadata,
+    ...(input.isProcessStorageBusy ? { isProcessStorageBusy: input.isProcessStorageBusy } : {}),
+  });
   const deferred = isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState);
   const repairing = !deferred && await projectGitWorktreeNeedsRebuild({
     metadata,
@@ -3219,6 +3351,7 @@ export async function activateProjectGitWorktreeSelection(
     // already owns, so it must not depend on reaching the remote.
     ...(repairing ? { preferLocalReference: true } : {}),
     ...(input.shouldProceed ? { shouldProceed: input.shouldProceed } : {}),
+    ...(input.isProcessStorageBusy ? { isProcessStorageBusy: input.isProcessStorageBusy } : {}),
   });
 
   if (!prepared) {

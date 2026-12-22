@@ -1,13 +1,11 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createGitRuntimeSync } from '../src/git-runtime-sync.js';
-import { gitContextFileRevision } from '../src/services/git-context-files.js';
-import { protectRunnerFileFromTaskMirror } from '../src/services/git-runner-writeback.js';
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -229,56 +227,75 @@ describe('git runtime sync', () => {
     ));
   });
 
-  it('never overwrites runner bytes that are newer than the last writeback', { timeout: 30_000 }, async () => {
-    const taskRoot = await tempRoot('od-git-sync-writeback-task-');
-    const runtimeRoot = await tempRoot('od-git-sync-writeback-runner-');
+  it('pushes the task directory copy over newer runner bytes', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-task-authority-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-task-authority-runner-');
     const runnerRoot = await realpath(runtimeRoot);
     await mkdir(path.join(taskRoot, 'src'), { recursive: true });
     await mkdir(path.join(runnerRoot, 'src'), { recursive: true });
     // A writeback copied the runner bytes into the task directory...
     await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
     await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
-    protectRunnerFileFromTaskMirror(
-      runnerRoot,
-      'src/a.txt',
-      gitContextFileRevision(Buffer.from('written back\n', 'utf8')),
-    );
     // ...and the agent edited the runner again before the next reconciliation.
     await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'newer runner work\n', 'utf8');
 
     const sync = makeSync();
     await sync.ensure(taskRoot, runnerRoot);
-    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'stale task edit\n', 'utf8');
-    await writeFile(path.join(taskRoot, 'src', 'marker.txt'), 'marker\n', 'utf8');
-    // The marker proves the mirror already flushed the batch that carried the
-    // stale task edit, so the protected path really was skipped.
-    await waitFor(async () => (
-      await readFile(path.join(runnerRoot, 'src', 'marker.txt'), 'utf8').catch(() => '') === 'marker\n'
-    ));
+    // The task directory is the authority for the path it owns, so even an
+    // unchanged task copy replaces runner bytes written after the writeback.
+    expect(await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8')).toBe('written back\n');
 
-    expect(await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8')).toBe('newer runner work\n');
+    await sync.syncNow(taskRoot, runnerRoot);
+    expect(await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8')).toBe('written back\n');
   });
 
-  it('still mirrors a task edit over runner bytes a writeback already holds', { timeout: 30_000 }, async () => {
-    const taskRoot = await tempRoot('od-git-sync-writeback-fresh-task-');
-    const runtimeRoot = await tempRoot('od-git-sync-writeback-fresh-runner-');
+  it('pushes a task edit over newer runner bytes', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-task-edit-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-task-edit-runner-');
     const runnerRoot = await realpath(runtimeRoot);
     await mkdir(path.join(taskRoot, 'src'), { recursive: true });
     await mkdir(path.join(runnerRoot, 'src'), { recursive: true });
+    // A writeback copied the runner bytes into the task directory...
     await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
     await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'written back\n', 'utf8');
-    protectRunnerFileFromTaskMirror(
-      runnerRoot,
-      'src/a.txt',
-      gitContextFileRevision(Buffer.from('written back\n', 'utf8')),
-    );
+    // ...the agent edited the runner again...
+    await writeFile(path.join(runnerRoot, 'src', 'a.txt'), 'newer runner work\n', 'utf8');
 
     const sync = makeSync();
     await sync.ensure(taskRoot, runnerRoot);
+    // ...and the task directory itself was edited afterwards.
     await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'task edit\n', 'utf8');
 
     await waitFor(async () => (
       await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8').catch(() => '') === 'task edit\n'
     ));
+    expect(await readFile(path.join(taskRoot, 'src', 'a.txt'), 'utf8')).toBe('task edit\n');
+  });
+
+  it('mirrors one saved path without waiting for a watcher', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-path-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-path-runner-');
+    const runnerRoot = await realpath(runtimeRoot);
+    await mkdir(path.join(taskRoot, 'src'), { recursive: true });
+    await mkdir(path.join(taskRoot, '.od-process'), { recursive: true });
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'saved\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'src', 'b.txt'), 'not saved\n', 'utf8');
+    await writeFile(path.join(taskRoot, '.od-process', 'state.json'), '{}\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.syncPath(taskRoot, runnerRoot, 'src/a.txt');
+
+    expect(await readFile(path.join(runnerRoot, 'src', 'a.txt'), 'utf8')).toBe('saved\n');
+    expect(await exists(path.join(runnerRoot, 'src', 'b.txt'))).toBe(false);
+
+    // Process state and a path that leaves the task directory never travel.
+    await sync.syncPath(taskRoot, runnerRoot, '.od-process/state.json');
+    await sync.syncPath(taskRoot, runnerRoot, '../escape.txt');
+    expect(await readdir(runnerRoot)).toEqual(['src']);
+
+    // A saved directory copies that subtree and nothing else.
+    await sync.syncPath(taskRoot, runnerRoot, 'src');
+    expect(await readFile(path.join(runnerRoot, 'src', 'b.txt'), 'utf8')).toBe('not saved\n');
+    expect(await readdir(runnerRoot)).toEqual(['src']);
   });
 });

@@ -1334,6 +1334,7 @@ describe('project git routes', () => {
     async function createObjectContextFixture(options: {
       createCache?: boolean;
       createRunner?: boolean;
+      sourcePages?: boolean;
     } = {}): Promise<{
       app: express.Express;
       cachePath: string;
@@ -1390,6 +1391,36 @@ describe('project git routes', () => {
         'utf8',
       );
       await writeFile(path.join(repositoryRoot, 'README.txt'), 'context\n', 'utf8');
+      if (options.sourcePages) {
+        await mkdir(path.join(repositoryRoot, 'src', 'pages'), { recursive: true });
+        await mkdir(path.join(repositoryRoot, 'pages', 'source'), { recursive: true });
+        await mkdir(path.join(repositoryRoot, 'docs', 'Sources'), { recursive: true });
+        await writeFile(
+          path.join(repositoryRoot, 'src', 'index.html'),
+          '<h1>source entry</h1>\n',
+          'utf8',
+        );
+        await writeFile(
+          path.join(repositoryRoot, 'src', 'pages', 'detail.html'),
+          '<h1>source detail</h1>\n',
+          'utf8',
+        );
+        await writeFile(
+          path.join(repositoryRoot, 'pages', 'source', 'detail.html'),
+          '<h1>nested source page</h1>\n',
+          'utf8',
+        );
+        await writeFile(
+          path.join(repositoryRoot, 'docs', 'Sources', 'case.html'),
+          '<h1>case source page</h1>\n',
+          'utf8',
+        );
+        await writeFile(
+          path.join(repositoryRoot, 'src', 'app.js'),
+          'console.log(1);\n',
+          'utf8',
+        );
+      }
       await git(['add', '.'], repositoryRoot);
       await git(['commit', '-m', 'initial'], repositoryRoot);
 
@@ -1496,6 +1527,106 @@ describe('project git routes', () => {
         );
         expect(raw.status, relativePath).toBe(404);
       }
+    });
+
+    it('hides repository pages inside src or source directories without breaking links', async () => {
+      const { app } = await createObjectContextFixture({ sourcePages: true });
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+        assetPaths: string[];
+      };
+      // Pages under `src` or `source` never become session-view pages, while
+      // any other directory name stays listed even when it resembles source.
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'docs/Sources/case.html',
+        'pages/index.html',
+        'pages/nested/detail.html',
+      ]);
+      // Hiding is a listing decision: linked resources and an already-open
+      // page keep resolving, so nothing that renders today breaks.
+      expect(body.assetPaths).toContain('src/index.html');
+      expect(body.assetPaths).toContain('src/pages/detail.html');
+      expect(body.assetPaths).toContain('pages/source/detail.html');
+      expect(body.assetPaths).toContain('docs/Sources/case.html');
+      expect(body.assetPaths).toContain('src/app.js');
+
+      const raw = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/src/index.html`,
+      );
+      expect(raw.status).toBe(200);
+    });
+
+    it('lists repository pages inside source-code directories that this task changed', async () => {
+      const { app, runnerRoot } = await createObjectContextFixture({
+        sourcePages: true,
+        createRunner: true,
+      });
+      // The agent edited a tracked source page and created a new one.
+      await writeFile(
+        path.join(runnerRoot, 'src', 'index.html'),
+        '<h1>edited source entry</h1>\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(runnerRoot, 'src', 'new.html'),
+        '<h1>new source page</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string; name: string; size: number; mtime: number; changed?: boolean }[];
+        assetPaths: string[];
+      };
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'docs/Sources/case.html',
+        'pages/index.html',
+        'pages/nested/detail.html',
+        'pages/untracked.html',
+        'src/index.html',
+        'src/new.html',
+      ]);
+      // Only the pages this task changed are listed, and they say so.
+      expect(body.files.filter(file => file.relativePath.startsWith('src/'))).toEqual([
+        {
+          relativePath: 'src/index.html',
+          name: 'index.html',
+          size: expect.any(Number),
+          mtime: expect.any(Number),
+          changed: true,
+        },
+        {
+          relativePath: 'src/new.html',
+          name: 'new.html',
+          size: expect.any(Number),
+          mtime: expect.any(Number),
+          changed: true,
+        },
+      ]);
+      // An unchanged source page stays hidden at any depth or case.
+      expect(body.files.map(file => file.relativePath))
+        .not.toContain('src/pages/detail.html');
+      expect(body.files.map(file => file.relativePath))
+        .not.toContain('pages/source/detail.html');
+      expect(body.files.map(file => file.relativePath))
+        .toContain('docs/Sources/case.html');
+      // Listing is the only thing that changes: assets stay reachable.
+      expect(body.assetPaths).toContain('src/pages/detail.html');
+      expect(body.assetPaths).toContain('pages/source/detail.html');
+      expect(body.assetPaths).toContain('docs/Sources/case.html');
+
+      const raw = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/src/pages/detail.html`,
+      );
+      expect(raw.status).toBe(200);
     });
 
     it('serves object-cache HTML and resources without materializing them', async () => {

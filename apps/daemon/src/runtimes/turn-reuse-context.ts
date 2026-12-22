@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstat, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isPathWithin } from './chat-prompt-inputs.js';
-import { taskProcessRelativeRoot } from './task-process-context.js';
+import { taskProcessRelativeRoot, taskProcessRoot } from './task-process-context.js';
 
 type PreviousTurn = { runId: string; prompt: string; attachments: string[] };
 
@@ -92,7 +92,7 @@ export async function buildTurnReuseContext(input: {
     let previousExtraction: string | undefined;
     if (inherited) {
       const candidate = `${taskProcessRelativeRoot(inherited.runId)}/${leaf}`;
-      const abs = path.join(await realpath(cwd), candidate);
+      const abs = path.join(await realpath(taskProcessRoot(await realpath(cwd))), candidate);
       const ready = `${abs}.complete`;
       // A marker only advertises retained working files. It grants no authority to execute them.
       if (await realpath(ready).catch(() => '') === ready && (await lstat(ready)).isFile()

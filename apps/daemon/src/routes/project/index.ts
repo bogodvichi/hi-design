@@ -11,7 +11,7 @@ import {
 } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
@@ -44,8 +44,10 @@ import {
   copyPreparedApplicationBuilds,
   hasGitWorktreeMetadata,
   mimeFor,
+  resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from '../../projects.js';
+import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
 import {
@@ -8493,6 +8495,16 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
    * source can follow it. Absent in fixtures that never edit `preview-dist`.
    */
   sourceSync?: SourceSyncRouteHost;
+  /**
+   * Push one freshly written task-directory path into this task's Git runner.
+   * The task directory is the authority for the paths it owns, so a direct
+   * edit must reach the runner without waiting for a watcher event.
+   */
+  syncGitRuntimeMirrorPath?: (
+    taskRoot: string,
+    runtimeRoot: string,
+    relativePath: string,
+  ) => Promise<void>;
 }
 
 export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFileRoutesDeps) {
@@ -8501,6 +8513,44 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   // The design-token suggestion route reads the design-system roots to resolve
   // a project's tokens, so this scope needs them alongside PROJECTS_DIR.
   const { PROJECTS_DIR, DESIGN_SYSTEMS_DIR, USER_DESIGN_SYSTEMS_DIR, RUNTIME_DATA_DIR } = ctx.paths;
+  /**
+   * Push one freshly written task file into this task's Git runner.
+   *
+   * The task directory is the authority for the paths it owns, so a direct
+   * edit has to reach the runner instead of waiting for a watcher event. A
+   * task without a runner has nothing to synchronize into; the runner that is
+   * created later mirrors the whole task directory.
+   */
+  const mirrorTaskFileToGitRunner = async (
+    projectId: string,
+    metadata: ProjectMetadata | null | undefined,
+    relativePath: string,
+  ): Promise<void> => {
+    if (!ctx.syncGitRuntimeMirrorPath || !hasGitWorktreeMetadata(metadata)) return;
+    const selection = metadata!.defaultGitBranch!;
+    let runnerRoot: string;
+    try {
+      runnerRoot = gitContextRunnerPath(
+        RUNTIME_DATA_DIR,
+        selection.repositoryUrl.trim(),
+        selection.branch.trim(),
+        projectId,
+      );
+    } catch {
+      return;
+    }
+    if (!(await stat(runnerRoot).catch(() => null))?.isDirectory()) return;
+    await ctx.syncGitRuntimeMirrorPath(
+      resolveProjectWorktreeRoot(PROJECTS_DIR, projectId, metadata),
+      runnerRoot,
+      relativePath,
+    ).catch((error: unknown) => {
+      console.warn(
+        `[project-files] task file could not be mirrored into the Git runner for ${projectId}:`,
+        error instanceof Error ? error.message : error,
+      );
+    });
+  };
   const { upload } = ctx.uploads;
   const { fs } = ctx.node;
   const { getProject, getWorkspaceProject, getWorkspaceProjectByProjectId, updateProject } = ctx.projectStore;
@@ -11188,6 +11238,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
                 {},
                 uploadProject?.metadata,
               );
+              await mirrorTaskFileToGitRunner(req.params.id, uploadProject?.metadata, meta.name);
               const versionCapture = uploadProject && requestedSource && /\.html?$/i.test(meta.name) && versionLock
                 ? await (async () => {
                   const savedFile = await readProjectFile(PROJECTS_DIR, uploadProject.id, meta.name, uploadProject.metadata);
@@ -11334,6 +11385,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
               },
               uploadProject?.metadata,
             );
+          await mirrorTaskFileToGitRunner(req.params.id, uploadProject?.metadata, meta.name);
           const versionCapture = uploadProject && requestedSource && /\.html?$/i.test(meta.name) && versionLock
             ? await (async () => {
               const savedFile = await readProjectFile(PROJECTS_DIR, uploadProject.id, meta.name, uploadProject.metadata);

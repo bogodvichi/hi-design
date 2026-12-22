@@ -103,10 +103,14 @@ describe('opencode native session resume', () => {
     expect(outcome).toMatchObject({ code: 4, errors: '' });
     const report = JSON.parse(outcome.report) as { exitCode: number; stdout: { file: string }; stderr: { file: string } };
     expect(report.exitCode).toBe(4);
-    expect(report.stdout.file).toContain(`.od-process/${run.id}/`);
+    // Retained streams are reported absolutely: process storage belongs to the
+    // task root, which is not necessarily the directory the command ran from.
+    expect(path.isAbsolute(report.stdout.file)).toBe(true);
+    expect(report.stdout.file.split(path.sep).join('/')).toContain(`.od-process/${run.id}/`);
     const [invocation] = await readChatTurnRuns(logPath, conversation);
-    expect(await readFile(path.join(invocation!.cwd, report.stdout.file), 'utf8')).toBe('compiled\n');
-    expect(await readFile(path.join(invocation!.cwd, report.stderr.file), 'utf8')).toBe('browser diagnostic\n');
+    expect(invocation?.argv[0]).toBe('run');
+    expect(await readFile(report.stdout.file, 'utf8')).toBe('compiled\n');
+    expect(await readFile(report.stderr.file, 'utf8')).toBe('browser diagnostic\n');
   });
 
   it('fails a preview run that exits zero after an installation error without registering a URL', async () => {

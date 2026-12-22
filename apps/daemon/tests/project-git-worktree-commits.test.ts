@@ -16,6 +16,7 @@ import {
 import {
   deleteProjectFile,
   deleteProjectFolder,
+  readProjectFile,
   renameProjectFile,
   resolveProjectDir,
   stageProjectGitWorktreeOutput,
@@ -176,6 +177,67 @@ describe('project file persistence and git worktrees', () => {
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
   }, 120_000);
 
+  it('resolves root-level process paths in the task root instead of the worktree', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/process-paths');
+
+    const projectId = 'git-process-path-task';
+    const metadata = branchMetadata('feature/process-paths', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const outerRoot = path.join(projectsRoot, projectId);
+
+    await writeProjectFile(
+      projectsRoot,
+      projectId,
+      '.od-process/run-1/command.json',
+      '{"run":1}\n',
+      {},
+      metadata,
+    );
+
+    // The task root is the fixed home of process storage, so nothing lands in
+    // the worktree and nothing reaches the repository.
+    expect(await readFile(path.join(outerRoot, '.od-process', 'run-1', 'command.json'), 'utf8'))
+      .toBe('{"run":1}\n');
+    await expect(stat(path.join(worktreeRoot, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await stagedPaths(worktreeRoot)).toEqual([]);
+    expect(await gitStatus(worktreeRoot)).toBe('');
+
+    const read = await readProjectFile(
+      projectsRoot,
+      projectId,
+      '.od-process/run-1/command.json',
+      metadata,
+    );
+    expect(read.buffer.toString('utf8')).toBe('{"run":1}\n');
+    expect(read.name).toBe('.od-process/run-1/command.json');
+
+    await renameProjectFile(
+      projectsRoot,
+      projectId,
+      '.od-process/run-1/command.json',
+      '.od-process/run-1/renamed.json',
+      metadata,
+    );
+    expect(await readFile(path.join(outerRoot, '.od-process', 'run-1', 'renamed.json'), 'utf8'))
+      .toBe('{"run":1}\n');
+
+    await deleteProjectFile(projectsRoot, projectId, '.od-process/run-1/renamed.json', metadata);
+    await expect(stat(path.join(outerRoot, '.od-process', 'run-1', 'renamed.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await stagedPaths(worktreeRoot)).toEqual([]);
+    expect(await gitStatus(worktreeRoot)).toBe('');
+  }, 120_000);
+
   it('stages deliverables created outside the project file API', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -232,9 +294,21 @@ describe('project file persistence and git worktrees', () => {
 
     await mkdir(path.join(worktreeRoot, '.od-process', 'run-1'), { recursive: true });
     await writeFile(path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'), '{}\n', 'utf8');
+    // The build record has to stay in the worktree root, so it is kept out of
+    // commits instead of being moved.
+    await writeFile(path.join(worktreeRoot, '.od-compiled-artifacts.json'), '{}\n', 'utf8');
+    await writeFile(
+      path.join(worktreeRoot, '.od-compiled-artifacts.json.inputs.json'),
+      '{}\n',
+      'utf8',
+    );
     await writeFile(path.join(worktreeRoot, 'index.html'), '<p>deliverable</p>', 'utf8');
     expect(await git(['check-ignore', '-v', '.od-process/run-1/command.json'], worktreeRoot))
       .toContain('.od-process');
+    expect(await git(['check-ignore', '.od-compiled-artifacts.json'], worktreeRoot))
+      .toBe('.od-compiled-artifacts.json');
+    expect(await git(['check-ignore', '.od-compiled-artifacts.json.inputs.json'], worktreeRoot))
+      .toBe('.od-compiled-artifacts.json.inputs.json');
 
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -284,6 +358,99 @@ describe('project file persistence and git worktrees', () => {
       .toBe('index.html');
     expect(await git(['ls-tree', '-r', '--name-only', 'HEAD'], worktreeRoot))
       .not.toContain('.od-process');
+  }, 120_000);
+
+  it('never commits daemon state that has to stay inside the worktree', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/daemon-state');
+
+    const projectId = 'git-daemon-state-task';
+    const metadata = branchMetadata('feature/daemon-state', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+
+    // Entries a runtime resolves from the working directory are never moved,
+    // so they are excluded from commits by exact name instead.
+    const daemonDirectories = [
+      '.od-preview',
+      '.od-frames',
+      '.od-skills',
+      '.od-resources',
+      '.open-design',
+      '.live-artifacts',
+      '.od-opencode-a1b2c3',
+      'nested/.od-comment-write-d4e5f6',
+      // A runtime stages its namespace beside the working directory it was
+      // given, so an application root places it below the worktree root.
+      'app/.od-preview',
+      'app/.od-frames',
+      'nested/.od-skills',
+      'nested/.od-resources',
+      // Any other daemon namespace is process state too, at any depth.
+      '.od-run-state',
+      'app/.od-whatever',
+    ];
+    for (const entry of daemonDirectories) {
+      const segments = entry.split('/');
+      await mkdir(path.join(worktreeRoot, ...segments), { recursive: true });
+      await writeFile(
+        path.join(worktreeRoot, ...segments, 'state.json'),
+        '{}\n',
+        'utf8',
+      );
+    }
+    const daemonFiles = [
+      '.od-no-checkout',
+      '.transcript.jsonl',
+      '.transcript.lock',
+      '.cover.png',
+      '.cover.tmp.png',
+      'nested/.od-rename-1-2-index.html.tmp',
+      // A daemon state file is process state wherever a runtime wrote it.
+      '.od-state.json',
+      'nested/.od-session.json',
+    ];
+    for (const entry of daemonFiles) {
+      await writeFile(path.join(worktreeRoot, ...entry.split('/')), '{}\n', 'utf8');
+    }
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<p>deliverable</p>\n', 'utf8');
+    await writeFile(
+      path.join(worktreeRoot, 'nested', 'page.html'),
+      '<p>nested deliverable</p>\n',
+      'utf8',
+    );
+
+    for (const ignored of [
+      ...daemonDirectories.map((entry) => `${entry}/state.json`),
+      ...daemonFiles,
+    ]) {
+      expect(await git(['check-ignore', ignored], worktreeRoot), ignored).toBe(ignored);
+    }
+
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'commit deliverables only',
+      all: true,
+    });
+
+    expect(committed.changedFiles).toBe(2);
+    expect((
+      await git(['show', '--name-only', '--format=', 'HEAD'], worktreeRoot)
+    ).split(/\r?\n/u).filter(Boolean).sort()).toEqual([
+      'index.html',
+      'nested/page.html',
+    ]);
+    expect(await gitStatus(worktreeRoot)).toBe('');
   }, 120_000);
 
   it('does not git-initialize projects without selected branches', async () => {

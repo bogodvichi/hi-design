@@ -62,7 +62,10 @@ it('scopes diagnostic storage and file deletion decisions to the active task Run
     const scratchResponse = await post(TASK_SCRATCH_API_PATH, { action: 'allocate' }, toolHeaders);
     const scratch = await scratchResponse.json() as TaskScratchResponse;
     if (!('directory' in scratch)) throw new Error('Expected a scratch allocation');
-    const profile = path.join(cwd, scratch.directory);
+    // Scratch storage is reported absolutely because its root is not
+    // necessarily the directory the run works in.
+    expect(path.isAbsolute(scratch.directory)).toBe(true);
+    const profile = scratch.directory;
     await writeFile(path.join(profile, 'profile.txt'), 'ephemeral');
     await writeFile(path.join(cwd, logScope.logDirectory, 'stdout.log'), 'retain');
     expect((await post(TASK_SCRATCH_API_PATH, { action: 'release', id: '../active-run' }, toolHeaders)).status).toBe(409);

@@ -12,6 +12,8 @@ interface TaskFacts {
   hostInstructions?: string;
   projectsDirectory?: string;
   linkedDirectories?: readonly string[];
+  /** Platform process storage, which lives beside `.worktree` in the task root. */
+  processDirectory?: string;
 }
 type VisionToolPart = {
   id: string;
@@ -107,7 +109,8 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
             const target = paths.resolve(cwd, value);
             const scansAncestor = recursiveList && within(target, facts.projectsDirectory!);
             if ((scansAncestor || within(facts.projectsDirectory!, target)) && !within(facts.taskDirectory, target)
-              && !facts.linkedDirectories?.some(dir => within(dir, target))) {
+              && !facts.linkedDirectories?.some(dir => within(dir, target))
+              && !(facts.processDirectory && within(facts.processDirectory, target))) {
               throw new Error('This directory belongs to the managed task collection. Use the current task, its selected references or the declared Skill knowledge pack.');
             }
           };

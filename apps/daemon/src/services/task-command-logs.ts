@@ -50,8 +50,10 @@ export async function runTaskCommandWithLogs(input: {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/^(?:OD_TOOL_TOKEN|OD_API_TOKEN)$/i.test(name)));
   const invocation = createCommandInvocation({ command: command === 'node' ? process.execPath : command, args, env });
-  const stdoutFile = taskCommandLogFile(scope.logDirectory, 'stdout').split(path.sep).join('/');
-  const stderrFile = taskCommandLogFile(scope.logDirectory, 'stderr').split(path.sep).join('/');
+  // Process materials live in the task root, which is not necessarily the
+  // directory the command ran from, so callers receive absolute locations.
+  const stdoutFile = taskCommandLogFile(directory, 'stdout');
+  const stderrFile = taskCommandLogFile(directory, 'stderr');
   const stdout = await open(taskCommandLogFile(directory, 'stdout'), 'wx+', 0o600);
   try {
     const stderr = await open(taskCommandLogFile(directory, 'stderr'), 'wx+', 0o600);

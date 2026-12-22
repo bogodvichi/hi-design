@@ -55,12 +55,19 @@ export function normalizeTaskTempFilePath(relativePath: unknown): string {
   return String(relativePath ?? '').replace(/\\/g, '/');
 }
 
-/** Git-backed tasks keep the manifest outside their nested worktree. */
-export function taskTempFilesManifestPath(projectRoot: string): string {
-  const directory = path.basename(projectRoot).toLowerCase() === PROJECT_GIT_WORKTREE_DIR_NAME
+/**
+ * The task root that owns a Git-backed task's `.worktree`. Deliverables live
+ * inside the worktree; platform state resolves beside it.
+ */
+export function outerTaskRoot(projectRoot: string): string {
+  return path.basename(projectRoot).toLowerCase() === PROJECT_GIT_WORKTREE_DIR_NAME
     ? path.dirname(projectRoot)
     : projectRoot;
-  return path.join(directory, TASK_TEMP_FILES_MANIFEST_NAME);
+}
+
+/** Git-backed tasks keep the manifest outside their nested worktree. */
+export function taskTempFilesManifestPath(projectRoot: string): string {
+  return path.join(outerTaskRoot(projectRoot), TASK_TEMP_FILES_MANIFEST_NAME);
 }
 
 export async function readTaskTempFilePaths(projectRoot: string): Promise<Set<string>> {

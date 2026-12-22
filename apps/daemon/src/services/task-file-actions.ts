@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { TaskFileDeleteApproval, TaskFileDeleteOutcome } from '@open-design/contracts';
-import { prepareTaskProcessDirectory, taskProcessRelativeRoot } from '../runtimes/task-process-context.js';
+import { prepareTaskProcessDirectory, taskProcessRelativeRoot, taskProcessRoot } from '../runtimes/task-process-context.js';
 
 export interface TaskFileActionScope {
   cwd: string;
@@ -62,13 +62,18 @@ export function createTaskFileActions() {
       const id = path.basename(directory);
       const stat = await lstat(directory, { bigint: true });
       allocations.set(id, [stat.dev, stat.ino].join(':'));
-      return { id, directory: `${taskProcessRelativeRoot(runId)}/${id}` };
+      // The process root is not necessarily below the run's working directory,
+      // so callers receive the absolute location.
+      return { id, directory };
     },
     async releaseScratch(scope: TaskFileActionScope, runId: string, id: string) {
       const allocations = scratch.get(scope);
       const identity = allocations?.get(id);
       if (!identity || !/^scratch-[A-Za-z0-9]+$/.test(id)) throw new Error('Unknown scratch allocation');
-      const root = path.join(await realpath(scope.cwd), taskProcessRelativeRoot(runId));
+      const root = path.join(
+        await realpath(taskProcessRoot(await realpath(scope.cwd))),
+        taskProcessRelativeRoot(runId),
+      );
       const target = path.join(root, id);
       if (await realpath(root) !== root) throw new Error('Scratch parent has changed');
       const stat = await lstat(target, { bigint: true });

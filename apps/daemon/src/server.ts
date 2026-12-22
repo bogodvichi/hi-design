@@ -15,7 +15,7 @@ import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integra
 import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
 import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
 import { buildTurnReuseContext, FORM_ANSWERS_HEADER_RE, needsPreviousTurnReference } from './runtimes/turn-reuse-context.js';
-import { prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
+import { prepareTaskProcessDirectory, TASK_PROCESS_DIRECTORY, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
 import { shouldUseVelaCliResourceTransport } from './collab/vela-cli-resource-adapter.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
@@ -143,6 +143,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
+  relocateProjectGitWorktreeProcessEntries,
   removeLegacySharedProjectGitContextCheckouts,
   projectGitWorktreeNeedsRebuild,
   removeOrphanProjectGitRuntimeRunners,
@@ -1867,7 +1868,9 @@ export function createOpenDesignToolEnv({
     OD_HYPERFRAMES_BIN: hyperFramesBin,
     OD_NODE_BIN,
     OD_DAEMON_URL: daemonUrl,
-    OD_PROCESS_DIR: projectDir && projectId && runId ? path.join(projectDir, taskProcessRelativeRoot(runId)) : '',
+    OD_PROCESS_DIR: projectDir && projectId && runId
+      ? path.join(taskProcessRoot(projectDir), taskProcessRelativeRoot(runId))
+      : '',
     OD_PROCESS_RELATIVE_DIR: projectDir && projectId && runId ? taskProcessRelativeRoot(runId) : '',
     ...(typeof projectId === 'string' && projectId && projectDir
       ? {
@@ -3185,6 +3188,12 @@ export async function startServer({
     return String(a.repositoryUrl ?? '').trim() === String(b.repositoryUrl ?? '').trim()
       && String(a.branch ?? '').trim() === String(b.branch ?? '').trim();
   };
+  // `.od-process` stays where it is while a Run of this task still writes
+  // into it; the next task entry repairs it instead.
+  const isTaskProcessStorageBusy = (projectId: string) =>
+    [...activeChatRunHandles.values()].some(
+      (handle) => handle?.processScope?.projectId === projectId && handle.processScope.isActive(),
+    );
   const activateProjectGitWorktreeForRun = async (
     projectId: string,
     requestedMetadata: ProjectMetadata | null,
@@ -3197,6 +3206,15 @@ export async function startServer({
       // branch/repository selection while an older activation was in flight.
       const project = getProject(db, projectId);
       const metadata = project?.metadata ?? requestedMetadata;
+      // Process storage belongs to the task root, so a copy an older daemon
+      // or an agent left inside `.worktree` moves back out on every entry,
+      // including a task whose directory shape is otherwise healthy.
+      await relocateProjectGitWorktreeProcessEntries({
+        projectsRoot: PROJECTS_DIR,
+        projectId,
+        metadata,
+        isProcessStorageBusy: () => isTaskProcessStorageBusy(projectId),
+      });
       const deferred = isDeferredProjectGitWorktree(metadata);
       // An already-activated task is re-entered only when its directory shape
       // broke: files stranded beside `.worktree`, or a `.worktree` that lost
@@ -3230,6 +3248,7 @@ export async function startServer({
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
         shouldProceed: stillOwesThisWorktree,
+        isProcessStorageBusy: () => isTaskProcessStorageBusy(projectId),
       });
       if (!activeMetadata) {
         // Superseded mid-flight: another surface owns the selection now, so
@@ -10248,6 +10267,10 @@ const projectRouteResult = registerProjectRoutes(app, {
   const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
     sourceSync,
+    // A direct task-file save is task-owned work: it must reach the runner
+    // immediately instead of depending on a watcher event.
+    syncGitRuntimeMirrorPath: (taskRoot, runtimeRoot, relativePath) =>
+      gitRuntimeSync.syncPath(taskRoot, runtimeRoot, relativePath),
     dependencyToolAuth: authDeps,
     dependencyActorIdentity: taskDependencyAccess.identity,
     authorizeProjectToolRequest,
@@ -16218,6 +16241,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest,
             taskProcessEnabled
               ? { taskDirectory: effectiveCwd, currentUserRequest: message,
+                processDirectory: path.join(taskProcessRoot(effectiveCwd), TASK_PROCESS_DIRECTORY),
                 ...(managedOpenCode ? { projectsDirectory: PROJECTS_DIR, linkedDirectories: linkedDirs } : {}),
                 hostInstructions: [
                   'For interactive requests requiring user input, follow the host form protocol. Preserve any explicit unattended workflow.',

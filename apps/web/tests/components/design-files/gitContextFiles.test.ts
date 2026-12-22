@@ -148,6 +148,49 @@ describe('mergeGitContextFiles', () => {
     expect(merged[0]?.name).toBe('preview-dist/index.html');
     expect(isGitContextFile(merged[0]!)).toBe(false);
   });
+
+  it('never surfaces repository pages inside src or source directories', () => {
+    const merged = mergeGitContextFiles(
+      [],
+      [
+        runnerFile('src/index.html'),
+        runnerFile('pages/source/detail.html'),
+        runnerFile('docs\\Sources\\case.HTM'),
+        runnerFile('source-code/index.html'),
+        runnerFile('srcs/index.html'),
+        runnerFile('docs/home.html'),
+      ],
+      { caseInsensitivePaths: false },
+    );
+
+    expect(merged.map((file) => file.name)).toEqual([
+      'docs\\Sources\\case.HTM',
+      'source-code/index.html',
+      'srcs/index.html',
+      'docs/home.html',
+    ]);
+  });
+
+  it('keeps a changed repository page inside a source-code directory', () => {
+    const merged = mergeGitContextFiles(
+      [],
+      [
+        { ...runnerFile('src/index.html'), changed: true },
+        { ...runnerFile('pages/source/detail.html'), changed: true },
+        runnerFile('src/pages/detail.html'),
+        runnerFile('docs/Sources/case.html'),
+        { ...runnerFile('preview-dist/index.html'), changed: true },
+        { ...runnerFile('pages/preview-dist/case.html'), changed: true },
+      ],
+      { caseInsensitivePaths: false },
+    );
+
+    expect(merged.map((file) => file.name)).toEqual([
+      'src/index.html',
+      'pages/source/detail.html',
+      'docs/Sources/case.html',
+    ]);
+  });
 });
 
 describe('isGitContextPagePath', () => {
@@ -161,6 +204,24 @@ describe('isGitContextPagePath', () => {
     expect(isGitContextPagePath('pages/preview-dist/detail.HTM')).toBe(false);
     expect(isGitContextPagePath('pages\\Preview-Dist\\case.html')).toBe(false);
     expect(isGitContextPagePath('preview-distribution/index.html')).toBe(true);
+  });
+
+  it('hides pages inside src or source directories at any depth', () => {
+    expect(isGitContextPagePath('src/index.html')).toBe(false);
+    expect(isGitContextPagePath('pages/source/detail.html')).toBe(false);
+    expect(isGitContextPagePath('docs\\Sources\\case.HTM')).toBe(true);
+    expect(isGitContextPagePath('sources/index.html')).toBe(true);
+    expect(isGitContextPagePath('source-code/index.html')).toBe(true);
+    expect(isGitContextPagePath('srcs/index.html')).toBe(true);
+    expect(isGitContextPagePath('docs/src.html')).toBe(true);
+  });
+
+  it('keeps a changed source-directory page and never a changed preview-dist page', () => {
+    expect(isGitContextPagePath('src/index.html', true)).toBe(true);
+    expect(isGitContextPagePath('pages/source/detail.html', true)).toBe(true);
+    expect(isGitContextPagePath('docs\\Sources\\case.HTM', true)).toBe(true);
+    expect(isGitContextPagePath('preview-dist/index.html', true)).toBe(false);
+    expect(isGitContextPagePath('pages/preview-dist/case.html', true)).toBe(false);
   });
 });
 

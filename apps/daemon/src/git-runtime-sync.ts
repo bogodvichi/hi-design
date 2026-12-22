@@ -9,7 +9,6 @@ import chokidar, { type FSWatcher } from 'chokidar';
 
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, isCompiledArtifactReceiptFile } from './artifact-output-dirs.js';
 import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
-import { writebackProtectedRunnerDigest } from './services/git-runner-writeback.js';
 
 const execFileAsync = promisify(execFile);
 const SYNC_DEBOUNCE_MS = 60;
@@ -53,6 +52,12 @@ export interface GitRuntimeSync {
    * best-effort watcher path must never be allowed to hide a missed copy.
    */
   syncNowStrict(taskRoot: string, runtimeRoot: string): Promise<void>;
+  /**
+   * Mirror one task-directory path into the runner right now. A direct task
+   * edit must reach the runner without waiting for the watcher, and without
+   * paying for a whole-tree traversal on every save.
+   */
+  syncPath(taskRoot: string, runtimeRoot: string, relativePath: string): Promise<void>;
   /** Stop mirroring while the daemon rewrites runner content. */
   suspend(runtimeRoot: string): Promise<void>;
   /** Resume mirroring after the rewrite and catch up on missed changes. */
@@ -89,13 +94,20 @@ function containsPath(root: string, target: string): boolean {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+/**
+ * Copy one task-directory file into the runner.
+ *
+ * The task directory is the authority for every path it owns: the runner copy
+ * is overwritten even when the agent wrote newer bytes there after the last
+ * writeback. Only a managed remote refresh merges instead of overwriting, and
+ * that merge runs in `updateProjectGitRuntimeRunnerToCommit`.
+ */
 async function copySyncFile(entry: SyncEntry, relative: string): Promise<void> {
   const source = path.resolve(entry.taskRoot, ...relative.split('/'));
   const target = path.resolve(entry.runtimeRoot, ...relative.split('/'));
   if (!containsPath(entry.taskRoot, source) || !containsPath(entry.runtimeRoot, target)) return;
   const info = await lstat(source).catch(() => null);
   if (!info?.isFile() || info.isSymbolicLink()) return;
-  if (await holdsNewerWritebackBytes(entry.runtimeRoot, relative, target)) return;
   if (await runnerAlreadyHoldsBytes(source, info.size, target)) {
     entry.copied.add(relative);
     return;
@@ -109,29 +121,6 @@ async function fileDigest(file: string): Promise<string> {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
-}
-
-/**
- * Whether the runner holds bytes a writeback copied that the task copy no
- * longer matches.
- *
- * A writeback copies agent work from the runner into the task directory. The
- * agent may edit the runner again before the next reconciliation, so mirroring
- * the older task copy back would erase that newer work. The path is
- * deliberately left out of `entry.copied`: a task-side deletion must not
- * propagate into the runner while the runner is the newer authority.
- */
-async function holdsNewerWritebackBytes(
-  runtimeRoot: string,
-  relative: string,
-  target: string,
-): Promise<boolean> {
-  const protectedDigest = writebackProtectedRunnerDigest(runtimeRoot, relative);
-  if (!protectedDigest) return false;
-  const targetInfo = await lstat(target).catch(() => null);
-  if (!targetInfo?.isFile() || targetInfo.isSymbolicLink()) return true;
-  const digest = await fileDigest(target).catch(() => null);
-  return digest !== protectedDigest;
 }
 
 /**
@@ -237,6 +226,12 @@ async function mirrorMissing(entry: SyncEntry, relative: string, kind: PendingKi
  * Mirrors the sparse task worktree into a task-private runtime runner. The
  * daemon owns this direction so agents never copy files by hand; build outputs
  * flow the opposite way when build-complete mirrors the runner's preview-dist.
+ *
+ * The task directory is the authority for every path it owns, so a runner copy
+ * is overwritten even when the agent wrote newer bytes there. Only a managed
+ * remote refresh merges the incoming version with the task copy instead of
+ * overwriting it, and that merge writes its result back into the task
+ * directory.
  */
 export function createGitRuntimeSync(): GitRuntimeSync {
   const entries = new Map<string, SyncEntry>();
@@ -386,6 +381,47 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     await syncNowWithMode(taskRoot, runtimeRoot, false);
   };
 
+  const syncPath = async (
+    taskRootInput: string,
+    runtimeRootInput: string,
+    relativePath: string,
+  ): Promise<void> => {
+    const taskRoot = await realpath(taskRootInput).catch(() => null);
+    const runtimeRoot = await realpath(runtimeRootInput).catch(() => null);
+    if (!taskRoot || !runtimeRoot) return;
+    const segments = relativePath.split(/[\\/]/u).filter(segment => segment && segment !== '.');
+    if (segments.length === 0 || segments.some(segment => segment === '..')) return;
+    const relative = segments.join('/');
+    if (isIgnoredRelativePath(relative)) return;
+    const existing = entries.get(`${pathKey(taskRoot)}\0${pathKey(runtimeRoot)}`);
+    // A suspended mirror is rewriting runner content right now. Its resume
+    // runs a full sync, so this path is caught up there instead of racing it.
+    if (existing?.suspended) return;
+    const entry: SyncEntry = existing ?? {
+      taskRoot,
+      runtimeRoot,
+      watcher: null,
+      copied: new Set<string>(),
+      pending: new Map<string, PendingKind>(),
+      timer: null,
+      queue: Promise.resolve(),
+      suspended: false,
+    };
+    const operation = entry.queue.then(async () => {
+      const source = path.resolve(entry.taskRoot, ...segments);
+      const info = await lstat(source).catch(() => null);
+      if (info?.isDirectory()) await copyTaskTree(entry, source, relative);
+      else if (info?.isFile() && !info.isSymbolicLink()) await copySyncFile(entry, relative);
+      // A save never deletes. A path that disappeared is left to the watcher
+      // and the next full sync, which own deletion propagation.
+    });
+    const bestEffort = operation.catch((error) => {
+      console.warn('[git-runtime-sync] task path sync failed:', error instanceof Error ? error.message : error);
+    });
+    if (existing) entry.queue = bestEffort;
+    await bestEffort;
+  };
+
   const syncNowStrict = async (taskRoot: string, runtimeRoot: string): Promise<void> => {
     await syncNowWithMode(taskRoot, runtimeRoot, true);
   };
@@ -476,5 +512,5 @@ export function createGitRuntimeSync(): GitRuntimeSync {
     }
   };
 
-  return { ensure, syncNow, syncNowStrict, suspend, resume, release, shutdown };
+  return { ensure, syncNow, syncNowStrict, syncPath, suspend, resume, release, shutdown };
 }
