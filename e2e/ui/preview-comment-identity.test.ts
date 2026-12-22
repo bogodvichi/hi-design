@@ -512,6 +512,52 @@ test('[P1] a revealed element skips a menu and a page round trip before its own 
   await expect(ui.frame.getByRole('listbox')).toBeHidden();
 });
 
+test('[P1] the same payment button in two groups resolves on arrival without replaying a dialog round trip', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1>December</h1><button id="month">September</button><section hidden>'
+    + '<div>Invoiced<button class="probe">Alipay</button></div>'
+    + '<div>Pending<button>Alipay</button></div>'
+    + '<button id="code">Show code</button><dialog><button>Close</button></dialog></section>',
+    `<script>
+      const dialog = document.querySelector('dialog');
+      document.querySelector('#month').onclick = () => {
+        document.querySelector('h1').textContent = 'September';
+        document.querySelector('section').hidden = false;
+      };
+      document.querySelector('#code').onclick = () => {
+        document.body.dataset.opened = 'yes';
+        dialog.showModal();
+      };
+      dialog.querySelector('button').onclick = () => dialog.close();
+    </script>`,
+  );
+  await render();
+  for (const name of ['September', 'Show code', 'Close']) await ui.frame.getByText(name).click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.scope?.text).toContain('Invoiced');
+  expect(saved.position.replay?.steps).toHaveLength(3);
+  for (const replayAttempt of [undefined, 'full'] as const) {
+    await render();
+    await ui.frame.locator('.probe').evaluate(button => {
+      const group = button.parentElement!;
+      group.parentElement!.append(group);
+    });
+    const request = { ...saved, replayAttempt };
+    await ui.verify(request, true);
+    await expect(ui.frame.locator('body')).not.toHaveAttribute('data-opened');
+    expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  }
+  await render();
+  await ui.frame.locator('.probe').evaluate(button => {
+    const group = button.parentElement!;
+    group.after(group.cloneNode(true));
+  });
+  const ambiguous = await ui.focus(saved, false, false, true);
+  expect(ambiguous.locationKind).not.toBe('exact');
+  expect(ambiguous.retryReplay).toBe('full');
+});
+
 test('[P1] a failed shortcut retries the recorded route in a clean preview and ignores stale results', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(
