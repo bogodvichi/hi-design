@@ -343,8 +343,8 @@ export async function previousBuildRecipe(root: string, conversationId: string, 
   catch { /* The working directory or a recorded config may have moved. */ }
   return { recipe: saved.recipe, sourceFile: saved.sourceFile, outputFile: saved.outputFile, changed };
 }
-async function sourceDigest(root: string, outputFile: string, volatile?: readonly string[]): Promise<string> {
-  return sourceInputStatDigest(await collectSourceInputs(root, { outputFile, volatile }));
+async function sourceDigest(root: string, outputFile: string): Promise<string> {
+  return sourceInputStatDigest(await collectSourceInputs(root, { outputFile }));
 }
 
 function pathKey(value: string) {
@@ -883,7 +883,8 @@ export async function completeCompiledArtifact(
   }
   const capturedInputs = await readCapturedInputs(root, buildId, sourceRoot ?? root);
   const currentInputs = await collectSourceInputs(sourceRoot ?? root, {
-    outputFile: relative, volatile: capturedInputs?.volatile, baseline: capturedInputs?.files,
+    outputFile: relative,
+    ...(capturedInputs ? { volatile: capturedInputs.volatile, baseline: capturedInputs.files } : {}),
   });
   const input = sourceInputStatDigest(currentInputs);
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;

@@ -269,7 +269,10 @@ html[data-od-comment-picker] body { cursor: crosshair; }
 html[data-od-comment-alt-pick] { --od-comment-pin-pointer: none; }
 [data-od-comment-cursor="pick"] { cursor: crosshair !important; }
 [data-od-comment-cursor="action"] { cursor: pointer !important; }
-[data-od-comment-alt-hint] {
+`;
+
+const POINTER_HINT_CSS = `
+[data-od-comment-alt-hint], [data-od-edit-alt-hint] {
   all: initial;
   position: fixed;
   z-index: 2147483647;
@@ -283,11 +286,12 @@ html[data-od-comment-alt-pick] { --od-comment-pin-pointer: none; }
   font: 12px/1.4 system-ui, sans-serif;
   pointer-events: none !important;
 }
-[data-od-comment-alt-hint][hidden] { display: none !important; }
+[data-od-comment-alt-hint][hidden], [data-od-edit-alt-hint][hidden] { display: none !important; }
 `;
 
-// The selection bridge and same-origin share fallback use the same pointer rules.
-export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
+// Share control detection, platform labels and hint placement. Manual edit owns
+// its cursor and uses the opposite gesture, so it only subscribes to Alt changes.
+export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls, edit){
   var view = doc.defaultView;
   var platform = view.navigator.userAgentData?.platform || view.navigator.platform;
   var modifierKey = /^mac/i.test(platform) ? '⌥ Option' : 'Alt';
@@ -295,7 +299,7 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
   var cursorAttr = 'data-od-comment-cursor';
   var enabled = false;
   var alt = false;
-  var label = ${JSON.stringify(DEFAULT_COMMENT_ALT_HINT)}.replace('{key}', modifierKey);
+  var label = (edit ? edit.hint : ${JSON.stringify(DEFAULT_COMMENT_ALT_HINT)}).replace('{key}', modifierKey);
   var point = null;
   var hit = null;
   var action = null;
@@ -320,7 +324,7 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
     if (!enabled || !point || !action || alt || !label) { hideHint(); return; }
     if (!hint) {
       hint = doc.createElement('span');
-      hint.setAttribute('data-od-comment-alt-hint', '');
+      hint.setAttribute(edit ? 'data-od-edit-alt-hint' : 'data-od-comment-alt-hint', '');
       hint.setAttribute('role', 'tooltip');
       if (typeof hint.showPopover === 'function') hint.setAttribute('popover', 'manual');
       hint.hidden = true;
@@ -339,6 +343,11 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
     hint.style.top = Math.max(8, top) + 'px';
   }
   function render(){
+    if (edit) {
+      edit.onAlt(alt, point);
+      updateHint();
+      return;
+    }
     doc.documentElement.toggleAttribute('data-od-comment-alt-pick', enabled && alt);
     var cursor = action && !alt ? 'action' : 'pick';
     if (hit && hit.getAttribute(cursorAttr) !== cursor) hit.setAttribute(cursorAttr, cursor);
@@ -354,7 +363,7 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
     publishHover();
   }
   function clear(){
-    hit?.removeAttribute(cursorAttr);
+    if (!edit) hit?.removeAttribute(cursorAttr);
     hit = action = point = null;
     hideHint();
     publishHover();
@@ -362,10 +371,11 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
   function track(event){
     if (!enabled || event.pointerType === 'touch') return;
     var node = event.target;
+    if (edit && node.closest?.(edit.ignore)) { clear(); return; }
     var changed = hit !== node || alt !== event.altKey;
     point = event;
     if (hit !== node) {
-      hit?.removeAttribute(cursorAttr);
+      if (!edit) hit?.removeAttribute(cursorAttr);
       action = pickControls ? null : controlAt(node);
       hit = node?.setAttribute ? node : null;
     }
@@ -377,11 +387,15 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
     if (hintText) label = hintText.replace('{key}', modifierKey);
     if (enabled === next) { updateHint(); return; }
     enabled = next;
+    if (edit) {
+      if (!enabled) { setAlt(false); clear(); }
+      return;
+    }
     doc.documentElement.toggleAttribute('data-od-comment-picker', enabled);
     if (!enabled) { alt = false; doc.documentElement.removeAttribute('data-od-comment-alt-pick'); clear(); }
   }
   var style = doc.createElement('style');
-  style.textContent = ${JSON.stringify(COMMENT_POINTER_CSS)};
+  style.textContent = (edit ? '' : ${JSON.stringify(COMMENT_POINTER_CSS)}) + ${JSON.stringify(POINTER_HINT_CSS)};
   (doc.head || doc.documentElement).appendChild(style);
   doc.addEventListener('pointerover', track, true);
   doc.addEventListener('pointermove', track, true);

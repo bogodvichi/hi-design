@@ -11622,7 +11622,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       mode: boardTool,
       altHint: commentAltHint,
     }, '*');
-    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers') }, '*');
+    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers'), altHint: t('manualEdit.interactHint') }, '*');
     win.postMessage({
       type: 'od-edit-selected-target',
       id: manualEditMode ? selectedManualEditTarget?.id ?? null : null,
@@ -12838,11 +12838,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [boardMode, boardTool, commentAltHint, commentReplayFrame, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
 
   useEffect(() => {
-    if (!workspaceActive || !boardMode || boardTool === 'pod' || inspectMode || mode !== 'preview') return;
+    if (!workspaceActive || mode !== 'preview' || (!manualEditMode && (!boardMode || boardTool === 'pod' || inspectMode))) return;
     // The toolbar or comment composer can keep keyboard focus while the pointer is over the iframe.
     const send = (altKey: boolean) => {
-      const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current : iframeRef.current);
-      frame?.contentWindow?.postMessage({ type: 'od:comment-modifiers', altKey }, '*');
+      const frame = manualEditMode ? iframeRef.current : commentReplayFrame ?? (inTabPresent ? presentIframeRef.current : iframeRef.current);
+      frame?.contentWindow?.postMessage({ type: manualEditMode ? 'od-edit-modifiers' : 'od:comment-modifiers', altKey }, '*');
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Alt') send(event.altKey);
@@ -12857,7 +12857,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       window.removeEventListener('blur', reset);
       reset();
     };
-  }, [boardMode, boardTool, commentReplayFrame, inTabPresent, inspectMode, mode, workspaceActive]);
+  }, [boardMode, boardTool, commentReplayFrame, inTabPresent, inspectMode, manualEditMode, mode, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -12872,7 +12872,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ) {
       postAndConsumePreviewRuntimeState(target);
     }
-    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers') }, '*');
+    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers'), altHint: t('manualEdit.interactHint') }, '*');
     postSelectedManualEditTargetToIframe(manualEditMode ? selectedManualEditTarget?.id ?? null : null);
   }, [
     manualEditMode,
