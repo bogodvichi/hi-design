@@ -541,6 +541,8 @@ interface Props {
   onChangeByokSpeechVoice?: (voice: string) => void;
   composerFooterAccessory?: ReactNode;
   composerWorkingDirRowAccessory?: ReactNode;
+  /** Render the regular composer without live workspace or account requests. */
+  offlineExample?: boolean;
   // Slot rendered next to the composer's "+" menu (e.g. the working-dir pill).
   composerLeadingAccessory?: ReactNode;
   // Forwarded straight to the chat composer's mid-chat design-system
@@ -848,6 +850,7 @@ export function ChatPane({
   composerLeadingAccessory,
   composerFooterAccessory,
   composerWorkingDirRowAccessory,
+  offlineExample = false,
   currentDesignSystemId,
   onActiveDesignSystemChange,
   onShowToast,
@@ -954,10 +957,11 @@ export function ChatPane({
   const pinnedToBottomRef = useRef(true);
   const scrolledToFormRef = useRef<Set<string>>(new Set());
   const refreshInlineAmrLoginStatus = useCallback(async (options: { refresh?: boolean } = {}) => {
+    if (offlineExample) return null;
     const next = await fetchVelaLoginStatus(options).catch(() => null);
     if (next) setInlineAmrLoginStatus(next);
     return next;
-  }, []);
+  }, [offlineExample]);
 
   useEffect(() => {
     void refreshInlineAmrLoginStatus();
@@ -2171,7 +2175,7 @@ export function ChatPane({
   }, [tab]);
 
   const shouldPortalComposer =
-    tab === 'chat'
+    !offlineExample && tab === 'chat'
     && composerPortalTarget !== null
     && composerPortalRect !== null
     && composerPortalRect.width > 0;
@@ -2196,6 +2200,7 @@ export function ChatPane({
   const composerNode = (
     <>
     <ChatComposer
+      offlineExample={offlineExample}
       ref={composerRef}
       projectId={projectId}
       projectFiles={projectFiles}
@@ -2265,7 +2270,7 @@ export function ChatPane({
       onOpenConnectors={onOpenConnectors}
       researchAvailable={researchAvailable}
       projectMetadata={projectMetadata}
-      conversationStarted={gitBranchLocked}
+      conversationStarted={offlineExample || gitBranchLocked}
       onProjectMetadataChange={onProjectMetadataChange}
       activeWorkspaceContext={activeWorkspaceContext}
       activeFileContextActivation={activeFileContextActivation}
@@ -2576,6 +2581,7 @@ export function ChatPane({
                 </div>
               ) : null}
               <ChatRows
+                offlineExample={offlineExample}
                 messages={displayMessages}
                 forkDividerBeforeId={forkDividerBeforeId}
                 forkDivider={forkOrigin && forkDividerBeforeId !== undefined ? (
@@ -3327,6 +3333,7 @@ type AppliedContextItem =
   | { kind: 'design-system'; title: string; system?: DesignSystemSummary };
 
 function ChatRows({
+  offlineExample,
   messages,
   forkDividerBeforeId,
   forkDivider,
@@ -3370,6 +3377,7 @@ function ChatRows({
   highlightedUserMessageId,
   linkedDirDecisionsByMessageId,
 }: {
+  offlineExample: boolean;
   messages: ChatMessage[];
   forkDividerBeforeId?: string | null;
   forkDivider?: ReactNode;
@@ -3526,6 +3534,7 @@ function ChatRows({
     }
     return (
       <AssistantMessage
+        offlineExample={offlineExample}
         message={m}
         linkedDirAccessDecisions={linkedDirDecisionsByMessageId.get(m.id)}
         inputPaths={item.inputPaths}

@@ -1,4 +1,5 @@
 import { PageRefreshButton } from './PageRefreshButton';
+import { useOpenVueGuide } from './vue-guide/VueGuide';
 // Team-edition entry navigation rail (Lovart/Manus-style labeled column).
 //
 // Structure — faithfully ported from the design demo
@@ -231,6 +232,7 @@ interface Props {
   open: boolean;
   /** KeepAlive entry shells stay mounted behind project/tool tabs; only the active entry surface may portal the global top-right cluster. */
   topRightActive?: boolean;
+  offlineExample?: boolean;
   /** Extra content for the floating top-right cluster, rendered LEFT of the
    *  account module (e.g. the DeepSeek campaign badge). */
   topRightSlot?: ReactNode;
@@ -594,6 +596,7 @@ export function EntryTopRightCluster({
   onSignedOut,
 }: EntryTopRightClusterProps) {
   const { t } = useI18n();
+  const openVueGuide = useOpenVueGuide();
   const canOpenDeveloperTools = typeof getOpenDesignHost()?.developerTools?.open === 'function';
   const [developerToolsError, setDeveloperToolsError] = useState<string | null>(null);
   const canForceReload = typeof getOpenDesignHost()?.browser?.forceReload === 'function';
@@ -1068,6 +1071,19 @@ export function EntryTopRightCluster({
                     >
                       <Icon name="settings" size={16} /> {t('entry.accountSettings')}
                     </button>
+                    {openVueGuide && (
+                      <button
+                        type="button"
+                        className="entry-nav-rail__menu-item"
+                        role="menuitem"
+                        onClick={() => {
+                          closeAccountMenu();
+                          openVueGuide();
+                        }}
+                      >
+                        <Icon name="help-circle" size={16} /> {t('vueGuide.name')}
+                      </button>
+                    )}
                     {canOpenDeveloperTools ? (
                       <button
                         type="button"
@@ -1325,6 +1341,7 @@ export function EntryNavRail({
   newProjectDisabled,
   open,
   topRightActive = true,
+  offlineExample = false,
   topRightSlot,
   context,
   billing,
@@ -1728,6 +1745,7 @@ export function EntryNavRail({
     },
     {
       workspaceContext: context,
+      enabled: !offlineExample,
       onActive: () => {
         void loadWorkspaceDirectory({ force: true });
       },
@@ -2095,6 +2113,7 @@ export function EntryNavRail({
           </>
         )}
      <TeamTreeSection
+       offlineExample={offlineExample}
        taskNavigation={(
          <PersonalFuncSection
            personalDropProps={personalDropProps}
@@ -2186,7 +2205,7 @@ export function EntryNavRail({
           item above is its opener). Signed-in mounts move into
           `EntryTopRightCluster` — account-gating both sides is what keeps
           exactly one panel (and one unread poller) alive. */}
-      {hasAccount ? null : (
+      {hasAccount || offlineExample ? null : (
         <MessageCenter
           hideTrigger
           returnFocusRef={messageCenterRailRef}

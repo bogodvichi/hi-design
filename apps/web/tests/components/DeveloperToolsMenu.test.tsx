@@ -538,3 +538,50 @@ describe('chat lock around a preparation', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 });
+
+describe('Vue preview from an agent turn', () => {
+  function agentView(streaming: boolean, vue = true) {
+    return <DeveloperToolsMenu taskId="task" conversationId="agent-preview" streaming={streaming}
+      assumedCapabilities={vue} onPrompt={onPrompt} onOpenPreview={onOpenPreview}
+      onOpenBuild={onOpenBuild} onError={onError} />;
+  }
+  const ready = () => Object.assign(state.preview, {
+    state: 'running', url: 'http://localhost:5173/spaces/B2-086', generation: 1,
+  });
+
+  it('opens a newly running service once while the agent is working, without a menu click', async () => {
+    const ui = render(agentView(false));
+    await settle();
+    ui.rerender(agentView(true));
+    await settle();
+    Object.assign(state.preview, { state: 'starting', generation: 1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(onOpenPreview).not.toHaveBeenCalled();
+    ready();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(onOpenPreview).toHaveBeenCalledWith(state.preview.url);
+    ui.rerender(agentView(false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(onOpenPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks for a fast launch on completion but leaves old previews and non-Vue tasks alone', async () => {
+    const ui = render(agentView(false));
+    await settle();
+    ui.rerender(agentView(true));
+    await settle();
+    ready();
+    ui.rerender(agentView(false));
+    await settle();
+    expect(onOpenPreview).toHaveBeenCalledWith(state.preview.url);
+    ui.unmount();
+    const reopened = render(agentView(true));
+    await settle();
+    reopened.rerender(agentView(false));
+    await settle();
+    reopened.rerender(agentView(true, false));
+    state.preview.generation++;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(onOpenPreview).toHaveBeenCalledTimes(1);
+  });
+});

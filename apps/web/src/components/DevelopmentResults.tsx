@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatMessage, DeveloperToolsStatus, ProjectFile } from '@open-design/contracts';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useT } from '../i18n';
@@ -143,50 +143,52 @@ export function DevelopmentResults({
       }
     }
   };
-  const single = Boolean(previewUrl) !== Boolean(outputFile);
-  const singleTitle = single ? t(outputFile ? 'developerTools.build.ready' : 'developerTools.localPreview') : undefined;
+  return <>
+    {renderFileSummary?.(outputFile)}
+    <DevelopmentResultList
+      preview={previewUrl ? {
+        name: previewUrl, statusText: canCheckPreview ? undefined : t('developerTools.previewUnavailable'),
+        openFile: () => void open('preview', previewUrl), openPending: opening === 'preview',
+        openDisabled: !canCheckPreview || !onOpenPreview,
+      } : null}
+      build={outputFile ? {
+        name: outputFile, size: buildAvailable && projectFile ? projectFile.size : undefined,
+        statusText: buildStatus, openFile: () => void open('build', outputFile),
+        openPending: opening === 'build', openDisabled: !canCheckBuild || !onOpenFile,
+        downloadUrl: buildAvailable && (fileStatus || projectFile)
+          ? projectFileUrl(taskId, outputFile, workspaceContext) : undefined,
+      } : null}
+      error={error}
+    />
+  </>;
+}
+
+type ResultRow = Omit<ComponentProps<typeof FileSummaryRow>, 'icon' | 'heading'>;
+
+// Pure presentation. The offline lesson must not poll the daemon or resolve
+// any real project files when it renders the same result cards.
+export function DevelopmentResultList({ preview, build, error }: {
+  preview?: ResultRow | null;
+  build?: ResultRow | null;
+  error?: string | null;
+}) {
+  const t = useT();
+  const single = Boolean(preview) !== Boolean(build);
+  const singleTitle = single ? t(build ? 'developerTools.build.ready' : 'developerTools.localPreview') : undefined;
   const title = singleTitle ?? t('developerTools.results');
-  const rows = (
-    <>
-      {previewUrl ? (
-        <FileSummaryRow
-          name={previewUrl}
-          icon="globe"
-          heading={singleTitle}
-          statusText={canCheckPreview ? undefined : t('developerTools.previewUnavailable')}
-          openFile={() => void open('preview', previewUrl)}
-          openPending={opening === 'preview'}
-          openDisabled={!canCheckPreview || !onOpenPreview}
-        />
-      ) : null}
-      {outputFile ? (
-        <FileSummaryRow
-          name={outputFile}
-          icon="file-code"
-          heading={singleTitle}
-          size={buildAvailable && projectFile ? projectFile.size : undefined}
-          statusText={buildStatus}
-          openFile={() => void open('build', outputFile)}
-          openPending={opening === 'build'}
-          openDisabled={!canCheckBuild || !onOpenFile}
-          downloadUrl={buildAvailable && (fileStatus || projectFile)
-            ? projectFileUrl(taskId, outputFile, workspaceContext) : undefined}
-        />
-      ) : null}
-    </>
-  );
+  const rows = <>
+    {preview && <FileSummaryRow {...preview} icon="globe" heading={singleTitle} />}
+    {build && <FileSummaryRow {...build} icon="file-code" heading={singleTitle} />}
+  </>;
   return (
-    <>
-      {renderFileSummary?.(outputFile)}
-      <section className="file-ops" data-testid="development-results" aria-label={title}>
-        {single ? rows : (
-          <>
-            <FileSummaryHeader title={title} icon="terminal" />
-            <ul className="file-ops-list">{rows}</ul>
-          </>
-        )}
-        {error ? <div className={styles.error} role="alert">{t('developerTools.resultUnavailable')}</div> : null}
-      </section>
-    </>
+    <section className="file-ops" data-testid="development-results" aria-label={title}>
+      {single ? rows : (
+        <>
+          <FileSummaryHeader title={title} icon="terminal" />
+          <ul className="file-ops-list">{rows}</ul>
+        </>
+      )}
+      {error ? <div className={styles.error} role="alert">{t('developerTools.resultUnavailable')}</div> : null}
+    </section>
   );
 }

@@ -104,7 +104,7 @@ import { agentDisplayName, exactAgentDisplayName } from "../utils/agentLabels";
 import { isApiProtocolAgentId } from "../utils/apiProtocol";
 import styles from "./AssistantMessage.module.css";
 import { filterImplicitProducedFiles } from "../produced-files";
-import { DevelopmentResults, type FocusDevelopmentResult } from './DevelopmentResults';
+import { DevelopmentResultList, DevelopmentResults, type FocusDevelopmentResult } from './DevelopmentResults';
 import type {
   AgentEvent,
   ChatAttachment,
@@ -310,6 +310,7 @@ function SkillPluginCandidateCard({
 }
 
 interface Props {
+  offlineExample?: boolean;
   message: ChatMessage;
   linkedDirAccessDecisions?: readonly LinkedDirAccessDecision[];
   inputPaths?: readonly string[] | undefined;
@@ -382,6 +383,7 @@ interface Props {
 // cheap.
 const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'message',
+  'offlineExample',
   'streaming',
   'projectId',
   'projectKind',
@@ -441,6 +443,7 @@ export const AssistantMessage = memo(AssistantMessageImpl, areAssistantMessagePr
  *   - status pills
  */
 function AssistantMessageImpl({
+  offlineExample,
   message,
   linkedDirAccessDecisions,
   inputPaths,
@@ -586,6 +589,7 @@ function AssistantMessageImpl({
     ],
     [displayedProduced, fileOps, linkedFiles, message.endedAt, message.startedAt, produced, projectId, streaming],
   );
+  const exampleResult = offlineExample ? message.developmentResults?.[0] : undefined;
   const renderFileSummary = (compiledOutput?: string) => {
     const outputPath = compiledOutput && normalizeTouchedPath(compiledOutput);
     const root = projectResolvedDir && normalizeTouchedPath(projectResolvedDir).replace(/\/+$/, "");
@@ -904,6 +908,15 @@ function AssistantMessageImpl({
             onOpenFile={onRequestOpenCompiledFile ?? onRequestOpenFile}
             onOpenPreview={onRequestOpenPreview}
             onFocusExistingResult={onFocusDevelopmentResult}
+          />
+        ) : exampleResult ? (
+          <DevelopmentResultList
+            preview={exampleResult.kind === 'preview' ? {
+              name: exampleResult.url, openFile: () => onRequestOpenPreview?.(exampleResult.url),
+            } : null}
+            build={exampleResult.kind === 'build' && exampleResult.build.outputFile ? {
+              name: exampleResult.build.outputFile, openFile: () => void onRequestOpenCompiledFile?.(exampleResult.build.outputFile),
+            } : null}
           />
         ) : renderFileSummary()}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (

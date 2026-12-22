@@ -50,6 +50,7 @@ export interface TeamFolder {
 }
 
 interface Props {
+  offlineExample?: boolean;
   taskNavigation?: ReactNode;
   /** Workspace directory items (teams). Falls back to a mock entry when empty. */
   workspaceItems: readonly WorkspaceDirectoryItem[];
@@ -74,6 +75,7 @@ interface Props {
 }
 
 interface TeamNodeProps {
+  offlineExample?: boolean;
   team: WorkspaceDirectoryItem;
   activeTeamId?: string;
   activeFolderId?: string;
@@ -87,6 +89,7 @@ interface TeamNodeProps {
 }
 
 function TeamNode({
+  offlineExample,
   team,
   activeTeamId,
   activeFolderId,
@@ -108,8 +111,8 @@ function TeamNode({
 
   // Persist expanded/collapsed state to localStorage so it survives reloads.
   useEffect(() => {
-    saveExpanded(team.workspaceId, expanded);
-  }, [team.workspaceId, expanded]);
+    if (!offlineExample) saveExpanded(team.workspaceId, expanded);
+  }, [team.workspaceId, expanded, offlineExample]);
 
   // Auto-expand the team node when the route lands on a folder inside this
   // team, so the selected folder node is visible without a manual click.
@@ -147,6 +150,7 @@ function TeamNode({
   // expanded to get fresh data before showing the folder list.
   const didInitialFetch = useRef(false);
   useEffect(() => {
+    if (offlineExample) return;
     let cancelled = false;
     const loadFolders = async () => {
       if (expanded) setFoldersLoading(true);
@@ -186,7 +190,7 @@ function TeamNode({
       cancelled = true;
       window.removeEventListener('hdw:folders-updated', onFoldersUpdated);
     };
-  }, [team.workspaceId, expanded]);
+  }, [team.workspaceId, expanded, offlineExample]);
 
   useEffect(() => {
     if (editing && inputRef.current) {
@@ -631,6 +635,7 @@ function SkeletonRow({ folder = false }: { folder?: boolean } = {}) {
 }
 
 export function TeamTreeSection({
+  offlineExample,
   taskNavigation,
   workspaceItems,
   activeTeamId,
@@ -683,6 +688,7 @@ export function TeamTreeSection({
           <div className={styles.projectList}>
             {items.map((team) => (
               <TeamNode
+                offlineExample={offlineExample}
                 key={team.workspaceId}
                 team={team}
                 activeTeamId={activeTeamId}

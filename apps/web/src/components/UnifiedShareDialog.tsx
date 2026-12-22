@@ -47,6 +47,8 @@ interface CommunityPublishResult {
 }
 
 interface UnifiedShareDialogProps {
+  /** Local lesson only. All delivery actions end the simulation without publishing. */
+  example?: { url: string; recipient: string; finish: () => void };
   portalHost?: HTMLElement | null;
   projectId: string;
   workspaceId: string;
@@ -95,6 +97,7 @@ function extractShareUrl(data: unknown, publicBase: string): string {
 }
 
 export function UnifiedShareDialog({
+  example,
   portalHost,
   projectId,
   workspaceId,
@@ -118,7 +121,7 @@ export function UnifiedShareDialog({
   const effectiveWorkspaceId =
     workspaceContext?.workspaceId.trim() || workspaceId.trim();
   const [activeTab, setActiveTab] = useState<ShareTab>(
-    canPublishToCommunity ? 'community' : canShareFile ? 'file' : 'link',
+    example ? 'link' : canPublishToCommunity ? 'community' : canShareFile ? 'file' : 'link',
   );
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -133,12 +136,12 @@ export function UnifiedShareDialog({
   const [publishResult, setPublishResult] = useState<CommunityPublishResult | null>(null);
 
   // Share link state
-  const [shareLink, setShareLink] = useState('');
+  const [shareLink, setShareLink] = useState(example?.url ?? '');
   const [linkLoading, setLinkLoading] = useState(false);
   const [linkGenerating, setLinkGenerating] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [linkRevoking, setLinkRevoking] = useState(false);
-  const canRevoke = canGenerateLink && canRevokeLink;
+  const canRevoke = !example && canGenerateLink && canRevokeLink;
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
@@ -186,7 +189,7 @@ export function UnifiedShareDialog({
 
  // Fetch share link when the link tab is activated
   useEffect(() => {
-    if (activeTab !== 'link') return;
+    if (example || activeTab !== 'link') return;
     let cancelled = false;
     const controller = new AbortController();
     setLinkLoading(true);
@@ -224,7 +227,7 @@ export function UnifiedShareDialog({
       cancelled = true;
       controller.abort();
     };
-  }, [activeTab, effectiveWorkspaceId, projectId, workspaceContext]);
+  }, [activeTab, effectiveWorkspaceId, example, projectId, workspaceContext]);
 
   const canPublish = useMemo(
     () => communityTitle.trim().length > 0 && !publishing && !publishResult,
@@ -403,7 +406,7 @@ export function UnifiedShareDialog({
 
   const tabs: { id: ShareTab; label: string; icon: string }[] = [
     ...(canPublishToCommunity
-      ? [{ id: 'community' as const, label: t('share.tabCommunity'), icon: 'global-line' }]
+      ? [{ id: 'community' as const, label: t(example ? 'fileViewer.shareToCommunity' : 'share.tabCommunity'), icon: 'global-line' }]
       : []),
     ...(canShareFile
       ? [{ id: 'file' as const, label: t('share.tabFile'), icon: 'group-line' }]
@@ -438,12 +441,13 @@ const footerActionDisabled =
   activeTab === 'community'
     ? !canPublish
     : activeTab === 'file'
-      ? shareRecipients.length === 0 || shareSubmitting || shareSuccess
+      ? (!example && shareRecipients.length === 0) || shareSubmitting || shareSuccess
       : activeTab === 'link'
         ? linkLoading || runtimeConfigLoading || linkGenerating || sharingToTeam
         : false;
 
  function handleFooterAction() {
+   if (example) return example.finish();
    if (activeTab === 'community' && !publishResult) {
      void handlePublish();
    } else if (activeTab === 'file' && !shareSuccess) {
@@ -518,7 +522,7 @@ const footerActionDisabled =
      title={t('share.dialogTitle', { name: projectName })}
      onClose={onClose}
      bodyRef={bodyRef}
-     action={activeTab !== 'link' || canGenerateLink
+     action={activeTab !== 'link' || (!example && canGenerateLink)
        ? { label: footerActionLabel, disabled: footerActionDisabled, onClick: handleFooterAction }
        : undefined}
      secondaryAction={vueGateSharePending
@@ -596,20 +600,21 @@ const footerActionDisabled =
              <span data-dialog-part="label" className={styles.fieldLabel}>
                {t('sharedSpace.shareDialogRecipientLabel')}
              </span>
-             <PersonPicker
+             {example ? <Input readOnly value={example.recipient} /> : <PersonPicker
                selected={shareRecipients}
                onChange={setShareRecipients}
                multiple
                placeholder={t('sharedSpace.shareDialogRecipientPlaceholder')}
                excludeEmails={excludeEmails}
-             />
+             />}
            </label>
            {shareError && <p className={styles.error}>{shareError}</p>}
          </div>
        )}
 
        {activeTab === 'link' && (
-         <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
+         <ShareLinkPanel url={shareLink} hint={t(example ? 'vueGuide.demoLink' : 'share.linkHint')}
+           simulateCopy={example?.finish}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
            onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />

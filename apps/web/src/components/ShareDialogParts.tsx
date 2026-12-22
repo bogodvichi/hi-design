@@ -38,7 +38,7 @@ export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef,
             <span>{secondaryAction.label}</span>
           </Button>
         ) : null}
-        {action ? <Button onClick={action.onClick} disabled={action.disabled} className={styles.footerAction}>
+        {action ? <Button data-share-confirm="" onClick={action.onClick} disabled={action.disabled} className={styles.footerAction}>
           {action.label}
         </Button> : null}
       </DialogFooter>
@@ -73,7 +73,8 @@ export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onCon
     busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }: {
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke, simulateCopy }: {
+  simulateCopy?: () => void;
   url?: string;
   hint: string;
   emptyHint?: string;
@@ -88,6 +89,7 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }
 
   async function copy() {
     if (!url) return;
+    if (simulateCopy) return simulateCopy();
     const success = await copyToClipboard(url);
     notifyToast({ message: t(success ? 'feedback.copied' : 'feedback.copyFailed'), tone: success ? 'success' : 'error' });
     if (success) {
@@ -106,9 +108,9 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }
       : url ? <>
         <div className={styles.copyRow}>
           <Input aria-label={t('share.linkLabel')} readOnly value={url} className={styles.linkInput} />
-          <Button onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
+          <Button data-guide-copy={simulateCopy ? '' : undefined} onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
         </div>
-        <div className={styles.linkActions}>
+        {!simulateCopy && <div className={styles.linkActions}>
           <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
             {t('share.openPreview')}
             <RemixIcon name="external-link-line" size={14} />
@@ -119,7 +121,7 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }
               <Icon name="unlink" size={14} aria-hidden />
             </button>
           ) : null}
-        </div>
+        </div>}
       </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
   </div>;
 }
