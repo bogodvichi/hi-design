@@ -145,7 +145,12 @@ export type DeveloperToolsAction = (
   | { action: 'prompt-preview' | 'prompt-build' }
   | { action: 'stop-build' }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
-  | { action: 'begin-build'; file: string; sourceFile: string; buildId: string }
+  /**
+   * `volatile` declares source-root-relative paths the compilation itself is
+   * allowed to write. They are excluded from input capture and staleness
+   * checks, and must stay untracked in the source repository.
+   */
+  | { action: 'begin-build'; file: string; sourceFile: string; buildId: string; volatile?: string[] }
   | { action: 'set-build-output'; buildId: string; file: string }
   | { action: 'use-build' }
   | { action: 'attach-preview'; url: string }

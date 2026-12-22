@@ -9,12 +9,22 @@ import { pathContains } from '@open-design/platform';
 import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, TaskBrowserResponse } from '@open-design/contracts';
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
-import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, COMPILED_ARTIFACT_RECEIPT_FILE as RECEIPT } from '../artifact-output-dirs.js';
+import {
+  ARTIFACT_OUTPUT_DIRECTORY_NAMES, COMPILED_ARTIFACT_INPUTS_FILE as INPUTS,
+  COMPILED_ARTIFACT_RECEIPT_FILE as RECEIPT,
+} from '../artifact-output-dirs.js';
 import { isTaskTempFilePath, readTaskTempFilePaths } from '../task-temp-files.js';
+import {
+  collectSourceInputs, diffSourceInputs, hashInputFile, isIgnoredBuildSourceFile, isVolatilePath,
+  MAX_HASHED_INPUT_BYTES, normalizeVolatilePaths, parseCapturedSourceInputs, serializeCapturedSourceInputs,
+  sourceInputStatDigest, statFingerprint,
+  type CapturedSourceInputs, type SourceInputDiff,
+} from './compiled-input-inventory.js';
 
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
 const execFileAsync = promisify(execFile);
+const MAX_REPORTED_INPUT_PATHS = 20;
 type SavedRecipe = {
   buildId: string;
   recipe: BuildRecipe;
@@ -34,6 +44,40 @@ type Receipt = {
 };
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
+}
+/** Changed paths reported through the API so an agent can fix the exact inputs. */
+type CompiledArtifactInputsChangedDetails = {
+  changed: string[];
+  added: string[];
+  removed: string[];
+  total: number;
+  truncated: boolean;
+};
+export class CompiledArtifactInputsChangedError extends Error {
+  readonly code = 'COMPILED_ARTIFACT_INPUTS_CHANGED';
+  readonly details: CompiledArtifactInputsChangedDetails;
+  constructor(diff: SourceInputDiff) {
+    const groups = [
+      ['modified', diff.changed], ['added', diff.added], ['removed', diff.removed],
+    ] as const;
+    const total = diff.changed.length + diff.added.length + diff.removed.length;
+    const truncated = total > MAX_REPORTED_INPUT_PATHS;
+    let budget = MAX_REPORTED_INPUT_PATHS;
+    const listed = groups.filter(([, paths]) => paths.length > 0).map(([label, paths]) => {
+      const shown = paths.slice(0, Math.max(budget, 0));
+      budget -= shown.length;
+      const rest = paths.length - shown.length;
+      return `${shown.length} ${label}: ${shown.join(', ')}${rest > 0 ? ` (+${rest} more)` : ''}`;
+    });
+    super(`Build inputs changed while compiling (${listed.join('; ')}); begin a new build after preparing source and configuration`);
+    this.details = {
+      changed: diff.changed.slice(0, MAX_REPORTED_INPUT_PATHS),
+      added: diff.added.slice(0, MAX_REPORTED_INPUT_PATHS),
+      removed: diff.removed.slice(0, MAX_REPORTED_INPUT_PATHS),
+      total,
+      truncated,
+    };
+  }
 }
 const locks = new Map<string, Promise<unknown>>();
 const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
@@ -299,32 +343,66 @@ export async function previousBuildRecipe(root: string, conversationId: string, 
   catch { /* The working directory or a recorded config may have moved. */ }
   return { recipe: saved.recipe, sourceFile: saved.sourceFile, outputFile: saved.outputFile, changed };
 }
-/**
- * Build receipts fingerprint file metadata (path, size, mtime) instead of file
- * contents. One stat-only walk costs the same for a small task and for a
- * multi-gigabyte repository, so receipts carry no inventory budget; an edit
- * that keeps both size and mtime stays as invisible here as it is to Git's index.
- */
-const statFingerprint = (name: string, info: { size: number; mtimeMs: number }) => `${name}\0${info.size}\0${info.mtimeMs}\0`;
-/** Preview launch setup is runtime state, not evidence that a compiled deliverable changed. */
-const isIgnoredBuildSourceFile = (name: string) => path.basename(name) === 'preview.config.json';
+async function sourceDigest(root: string, outputFile: string, volatile?: readonly string[]): Promise<string> {
+  return sourceInputStatDigest(await collectSourceInputs(root, { outputFile, volatile }));
+}
 
-async function sourceDigest(root: string, outputFile: string): Promise<string> {
-  const hash = createHash('sha256');
-  const tempFilePaths = await readTaskTempFilePaths(root);
-  async function walk(dir: string, prefix: string) {
-    for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      const name = prefix ? `${prefix}/${item.name}` : item.name;
-      if (item.name.startsWith('.') && !item.name.startsWith('.env') || item.name.endsWith('.artifact.json')
-        || name === outputFile || item.isSymbolicLink()
-        || item.isDirectory() && (isIgnoredProjectDirName(item.name) || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)
-          || item.name === 'coverage')) continue;
-      const full = path.join(dir, item.name);
-      if (item.isDirectory()) await walk(full, name);
-      else if (item.isFile() && !isIgnoredBuildSourceFile(name) && !isTaskTempFilePath(name, tempFilePaths)) hash.update(statFingerprint(name, await lstat(full)));
-    }
+function pathKey(value: string) {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Volatile paths are excluded from every input comparison, so they may only
+ * name files the repository does not track. Without that gate a declared path
+ * would hide real source edits from the staleness contract.
+ */
+async function assertVolatilePathsUntracked(sourceRoot: string, volatile: readonly string[]) {
+  if (!volatile.length) return;
+  let tracked: string;
+  try {
+    ({ stdout: tracked } = await execFileAsync('git', ['--literal-pathspecs', 'ls-files', '-z', '--', ...volatile], {
+      cwd: sourceRoot, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+    }));
+  } catch {
+    throw new Error('volatile paths require a Git source root; declare them only inside a linked Git branch checkout');
   }
-  await walk(root, ''); return hash.digest('hex');
+  if (tracked.trim()) {
+    throw new Error(`volatile paths must be untracked in the source repository: ${tracked.split('\0').filter(Boolean).slice(0, MAX_REPORTED_INPUT_PATHS).join(', ')}`);
+  }
+}
+
+async function writeCapturedInputs(root: string, captured: CapturedSourceInputs) {
+  const temporary = path.join(root, `${INPUTS}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, serializeCapturedSourceInputs(captured));
+    await renameBuildPath(temporary, path.join(root, INPUTS));
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * The newest captured inventory, or null when it belongs to another build or
+ * another source root. Callers fall back to the legacy metadata comparison,
+ * which is stricter: it also reacts to files that were only touched.
+ */
+async function readCapturedInputs(root: string, buildId: string, sourceRoot: string): Promise<CapturedSourceInputs | null> {
+  try {
+    const file = path.join(root, INPUTS);
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > MAX_HASHED_INPUT_BYTES) return null;
+    const captured = parseCapturedSourceInputs(await readFile(file, 'utf8'));
+    if (!captured || captured.buildId !== buildId) return null;
+    return pathKey(await realpath(sourceRoot)) === pathKey(captured.sourceRoot) ? captured : null;
+  } catch {
+    return null;
+  }
+}
+
+function inputsDiffer(diff: SourceInputDiff) {
+  return diff.changed.length > 0 || diff.added.length > 0 || diff.removed.length > 0;
 }
 
 /** Validate that an HTML artifact can be opened directly with file://. */
@@ -471,7 +549,12 @@ function isEnvironmentSourcePath(relative: string) {
     && !name.endsWith('.artifact.json') && name !== RECEIPT;
 }
 
-async function runnerDirtyDigest(root: string): Promise<string | null> {
+/**
+ * Fingerprint the runner's dirty files by content. A compiler that rewrites a
+ * file it already modified changes its mtime without changing the tree, and a
+ * metadata digest would report that as a changed build environment.
+ */
+async function runnerDirtyDigest(root: string, volatile: readonly string[] = []): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('git', [
       '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
@@ -481,22 +564,24 @@ async function runnerDirtyDigest(root: string): Promise<string | null> {
     for (const record of stdout.split('\0')) {
       if (!record) continue;
       const relative = record.slice(3);
-      if (!relative || !isEnvironmentSourcePath(relative)) continue;
+      if (!relative || !isEnvironmentSourcePath(relative) || isVolatilePath(relative, volatile)) continue;
       hash.update(record).update('\0');
       const file = path.resolve(root, ...relative.split('/'));
       const info = await lstat(file).catch(() => null);
-      if (info?.isFile()) hash.update(statFingerprint(relative, info));
+      if (!info?.isFile()) continue;
+      const contentHash = await hashInputFile(file, info.size);
+      hash.update(contentHash === null ? statFingerprint(relative, info) : `${relative}\0${info.size}\0${contentHash}\0`);
     }
     return hash.digest('hex');
   } catch { return null; }
 }
 
-async function runnerEnvironment(sourceRoot: string): Promise<BuildEnvironment> {
+async function runnerEnvironment(sourceRoot: string, volatile: readonly string[] = []): Promise<BuildEnvironment> {
   const root = await realpath(sourceRoot);
   const revision = await execFileAsync('git', ['--literal-pathspecs', 'rev-parse', '--verify', 'HEAD^{commit}'], {
     cwd: root, windowsHide: true, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout.trim()).catch(() => null);
-  return { kind: 'runner', revision, dirtyDigest: await runnerDirtyDigest(root) };
+  return { kind: 'runner', revision, dirtyDigest: await runnerDirtyDigest(root, volatile) };
 }
 
 function sameBuildEnvironment(left?: BuildEnvironment, right?: BuildEnvironment) {
@@ -620,9 +705,11 @@ export async function abandonCompiledArtifact(root: string, conversationId: stri
 export async function beginCompiledArtifact(
   root: string,
   conversationId: string,
-  input?: { file: string; sourceFile: string; buildId?: string; runId?: string },
+  input?: { file: string; sourceFile: string; buildId?: string; runId?: string; volatile?: readonly string[] },
   sourceRoot?: string,
 ) {
+  const volatile = normalizeVolatilePaths(input?.volatile);
+  let captureRoot: string | undefined;
   if (input) {
     const source = await compiledArtifactPath(sourceRoot ?? root, input.sourceFile);
     if (!(await lstat(source)).isFile()) throw new Error('Source entry must be a regular file');
@@ -634,13 +721,19 @@ export async function beginCompiledArtifact(
       throw new Error('Compiled output must be copied into the task directory');
     }
     const file = path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/');
-    input = { ...input, sourceFile: path.relative(await realpath(sourceRoot ?? root), source).split(path.sep).join('/'),
+    captureRoot = await realpath(sourceRoot ?? root);
+    input = { ...input, sourceFile: path.relative(captureRoot, source).split(path.sep).join('/'),
       file: assertCompiledOutputFile(file) };
+    if (isVolatilePath(input.sourceFile, volatile) || isVolatilePath(input.file, volatile)) {
+      throw new Error('volatile paths must not cover the source entry or the compiled output');
+    }
+    await assertVolatilePathsUntracked(captureRoot, volatile);
   }
-  const captured = input ? await sourceDigest(sourceRoot ?? root, input.file) : null;
+  const capturedInputs = input ? await collectSourceInputs(captureRoot!, { outputFile: input.file, volatile }) : null;
+  const captured = capturedInputs ? sourceInputStatDigest(capturedInputs) : null;
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
-  const environment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
-  return mutate(root, receipt => {
+  const environment = runnerRoot ? await runnerEnvironment(runnerRoot, volatile) : undefined;
+  return mutate(root, async receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
@@ -663,7 +756,11 @@ export async function beginCompiledArtifact(
     if (runnerRoot && input?.runId) {
       (receipt.runnerChecks ??= Object.create(null))[build.id] = { runId: input.runId, attempt: randomUUID() };
     }
-    receipt.builds[conversationId] = build; return build;
+    receipt.builds[conversationId] = build;
+    if (capturedInputs && captureRoot) {
+      await writeCapturedInputs(root, { buildId: build.id, sourceRoot: captureRoot, volatile, files: capturedInputs });
+    }
+    return build;
   });
 }
 
@@ -784,14 +881,26 @@ export async function completeCompiledArtifact(
       ...(sourceRoot ? { sourceRoot } : {}),
       configDigest: await recipeConfigDigest(root, recipe, sourceRoot) };
   }
-  const input = await sourceDigest(sourceRoot ?? root, relative);
+  const capturedInputs = await readCapturedInputs(root, buildId, sourceRoot ?? root);
+  const currentInputs = await collectSourceInputs(sourceRoot ?? root, {
+    outputFile: relative, volatile: capturedInputs?.volatile, baseline: capturedInputs?.files,
+  });
+  const input = sourceInputStatDigest(currentInputs);
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
-  const currentEnvironment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
+  const currentEnvironment = runnerRoot ? await runnerEnvironment(runnerRoot, capturedInputs?.volatile ?? []) : undefined;
   return mutate(root, async receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
     if (!build.inputCaptured) throw new Error('Capture inputs with begin-build before compiling or verifying this artifact');
-    if (build.inputCaptured && (build.sourceDigest !== input || build.outputFile !== relative || build.sourceFile !== sourceRelative)) {
+    if (build.outputFile !== relative || build.sourceFile !== sourceRelative) {
+      throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
+    }
+    if (capturedInputs) {
+      // Timestamps alone never fail a registration: a compiler that rewrites a
+      // file with identical bytes leaves the captured inputs current.
+      const diff = diffSourceInputs(capturedInputs.files, currentInputs);
+      if (inputsDiffer(diff)) throw new CompiledArtifactInputsChangedError(diff);
+    } else if (build.sourceDigest !== input) {
       throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
     }
     if (build.environment?.kind === 'runner' && runnerRoot && currentEnvironment
@@ -838,19 +947,30 @@ export async function verifyCompiledArtifact(
   }
   if (build.status !== 'ready') return build;
   const registeredSourceRoot = saved?.sourceRoot ?? (await records(root)).sourceRoots?.[build.id];
-  const sourceMtime = inventory?.sourceMtime
-    ?? await latestSourceMtime(sourceRoot ?? registeredSourceRoot ?? root, build.outputFile);
-  const compiledAt = build.completedAt ?? build.startedAt;
-  if (sourceIsNewer(sourceMtime, compiledAt)) {
-    return { ...build, status: 'stale', error: 'Source files changed since the last compilation' };
-  }
-  if (build.sourceDigest !== null) {
+  const sourceTree = sourceRoot ?? registeredSourceRoot ?? root;
+  const stale: CompiledArtifactBuild = { ...build, status: 'stale', error: 'Source files changed since the last compilation' };
+  let comparedAgainstCapture = false;
+  const captured = await readCapturedInputs(root, build.id, sourceTree);
+  if (captured) {
     try {
-      const currentSourceDigest = await sourceDigest(sourceRoot ?? registeredSourceRoot ?? root, build.outputFile);
-      if (currentSourceDigest !== build.sourceDigest) {
-        return { ...build, status: 'stale', error: 'Source files changed since the last compilation' };
-      }
-    } catch { /* Timestamp comparison remains authoritative when source inventory cannot be hashed. */ }
+      const current = await collectSourceInputs(sourceTree, {
+        outputFile: build.outputFile, volatile: captured.volatile, baseline: captured.files,
+      });
+      // Only a content difference makes a registered build stale; a touched
+      // file whose bytes are unchanged keeps the artifact current.
+      if (inputsDiffer(diffSourceInputs(captured.files, current))) return stale;
+      comparedAgainstCapture = true;
+    } catch { /* Fall back to the legacy comparison when the captured tree cannot be walked. */ }
+  }
+  if (!comparedAgainstCapture) {
+    const sourceMtime = inventory?.sourceMtime ?? await latestSourceMtime(sourceTree, build.outputFile);
+    const compiledAt = build.completedAt ?? build.startedAt;
+    if (sourceIsNewer(sourceMtime, compiledAt)) return stale;
+    if (build.sourceDigest !== null) {
+      try {
+        if (await sourceDigest(sourceTree, build.outputFile) !== build.sourceDigest) return stale;
+      } catch { /* Timestamp comparison remains authoritative when source inventory cannot be hashed. */ }
+    }
   }
   try {
     await readFile(await compiledArtifactPath(root, build.outputFile));

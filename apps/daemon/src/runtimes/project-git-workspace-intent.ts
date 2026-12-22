@@ -58,3 +58,15 @@ export function shouldPrepareProjectGitWorkspace(input: {
   return detectProjectGitWorkspaceIntent(latest, extractUserAuthoredSignalText(message))
     || ((CONTEXTUAL_EDIT_ZH.test(latest) || CONTEXTUAL_EDIT_EN.test(latest)) && hasProjectEditTarget(input.context));
 }
+
+/**
+ * A runner is a disposable per-task execution environment. Repository reads
+ * and source edits use the shared Git object cache plus the sparse task
+ * worktree, so only operations that must execute repository code require the
+ * platform to prepare one.
+ */
+export function shouldPrepareProjectGitRuntimeRunner(input: {
+  developmentAction?: unknown;
+}): boolean {
+  return input.developmentAction === 'preview' || input.developmentAction === 'build';
+}

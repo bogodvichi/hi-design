@@ -11,6 +11,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -263,9 +264,9 @@ export function renderProjectGitWorktreeHint(
     'Task directory boundary (system rule): the task directory is a sparse Git worktree, not a repository checkout. It may contain only repository files modified by this task, build outputs, and other artifacts produced by this task conversation. Never fetch, clone, checkout, merge, or pull repository code into the task directory as a working tree, and never populate base repository files there. Never run dependency installation, compilation, build, preview, or development-server commands in the task directory.',
     'For ordinary questions, copywriting, or summaries, do not initialize a Git workspace and do not run Vue inspection.',
     'Judge the user\'s actual intent before repository work; mentioning Git, Vue, a repository, or a file is not by itself a request to use the workspace.',
-    'An explicit Git operation (fetch, commit, push, status, diff, log, or remote check) always requires the task worktree: initialize it first if needed, then reuse it. Use git fetch rather than raw git pull when integrating commits into the task worktree HEAD. A managed runner refresh uses `od project git pull <projectId> --json` (with the current workspace flags when required) and never populates base repository files in the task directory.',
+    'An explicit Git operation (fetch, commit, push, status, diff, log, or remote check) always requires the task worktree: initialize it first if needed, then reuse it. Use git fetch rather than raw git pull when integrating commits into the task worktree HEAD. Use the managed `od project git pull <projectId> --json` command (with the current workspace flags when required) for the freshness refresh; it never populates base repository files in the task directory and never creates a runner.',
     'Prepare or use the Git workspace only when the user asks for repository work such as reading code, editing files, building, previewing, committing, or pushing. Reuse the already prepared workspace within the conversation.',
-    'Repository freshness rule (system rule): when the user asks to generate, edit, build, preview, or otherwise produce repository-backed work, or when repository code, configuration, or resources are genuinely required to answer or act, proactively run the managed `od project git pull <projectId> --json` once before reading or using repository context. Include the current workspace flags when required. Do not pull for conversation-only requests that do not need repository content, and do not repeat a successful pull within the same task flow unless the user asks or a later Git operation requires it.',
+    'Repository freshness rule (system rule): when the user asks to generate, edit, build, preview, or otherwise produce repository-backed work, or when repository code, configuration, or resources are genuinely required to answer or act, proactively run the managed `od project git pull <projectId> --json` once before reading or using repository context. Include the current workspace flags when required. The managed pull refreshes the shared object cache for the linked branch and updates only this task\'s runner when that runner already exists; it never creates a runner and never updates another task\'s runner. Do not pull for conversation-only requests that do not need repository content, and do not repeat a successful pull within the same task flow unless the user asks or a later Git operation requires it.',
     'Multiple tasks may target the same linked branch. Do not create, switch to, or push a temporary task branch.',
     'Before staging anything, fetch the linked branch and check whether its remote tip is already integrated into HEAD. If it is not, inspect the incoming changed paths and integrate those commits with a normal merge, resolving conflicts without discarding task outputs or user changes. Do not rebase. If local changes block the merge, first preserve them in a local task commit. If integration or verification cannot be completed safely, stop, report the affected paths, and do not push.',
     'Stage and commit task outputs on HEAD only when the user explicitly asks you to commit.',
@@ -273,23 +274,27 @@ export function renderProjectGitWorktreeHint(
     `Push only the committed HEAD to the linked branch with \`git push origin HEAD:refs/heads/${branch}\`. Never use force, force-with-lease, or another destructive remote update.`,
     'Do not attempt destructive Git cleanup or discard commands: git clean, git reset --hard, git checkout, git restore, git rm, git stash, git pull, or shell deletion of task output.',
     `Your current working directory is the task repository root for project ${JSON.stringify(projectId)}.`,
-    'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Inspect the linked-branch runtime checkout first, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
+    'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Read that structure from the committed Git objects exposed through this task worktree, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
     'Do not impose a parallel output structure or dump generated outputs into the task root merely because it is the writable root. Augment the existing source, app, pages, components, assets, docs, scripts, tests, and generated-output directories. Create a new directory only when it follows an established repository pattern or no suitable existing location exists. Use the task root only for a standalone preview, a repository-root file, or when no suitable existing convention exists.',
     'When a new deliverable references an existing repository resource such as an image, font, icon, stylesheet, script, or data/config file, copy that resource into the task worktree at the relative path required by the deliverable. Preserve or consistently update relative references so they resolve inside the task output for platform preview; do not point only to the repository runtime checkout or another path outside the task directory.',
     'Write every user-facing deliverable in this directory or one of its subdirectories.',
     'This includes assets, generated media, reports, source files, and intermediate outputs. Never write deliverables to a parent directory or a sibling task.',
     'The only reserved root paths are daemon-owned Git metadata in .git, local snapshots in .file-versions, and process storage in .od-process; none is a deliverable location.',
     'The task worktree starts sparse and has no checked-out base files; do not infer repository structure from the task root. Do not create or use a .hidesign subdirectory.',
+    'Repository context rule (system rule): repository context is the shared Git object cache exposed through this task worktree\'s Git metadata plus the task-owned files in the sparse task directory. A runner is not required to read repository code, configuration, or resources.',
+    `Read the complete committed tree and blobs with read-only Git object commands from the task directory, such as \`git ls-tree -r --name-only <revision>\`, \`git show <revision>:<path>\`, \`git cat-file\`, and \`git grep <pattern> <revision> -- <path>\`. After a managed pull, use \`refs/remotes/origin/${branch}\` for the latest fetched origin revision and \`HEAD\` for the task baseline or local commits. Never infer that a base file is missing from the repository merely because the sparse task directory does not contain it.`,
+    'Do not manually checkout, clone, pull, or materialize base repository files into the task directory merely to read context. Do not create or request a runner for repository reading or source editing; the platform prepares one only when an operation must execute repository code, such as preview or build.',
+    'Repository source edit rule (system rule): write each changed or added repository file to the task directory at its exact repository-relative path. Do not write a source change only to a runner. When this task already has a runner, the daemon mirrors task-directory changes into it automatically; when it does not, leave runner creation to the platform, which prepares and synchronizes it before preview or build.',
     ...(runtimeRoot ? [
-      `This task has its own runner at ${JSON.stringify(runtimeRoot)} (git-context-cache/<repoKey>/runners/<branchHash>/<projectId>).`,
-      'The runner is both the runtime environment and the repository context source: it is a full checkout of the linked branch, so inspect repository structure and reference files there. It is writable and belongs to this task only; never write to another task\'s runner.',
+      `This task already has its own runner at ${JSON.stringify(runtimeRoot)} (git-context-cache/<repoKey>/runners/<branchHash>/<projectId>).`,
+      'The runner is an execution environment, not the repository context source. Use it only for dependency installation, compilation, builds, previews, and development servers; read repository context from the shared object cache plus the task directory. It is a full checkout for execution, belongs to this task only, and must never be created or recreated manually. Never read or write another task\'s runner.',
       'The runner is the only place where you may run dependency installation, compilation, builds, previews, and development servers. Never run those commands in the task directory.',
       'The runner is a Git worktree created from this task worktree\'s HEAD, so local commits are included. The daemon mirrors task-directory changes into the runner automatically: modified, added, and untracked files, including uncommitted changes, are copied at the same relative paths, and tracked deletions are mirrored too. Do not copy task files into the runner manually, and do not treat files that are merely absent from the sparse task worktree as deletions. Run install, build, and preview commands from the runner.',
       'After compiling in the runner, build registration mirrors the runner\'s root `preview-dist` directory into the task directory. Compiled deliverables always live in `preview-dist/index.html` at the task root; `dist`, `build`, and `output` are ordinary files, so redirect the build output into `preview-dist` through the build configuration, command-line arguments, or environment variables. The runner is a runtime and build environment, never the delivery location; do not leave compiled results only there.',
       'The runner belongs to this task only. Never write to another task\'s runner. If the same repository branch needs more than one service, run each service from its actual subdirectory inside this task\'s runner. When isolation is required, create another dedicated service subdirectory inside the runner and keep that copy in sync with the task directory yourself; the daemon mirrors the runner root automatically. Never create a service directory inside the task directory.',
-      'The daemon refreshes the runner to the latest origin code when the task is activated and on every managed pull. It first attempts an automatic three-way merge for paths this task changed. Only task-modified paths are merged or updated in the task directory; a refresh never adds new repository files there and never deletes task files. A repository deletion leaves an existing task-owned path behind as an uncommitted task change, and untouched paths are never written back or deleted.',
+      'The platform prepares or refreshes this task\'s runner to the latest origin code before preview or build and refreshes it on every managed pull while it already exists. Managed Git operations never create a runner and never update another task\'s runner. A refresh first attempts an automatic three-way merge for paths this task changed. Only task-modified paths are merged or updated in the task directory; a refresh never adds new repository files there and never deletes task files. A repository deletion leaves an existing task-owned path behind as an uncommitted task change, and untouched paths are never written back or deleted.',
       'Runner conflict rule (system rule): `od project git pull <projectId> --json` returns HTTP 409 with `GIT_RUNNER_CONFLICT` and exact unresolved paths in `error.details.runnerRefresh.runner.conflictedPaths` (the nested refresh field is `runnerRefresh.runner.conflictedPaths`). The daemon has already tried every safe automatic merge strategy. When that list is non-empty, the current agent must resolve every listed path immediately instead of asking the user to choose. Preserve both the task-local intent and the incoming origin changes, remove every `<<<<<<<`, `=======`, and `>>>>>>>` marker, and make the task copy and runner file end identical. Prefer editing the same-relative-path task-directory copy; daemon mirroring then updates the runner. If no task copy exists, create one at the same relative path from the resolved runner content and edit that copy. For binary or otherwise unmergeable content, inspect repository context and the incoming version with read-only Git commands, preserve the local intent, and integrate incoming changes only when the result is safe.',
-      'Runner refresh failure rule (system rule): when a managed Git command returns `GIT_RUNNER_REFRESH_FAILED`, or its error details contain `runnerRefresh.state === "failed"`, the branch fetch may have succeeded but the runner is not known to match the latest origin. Never treat that runner as fresh repository context. Retry the same managed command; if it keeps failing, stop repository work and report the failure instead of reading or editing stale runner content. `GIT_RUNNER_NOT_READY` and `GIT_RUNNER_WRITEBACK_INCOMPLETE` are hard gates too: never bypass them with raw Git or manual runner copies.',
+      'Runner refresh failure rule (system rule): when a managed Git command returns `GIT_RUNNER_REFRESH_FAILED`, or its error details contain `runnerRefresh.state === "failed"`, the branch fetch may have succeeded but the runner is not known to match the latest origin. Never treat that runner as current for execution. Retry the same managed command; if it keeps failing, do not run install, build, preview, or development-server commands from the stale runner, and stop any operation that requires a current runner or a managed Git mutation. Read-only object-cache inspection remains allowed only when its revision is known. `GIT_RUNNER_NOT_READY` and `GIT_RUNNER_WRITEBACK_INCOMPLETE` are hard gates too: never bypass them with raw Git or manual runner copies.',
       'Never use raw git pull, merge, rebase, reset, checkout, restore, or stash in the runner or task directory to resolve a runner-refresh conflict, and never manually copy task files into the runner. Only stop and report when repository context truly cannot determine a safe result; include the exact paths and reason.',
       'Integrate fetched commits into the task worktree HEAD only when the user asks for it or when committing or pushing requires it; use git fetch and a normal merge, never raw git pull or rebase. Resolve task-HEAD merge conflicts directly, preserving task-local intent and incoming origin changes, instead of asking the user merely to choose. If local changes block the merge, first preserve them in a local task commit. Only stop when repository context truly cannot determine a safe result, and report the exact paths and reason.',
     ] : []),
@@ -622,7 +627,7 @@ async function withGitObjectCacheOperation<T>(
 
 /**
  * The daemon-owned bare cache owns the selected refs and objects. Every task
- * and shared runtime checkout is a Git worktree backed by this repository.
+ * worktree and per-task runner is a Git worktree backed by this repository.
  */
 async function ensureGitObjectCache(
   repositoryUrl: string,
@@ -808,6 +813,372 @@ async function ensureTaskSparseCheckoutPatterns(worktreeRoot: string): Promise<v
     'utf8',
   );
   await materializeTaskSparseIgnoreFiles(worktreeRoot);
+}
+
+export interface NormalizeProjectGitTaskWorktreeInput {
+  worktreeRoot: string;
+  /** Expected managed binding; when supplied, config drift aborts cleanup. */
+  repositoryUrl?: string;
+  branch?: string;
+}
+
+export interface NormalizeProjectGitTaskWorktreeResult {
+  /** Repository-relative paths removed because they still matched the base. */
+  removedPaths: string[];
+}
+
+interface TaskGitIndexEntry {
+  mode: string;
+  blob: string;
+  stage: string;
+}
+
+interface TaskGitBaseEntry {
+  mode: string;
+  blob: string;
+}
+
+function taskGitPathKey(relative: string): string {
+  const normalized = relative.replaceAll('\\', '/');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function isSafeTaskGitPath(relative: string): boolean {
+  return relative.length > 0
+    && !path.isAbsolute(relative)
+    && !relative.includes('\0')
+    && !relative.split(/[\\/]/u).some((segment) => segment === '..' || segment === '.');
+}
+
+function isTaskGitIgnorePath(relative: string): boolean {
+  const normalized = relative.replaceAll('\\', '/');
+  return normalized === '.gitignore' || normalized.endsWith('/.gitignore');
+}
+
+function parseTaskGitIndexEntries(output: string): {
+  entries: Map<string, TaskGitIndexEntry>;
+  conflicted: Set<string>;
+  collisions: Set<string>;
+} {
+  const entries = new Map<string, TaskGitIndexEntry>();
+  const conflicted = new Set<string>();
+  const collisions = new Set<string>();
+  const pathsByKey = new Map<string, Set<string>>();
+  for (const record of output.split('\0')) {
+    if (!record) continue;
+    const match = /^(\d{6}) ([a-f0-9]+) (\d)\t([\s\S]+)$/u.exec(record);
+    if (!match) throw new Error('unable to read the task Git index');
+    const relative = match[4]!;
+    const key = taskGitPathKey(relative);
+    const paths = pathsByKey.get(key) ?? new Set<string>();
+    paths.add(relative);
+    pathsByKey.set(key, paths);
+    if (paths.size > 1) collisions.add(key);
+    if (match[3] !== '0' || entries.has(key)) {
+      conflicted.add(key);
+      continue;
+    }
+    entries.set(key, { mode: match[1]!, blob: match[2]!, stage: match[3]! });
+  }
+  return { entries, conflicted, collisions };
+}
+
+function parseTaskGitBaseEntries(output: string): {
+  entries: Map<string, TaskGitBaseEntry>;
+  collisions: Set<string>;
+} {
+  const entries = new Map<string, TaskGitBaseEntry>();
+  const collisions = new Set<string>();
+  const pathsByKey = new Map<string, Set<string>>();
+  for (const record of output.split('\0')) {
+    if (!record) continue;
+    const match = /^(\d{6}) (\w+) ([a-f0-9]+)\t([\s\S]+)$/u.exec(record);
+    if (!match) throw new Error('unable to read the task Git baseline');
+    const relative = match[4]!;
+    const key = taskGitPathKey(relative);
+    const paths = pathsByKey.get(key) ?? new Set<string>();
+    paths.add(relative);
+    pathsByKey.set(key, paths);
+    if (paths.size > 1) collisions.add(key);
+    // Symlinks and submodules are never safe to remove through this path.
+    if (match[2] !== 'blob' || !/^100(?:644|755)$/u.test(match[1]!)) continue;
+    entries.set(key, { mode: match[1]!, blob: match[3]! });
+  }
+  return { entries, collisions };
+}
+
+async function readTaskGitOutput(
+  args: readonly string[],
+  worktreeRoot: string,
+): Promise<string> {
+  const result = await runGitBuffer(args, worktreeRoot);
+  if (result.code !== 0) {
+    throw new Error(`git ${args[0] ?? ''} failed while normalizing the task worktree`);
+  }
+  return result.stdout.toString('utf8');
+}
+
+async function taskGitFileMatchesBlob(
+  worktreeRoot: string,
+  relative: string,
+  file: string,
+  blob: string,
+): Promise<boolean> {
+  const hashed = await runGit(['hash-object', `--path=${relative}`, file], worktreeRoot)
+    .then((value) => value.trim())
+    .catch(() => null);
+  return hashed !== null && hashed === blob;
+}
+
+/**
+ * Restore the managed sparse boundary after an agent run.
+ *
+ * Agents are allowed to read repository objects and write task-owned files,
+ * but a stray `git sparse-checkout add` must not leave a repository checkout
+ * in the task directory. Only files that are still byte-for-byte identical to
+ * the repository baseline and whose index entries are unchanged may be
+ * hidden and removed. Everything else is task state and is preserved.
+ */
+export async function normalizeProjectGitTaskWorktree(
+  input: NormalizeProjectGitTaskWorktreeInput,
+): Promise<NormalizeProjectGitTaskWorktreeResult> {
+  const worktreeRoot = path.resolve(input.worktreeRoot);
+  if (!await hasOwnGitAdminPath(worktreeRoot)) {
+    throw new Error('task directory is not a managed Git worktree');
+  }
+  const topLevel = (await runGit(['rev-parse', '--show-toplevel'], worktreeRoot)).trim();
+  const [canonicalRoot, canonicalTopLevel] = await Promise.all([
+    realpath(worktreeRoot),
+    realpath(topLevel),
+  ]);
+  if (!samePath(canonicalRoot, canonicalTopLevel)) {
+    throw new Error('task Git worktree root does not match its repository top level');
+  }
+  const repositoryUrl = await configuredValue(worktreeRoot, 'od.repositoryUrl');
+  const branch = await configuredValue(worktreeRoot, 'od.selectedBranch');
+  if (!repositoryUrl || !branch) {
+    throw new Error('task Git worktree is missing its managed selection');
+  }
+  if (input.repositoryUrl != null && input.repositoryUrl.trim() !== repositoryUrl) {
+    throw new Error('task Git worktree repository binding changed');
+  }
+  if (input.branch != null && input.branch.trim() !== branch) {
+    throw new Error('task Git worktree branch binding changed');
+  }
+
+  // The task HEAD may contain commits produced by this task. Comparing with
+  // HEAD would therefore erase committed task work. The context-base ref is
+  // the daemon-owned repository baseline and is never advanced by task commits.
+  const baseRef = `refs/od/context-base/${branch}`;
+  if (!await gitSucceeds(
+    ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`],
+    worktreeRoot,
+  )) {
+    throw new Error('task Git baseline is unavailable; leaving the worktree untouched');
+  }
+
+  const [flagOutput, indexOutput, baseOutput, stagedOutput] = await Promise.all([
+    readTaskGitOutput(['ls-files', '-t', '-z'], worktreeRoot),
+    readTaskGitOutput(['ls-files', '--stage', '-z'], worktreeRoot),
+    readTaskGitOutput(['ls-tree', '-r', '-z', baseRef], worktreeRoot),
+    readTaskGitOutput(['diff', '--cached', '--name-only', '-z', baseRef], worktreeRoot),
+  ]);
+  const index = parseTaskGitIndexEntries(indexOutput);
+  const base = parseTaskGitBaseEntries(baseOutput);
+  const staged = new Set(
+    stagedOutput.split('\0').filter(Boolean).map(taskGitPathKey),
+  );
+  const flags = new Map<string, { flag: string; relative: string }>();
+  const flagCollisions = new Set<string>();
+  for (const record of flagOutput.split('\0')) {
+    if (!record) continue;
+    if (record.length < 3 || record[1] !== ' ') {
+      throw new Error('unable to read task Git index flags');
+    }
+    const relative = record.slice(2);
+    const key = taskGitPathKey(relative);
+    const existing = flags.get(key);
+    if (existing && existing.relative !== relative) flagCollisions.add(key);
+    flags.set(key, { flag: record[0]!, relative });
+  }
+
+  interface Candidate {
+    key: string;
+    relative: string;
+    file: string;
+    hidden: boolean;
+    stats: Awaited<ReturnType<typeof lstat>> | null;
+  }
+  const candidates: Candidate[] = [];
+  const materializeIgnorePaths: string[] = [];
+  for (const [key, flagged] of flags) {
+    if (!isSafeTaskGitPath(flagged.relative)) continue;
+    const file = path.join(worktreeRoot, ...flagged.relative.split('/'));
+    const stats = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    });
+    if (!stats && flagged.flag === 'S') {
+      // A hidden, absent ignore file was removed by sparse configuration, not
+      // by a task deletion. Restore it only when it is still clean in Git.
+      const baseEntry = base.entries.get(key);
+      const indexEntry = index.entries.get(key);
+      if (
+        isTaskGitIgnorePath(flagged.relative)
+        && baseEntry
+        && indexEntry
+        && !index.conflicted.has(key)
+        && !index.collisions.has(key)
+        && !base.collisions.has(key)
+        && !flagCollisions.has(key)
+        && !staged.has(key)
+        && indexEntry.mode === baseEntry.mode
+        && indexEntry.blob === baseEntry.blob
+      ) {
+        materializeIgnorePaths.push(flagged.relative);
+      }
+      continue;
+    }
+    // A tracked path that is absent without skip-worktree is a task deletion.
+    // It stays visible to Git and is never materialized again.
+    if (!stats) continue;
+    candidates.push({
+      key,
+      relative: flagged.relative,
+      file,
+      hidden: flagged.flag === 'S',
+      stats,
+    });
+  }
+
+  const preserve = new Set<string>();
+  const hide = new Map<string, Candidate>();
+  let nextCandidate = 0;
+  const classifyCandidate = async (): Promise<void> => {
+    for (;;) {
+      const candidate = candidates[nextCandidate];
+      nextCandidate += 1;
+      if (!candidate) return;
+      const { key, relative, file, stats } = candidate;
+      const baseEntry = base.entries.get(key);
+      const indexEntry = index.entries.get(key);
+      const keep = (): void => { preserve.add(key); };
+      if (
+        !stats?.isFile()
+        || stats.isSymbolicLink()
+        || !baseEntry
+        || !indexEntry
+        || index.conflicted.has(key)
+        || index.collisions.has(key)
+        || base.collisions.has(key)
+        || flagCollisions.has(key)
+        || staged.has(key)
+        || indexEntry.mode !== baseEntry.mode
+        || indexEntry.blob !== baseEntry.blob
+        || isTaskGitIgnorePath(relative)
+      ) {
+        keep();
+        continue;
+      }
+      if (!await taskGitFileMatchesBlob(worktreeRoot, relative, file, baseEntry.blob)) {
+        keep();
+        continue;
+      }
+      hide.set(key, candidate);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, candidates.length) }, () => classifyCandidate()),
+  );
+
+  const sparsePath = (await runGit(
+    ['rev-parse', '--git-path', 'info/sparse-checkout'],
+    worktreeRoot,
+  )).trim();
+  await runGit(['config', '--worktree', 'core.sparseCheckout', 'true'], worktreeRoot);
+  await runGit(['config', '--worktree', 'core.sparseCheckoutCone', 'false'], worktreeRoot);
+  await writeFile(
+    path.resolve(worktreeRoot, sparsePath),
+    `${TASK_SPARSE_CHECKOUT_PATTERNS.join('\n')}\n`,
+    'utf8',
+  );
+
+  const unskipPaths = [
+    ...candidates.filter((candidate) => candidate.hidden && preserve.has(candidate.key))
+      .map((candidate) => candidate.relative),
+    ...materializeIgnorePaths,
+  ];
+  if (unskipPaths.length) {
+    await runGitWithInput(
+      ['update-index', '--no-skip-worktree', '-z', '--stdin'],
+      unskipPaths.map((relative) => `${relative}\0`).join(''),
+      worktreeRoot,
+    );
+  }
+  if (hide.size) {
+    await runGitWithInput(
+      ['update-index', '--skip-worktree', '-z', '--stdin'],
+      [...hide.values()].map((candidate) => `${candidate.relative}\0`).join(''),
+      worktreeRoot,
+    );
+  }
+  if (materializeIgnorePaths.length) {
+    // No `-f`: a file created after the scan must win instead of being
+    // overwritten by repository content.
+    await runGitWithInput(
+      ['checkout-index', '-z', '--stdin'],
+      materializeIgnorePaths.map((relative) => `${relative}\0`).join(''),
+      worktreeRoot,
+    );
+  }
+
+  const removedPaths: string[] = [];
+  const parentDirectories = new Set<string>();
+  for (const candidate of hide.values()) {
+    const current = await lstat(candidate.file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    });
+    // Re-check immediately before deletion. Metadata drift means another
+    // writer owns the path now, so this normalization leaves it untouched.
+    if (
+      !current?.isFile()
+      || current.isSymbolicLink()
+      || current.size !== candidate.stats!.size
+      || current.mtimeMs !== candidate.stats!.mtimeMs
+      || current.ctimeMs !== candidate.stats!.ctimeMs
+    ) continue;
+    const baseEntry = base.entries.get(candidate.key)!;
+    if (!await taskGitFileMatchesBlob(
+      worktreeRoot,
+      candidate.relative,
+      candidate.file,
+      baseEntry.blob,
+    )) continue;
+    await rm(candidate.file, { force: true });
+    removedPaths.push(candidate.relative);
+    let parent = path.dirname(candidate.file);
+    while (parent !== worktreeRoot && parent.startsWith(worktreeRoot + path.sep)) {
+      parentDirectories.add(parent);
+      parent = path.dirname(parent);
+    }
+  }
+  for (const directory of [...parentDirectories].sort((left, right) => right.length - left.length)) {
+    await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (
+        error.code === 'ENOENT'
+        || error.code === 'ENOTEMPTY'
+        || error.code === 'EEXIST'
+        // Windows reports a non-empty directory as EPERM for rmdir. Leaving
+        // an empty directory behind is harmless; failing cleanup is not.
+        || error.code === 'EPERM'
+      ) {
+        return;
+      }
+      throw error;
+    });
+  }
+  return { removedPaths: removedPaths.sort() };
 }
 
 /** Un-hide repository ignore files newly allowed by the task sparse rules. */
@@ -1145,8 +1516,8 @@ export function developerToolsGitContext(input: ProjectGitWorktreeInput) {
     input.projectId,
   );
   return {
-    // The runner is the only checkout: it serves as repository context and as
-    // the runtime environment at the same time.
+    // The runner is the task's full execution checkout. Repository context is
+    // available without it through the object cache and sparse task worktree.
     directory: runtimeRoot,
     runtimeRoot,
     preparing: projectWorktreePreparations.has(projectWorktreePreparationKey(root)),
@@ -1172,6 +1543,13 @@ export interface EnsureProjectGitRuntimeCheckoutInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
+  /**
+   * Operate only on an already-existing runner with the exact task identity.
+   * A missing runner fails without creating one, and an identity mismatch
+   * fails without deleting or rebuilding anything. Identity-valid runners may
+   * still be updated in place, including a refresh to origin.
+   */
+  requireExisting?: boolean;
   /**
    * Execution actions that run after an agent has copied task changes into the
    * runner must not recreate it: recreation would discard those copied files.
@@ -1703,10 +2081,9 @@ async function updateProjectGitRuntimeRunnerToCommit(input: {
 }
 
 /**
- * Resolve the writable per-task runner. The runner is the only checkout: it
- * is both the runtime environment (install, build, preview) and the
- * repository context source for the task, so there is no separate shared
- * read-only checkout.
+ * Resolve the writable per-task runner. It is an execution checkout for
+ * install, build, and preview. Repository reads use the shared object cache
+ * plus the sparse task worktree and do not require this runner.
  */
 export async function ensureProjectGitRuntimeCheckout(
   input: EnsureProjectGitRuntimeCheckoutInput,
@@ -1877,6 +2254,49 @@ export async function ensureProjectGitRuntimeCheckout(
   };
   return await withGitObjectCacheOperation(cachePath, async () => (
     await withProjectGitRuntimeRunnerOperation(runtimeRoot, async () => {
+    if (input.requireExisting === true) {
+      const existingRunner = await lstat(runtimeRoot).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!existingRunner) {
+        throw new Error('Git runtime runner does not exist; this operation will not create one');
+      }
+      if (!await projectGitRuntimeRunnerMatches(
+        runtimeRoot,
+        repositoryUrl,
+        branch,
+        input.projectId,
+      )) {
+        throw new Error('Git runtime runner identity does not match this task');
+      }
+      // With an origin refresh, `refreshRunnerToOrigin` below is the single
+      // in-place update and already mirrors task work first. Without one,
+      // align an identity-valid stale runner to the task revision without ever
+      // falling back to deletion and recreation.
+      if (!refreshToOrigin && !await usableProjectGitRuntimeRunner(
+        runtimeRoot,
+        repositoryUrl,
+        branch,
+        input.projectId,
+        revision!,
+      )) {
+        const updated = await updateProjectGitRuntimeRunnerToCommit({
+          runtimeRoot,
+          taskRoot: worktreeRoot,
+          commit: revision!,
+          repositoryUrl,
+          branch,
+          projectId: input.projectId,
+        });
+        if (!updated.updated) {
+          throw new Error('Git runtime runner identity did not match the task');
+        }
+      }
+      await notifyReady();
+      if (refreshToOrigin) await refreshRunnerToOrigin();
+      return runtimeRoot;
+    }
     const usable = await usableProjectGitRuntimeRunner(
       runtimeRoot,
       repositoryUrl,
@@ -2014,6 +2434,17 @@ async function refreshGitCachesToCommit(input: {
       ['update-ref', `refs/heads/${branch}`, input.commit],
       cachePath,
     );
+    // Commit and push already succeeded. A task without a runner must keep
+    // using only the object cache plus `.worktree`; never materialize a runner
+    // as a side effect of refreshing shared refs.
+    const runnerExists = await lstat(runtimeRoot).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      },
+    );
+    if (!runnerExists) return;
     // Lock order is always object cache -> task runner. Page edits only take
     // the runner lock, so they can never interleave with this refresh.
     await withProjectGitRuntimeRunnerOperation(runtimeRoot, async () => {
@@ -2173,7 +2604,7 @@ async function migrateOuterTaskEntries(
 /**
  * Ensure a selected branch is represented by the shared object cache plus a
  * sparse task worktree. Runner creation stays with callers that explicitly
- * need a writable repository context, preview, build, or Git operation.
+ * need to execute repository code for preview or build.
  */
 async function prepareProjectGitWorktreeUnlocked(
   input: PrepareProjectGitWorktreeInput,

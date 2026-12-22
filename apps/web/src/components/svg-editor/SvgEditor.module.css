@@ -91,6 +91,7 @@
   line-height: 1.5;
 }
 .tip svg { flex: none; }
+.tip > span { text-wrap: balance; }
 .editor button.dimensions {
   height: 20px;
   padding: 0 3px 0 9px;
@@ -148,7 +149,6 @@
 .outputPreview [data-mode] > span { display: flex; height: 16px; align-items: center; }
 .outputPreview [data-mode] > svg { display: block; flex: none; }
 .outputPreview [data-mode]:not([data-mode='meet']) { color: var(--warning, #b65b12); }
-.row > code { margin-right: auto; }
 .footer > span {
   display: inline-flex;
   align-items: center;
@@ -185,6 +185,12 @@
 .viewport[data-pan], .viewport[data-pan] * { cursor: grab !important; user-select: none; }
 .viewport[data-pan='dragging'], .viewport[data-pan='dragging'] * { cursor: grabbing !important; }
 .viewport:focus { outline: none; }
+.viewport[data-transforming] [data-svg-coordinates] { display: none; }
+.transformReadout {
+  z-index: 3;
+  user-select: none;
+  transition: none;
+}
 .paper {
   background: white;
   position: relative;
@@ -335,7 +341,7 @@
   white-space: nowrap;
 }
 .selectionCount { flex: 1; }
-.alignTools, .spacingTools {
+.alignTools, .spacingTools, .booleanTools {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -354,6 +360,35 @@
 }
 .alignTools button:nth-child(4) { margin-left: 6px; position: relative; }
 .spacingTools { gap: 8px; }
+.booleanTools { gap: 2px; padding: 3px; }
+.editor .booleanTools button {
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  height: 50px;
+  gap: 4px;
+  line-height: 15px;
+  border-radius: 5px;
+}
+.booleanTools span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.booleanTools:lang(en) { display: grid; grid-template-columns: 1fr 1fr; }
+.editor button.pathHeading {
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 3px 0 0;
+}
+.pathTools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 7px;
+  border: 1px solid var(--content-divider);
+  padding: 3px;
+  gap: 2px;
+  background: var(--bg-panel);
+}
+.editor .pathTools button { min-width: 0; padding: 0 3px; height: 30px; border-radius: 5px; }
+.pathTools button:last-child:nth-child(odd), .pathTools:lang(en) button { grid-column: 1 / -1; }
 .spacingTools button { flex: 1; gap: 6px; padding: 0; height: 30px; position: relative; }
 .editor .alignTools button:has(> svg:only-child) { flex: 1; min-width: 0; }
 .sidebar {
@@ -388,6 +423,16 @@
   white-space: nowrap;
 }
 .propertiesHeader button > svg { flex: none; }
+.layerSummary { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.layerSummary > code { flex: none; font-size: 12px; white-space: nowrap; }
+.layerSummary > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
 .section strong, .layers strong { font-size: 13px; color: var(--text-strong); font-weight: 600; }
 .section > strong:not(:first-child), .fields > strong, .geometryTitle {
   margin-top: 6px;
@@ -413,6 +458,25 @@
 .field:hover { background: var(--bg-subtle); }
 .field:focus-within { border-color: var(--blue); }
 .field > span { color: var(--text-muted); font-weight: 500; margin-right: auto; }
+.field > .maskRef {
+  max-width: 48%;
+  margin-right: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+}
+.field :global(.toggle-switch) input[role='switch'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  z-index: 1;
+  cursor: pointer;
+}
+.field :global(.toggle-switch) input[role='switch']:disabled { cursor: default; }
 .field > label, .field > input {
   flex: 1;
   max-width: 56%;
@@ -576,7 +640,6 @@
   color: var(--text-strong);
 }
 .row > span { width: 48px; flex: none; }
-.row > code { font-size: 12px; }
 .field button.paint {
   display: flex;
   justify-content: flex-end;

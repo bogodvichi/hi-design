@@ -3140,8 +3140,9 @@ export function projectRawUrl(
 }
 
 /**
- * URL of a repository page that lives in this task's Git runner. The daemon
- * serves the runner's own bytes; nothing is copied into the task directory.
+ * URL of a repository page served from this task's Git context. The daemon
+ * reads the pinned object-cache blob (or an existing runner); nothing is
+ * copied into the task directory until the page is edited.
  */
 export function projectGitContextRawUrl(
   projectId: string,
@@ -3153,11 +3154,12 @@ export function projectGitContextRawUrl(
 }
 
 /**
- * Directory URL inside the task's Git runner, always ending in `/`, used as a
- * srcDoc `<base href>` so a runner page's relative assets resolve against the
- * runner rather than the hosting document. Browser-owned asset navigations
- * cannot attach Workspace headers, so the optional context is encoded in the
- * URL exactly for those navigation surfaces.
+ * Directory URL inside the task's Git repository context, always ending in
+ * `/`, used as a srcDoc `<base href>` so a repository page's relative assets
+ * resolve against that context rather than the hosting document.
+ * Browser-owned asset navigations cannot attach Workspace headers, so the
+ * optional context is encoded in the URL exactly for those navigation
+ * surfaces.
  */
 export function projectGitContextDirUrl(
   projectId: string,
@@ -3200,10 +3202,11 @@ async function gitContextErrorCode(response: Response): Promise<string | null> {
 }
 
 /**
- * Every HTML page the task's Git runner holds. `state` is `pending` while the
- * runner is still being prepared asynchronously — callers poll until it turns
- * `ready`. `unavailable` means the task has no Git branch, so there is no
- * runner to read.
+ * Every HTML page in the task's Git repository context. Committed pages are
+ * read from the shared object cache; an existing runner adds untracked pages
+ * and compiled output. `pending` is retained for compatible daemons that
+ * still prepare context asynchronously. `unavailable` means no repository
+ * context can be read.
  */
 export async function fetchProjectGitContextFiles(
   projectId: string,
@@ -3255,7 +3258,7 @@ export async function fetchProjectGitContextFiles(
   }
 }
 
-/** Read one runner page together with the revision a save must be based on. */
+/** Read one repository-context file with the revision a save must be based on. */
 export async function readProjectGitContextFile(
   projectId: string,
   relativePath: string,
@@ -3281,8 +3284,9 @@ export async function readProjectGitContextFile(
 }
 
 /**
- * Save an edited repository page. The daemon writes the runner file and keeps
- * a task-directory copy at the same relative path, so both stay consistent.
+ * Save an edited repository page. The daemon materializes a task-directory
+ * file at the same relative path and, when a runner exists, keeps both copies
+ * identical.
  */
 export async function writeProjectGitContextFile(
   projectId: string,
@@ -3317,8 +3321,9 @@ export async function writeProjectGitContextFile(
       };
     }
     const code = await gitContextErrorCode(resp);
-    // A pending runner is a transient failure, not an edit conflict. Only the
-    // explicit revision-conflict code may preserve the user's draft.
+    // Pending repository context is a transient failure, not an edit
+    // conflict. Only the explicit revision-conflict code may preserve the
+    // user's draft.
     if (resp.status === 409 && code === 'GIT_CONTEXT_FILE_CHANGED') {
       const latest = await readProjectGitContextFile(projectId, relativePath, {
         workspaceContext,

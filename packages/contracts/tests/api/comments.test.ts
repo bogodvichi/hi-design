@@ -17,6 +17,9 @@ it('round trips observed transitions for both pins and controls and rejects part
     offset: { x: 0.3, y: 0.2 }, kind: 'element' };
   const read = (plan: unknown) => normalizePreviewCommentMarker({ replay: plan }).replay;
   expect(read({ ...replay, script: 'ignored' })).toEqual(replay);
+  const regional = (region: string) => read({ ...replay, steps: [{ ...step, control: { ...node, region } }] });
+  expect(regional('3333333333333333')?.steps[0]?.control.region).toBe('3333333333333333');
+  expect(regional('section')).toBeUndefined();
   expect(read({ ...replay, kind: 'point', steps: [] })?.kind).toBe('point');
   const pagination = { binding: node.path, page: 73, size: 8 };
   const paged = (value: unknown) => read({ ...replay, steps: [{ ...step, pagination: value }] });
@@ -112,6 +115,17 @@ it('distinguishes an empty parent path from missing historical evidence', () => 
   const artifactAnchor = { ...marker.artifactAnchor, owner, target: { ...target, label: 'Notes' } };
   const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor });
   expect(normalizePreviewCommentMarker(JSON.parse(JSON.stringify(saved))).artifactAnchor).toEqual(artifactAnchor);
+});
+
+it('keeps hover opener evidence only for a button click that opens a dialog', () => {
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'Edit' },
+    container: { selector: 'dialog', tag: 'dialog', text: 'Editor' }, hoverOwnerHash: '1234567890abcdef' };
+  const save = (change: object) => normalizePreviewCommentMarker({ ...marker,
+    artifactAnchor: { ...marker.artifactAnchor, display: { steps: [{ ...step, ...change }], view: { hash: '' } } },
+  }).artifactAnchor;
+  expect(save({})?.display?.steps[0]).toEqual(step);
+  for (const change of [{ hoverOwnerHash: 'wrong' }, { kind: 'menu' }, { action: 'focus' },
+    { trigger: { ...step.trigger, tag: 'a' } }]) expect(save(change)).toBeUndefined();
 });
 
 it('rejects malformed layer ownership instead of replaying a partial path', () => {

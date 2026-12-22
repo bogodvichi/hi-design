@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { delimiter, join } from 'node:path';
-import { realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, realpathSync, symlinkSync } from 'node:fs';
 import { test } from 'vitest';
 import {
   applyAgentLaunchEnv,
@@ -15,6 +16,7 @@ import {
   withEnvSnapshot,
   writeFileSync,
 } from './helpers/test-helpers.js';
+import { withGitSparseCheckoutDisabled } from '../../src/runtimes/project-git-sparse-guard.js';
 
 const fsTest = process.platform === 'win32' ? test.skip : test;
 const winTest = process.platform === 'win32' ? test : test.skip;
@@ -35,6 +37,78 @@ test('applyAgentLaunchEnv prepends nodeBinDir and wrapper dir, deduping PATH', (
     env.PATH,
     ['/node/bin', '/opt/tools/bin', '/usr/bin', '/bin'].join(delimiter),
   );
+});
+
+test('managed Git task env disables sparse checkout without dropping existing Git config entries', () => {
+  const env = withGitSparseCheckoutDisabled({
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.autocrlf',
+    GIT_CONFIG_VALUE_0: 'false',
+    PATH: '/usr/bin',
+  });
+
+  assert.equal(env.GIT_CONFIG_COUNT, '2');
+  assert.equal(env.GIT_CONFIG_KEY_0, 'core.autocrlf');
+  assert.equal(env.GIT_CONFIG_VALUE_0, 'false');
+  assert.equal(env.GIT_CONFIG_KEY_1, 'core.sparseCheckout');
+  assert.equal(env.GIT_CONFIG_VALUE_1, 'false');
+  assert.equal(env.PATH, '/usr/bin');
+  assert.deepEqual(withGitSparseCheckoutDisabled({ PATH: '/usr/bin' }), {
+    PATH: '/usr/bin',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.sparseCheckout',
+    GIT_CONFIG_VALUE_0: 'false',
+  });
+});
+
+test('managed Git task env blocks sparse materialization while object reads stay available', () => {
+  const root = mkdtempSync(join(tmpdir(), 'od-launch-git-sparse-'));
+  const guardedEnv = withGitSparseCheckoutDisabled({ ...process.env });
+  const runGit = (args: string[], env: NodeJS.ProcessEnv = process.env) =>
+    execFileSync('git', args, {
+      cwd: root,
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const guardedGit = (args: string[]) => {
+    try {
+      return { code: 0, stdout: runGit(args, guardedEnv) };
+    } catch (error) {
+      const failure = error as { status?: number; stdout?: string };
+      return { code: failure.status ?? 1, stdout: failure.stdout ?? '' };
+    }
+  };
+  try {
+    runGit(['init', '-b', 'main']);
+    runGit(['config', 'user.name', 'Test User']);
+    runGit(['config', 'user.email', 'test@example.com']);
+    mkdirSync(join(root, 'source'), { recursive: true });
+    writeFileSync(join(root, 'source', 'index.html'), '<html>base</html>\n');
+    runGit(['add', 'source']);
+    runGit(['commit', '-m', 'base']);
+    runGit(['sparse-checkout', 'init', '--no-cone']);
+    runGit(['sparse-checkout', 'set', '/.od-no-checkout']);
+
+    for (const args of [
+      ['sparse-checkout', 'add', '/source/'],
+      ['sparse-checkout', 'set', '/source/'],
+      ['sparse-checkout', 'reapply'],
+    ]) {
+      assert.notEqual(guardedGit(args).code, 0, `git ${args.join(' ')} must be blocked`);
+      assert.equal(existsSync(join(root, 'source', 'index.html')), false);
+    }
+
+    assert.match(runGit(['ls-tree', '-r', '--name-only', 'HEAD'], guardedEnv), /source\/index\.html/u);
+    assert.equal(runGit(['show', 'HEAD:source/index.html'], guardedEnv), '<html>base</html>\n');
+    assert.equal(runGit(['cat-file', '-e', 'HEAD:source/index.html'], guardedEnv), '');
+    assert.match(runGit(['grep', 'base', 'HEAD', '--', 'source/index.html'], guardedEnv), /base/u);
+    assert.equal(runGit(['status', '--porcelain'], guardedEnv), '');
+    assert.equal(runGit(['diff', '--name-only', 'HEAD'], guardedEnv), '');
+    assert.equal(runGit(['log', '-1', '--format=%s'], guardedEnv).trim(), 'base');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('applyAgentLaunchEnv appends toolchain dirs so shebang interpreters (e.g. bun) resolve at spawn time', () => {

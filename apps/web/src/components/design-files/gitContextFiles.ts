@@ -13,6 +13,21 @@ export function isGitContextFile(file: ProjectFile): boolean {
   return (file as WorkspaceFile).gitContext === true;
 }
 
+const GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS = new Set(['preview-dist']);
+
+/**
+ * Repository-context output is never a repository page. Once the same path is
+ * copied into the task directory it is an ordinary task file and this helper
+ * is not consulted for it.
+ */
+export function isHiddenGitContextPagePath(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/gu, '/');
+  return /\.html?$/iu.test(normalized)
+    && normalized.split('/').some((segment) => (
+      GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS.has(segment.toLowerCase())
+    ));
+}
+
 /**
  * The repository surface is pages only. Linked repository resources (CSS, JS,
  * images, fonts) stay invisible as cards and are resolved only while a page
@@ -20,7 +35,8 @@ export function isGitContextFile(file: ProjectFile): boolean {
  * when an older daemon answers with a wider set.
  */
 export function isGitContextPagePath(relativePath: string): boolean {
-  return /\.html?$/iu.test(relativePath.replace(/\\/gu, '/'));
+  const normalized = relativePath.replace(/\\/gu, '/');
+  return /\.html?$/iu.test(normalized) && !isHiddenGitContextPagePath(normalized);
 }
 
 /**

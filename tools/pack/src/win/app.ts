@@ -9,6 +9,7 @@ import { createCommandInvocation, createPackageManagerInvocation } from "@open-d
 import { hashJson, hashPath, ToolPackCache } from "../cache/index.js";
 import type { ToolPackConfig } from "../config/index.js";
 import { resolvePackagedAppName } from "../config/index.js";
+import { SVG_WORKER_BUNDLE, svgWorkerArgs } from "../resources/svg-path-worker.js";
 import {
   prepareNodePtyRuntime,
   validateNodePtyRuntime,
@@ -417,6 +418,7 @@ async function buildPrebundledStandaloneRuntime(
     metafilePath: paths.daemonPrebundleMetaPath,
     policyName: "daemonCli",
   });
+  await runEsbuild(config, svgWorkerArgs(config.workspaceRoot, paths.daemonPrebundleRoot));
 }
 
 export async function createWinPackagedAppCacheKey(
@@ -431,6 +433,7 @@ export async function createWinPackagedAppCacheKey(
       label: string;
     };
   } = WIN_PREBUNDLE_POLICIES,
+  workerBundle: { entry: string; output: string; flags: readonly string[] } = SVG_WORKER_BUNDLE,
 ): Promise<string> {
   return hashJson({
     arch: "x64",
@@ -444,7 +447,8 @@ export async function createWinPackagedAppCacheKey(
     productName: config.productName,
     displayName: config.displayName,
     runtimeDependencies: shouldUseWinStandalonePrebundle(config.webOutputMode) ? runtimeDependencies : null,
-    schemaVersion: 6,
+    workerBundle: shouldUseWinStandalonePrebundle(config.webOutputMode) ? workerBundle : null,
+    schemaVersion: 7,
     tarballsKey,
     webOutputMode: config.webOutputMode,
   });

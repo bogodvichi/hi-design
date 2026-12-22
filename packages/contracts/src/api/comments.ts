@@ -486,6 +486,8 @@ export interface PreviewCommentDisplayStep {
   form?: PreviewCommentFingerprint;
   action: 'click' | 'dblclick' | 'contextmenu' | 'pointerdown' | 'hover' | 'focus' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
   trigger: PreviewCommentFingerprint;
+  /** A visible button opened this dialog and became transparent after pointer exit. */
+  hoverOwnerHash?: string;
   /** Record path from this popup to its next opener or final target. */
   contentKeys?: string[];
   contentOwner?: PreviewCommentOwner;
@@ -698,7 +700,9 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
     if (!trigger || (step.owner !== undefined && !owner)
       || (step.ownerRegion !== undefined && (!owner || !['main', 'left', 'right'].includes(step.ownerRegion)))
       || (step.kind === 'view' ? !nextView : !container)) return undefined;
-    const { contentKeys } = step;
+    const { contentKeys, hoverOwnerHash } = step;
+    if (hoverOwnerHash !== undefined && (typeof hoverOwnerHash !== 'string' || !/^[0-9a-f]{16}$/.test(hoverOwnerHash)
+      || step.kind !== 'dialog' || step.action !== 'click' || trigger.tag !== 'button' || nextView)) return;
     const contentOwner = normalizeOwner(step.contentOwner);
     const contentChoices = normalizeChoices(step.contentChoices);
     if (step.contentChoices !== undefined && (!contentKeys || !contentChoices)) return;
@@ -706,6 +710,7 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
     if (contentKeys !== undefined && (step.kind === 'view' || !Array.isArray(contentKeys) || contentKeys.length > 25
       || !contentKeys.every(key => typeof key === 'string' && key.trim() && key.length <= 210))) return;
     normalized.push({ kind: step.kind, action: step.action, trigger, ...(form ? { form } : {}), ...(fromView ? { fromView } : {}),
+      ...(hoverOwnerHash ? { hoverOwnerHash } : {}),
       ...(contentKeys ? { contentKeys: [...contentKeys] } : {}),
       ...(contentOwner ? { contentOwner } : {}),
       ...(contentChoices ? { contentChoices } : {}),
@@ -773,6 +778,8 @@ interface ReplayNode {
   tag: string;
   path: string;
   identity: string;
+  /** Region fingerprint for otherwise identical controls. */
+  region?: string;
 }
 
 export interface PreviewCommentReplay {
@@ -803,8 +810,8 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
     if (!value || typeof value.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.tag)
-      || !digest(value.path) || !digest(value.identity)) return;
-    return { tag: value.tag, path: value.path, identity: value.identity };
+      || !digest(value.path) || !digest(value.identity) || (value.region !== undefined && !digest(value.region))) return;
+    return { tag: value.tag, path: value.path, identity: value.identity, ...(value.region ? { region: value.region } : {}) };
   }
   const subject = node(target);
   const point = referenceOffset(offset);

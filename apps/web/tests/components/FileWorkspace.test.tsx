@@ -1088,6 +1088,23 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(screen.queryByRole('tab', { name: 'file:///tmp/offline%20missing.html' })).toBeNull();
   });
 
+  it('disambiguates matching file tabs and shows the path and category on hover', () => {
+    const tabs = ['v1/pages/home.html', 'v2/pages/home.html', 'notes/home.md', 'assets/logo.svg'];
+    const files = tabs.map(name => name.endsWith('.svg')
+      ? { ...workspaceFile(name), kind: 'sketch' as const, mime: 'image/svg+xml' }
+      : workspaceFile(name));
+    const container = document.createElement('div');
+    container.innerHTML = renderToStaticMarkup(<FileWorkspace projectId="tab-labels" projectKind="prototype" files={files}
+      liveArtifacts={[]} isDeck={false} onRefreshFiles={vi.fn()}
+      tabsState={{ tabs, active: DESIGN_FILES_TAB }} onTabsStateChange={vi.fn()} />);
+    const open = Array.from(container.querySelectorAll('[role="tab"]'))
+      .filter(tab => tabs.includes(tab.getAttribute('aria-label') ?? ''));
+    expect(open.map(tab => tab.querySelector('.ws-tab-label')?.textContent)).toEqual([
+      'v1/pages/home.html', 'v2/pages/home.html', 'home.md', 'logo',
+    ]);
+    expect(open[3]?.getAttribute('data-tooltip')).toBe('assets/logo.svg · Images');
+  });
+
   function TabInteractionHarness() {
     const [state, setState] = useState<OpenTabsState>({ tabs: ['a.html', 'b.html', 'c.html'], active: 'b.html' });
     return <FileWorkspace projectId="tab-interaction-test" projectKind="prototype"

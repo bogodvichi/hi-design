@@ -164,6 +164,9 @@ importers:
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
+      paper:
+        specifier: 0.17.0
+        version: 0.17.0
       pdf-lib:
         specifier: 1.17.1
         version: 1.17.1
@@ -185,6 +188,9 @@ importers:
       ssf:
         specifier: 0.11.2
         version: 0.11.2
+      svg-pathdata:
+        specifier: 8.0.0
+        version: 8.0.0
       tar:
         specifier: 7.5.22
         version: 7.5.22
@@ -6261,6 +6267,9 @@ packages:
   pako@2.1.0:
     resolution: {integrity: sha512-w+eufiZ1WuJYgPXbV/PO3NCMEc3xqylkKHzp8bxp1uW4qaSNQUkwmLLEc3kKsfz8lpV1F8Ht3U1Cm+9Srog2ug==}
 
+  paper@0.17.0:
+    resolution: {integrity: sha512-AWHQVUNScPN/swbCg0wwb2bTerMieraol76Fpn1s+7Zw7R6mMyI0QltMkj/XOS3Jv+9785q0p4eLsYggn63ZQw==}
+
   parse-latin@7.0.0:
     resolution: {integrity: sha512-mhHgobPPua5kZ98EF4HWiH167JWBfl4pvAIXXdbaVohtK7a6YBOy56kvhCqduqyo/f3yrHFWmqmiMg/BkBkYYQ==}
 
@@ -6992,6 +7001,10 @@ packages:
   svg-pathdata@6.0.3:
     resolution: {integrity: sha512-qsjeeq5YjBZ5eMdFuUa4ZosMLxgr5RZ+F+Y1OrDhuOCEInRMA3x74XdBtggJcj9kOeInz0WE+LgCPDkZFlBYJw==}
     engines: {node: '>=12.0.0'}
+
+  svg-pathdata@8.0.0:
+    resolution: {integrity: sha512-2Zqf5zsrX44Ws9y52EdHYrzGGnzyQG0jgREw+S3nP7zdx7QeH3QJonnGPvjtxPmYzU5mJMJ2YM+q2hUWGENWFg==}
+    engines: {node: '>=22.16.0'}
 
   svgo@4.0.1:
     resolution: {integrity: sha512-XDpWUOPC6FEibaLzjfe0ucaV0YrOjYotGJO1WpF0Zd+n6ZGEQUsSugaoLq9QkEZtAfQIxT42UChcssDVPP3+/w==}
@@ -13474,6 +13487,8 @@ snapshots:
 
   pako@2.1.0: {}
 
+  paper@0.17.0: {}
+
   parse-latin@7.0.0:
     dependencies:
       '@types/nlcst': 2.0.3
@@ -14378,6 +14393,8 @@ snapshots:
 
   svg-pathdata@6.0.3:
     optional: true
+
+  svg-pathdata@8.0.0: {}
 
   svgo@4.0.1:
     dependencies:

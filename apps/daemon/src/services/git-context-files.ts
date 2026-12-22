@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  link,
   lstat,
   mkdir,
   readFile,
@@ -25,6 +26,7 @@ export interface GitContextFileOperations {
   readFile(file: string): Promise<Buffer>;
   writeFile(file: string, content: Buffer): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  link(from: string, to: string): Promise<void>;
   remove(file: string): Promise<void>;
 }
 
@@ -32,6 +34,7 @@ const defaultOperations: GitContextFileOperations = {
   readFile: file => readFile(file),
   writeFile: (file, content) => writeFile(file, content),
   rename: (from, to) => rename(from, to),
+  link: (from, to) => link(from, to),
   remove: file => rm(file, { force: true }),
 };
 
@@ -142,14 +145,54 @@ export interface GitContextFilePairWriteResult {
   mtime: number;
 }
 
+export interface GitContextTaskFileWriteResult {
+  taskFile: string;
+  revision: string;
+  size: number;
+  mtime: number;
+}
+
+/**
+ * Atomically materialize one repository page into the task directory.
+ *
+ * This is the no-runner path: object-cache bytes stay read-only until the
+ * user edits a page, and only that edited path becomes task-owned work.
+ */
+export async function writeGitContextTaskFile(input: {
+  taskFile: string;
+  content: Buffer;
+  /** Atomically refuse to replace a task file created by another writer. */
+  mustNotExist?: boolean;
+  operations?: GitContextFileOperations;
+}): Promise<GitContextTaskFileWriteResult> {
+  const operations = input.operations ?? defaultOperations;
+  const taskTemporary = temporaryPath(input.taskFile);
+  try {
+    await operations.writeFile(taskTemporary, input.content);
+    // A hard link publishes the complete temporary file under the final name
+    // and fails atomically with EEXIST when another surface won the race.
+    if (input.mustNotExist) await operations.link(taskTemporary, input.taskFile);
+    else await operations.rename(taskTemporary, input.taskFile);
+  } finally {
+    await operations.remove(taskTemporary).catch(() => undefined);
+  }
+  const info = await stat(input.taskFile);
+  return {
+    taskFile: input.taskFile,
+    revision: gitContextFileRevision(input.content),
+    size: info.size,
+    mtime: Math.round(info.mtimeMs),
+  };
+}
+
 /**
  * Atomically update the runner file and its same-path task copy.
  *
  * Both temporary files are fully written before either destination changes.
- * The runner is committed first because it is the repository context source;
- * if the task rename then fails, the previous runner bytes are restored with
- * another atomic rename so neither side can observe a partial or mismatched
- * save.
+ * The runner is committed first so an active preview sees the new bytes; the
+ * task copy is the durable task-owned file. If the task rename then fails,
+ * the previous runner bytes are restored with another atomic rename so
+ * neither side can observe a partial or mismatched save.
  */
 export async function writeGitContextFilePair(input: {
   runnerFile: string;

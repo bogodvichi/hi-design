@@ -14,6 +14,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   fetchSelectedProjectGitBranch,
+  normalizeProjectGitTaskWorktree,
   prepareProjectGitWorktree,
   projectGitWorktreeNeedsRebuild,
   renderProjectGitWorktreeHint,
@@ -140,6 +141,15 @@ async function git(args: readonly string[], cwd: string): Promise<string> {
     windowsHide: true,
   });
   return stdout.trim();
+}
+
+/** Git output whose leading status columns are part of the assertion. */
+async function gitRaw(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', [...args], {
+    cwd,
+    windowsHide: true,
+  });
+  return stdout.replace(/\r?\n$/u, '');
 }
 
 async function makeDataRoot(): Promise<string> {
@@ -328,6 +338,130 @@ describe('prepareProjectGitWorktree', () => {
     // Its selected revision is still readable from the linked object cache.
     expect((await git(['show', 'HEAD:README.md'], resumed!.worktreeRoot)).trim()).toBe('main');
     await expect(fetchSelectedProjectGitBranch(input)).rejects.toThrow();
+  });
+
+  it('removes accidentally materialized clean repository files while preserving task changes', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await mkdir(path.join(seedDir, 'source'), { recursive: true });
+    await writeFile(path.join(seedDir, '.gitignore'), 'node_modules\n', 'utf8');
+    await writeFile(path.join(seedDir, 'source', 'index.html'), '<html>base</html>\n', 'utf8');
+    await writeFile(path.join(seedDir, 'source', 'app.js'), 'export const value = 1;\n', 'utf8');
+    await writeFile(path.join(seedDir, 'source', 'clean.png'), 'base image\n', 'utf8');
+    await git(['add', '.gitignore', 'source'], seedDir);
+    await git(['commit', '-m', 'add source'], seedDir);
+    await git(['push', 'origin', 'main:refs/heads/main'], seedDir);
+
+    const projectId = 'git-workspace-normalize-sparse';
+    const prepared = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!prepared) throw new Error('task worktree was not prepared');
+    const worktreeRoot = prepared.worktreeRoot;
+
+    // Reproduce the agent command that polluted the task directory.
+    await git(['sparse-checkout', 'add', '/source/'], worktreeRoot);
+    await writeFile(path.join(worktreeRoot, 'source', 'app.js'), 'export const value = 2;\n', 'utf8');
+    await rm(path.join(worktreeRoot, 'source', 'index.html'));
+    await writeFile(path.join(worktreeRoot, 'source', 'new.html'), '<html>task</html>\n', 'utf8');
+    await mkdir(path.join(worktreeRoot, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'preview-dist', 'index.html'), '<html>built</html>\n', 'utf8');
+
+    const normalized = await normalizeProjectGitTaskWorktree({ worktreeRoot });
+
+    expect(normalized.removedPaths).toEqual(['source/clean.png']);
+    await expect(stat(path.join(worktreeRoot, 'source', 'clean.png'))).rejects.toThrow();
+    await expect(readFile(path.join(worktreeRoot, 'source', 'app.js'), 'utf8'))
+      .resolves.toBe('export const value = 2;\n');
+    await expect(readFile(path.join(worktreeRoot, 'source', 'new.html'), 'utf8'))
+      .resolves.toBe('<html>task</html>\n');
+    await expect(stat(path.join(worktreeRoot, 'source', 'index.html'))).rejects.toThrow();
+    await expect(readFile(path.join(worktreeRoot, 'preview-dist', 'index.html'), 'utf8'))
+      .resolves.toBe('<html>built</html>\n');
+    await expect(readFile(path.join(worktreeRoot, '.gitignore'), 'utf8'))
+      .resolves.toBe('node_modules\n'.replace(/\n/u, process.platform === 'win32' ? '\r\n' : '\n'));
+
+    const status = await gitRaw(
+      ['status', '--porcelain', '--untracked-files=all'],
+      worktreeRoot,
+    );
+    expect(status).toContain(' M source/app.js');
+    expect(status).toContain(' D source/index.html');
+    expect(status).toContain('?? source/new.html');
+    const sparsePath = (await git(['rev-parse', '--git-path', 'info/sparse-checkout'], worktreeRoot));
+    expect((await readFile(path.resolve(worktreeRoot, sparsePath), 'utf8')).split(/\r?\n/u).filter(Boolean))
+      .toEqual(['/.od-no-checkout', '**/.gitignore']);
+  });
+
+  it('keeps task changes that were already committed after the repository baseline', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await mkdir(path.join(seedDir, 'source'), { recursive: true });
+    await writeFile(path.join(seedDir, 'source', 'app.js'), 'export const value = 1;\n', 'utf8');
+    await writeFile(path.join(seedDir, 'source', 'clean.html'), '<html>base</html>\n', 'utf8');
+    await git(['add', 'source'], seedDir);
+    await git(['commit', '-m', 'add source'], seedDir);
+    await git(['push', 'origin', 'main:refs/heads/main'], seedDir);
+
+    const projectId = 'git-workspace-normalize-committed';
+    const prepared = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!prepared) throw new Error('task worktree was not prepared');
+    const worktreeRoot = prepared.worktreeRoot;
+    await git(['sparse-checkout', 'add', '/source/'], worktreeRoot);
+    await writeFile(path.join(worktreeRoot, 'source', 'app.js'), 'export const value = 2;\n', 'utf8');
+    await git(['add', '--sparse', '--', 'source/app.js'], worktreeRoot);
+    await git([
+      '-c', 'user.name=Test User',
+      '-c', 'user.email=test@example.com',
+      'commit', '-m', 'task change',
+    ], worktreeRoot);
+
+    const normalized = await normalizeProjectGitTaskWorktree({ worktreeRoot });
+
+    expect(normalized.removedPaths).toEqual(['source/clean.html']);
+    await expect(readFile(path.join(worktreeRoot, 'source', 'app.js'), 'utf8'))
+      .resolves.toBe('export const value = 2;\n');
+    await expect(stat(path.join(worktreeRoot, 'source', 'clean.html'))).rejects.toThrow();
+    expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
+  });
+
+  it('does not resurrect a task-deleted ignore file', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await writeFile(path.join(seedDir, '.gitignore'), 'node_modules\n', 'utf8');
+    await git(['add', '.gitignore'], seedDir);
+    await git(['commit', '-m', 'add ignore'], seedDir);
+    await git(['push', 'origin', 'main:refs/heads/main'], seedDir);
+
+    const projectId = 'git-workspace-normalize-deleted-ignore';
+    const prepared = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!prepared) throw new Error('task worktree was not prepared');
+    const worktreeRoot = prepared.worktreeRoot;
+    await rm(path.join(worktreeRoot, '.gitignore'));
+
+    await normalizeProjectGitTaskWorktree({ worktreeRoot });
+
+    await expect(stat(path.join(worktreeRoot, '.gitignore'))).rejects.toThrow();
+    expect(await gitRaw(['status', '--porcelain'], worktreeRoot)).toContain(' D .gitignore');
   });
 
   it('keeps the task worktree usable when runner creation fails', { timeout: 120_000 }, async () => {
@@ -1849,6 +1983,32 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('daemon-owned Git metadata in .git');
   });
 
+  it('reads repository context from Git objects without requiring a runner', () => {
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/object-context'),
+      'git-workspace-object-context',
+      undefined,
+      true,
+    );
+
+    expect(hint).toContain('Repository context rule (system rule)');
+    expect(hint).toContain('shared Git object cache exposed through this task worktree');
+    expect(hint).toContain('A runner is not required to read repository code');
+    expect(hint).toContain('git ls-tree -r --name-only <revision>');
+    expect(hint).toContain('git show <revision>:<path>');
+    expect(hint).toContain('git cat-file');
+    expect(hint).toContain('git grep <pattern> <revision> -- <path>');
+    expect(hint).toContain('refs/remotes/origin/feature/object-context');
+    expect(hint).toContain('Do not create or request a runner for repository reading or source editing');
+    expect(hint).toContain('Repository source edit rule (system rule)');
+    expect(hint).toContain('write each changed or added repository file to the task directory');
+    expect(hint).toContain('updates only this task\'s runner when that runner already exists');
+    expect(hint).toContain('it never creates a runner and never updates another task\'s runner');
+    expect(hint).not.toContain('This task already has its own runner at');
+    expect(hint).not.toContain('The runner is both the runtime environment and the repository context source');
+    expect(hint).not.toContain('Inspect the linked-branch runtime checkout first');
+  });
+
   it('keeps conversation-only Git guidance mode-independent', () => {
     const hint = renderProjectGitWorktreeHint(
       branchMetadata('feature/chat'),
@@ -1880,7 +2040,8 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('Managed Git workspace rule');
     expect(hint).toContain('git push origin HEAD:refs/heads/feature/chat-work');
     expect(hint).toContain('git-context-cache');
-    expect(hint).toContain('This task has its own runner at');
+    expect(hint).toContain('This task already has its own runner at');
+    expect(hint).toContain('The runner is an execution environment, not the repository context source');
     expect(hint).not.toContain('read-only reference checkout');
     expect(hint).toContain('Use git fetch rather than raw git pull');
     expect(hint).toContain('Judge the user\'s actual intent before repository work');
@@ -1918,10 +2079,13 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('only repository files modified by this task, build outputs, and other artifacts produced by this task conversation');
     expect(hint).toContain('Never fetch, clone, checkout, merge, or pull repository code into the task directory');
     expect(hint).toContain('Never run dependency installation, compilation, build, preview, or development-server commands in the task directory');
-    expect(hint).toContain('This task has its own runner at');
+    expect(hint).toContain('This task already has its own runner at');
     expect(hint).toContain(JSON.stringify(runtimeRoot));
     expect(hint).toContain('runners/<branchHash>/<projectId>');
-    expect(hint).toContain('The runner is both the runtime environment and the repository context source');
+    expect(hint).toContain('The runner is an execution environment, not the repository context source');
+    expect(hint).toContain('read repository context from the shared object cache plus the task directory');
+    expect(hint).toContain('must never be created or recreated manually');
+    expect(hint).toContain('Never read or write another task\'s runner');
     expect(hint).toContain('mirrors task-directory changes into the runner automatically');
     expect(hint).toContain('tracked deletions are mirrored too');
     expect(hint).not.toContain('first copy every modified and untracked task file');
@@ -1930,9 +2094,10 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('never the delivery location');
     expect(hint).toContain('Never write to another task\'s runner');
     expect(hint).toContain(
-      'The daemon refreshes the runner to the latest origin code when the task is activated and on every managed pull',
+      'The platform prepares or refreshes this task\'s runner to the latest origin code before preview or build',
     );
-    expect(hint).toContain('It first attempts an automatic three-way merge');
+    expect(hint).toContain('Managed Git operations never create a runner and never update another task\'s runner');
+    expect(hint).toContain('A refresh first attempts an automatic three-way merge');
     expect(hint).toContain('Only task-modified paths are merged or updated in the task directory');
     expect(hint).toContain(
       'a refresh never adds new repository files there and never deletes task files',

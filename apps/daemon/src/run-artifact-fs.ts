@@ -14,8 +14,10 @@
 // tool-stream counter's existing semantics (both Write and Edit count).
 
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { LinkedFileChange } from '@open-design/contracts';
 import { isInsideDirectory } from './linked-dirs.js';
 import {
@@ -139,6 +141,203 @@ export function unchangedGitInputs(
     }
   }
   return unchanged;
+}
+
+const execFileAsync = promisify(execFile);
+const GIT_OBJECT_METADATA_MAX_BUFFER = 128 * 1024 * 1024;
+const GIT_OBJECT_HASH_WORKERS = 8;
+
+interface GitObjectInputEntry {
+  mode: string;
+  blob: string;
+  relative: string;
+}
+
+function gitObjectPathKey(relative: string): string {
+  const normalized = relative.replaceAll('\\', '/');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function repositoryRelativePath(root: string, file: string): string | null {
+  const relative = path.relative(root, file);
+  if (
+    relative.length === 0
+    || path.isAbsolute(relative)
+    || relative.includes('\0')
+  ) return null;
+  const normalized = relative.replaceAll('\\', '/');
+  if (normalized.split('/').some((segment) => (
+    segment.length === 0 || segment === '.' || segment === '..'
+  ))) return null;
+  return normalized;
+}
+
+async function readGitObjectOutput(
+  gitRoot: string,
+  args: readonly string[],
+): Promise<string> {
+  const { stdout } = await execFileAsync('git', [...args], {
+    cwd: gitRoot,
+    windowsHide: true,
+    maxBuffer: GIT_OBJECT_METADATA_MAX_BUFFER,
+  });
+  return Buffer.isBuffer(stdout) ? stdout.toString('utf8') : stdout;
+}
+
+function parseGitObjectTree(output: string): {
+  entries: Map<string, GitObjectInputEntry>;
+  collisions: Set<string>;
+} {
+  const entries = new Map<string, GitObjectInputEntry>();
+  const collisions = new Set<string>();
+  const pathsByKey = new Map<string, Set<string>>();
+  for (const record of output.split('\0')) {
+    if (!record) continue;
+    const match = /^(\d{6}) (\w+) ([a-f0-9]+)\t([\s\S]+)$/u.exec(record);
+    if (!match) throw new Error('unable to read the Git object baseline');
+    const relative = match[4]!;
+    const key = gitObjectPathKey(relative);
+    const paths = pathsByKey.get(key) ?? new Set<string>();
+    paths.add(relative);
+    pathsByKey.set(key, paths);
+    if (paths.size > 1) collisions.add(key);
+    // Symlinks and submodules cannot be compared safely through hash-object.
+    if (match[2] !== 'blob' || !/^100(?:644|755)$/u.test(match[1]!)) continue;
+    entries.set(key, { mode: match[1]!, blob: match[3]!, relative });
+  }
+  return { entries, collisions };
+}
+
+function parseGitObjectIndex(output: string): {
+  entries: Map<string, GitObjectInputEntry>;
+  conflicted: Set<string>;
+  collisions: Set<string>;
+} {
+  const entries = new Map<string, GitObjectInputEntry>();
+  const conflicted = new Set<string>();
+  const collisions = new Set<string>();
+  const pathsByKey = new Map<string, Set<string>>();
+  for (const record of output.split('\0')) {
+    if (!record) continue;
+    const match = /^(\d{6}) ([a-f0-9]+) (\d)\t([\s\S]+)$/u.exec(record);
+    if (!match) throw new Error('unable to read the Git index');
+    const relative = match[4]!;
+    const key = gitObjectPathKey(relative);
+    const paths = pathsByKey.get(key) ?? new Set<string>();
+    paths.add(relative);
+    pathsByKey.set(key, paths);
+    if (paths.size > 1) collisions.add(key);
+    if (match[3] !== '0' || entries.has(key)) {
+      conflicted.add(key);
+      continue;
+    }
+    entries.set(key, { mode: match[1]!, blob: match[2]!, relative });
+  }
+  return { entries, conflicted, collisions };
+}
+
+async function gitObjectFileBlob(
+  gitRoot: string,
+  relative: string,
+  file: string,
+): Promise<string> {
+  const stats = await fs.promises.lstat(file);
+  if (!stats.isFile() || stats.isSymbolicLink()) {
+    throw new Error('candidate is no longer a regular file');
+  }
+  const stdout = await readGitObjectOutput(gitRoot, [
+    'hash-object',
+    `--path=${relative}`,
+    file,
+  ]);
+  return stdout.trim();
+}
+
+/**
+ * Identify newly materialized files that are still exactly the repository
+ * baseline. This uses Git objects directly, so it works without a runner.
+ *
+ * The comparison is deliberately fail-closed: any Git read or hashing error
+ * returns an empty map, leaving every candidate counted as task output.
+ */
+export async function unchangedGitHeadInputs(
+  root: string,
+  gitRoot: string,
+  baseRef: string,
+  before: ArtifactSnapshot,
+  after: ArtifactSnapshot,
+): Promise<Map<string, string>> {
+  const unchanged = new Map<string, string>();
+  const candidates: Array<{ file: string; relative: string }> = [];
+  for (const [file, fingerprint] of after) {
+    const prior = before.get(file);
+    if (
+      prior
+      && prior.size === fingerprint.size
+      && prior.mtimeMs === fingerprint.mtimeMs
+      && prior.hash === fingerprint.hash
+    ) continue;
+    if (!repositoryRelativePath(root, file)) continue;
+    const relative = repositoryRelativePath(gitRoot, file);
+    if (!relative) continue;
+    candidates.push({ file, relative });
+  }
+  if (candidates.length === 0) return unchanged;
+
+  try {
+    await readGitObjectOutput(gitRoot, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `${baseRef}^{commit}`,
+    ]);
+    const [baseOutput, indexOutput] = await Promise.all([
+      readGitObjectOutput(gitRoot, ['ls-tree', '-r', '-z', baseRef]),
+      readGitObjectOutput(gitRoot, ['ls-files', '--stage', '-z']),
+    ]);
+    const base = parseGitObjectTree(baseOutput);
+    const index = parseGitObjectIndex(indexOutput);
+
+    let nextCandidate = 0;
+    const classify = async (): Promise<void> => {
+      for (;;) {
+        const candidate = candidates[nextCandidate];
+        nextCandidate += 1;
+        if (!candidate) return;
+        const key = gitObjectPathKey(candidate.relative);
+        const baseEntry = base.entries.get(key);
+        const indexEntry = index.entries.get(key);
+        if (
+          !baseEntry
+          || !indexEntry
+          || base.collisions.has(key)
+          || index.collisions.has(key)
+          || index.conflicted.has(key)
+          || baseEntry.mode !== indexEntry.mode
+          || baseEntry.blob !== indexEntry.blob
+        ) continue;
+        const blob = await gitObjectFileBlob(
+          gitRoot,
+          indexEntry.relative,
+          candidate.file,
+        );
+        if (blob === baseEntry.blob) {
+          unchanged.set(candidate.file, indexEntry.relative);
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(GIT_OBJECT_HASH_WORKERS, candidates.length) },
+        () => classify(),
+      ),
+    );
+    return unchanged;
+  } catch {
+    // Missing refs, an unreadable index, or a path that changed while it was
+    // inspected cannot establish repository provenance. Preserve everything.
+    return new Map();
+  }
 }
 
 function fileContentsMatch(left: string, right: string, size: number): boolean {

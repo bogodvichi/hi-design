@@ -2543,12 +2543,6 @@
 .app .df-dir-row:hover {
   background: color-mix(in srgb, var(--bg-subtle) 62%, transparent);
 }
-/* A selected row must keep its blue fill on hover — otherwise the generic
-   hover background wins (higher specificity) and the white selected text
-   lands on a light fill and "disappears". Darken slightly for feedback. */
-.app .df-file-row.selected:hover {
-  background: color-mix(in srgb, var(--blue) 90%, #000);
-}
 .app .df-row-icon {
   width: 30px;
   height: 30px;

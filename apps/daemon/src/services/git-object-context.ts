@@ -23,6 +23,8 @@ export interface GitObjectTreeEntry {
   path: string;
   mode: '100644' | '100755';
   oid: string;
+  /** Size of the committed blob in bytes. */
+  size: number;
 }
 
 async function runGitText(args: readonly string[], cwd: string): Promise<string> {
@@ -98,25 +100,74 @@ export async function resolveGitObjectContext(input: {
   return { cachePath, revision };
 }
 
-/** List regular committed files at the context's pinned revision. */
-export async function listGitObjectTree(context: GitObjectContext): Promise<GitObjectTreeEntry[]> {
-  const output = await runGitText(
-    ['ls-tree', '-r', '-z', '--full-tree', context.revision],
-    context.cachePath,
-  );
+function parseGitObjectTree(output: string): GitObjectTreeEntry[] {
   const entries: GitObjectTreeEntry[] = [];
   for (const record of output.split('\0')) {
     if (!record) continue;
     const separator = record.indexOf('\t');
     if (separator < 0) continue;
-    const [mode, type, oid] = record.slice(0, separator).split(' ');
+    const [mode, type, oid, rawSize] = record.slice(0, separator).trim().split(/\s+/u);
+    const size = Number(rawSize);
     const relativePath = record.slice(separator + 1);
     // Symlinks can point outside the repository and gitlinks identify another
     // repository. Neither is a readable repository page/resource.
-    if (type !== 'blob' || (mode !== '100644' && mode !== '100755') || !oid || !relativePath) continue;
-    entries.push({ path: relativePath, mode, oid });
+    if (
+      type !== 'blob'
+      || (mode !== '100644' && mode !== '100755')
+      || !oid
+      || !relativePath
+      || !Number.isSafeInteger(size)
+      || size < 0
+    ) continue;
+    entries.push({ path: relativePath, mode, oid, size });
   }
   return entries.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+/** List regular committed files at the context's pinned revision. */
+export async function listGitObjectTree(context: GitObjectContext): Promise<GitObjectTreeEntry[]> {
+  const output = await runGitText(
+    ['ls-tree', '-r', '-l', '-z', '--full-tree', context.revision],
+    context.cachePath,
+  );
+  return parseGitObjectTree(output);
+}
+
+/**
+ * Resolve one exact committed path without walking the complete tree.
+ * Directory entries, symlinks, and gitlinks are never returned.
+ */
+export async function findGitObjectTreeEntry(
+  context: GitObjectContext,
+  relativePath: string,
+): Promise<GitObjectTreeEntry | null> {
+  const output = await runGitText(
+    [
+      '--literal-pathspecs',
+      'ls-tree',
+      '-r',
+      '-l',
+      '-z',
+      '--full-tree',
+      context.revision,
+      '--',
+      relativePath,
+    ],
+    context.cachePath,
+  );
+  return parseGitObjectTree(output).find(entry => entry.path === relativePath) ?? null;
+}
+
+/** Commit time in milliseconds, used as stable metadata for virtual pages. */
+export async function readGitObjectCommitTimestamp(context: GitObjectContext): Promise<number> {
+  const seconds = Number((await runGitText(
+    ['show', '-s', '--format=%ct', context.revision],
+    context.cachePath,
+  )).trim());
+  if (!Number.isSafeInteger(seconds) || seconds < 0) {
+    throw new Error('git object context has an invalid commit timestamp');
+  }
+  return seconds * 1_000;
 }
 
 /** Read one immutable object, optionally stopping after a prefix. */

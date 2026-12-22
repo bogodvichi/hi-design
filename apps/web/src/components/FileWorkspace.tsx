@@ -92,7 +92,9 @@ import {
   type BrowserPageInfo,
 } from './DesignBrowserPanel';
 import { DEVELOPMENT_PREVIEW_TAB_ID, type DevelopmentPreviewEditing } from './design-browser-tools';
-import { designFileNameParts } from './design-files/fileName';
+import { fileTabLabels } from './design-files/fileName';
+import { fileDisplayType, sectionLabel, type FileDisplayType } from './design-files/fileSection';
+import { FileSectionIcon } from './design-files/FileSectionIcon';
 import {
   isGitContextFile,
   mergeGitContextFiles,
@@ -176,7 +178,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
-  /** True when this task owns a Git runner whose repository pages are shown. */
+  /** True when this task has a Git branch whose repository pages are shown. */
   gitContextEnabled?: boolean;
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
@@ -862,9 +864,10 @@ export function FileWorkspace({
   const flushPendingSketchAutosavesRef = useRef<() => void>(() => {});
   const sketchPreloadInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const [projectFolders, setProjectFolders] = useState<ProjectFolder[]>(EMPTY_PROJECT_FOLDERS);
-  // Repository pages are listed from this task's Git runner. They stay
-  // virtual workspace entries until an edit materializes a task-directory
-  // copy, so this state must never be folded into task mutation helpers.
+  // Repository pages are listed from the shared object cache plus this task's
+  // optional runner. They stay virtual workspace entries until an edit
+  // materializes a task-directory copy, so this state must never be folded
+  // into task mutation helpers.
   const [gitContextFiles, setGitContextFiles] = useState<ProjectGitContextFile[]>([]);
   const [gitContextAssetPaths, setGitContextAssetPaths] = useState<string[]>([]);
   const [gitContextCaseInsensitivePaths, setGitContextCaseInsensitivePaths] = useState<
@@ -886,9 +889,9 @@ export function FileWorkspace({
     try {
       await onRefreshFiles();
     } finally {
-      // A runner save writes both sources. Re-list both even when the task
-      // refresh fails so a transient task-list error cannot leave a stale
-      // runner card (or a missing Git badge) on screen.
+      // A repository-page save materializes a task file. Re-list both sources
+      // even when the task refresh fails so a transient task-list error cannot
+      // leave a stale repository card (or a missing Git badge) on screen.
       if (gitContextEnabled) setGitContextRefreshKey((key) => key + 1);
     }
   }, [gitContextEnabled, onRefreshFiles]);
@@ -911,13 +914,14 @@ export function FileWorkspace({
         });
         if (cancelled) return;
         setGitContextFiles(response.files);
-        // Older daemons omit runner resource discovery. Treat that exactly
-        // like an empty asset list so a runner page still opens through the
-        // ordinary viewer instead of crashing the workspace.
+        // Older daemons omit repository-resource discovery. Treat that
+        // exactly like an empty asset list so a repository page still opens
+        // through the ordinary viewer instead of crashing the workspace.
         setGitContextAssetPaths(response.assetPaths ?? []);
         setGitContextCaseInsensitivePaths(response.caseInsensitivePaths);
-        // Runner activation is asynchronous. Keep the ordinary file surface
-        // usable and poll only while the daemon explicitly reports pending.
+        // Compatible daemons may prepare repository context asynchronously.
+        // Keep the ordinary file surface usable and poll only while the daemon
+        // explicitly reports pending.
         if (response.state === 'pending') {
           timer = setTimeout(() => { void load(); }, GIT_CONTEXT_POLL_INTERVAL_MS);
         }
@@ -1128,9 +1132,9 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
-  // The workspace surface merges virtual runner pages after task files.
+  // The workspace surface merges virtual repository pages after task files.
   // Task-only operations continue to use `visibleFiles` so they can never
-  // mutate a path that exists only in the runner.
+  // mutate a path that exists only in repository context.
   const workspaceFiles = useMemo(
     () => mergeGitContextFiles(visibleFiles, gitContextFiles, {
       caseInsensitivePaths: gitContextCaseInsensitivePaths
@@ -3169,6 +3173,12 @@ export function FileWorkspace({
     [liveArtifactEntries, orderedWorkspaceTabs, sketches, workspaceFiles],
   );
 
+  const tabLabels = useMemo(() => fileTabLabels(
+    visibleOrderedWorkspaceTabs.flatMap(entry =>
+      entry.kind === 'file' && !isTerminalTabId(entry.name) && !isSideChatTabId(entry.name)
+        && !liveArtifactEntries.some(live => live.tabId === entry.name) ? [entry.name] : []),
+  ), [visibleOrderedWorkspaceTabs, liveArtifactEntries]);
+
   const workspaceTabIds = useMemo(() => {
     const ids: string[] = [];
     if (designSystemProject) ids.push(DESIGN_SYSTEM_TAB);
@@ -3740,7 +3750,7 @@ export function FileWorkspace({
               sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted) ? ' •' : '';
             const onDisk = workspaceFiles.find((f) => f.name === name);
             const liveArtifact = liveArtifactEntries.find((entry) => entry.tabId === name);
-            const kind = liveArtifact ? 'live-artifact' : onDisk?.kind ?? (isSketchName(name) ? 'sketch' : 'text');
+            const section = onDisk ? fileDisplayType(onDisk) : isSketchName(name) ? 'sketch' : 'html';
             const isTerminal = isTerminalTabId(name);
             const isSideChat = isSideChatTabId(name);
             const fileName = !isTerminal && !isSideChat && !liveArtifact ? name : undefined;
@@ -3760,8 +3770,7 @@ export function FileWorkspace({
               );
               label = conv?.title?.trim() || t('workspace.sideChatDefaultTitle');
             } else if (fileName) {
-              const { directory, baseName } = designFileNameParts(fileName);
-              label = `${directory}${baseName}${dirtyMark}`;
+              label = `${tabLabels.get(fileName) ?? fileName}${dirtyMark}`;
             } else {
               label = `${liveArtifact?.title ?? name}${dirtyMark}`;
             }
@@ -3791,7 +3800,7 @@ export function FileWorkspace({
                 active={activeTab === name}
                 onActivate={handlers.onActivate}
                 onClose={handlers.onClose}
-                kind={kind}
+                kind={liveArtifact ? 'live-artifact' : section}
                 liveArtifact={liveArtifact}
                 draggable={persistedTabs.includes(name)}
                 dragging={draggedTabName === name}
@@ -4045,6 +4054,7 @@ export function FileWorkspace({
             reloading={reloading}
             running={Boolean(streaming)}
             files={workspaceFiles}
+            sketches={sketches}
             folders={projectFolders}
             liveArtifacts={liveArtifactEntries}
             onRefreshFiles={refreshWorkspaceFiles}
@@ -6709,7 +6719,7 @@ const Tab = memo(function Tab({
   onActivate: () => void;
   onClose?: () => void;
   closable?: boolean;
-  kind?: ProjectFile['kind'] | 'live-artifact' | 'browser';
+  kind: FileDisplayType | 'live-artifact' | 'browser';
   /** Force a specific icon (e.g. non-file tabs like terminal:<id> / chat:<id>). */
   iconNameOverride?: IconName;
   /** Team-share sync state for this tab's file. Replaces the file-type icon
@@ -6726,7 +6736,7 @@ const Tab = memo(function Tab({
   onDragEnd?: () => void;
 }) {
   const t = useT();
-  const iconName = iconNameOverride ?? kindIconName(kind);
+  const iconName = iconNameOverride ?? (kind === 'browser' ? 'globe' : null);
   const syncBadgeLabel = syncBadge
     ? syncBadge === 'downloading'
       ? t('workspace.fileSyncDownloading')
@@ -6767,7 +6777,8 @@ const Tab = memo(function Tab({
       aria-selected={active}
       tabIndex={active ? 0 : -1}
       title={tabTooltip}
-      data-tooltip={tabTooltip}
+      data-tooltip={kind === 'browser' || kind === 'live-artifact' || iconNameOverride
+        ? tabTooltip : `${tabTooltip} · ${sectionLabel(kind, t)}`}
       data-tooltip-placement="bottom"
       draggable={draggable}
       onDragStart={draggable ? onDragStart : undefined}
@@ -6780,11 +6791,12 @@ const Tab = memo(function Tab({
         <span className="tab-icon">
           <FileSyncBadge state={syncBadge} size={16} />
         </span>
-      ) : iconName ? (
+      ) : (
         <span className="tab-icon" aria-hidden>
-          <Icon name={iconName} size={16} />
+          {iconName ? <Icon name={iconName} size={16} />
+            : <FileSectionIcon section={kind === 'live-artifact' || kind === 'browser' ? 'html' : kind} />}
         </span>
-      ) : null}
+      )}
       <span className="ws-tab-text">
         <span className="ws-tab-label">{label}</span>
         {meta ? <span className="ws-tab-meta">{meta}</span> : null}
@@ -6828,26 +6840,6 @@ function tabDropEdgeFromEvent(event: ReactDragEvent<HTMLDivElement>): TabDropEdg
 function arraysEqual(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false;
   return left.every((value, index) => value === right[index]);
-}
-
-function kindIconName(
-  kind?: string,
-):
-  | 'file-code'
-  | 'globe'
-  | 'image'
-  | 'pencil'
-  | 'file'
-  | null {
-  if (kind === 'browser') return 'globe';
-  if (kind === 'live-artifact') return 'file-code';
-  if (kind === 'html') return 'file-code';
-  if (kind === 'image') return 'image';
-  if (kind === 'sketch') return 'pencil';
-  if (kind === 'code') return 'file-code';
-  if (kind === 'vue') return 'file-code';
-  if (kind === 'text') return 'file';
-  return 'file';
 }
 
 function isBrowserTabId(tabId: string): boolean {

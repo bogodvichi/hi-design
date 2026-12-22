@@ -7622,9 +7622,9 @@ function HtmlViewer({
 }) {
   const { locale, t } = useI18n();
   const gitContextFile = isGitContextFile(file);
-  // Runner and task-directory files can intentionally have the same relative
-  // path. Keep internal keep-alive/preview identities disjoint while every API
-  // call continues to pass the real task id to projectId.
+  // Repository-context and task-directory files can intentionally have the
+  // same relative path. Keep internal keep-alive/preview identities disjoint
+  // while every API call continues to pass the real task id to projectId.
   const identityProjectId = gitContextFile ? `git-context:${projectId}` : projectId;
   const iframeKeepAlivePool = useIframeKeepAlivePool();
   // Retained viewers prewarm new file revisions behind the active tab. Keeping
@@ -9736,9 +9736,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       let cancelled = false;
       const runnerGeneration = manualSourceGeneration.current;
-      // Runner pages are always read in full from the runner route. They must
-      // never enter the task's passive-preview or HTML snapshot caches: those
-      // caches are shared by path and would collide with a task takeover.
+      // Repository pages are always read in full from the repository-context
+      // route. They must never enter the task's passive-preview or HTML
+      // snapshot caches: those caches are shared by path and would collide
+      // with a task takeover.
       void loadFullSource({ force: true }).then((text) => {
         if (
           cancelled
@@ -10510,8 +10511,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     // The workspace has already read this revision's directory. An explicit
     // preview reload still checks the list independently for newly added assets.
-    // A runner page resolves task-vs-runner ownership from this list, so it
-    // always reads the authoritative task list instead of the parent's copy.
+    // A repository page resolves task-vs-repository ownership from this list,
+    // so it always reads the authoritative task list instead of the parent's
+    // copy.
     if (previewProjectFiles && reloadKey === 0 && !gitContextFile) {
       applyFiles(previewProjectFiles);
       return;
@@ -10539,11 +10541,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       controller.abort();
     };
   }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked, gitContextFile]);
-  // Mixed task/runner asset ownership for a repository page. Task paths win,
-  // runner paths fill the gaps, and the daemon's own case semantics decide
-  // which spelling shadows which. `null` while the task list is unavailable:
-  // the preview then keeps the conservative runner-base behavior instead of
-  // guessing an owner.
+  // Mixed task/repository asset ownership for a repository page. Task paths
+  // win, repository paths fill the gaps, and the daemon's own case semantics
+  // decide which spelling shadows which. `null` while the task list is
+  // unavailable: the preview then keeps the conservative repository-base
+  // behavior instead of guessing an owner.
   const combinedPreviewAssetIndex = useMemo(() => (
     gitContextFile && projectFilePathSet !== null
       ? createCombinedPreviewAssetIndex({
@@ -10554,8 +10556,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       : null
   ), [gitContextFile, projectFilePathSet, gitContextAssetPaths, gitContextCaseInsensitivePaths]);
   // The membership view every HTML/CSS/JS rewrite helper consumes. Task-only
-  // callers keep using `projectFilePathSet` so a virtual runner path can never
-  // reach a task-directory operation.
+  // callers keep using `projectFilePathSet` so a virtual repository path can
+  // never reach a task-directory operation.
   const previewAssetPaths = combinedPreviewAssetIndex?.paths ?? projectFilePathSet;
   const runnerPreviewAssetAccess = useMemo<PreviewAssetAccess | null>(() => (
     combinedPreviewAssetIndex === null
@@ -10578,8 +10580,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
                   workspaceContext,
                 )
           ),
-          // Every confirmed reference must name its owning source: the runner
-          // base href would otherwise resolve a shadowed path to runner bytes.
+          // Every confirmed reference must name its owning source: the
+          // repository base href would otherwise resolve a shadowed path to
+          // repository bytes.
           rewriteAll: true,
         }
   ), [combinedPreviewAssetIndex, projectId, workspaceContext]);
@@ -10617,8 +10620,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!workspaceActive) return;
     setPreviewAssetWarning(null);
-    // Runner pages materialize their assets through the mixed inlining pass
-    // below; this task-route preflight would probe the wrong source.
+    // Repository pages materialize their assets through the mixed inlining
+    // pass below; this task-route preflight would probe the wrong source.
     if (gitContextFile) return;
     // Personal/local project resources do not need Team authorization
     // headers, so the iframe's own subresource requests are the source of
@@ -10730,9 +10733,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     mode: 'preview',
   }) && !manualEditRequiresSrcDoc;
   // Published srcDoc uses the pooled frame so the overview can transfer its live document.
-  // Runner pages must stay on the srcDoc transport: the comment, inspect, and
-  // manual-edit bridges only exist there, and the runner base href resolves
-  // their assets through the runner route.
+  // Repository pages must stay on the srcDoc transport: the comment, inspect,
+  // and manual-edit bridges only exist there, and the repository base href
+  // resolves their assets through the repository-context route.
   const useUrlLoadPreview = mode === 'preview' && !gitContextFile
     && (urlLoadPreviewSupported || publishedReadonly.pending || publishedReadonly.preview !== null);
   const setSrcDocPreviewIframe = useCallback((frame: HTMLIFrameElement | null) => {
@@ -11261,11 +11264,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!requiresAssetMaterialization) return;
     if (!relativeProjectAssetRefs && !projectRootAssetRefs) return;
     // A repository page resolves every confirmed reference through the mixed
-    // task/runner index, so the document must be rewritten even for personal
-    // projects: the runner base href alone would serve a shadowed runner copy.
+    // task/repository index, so the document must be rewritten even for
+    // personal projects: the repository base href alone would serve a shadowed
+    // repository copy.
     if (gitContextFile) {
       const access = runnerPreviewAssetAccess;
-      // No authoritative task list yet: keep the conservative runner-base
+      // No authoritative task list yet: keep the conservative repository-base
       // document instead of inlining a half-resolved mix.
       if (access === null) return;
       let cancelled = false;
@@ -13473,7 +13477,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
-    const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+    const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current : iframeRef.current);
     const target = activeCommentTarget?.selectionKind === 'pod' ? null : activeCommentTarget;
     frame?.contentWindow?.postMessage({
       type: 'od:comment-active-target',
@@ -13487,6 +13491,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activeCommentTarget?.selectionKind,
     activePreviewCommentId,
     boardMode,
+    commentReplayFrame,
     inTabPresent,
     workspaceActive,
   ]);
@@ -14103,10 +14108,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     await onFileSaved?.();
   }
 
-  // A repository page and its linked assets are owned by the runner until a
-  // task-directory file exists at the same path. The combined index decides
-  // which source owns a linked path, so an already-taken-over task file keeps
-  // using the ordinary task write.
+  // A repository page and its linked assets are owned by repository context
+  // until a task-directory file exists at the same path. The combined index
+  // decides which source owns a linked path, so an already-taken-over task
+  // file keeps using the ordinary task write.
   const runnerOwnedPath = (targetPath: string): boolean => (
     gitContextFile && (
       targetPath === file.name
@@ -14123,11 +14128,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   /**
-   * Save a runner-owned file. The daemon writes the runner file and a
-   * task-directory copy in one atomic pair, so the page becomes a task page.
-   * The write is a compare-and-swap against the revision the edit was based
-   * on: a runner refresh that landed in the meantime is reported as a
-   * conflict and the user's draft, history, and source stay untouched.
+   * Save a repository-context file. The daemon materializes a task-directory
+   * copy and, when a runner exists, writes both sides as one atomic pair, so
+   * the page becomes a task page. The write is a compare-and-swap against the
+   * revision the edit was based on: repository context that changed in the
+   * meantime is reported as a conflict and the user's draft, history, and
+   * source stay untouched.
    */
   async function saveRunnerSource(
     targetFile: string,
@@ -14136,9 +14142,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     let expectedRevision = runnerRevisionsRef.current.get(targetFile);
     if (expectedRevision === undefined) {
-      // This viewer never read the file through the runner route (a linked
-      // asset, or a read that failed). Re-read so the write carries a real
-      // revision, and never overwrite bytes the edit was not based on.
+      // This viewer never read the file through the repository-context route
+      // (a linked asset, or a read that failed). Re-read so the write carries
+      // a real revision, and never overwrite bytes the edit was not based on.
       const latest = await readProjectGitContextFile(projectId, targetFile, { workspaceContext })
         .catch(() => null);
       if (!latest) return { ok: false, message: t('designFiles.gitContext.saveFailed') };
@@ -14161,8 +14167,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       return { ok: true };
     }
     // The stored base revision is deliberately left stale on conflict: every
-    // retry keeps failing until the user reloads the page, so a runner update
-    // can never be replaced by a draft that never saw it.
+    // retry keeps failing until the user reloads the page, so a repository
+    // update can never be replaced by a draft that never saw it.
     return {
       ok: false,
       message: result.state === 'conflict'
@@ -14229,7 +14235,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const [textPatch, afterDigest, parentVersionId] = await Promise.all([
         createProjectFileTextPatch(baseSource, result.source, result.edits),
         artifactVersionContentDigest(result.source),
-        // Runner saves never touch task version history.
+        // Repository-context saves never touch task version history.
         runnerOwned ? Promise.resolve(undefined) : resolveManualEditParentVersionId(baseSource, targetFile),
       ]);
       // A committed content patch can notify the file watcher as soon as the
@@ -14245,7 +14251,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         const outcome = await saveRunnerSource(targetFile, result.source, baseSource);
         if (manualEditIdentityRef.current !== identity) return false;
         if (!outcome.ok) {
-          // Keep the draft and the history: the runner moved under this edit.
+          // Keep the draft and the history: repository context moved under
+          // this edit.
           setManualEditError(outcome.message);
           return false;
         }
@@ -15770,8 +15777,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  // Runner pages expose no task-only actions: present, share, download, and
-  // export all operate on a task-directory artifact that does not exist yet.
+  // Repository pages expose no task-only actions: present, share, download,
+  // and export all operate on a task-directory artifact that does not exist
+  // yet.
   const showPresent = artifactActionAvailable && !gitContextFile;
   const exportTitle = file.name.replace(/\.html?$/i, '') || file.name;
   const artifactKind = file.artifactManifest?.kind ?? file.artifactKind ?? null;
@@ -18562,9 +18570,7 @@ function ImageViewer({
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className={`viewer-toolbar-left ${toolbarStyles.imageMeta}`}>
           <span className="viewer-meta">
-            {file.kind === 'sketch'
-              ? t('fileViewer.sketchMeta', { size: humanSize(file.size) })
-              : t('fileViewer.imageMeta', { size: humanSize(file.size) })}
+            {t('fileViewer.imageMeta', { size: humanSize(file.size) })}
           </span>
         </div>
         <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,

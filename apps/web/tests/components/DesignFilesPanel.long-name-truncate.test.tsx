@@ -71,8 +71,7 @@ afterEach(() => {
 
 const LONG_NAME =
   'mpqdcf5m-A-1-year-old-boy-_standing_-with-short-black-hair_-big-eyes-with-black-pupils_-wearing-a-watermelon-shaped-helmet.jpeg';
-// Images now render as bare masonry cards (no name line), so the list-row
-// truncation contract is asserted on a text file, which keeps the row shell.
+// Text files exercise list-row truncation independently of image overlays.
 const LONG_ROW_NAME = LONG_NAME.replace(/\.jpeg$/, '.txt');
 
 describe('DesignFilesPanel long filename truncation (#3260)', () => {
@@ -103,8 +102,7 @@ describe('DesignFilesPanel long filename truncation (#3260)', () => {
     const { container } = renderPanel([file({ name: LONG_NAME })]);
     const thumb = container.querySelector('.df-card-thumb') as HTMLElement | null;
     expect(thumb).toBeTruthy();
-    // The tooltip contract: an image card has no visible name line, so the
-    // full filename must surface on the thumb's hover tooltip.
+    // The tooltip still exposes the full path when the overlay truncates the stem.
     expect(thumb?.getAttribute('title')).toContain(LONG_NAME);
   });
 

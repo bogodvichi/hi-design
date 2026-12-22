@@ -25,12 +25,28 @@
 }
 
 .chips {
-  display: flex;
+  position: relative;
   flex: 0 0 auto;
-  overflow-x: auto;
-  gap: 4px;
+  overflow: hidden;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
+}
+
+.chipRow, .measure {
+  display: flex;
+  gap: 4px;
+}
+
+.measure {
+  position: absolute;
+  top: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.moreMenu {
+  --action-menu-width: 164px;
 }
 
 .sectionHeader {
