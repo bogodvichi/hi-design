@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import postcss from 'postcss';
-import { validOverviewPath, type WorkspaceOverviewItem } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { validOverviewPath, type WorkspaceOverviewItem } from '../../packages/contracts/src/api/workspace-overview.ts';
 import { overviewSharePath } from './workspace-overview-share.ts';
 import { loadOverviewReviewNavigation } from './workspace-overview-review-navigation.ts';
 import { readOverviewReviewExternal } from './workspace-overview-review-external.ts';

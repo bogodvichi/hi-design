@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
-import { previewCommentSourceRevision } from '../../../../../packages/contracts/src/api/comments.ts';
+import { previewCommentSourceRevision } from '../../../../packages/contracts/src/api/comments.ts';
 import { overviewFontImports, splitOverviewFonts } from '../../../../app/utils/workspace-overview-share.ts';
 import { followOverviewEntry, registerWorkspaceOverviewRoutes, resolveWorkspaceOverviewReview, validateOverviewTree } from '../../../../app/utils/workspace-overview.ts';
 

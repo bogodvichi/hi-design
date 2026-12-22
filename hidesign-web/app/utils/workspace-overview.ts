@@ -17,9 +17,9 @@ import {
   type WorkspaceOverviewReviewBindingWrite,
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
-} from '../../../packages/contracts/src/api/workspace-overview.ts';
-import { previewCommentSourceRevision, splitPreviewCommentEvidence } from '../../../packages/contracts/src/api/comments.ts';
-import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
+} from '../../packages/contracts/src/api/workspace-overview.ts';
+import { previewCommentSourceRevision, splitPreviewCommentEvidence } from '../../packages/contracts/src/api/comments.ts';
+import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
 import { OVERVIEW_SHARE_PAGE_CSP, overviewAssetKey, overviewFontImports, overviewPreviewData, overviewShareArtifactPolicy, overviewShareHasExecutableScripts, overviewSharePath, rewriteOverviewShareAssets, splitOverviewFonts, validOverviewAssetKey } from './workspace-overview-share.ts';

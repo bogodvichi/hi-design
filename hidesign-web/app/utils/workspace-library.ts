@@ -5,12 +5,12 @@ import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
 import { extractWorkspaceLibraryText, workspaceLibraryCanIndex } from './workspace-library-text.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type ResolvedWorkspaceTaskFile, type TaskRow, type WorkspaceTaskFileBinding } from './workspace-task-files.ts';
-import { validOverviewPath } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { validOverviewPath } from '../../packages/contracts/src/api/workspace-overview.ts';
 import {
   WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime, validWorkspaceLibraryName, workspaceLibraryFilenameParts, workspaceLibraryKind, workspaceLibraryRenameName,
   type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation,
   type WorkspaceLibraryErrorCode, type WorkspaceLibraryRevisionResponse, type WorkspaceLibraryTaskFile,
-} from '../../../packages/contracts/src/api/workspace-library.ts';
+} from '../../packages/contracts/src/api/workspace-library.ts';
 
 const require = createRequire(import.meta.url);
 const { createKnex } = require('./knex.js');

@@ -6,10 +6,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { previewCommentSourceRevision } = require('../../../../../packages/contracts/src/api/comments.ts');
+const { previewCommentSourceRevision } = require('../../../../packages/contracts/src/api/comments.ts');
 const blobStore = require('../../../../app/utils/blob-store.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
-const { workspaceOverviewPreparedHtmlPath } = require('../../../../../packages/contracts/src/api/workspace-overview.ts');
+const { workspaceOverviewPreparedHtmlPath } = require('../../../../packages/contracts/src/api/workspace-overview.ts');
 
 describe('test/app/controller/api/share_link_static.test.js', () => {
   it('uses the original page revision for comment capture on each shared page', async () => {

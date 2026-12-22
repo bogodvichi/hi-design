@@ -2,10 +2,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { load } from 'cheerio';
 import postcss from 'postcss';
-import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../../packages/contracts/src/api/workspace-overview.ts';
-import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
-import { isPreviewExecutableScriptType } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
-import { isApprovedFontStylesheetHref } from '../../../packages/contracts/src/runtime/preview-fonts.ts';
+import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../packages/contracts/src/api/workspace-overview.ts';
+import { SHARE_REVIEW_LOOPBACK } from '../../packages/contracts/src/api/auth.ts';
+import { isPreviewExecutableScriptType } from '../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
+import { isApprovedFontStylesheetHref } from '../../packages/contracts/src/runtime/preview-fonts.ts';
 
 // The opaque artifact srcDoc inherits this policy. Its scoped asset policy
 // further restricts each document, including network access and the base URL.

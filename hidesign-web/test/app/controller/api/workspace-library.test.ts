@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { Knex } from 'knex';
 import { createWorkspaceLibraryService, initializeWorkspaceLibrary, type LibraryActor } from '../../../../app/utils/workspace-library.ts';
-import { WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime } from '../../../../../packages/contracts/src/api/workspace-library.ts';
-import { workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../../../../packages/contracts/src/api/workspace-overview.ts';
+import { WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime } from '../../../../packages/contracts/src/api/workspace-library.ts';
+import { workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../../../packages/contracts/src/api/workspace-overview.ts';
 
 // A transactional database double: no network or shared development database is used.
 function database() {
