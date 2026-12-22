@@ -6,6 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ProjectGitRunnerChange,
+  ProjectGitRunnerRefreshResult,
+} from '@open-design/contracts';
 
 import { gitContextRunnerPath } from '../../src/git-cache-paths.js';
 import {
@@ -18,6 +22,10 @@ import {
   pushProjectGitBranch,
   removeProjectGitWorktree as removeProjectGitWorktreeMock,
 } from '../../src/git-workspace.js';
+import {
+  GitRunnerWritebackError,
+  reconcileGitRunnerWriteback,
+} from '../../src/services/git-runner-writeback.js';
 import { registerProjectGitRoutes } from '../../src/routes/project/git.js';
 
 vi.mock('../../src/git-workspace.js', () => ({
@@ -37,6 +45,16 @@ vi.mock('../../src/git-workspace.js', () => ({
   },
 }));
 
+vi.mock('../../src/services/git-runner-writeback.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/services/git-runner-writeback.js')>();
+  return {
+    ...actual,
+    // Route orchestration tests replace this seam; repository-page tests keep
+    // the real implementation as the default.
+    reconcileGitRunnerWriteback: vi.fn(actual.reconcileGitRunnerWriteback),
+  };
+});
+
 const commitProject = vi.mocked(createProjectGitCommit);
 const getCommitContext = vi.mocked(getProjectGitCommitMessageContext);
 const createCommit = vi.mocked(createProjectGitCommit);
@@ -44,10 +62,79 @@ const getFetchSelected = vi.mocked(fetchSelectedProjectGitBranch);
 const isRunnerReady = vi.mocked(isProjectGitRuntimeRunnerReady);
 const pushLinkedBranch = vi.mocked(pushProjectGitBranch);
 const removeProjectGitWorktree = vi.mocked(removeProjectGitWorktreeMock);
+const reconcileRunnerWriteback = vi.mocked(reconcileGitRunnerWriteback);
+const realReconcileRunnerWriteback = reconcileRunnerWriteback.getMockImplementation();
 const execFileAsync = promisify(execFile);
 
 let server: http.Server | null = null;
 const temporaryRoots: string[] = [];
+
+const EMPTY_RUNNER_CHANGE: ProjectGitRunnerChange = {
+  updatedPaths: [],
+  mergedPaths: [],
+  conflictedPaths: [],
+  removedPaths: [],
+};
+
+function completeWritebackResult() {
+  return {
+    written: [],
+    unchanged: 0,
+    conflicted: [],
+    failed: [],
+    skipped: [],
+    complete: true,
+  };
+}
+
+function incompleteWritebackResult() {
+  return {
+    written: [],
+    unchanged: 0,
+    conflicted: ['pages/index.html'],
+    failed: [],
+    skipped: [],
+    complete: false,
+  };
+}
+
+/** Make the mocked fetch honor the daemon-owned runner refresh callback. */
+function mockManagedFetch(): void {
+  getFetchSelected.mockImplementation(async (input) => {
+    const runnerRefresh = await input.refreshRuntimeRunner?.();
+    return {
+      projectId: input.projectId,
+      branch: 'main',
+      selectedBranch: 'main',
+      upstreamCommit: 'abc123',
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      ...(runnerRefresh?.state === 'refreshed' && runnerRefresh.runner
+        ? { runner: runnerRefresh.runner }
+        : {}),
+      ...(runnerRefresh ? { runnerRefresh } : {}),
+    };
+  });
+}
+
+function mockCompleteWriteback(): void {
+  reconcileRunnerWriteback.mockResolvedValue(completeWritebackResult());
+}
+
+function sendTestApiError(
+  res: express.Response,
+  status: number,
+  code: string,
+  message: string,
+  init?: { details?: unknown },
+): express.Response {
+  return res.status(status).json({
+    error: {
+      code,
+      message,
+      ...(init?.details === undefined ? {} : { details: init.details }),
+    },
+  });
+}
 
 function createTestApp(): express.Express {
   const app = express();
@@ -55,12 +142,7 @@ function createTestApp(): express.Express {
   registerProjectGitRoutes(app, {
     db: {},
     http: {
-      sendApiError: (
-        res: express.Response,
-        status: number,
-        code: string,
-        message: string,
-      ) => res.status(status).json({ error: { code, message } }),
+      sendApiError: sendTestApiError,
     },
     paths: {
       PROJECTS_DIR: '/tmp/unused-projects',
@@ -135,7 +217,19 @@ function requestRawPath(
 
 describe('project git routes', () => {
   beforeEach(() => {
-    isRunnerReady.mockResolvedValue(true);
+    // Every test starts from the real writeback implementation. Route
+    // orchestration specs opt into a deterministic result explicitly, while
+    // repository-page specs continue to exercise the filesystem behavior.
+    reconcileRunnerWriteback.mockReset();
+    if (realReconcileRunnerWriteback) {
+      reconcileRunnerWriteback.mockImplementation(realReconcileRunnerWriteback);
+    }
+    getFetchSelected.mockReset();
+    createCommit.mockReset();
+    pushLinkedBranch.mockReset();
+    removeProjectGitWorktree.mockReset();
+    vi.mocked(ensureProjectGitRuntimeCheckout).mockReset().mockResolvedValue(null);
+    isRunnerReady.mockReset().mockResolvedValue(true);
     getCommitContext.mockResolvedValue({
       changedFiles: 1,
       context: 'Status:\nM index.html',
@@ -217,12 +311,12 @@ describe('project git routes', () => {
         worktreeState: 'pending' as const,
       },
     };
-    getFetchSelected.mockResolvedValue({
-      projectId: 'project-git',
-      repositoryUrl: metadata.defaultGitBranch.repositoryUrl,
-      selectedBranch: metadata.defaultGitBranch.branch,
-      commit: 'abc123',
-    } as never);
+    const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+      state: 'refreshed' as const,
+      runner: EMPTY_RUNNER_CHANGE,
+    }));
+    mockManagedFetch();
+    mockCompleteWriteback();
 
     const app = express();
     app.use(express.json());
@@ -242,6 +336,7 @@ describe('project git routes', () => {
       },
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
+      refreshProjectGitRuntimeRunner,
       syncProjectAfterWorktreeInit,
     } as never);
 
@@ -271,6 +366,66 @@ describe('project git routes', () => {
     }));
   });
 
+  it('reports an activated worktree when the first runner refresh fails', async () => {
+    let metadata = {
+      kind: 'prototype' as const,
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.com/team/repo.git',
+        branch: 'feature/review',
+        worktreeState: 'pending' as const,
+      },
+    };
+    const updateProject = vi.fn();
+    const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+      state: 'failed' as const,
+      error: 'runner refresh failed',
+    }));
+    mockManagedFetch();
+
+    const app = express();
+    app.use(express.json());
+    registerProjectGitRoutes(app, {
+      db: {},
+      http: { sendApiError: sendTestApiError },
+      paths: {
+        PROJECTS_DIR: '/tmp/unused-projects',
+        RUNTIME_DATA_DIR: '/tmp/unused-data',
+      },
+      projectStore: {
+        getProject: () => ({ id: 'project-git', metadata }),
+        updateProject: (_db: unknown, projectId: string, patch: { metadata: typeof metadata }) => {
+          metadata = patch.metadata;
+          updateProject(_db, projectId, patch);
+        },
+      },
+      validation: { isSafeId: (id: string) => id === 'project-git' },
+      authorizeProjectRequest: async () => true,
+      refreshProjectGitRuntimeRunner,
+    } as never);
+
+    const base = await listen(app);
+    const response = await fetch(`${base}/api/projects/project-git/git/pull`, { method: 'POST' });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        code: 'GIT_RUNNER_REFRESH_FAILED',
+        details: {
+          runnerRefresh: {
+            state: 'failed',
+            error: 'runner refresh failed',
+          },
+          activation: {
+            worktreeState: 'active',
+            worktreeReady: true,
+          },
+        },
+      },
+    });
+    expect(metadata.defaultGitBranch.worktreeState).toBe('active');
+    expect(updateProject).toHaveBeenCalledTimes(1);
+  });
+
   it('inspects Vue artifacts after first worktree activation', async () => {
     const calls: string[] = [];
     const inspectProjectVueAfterWorktreeInit = vi.fn(async () => {
@@ -282,13 +437,12 @@ describe('project git routes', () => {
     const syncProjectAfterWorktreeInit = vi.fn(async () => {
       calls.push('sync');
     });
-    getFetchSelected.mockResolvedValue({
-      projectId: 'project-git',
-      branch: 'feature/review',
-      selectedBranch: 'feature/review',
-      upstreamCommit: 'abc123',
-      fetchedAt: '2026-01-01T00:00:00.000Z',
-    });
+    const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+      state: 'refreshed' as const,
+      runner: EMPTY_RUNNER_CHANGE,
+    }));
+    mockManagedFetch();
+    mockCompleteWriteback();
     const app = express();
     app.use(express.json());
     registerProjectGitRoutes(app, {
@@ -314,6 +468,7 @@ describe('project git routes', () => {
       },
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
+      refreshProjectGitRuntimeRunner,
       inspectProjectVueAfterWorktreeInit,
       notifyProjectMetadataChanged,
       syncProjectAfterWorktreeInit,
@@ -346,7 +501,12 @@ describe('project git routes', () => {
         worktreeState: 'active' as const,
       },
     };
-    getFetchSelected.mockResolvedValue({} as never);
+    const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+      state: 'refreshed' as const,
+      runner: EMPTY_RUNNER_CHANGE,
+    }));
+    mockManagedFetch();
+    mockCompleteWriteback();
 
     const app = express();
     app.use(express.json());
@@ -362,6 +522,7 @@ describe('project git routes', () => {
       },
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
+      refreshProjectGitRuntimeRunner,
       inspectProjectVueAfterWorktreeInit,
       syncProjectAfterWorktreeInit,
     } as never);
@@ -413,11 +574,12 @@ describe('project git routes', () => {
         ...(refreshed ? { runnerRefresh: refreshed } : {}),
       };
     });
+    mockCompleteWriteback();
     const app = express();
     app.use(express.json());
     registerProjectGitRoutes(app, {
       db: {},
-      http: { sendApiError: () => undefined },
+      http: { sendApiError: sendTestApiError },
       paths: {
         PROJECTS_DIR: '/tmp/unused-projects',
         RUNTIME_DATA_DIR: '/tmp/unused-data',
@@ -433,18 +595,18 @@ describe('project git routes', () => {
     const base = await listen(app);
     const response = await fetch(`${base}/api/projects/project-git/git/pull`, { method: 'POST' });
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({
-      projectId: 'project-git',
-      runner: {
-        mergedPaths: ['page.html'],
-        conflictedPaths: ['page.html'],
-      },
-      runnerRefresh: {
-        state: 'refreshed',
-        runner: {
-          mergedPaths: ['page.html'],
-          conflictedPaths: ['page.html'],
+      error: {
+        code: 'GIT_RUNNER_CONFLICT',
+        details: {
+          runnerRefresh: {
+            state: 'refreshed',
+            runner: {
+              mergedPaths: ['page.html'],
+              conflictedPaths: ['page.html'],
+            },
+          },
         },
       },
     });
@@ -459,6 +621,344 @@ describe('project git routes', () => {
       dataDir: '/tmp/unused-data',
       refreshRuntimeRunner: expect.any(Function),
     }));
+  });
+
+  describe('runner origin reconciliation', () => {
+    const taskId = 'project-git';
+    const repositoryUrl = 'https://example.com/team/repo.git';
+    const metadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl,
+        branch: 'main',
+        worktreeState: 'active',
+      },
+    } as const;
+    const mutations = [
+      { name: 'pull', path: '/git/pull' },
+      { name: 'commit', path: '/git/commit', body: { message: 'Update task outputs' } },
+      { name: 'push', path: '/git/push' },
+    ] as const;
+
+    async function createFixture(options: {
+      generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
+    } = {}): Promise<{
+      app: express.Express;
+      dataRoot: string;
+      projectsRoot: string;
+      refreshProjectGitRuntimeRunner: ReturnType<typeof vi.fn>;
+      root: string;
+      taskRoot: string;
+    }> {
+      const root = await temporaryRoot('od-runner-origin-routes-');
+      const projectsRoot = path.join(root, 'projects');
+      const dataRoot = path.join(root, 'data');
+      const taskRoot = path.join(projectsRoot, taskId, '.worktree');
+      await mkdir(taskRoot, { recursive: true });
+      const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+        state: 'refreshed' as const,
+        runner: EMPTY_RUNNER_CHANGE,
+      }));
+      const app = express();
+      app.use(express.json());
+      registerProjectGitRoutes(app, {
+        db: {},
+        http: { sendApiError: sendTestApiError },
+        paths: {
+          PROJECTS_DIR: projectsRoot,
+          RUNTIME_DATA_DIR: dataRoot,
+        },
+        projectStore: {
+          getProject: () => ({ id: taskId, metadata }),
+        },
+        validation: { isSafeId: (id: string) => id === taskId },
+        authorizeProjectRequest: async () => true,
+        refreshProjectGitRuntimeRunner,
+        ...options,
+      } as never);
+      return {
+        app,
+        dataRoot,
+        projectsRoot,
+        refreshProjectGitRuntimeRunner,
+        root,
+        taskRoot,
+      };
+    }
+
+    async function requestMutation(
+      base: string,
+      mutation: (typeof mutations)[number],
+    ): Promise<Response> {
+      return await fetch(`${base}/api/projects/${taskId}${mutation.path}`, {
+        method: 'POST',
+        ...('body' in mutation
+          ? {
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(mutation.body),
+          }
+          : {}),
+      });
+    }
+
+    function expectNoCommitOrPush(): void {
+      expect(createCommit).not.toHaveBeenCalled();
+      expect(pushLinkedBranch).not.toHaveBeenCalled();
+    }
+
+    it.each(mutations)(
+      'stops $name when runner changes cannot completely reach the task directory',
+      async (mutation) => {
+        reconcileRunnerWriteback.mockRejectedValue(
+          new GitRunnerWritebackError(incompleteWritebackResult()),
+        );
+        const { app, root } = await createFixture();
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        const body = await response.json() as {
+          error: { code: string; details: unknown };
+        };
+        expect(body).toMatchObject({
+          error: {
+            code: 'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+            details: {
+              runnerWriteback: incompleteWritebackResult(),
+            },
+          },
+        });
+        expect(body.error.details).not.toHaveProperty('runnerRefresh');
+        expect(JSON.stringify(body)).not.toContain(root);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(1);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledWith(expect.objectContaining({
+          projectId: taskId,
+          force: true,
+          strict: true,
+        }));
+        expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
+        expect(getFetchSelected).not.toHaveBeenCalled();
+        expectNoCommitOrPush();
+      },
+    );
+
+    it.each(mutations)(
+      'stops $name when the task runner is still unavailable after preparation',
+      async (mutation) => {
+        isRunnerReady.mockResolvedValue(false);
+        const { app } = await createFixture();
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'GIT_RUNNER_NOT_READY' },
+        });
+        expect(isRunnerReady).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(ensureProjectGitRuntimeCheckout)).toHaveBeenCalledTimes(1);
+        expect(reconcileRunnerWriteback).not.toHaveBeenCalled();
+        expect(getFetchSelected).not.toHaveBeenCalled();
+        expectNoCommitOrPush();
+      },
+    );
+
+    it.each(mutations)(
+      'stops $name when the task runner cannot refresh to origin',
+      async (mutation) => {
+        mockCompleteWriteback();
+        mockManagedFetch();
+        const { app, refreshProjectGitRuntimeRunner } = await createFixture();
+        refreshProjectGitRuntimeRunner.mockResolvedValue({
+          state: 'failed',
+          error: 'runner refresh failed',
+        });
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: {
+            code: 'GIT_RUNNER_REFRESH_FAILED',
+            details: {
+              runnerRefresh: {
+                state: 'failed',
+                error: 'runner refresh failed',
+              },
+            },
+          },
+        });
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(2);
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
+        expect(refreshProjectGitRuntimeRunner).toHaveBeenCalledTimes(1);
+        expectNoCommitOrPush();
+      },
+    );
+
+    it.each(mutations)(
+      'stops $name when refreshed runner changes cannot reach the task directory',
+      async (mutation) => {
+        reconcileRunnerWriteback
+          .mockResolvedValueOnce(completeWritebackResult())
+          .mockResolvedValueOnce(completeWritebackResult())
+          .mockRejectedValueOnce(
+            new GitRunnerWritebackError(incompleteWritebackResult()),
+          );
+        mockManagedFetch();
+        const { app } = await createFixture();
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: {
+            code: 'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+            details: {
+              runnerRefresh: {
+                state: 'refreshed',
+                runner: EMPTY_RUNNER_CHANGE,
+              },
+              runnerWriteback: incompleteWritebackResult(),
+            },
+          },
+        });
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
+        expectNoCommitOrPush();
+      },
+    );
+
+    it.each(mutations)(
+      'stops $name after writing back unresolved origin conflicts',
+      async (mutation) => {
+        mockCompleteWriteback();
+        mockManagedFetch();
+        const { app, refreshProjectGitRuntimeRunner } = await createFixture();
+        refreshProjectGitRuntimeRunner.mockResolvedValue({
+          state: 'refreshed',
+          runner: {
+            updatedPaths: [],
+            mergedPaths: ['pages/index.html'],
+            conflictedPaths: ['pages/index.html'],
+            removedPaths: [],
+          },
+        });
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: {
+            code: 'GIT_RUNNER_CONFLICT',
+            details: {
+              runnerRefresh: {
+                state: 'refreshed',
+                runner: {
+                  mergedPaths: ['pages/index.html'],
+                  conflictedPaths: ['pages/index.html'],
+                },
+              },
+            },
+          },
+        });
+        expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
+        expectNoCommitOrPush();
+      },
+    );
+
+    it('writes back before and after refreshing only this task runner on pull', async () => {
+      const calls: string[] = [];
+      reconcileRunnerWriteback.mockImplementation(async () => {
+        calls.push('writeback');
+        return completeWritebackResult();
+      });
+      const { app, dataRoot, projectsRoot, refreshProjectGitRuntimeRunner, taskRoot } =
+        await createFixture();
+      refreshProjectGitRuntimeRunner.mockImplementation(async (input: {
+        projectId: string;
+        metadata: unknown;
+      }) => {
+        calls.push(`refresh:${input.projectId}`);
+        expect(input.metadata).toBe(metadata);
+        return { state: 'refreshed' as const, runner: EMPTY_RUNNER_CHANGE };
+      });
+      getFetchSelected.mockImplementation(async (input) => {
+        calls.push('fetch');
+        const runnerRefresh = await input.refreshRuntimeRunner?.();
+        return {
+          projectId: input.projectId,
+          branch: 'main',
+          selectedBranch: 'main',
+          upstreamCommit: 'abc123',
+          fetchedAt: '2026-01-01T00:00:00.000Z',
+          ...(runnerRefresh ? { runnerRefresh } : {}),
+        };
+      });
+      const base = await listen(app);
+
+      const response = await requestMutation(base, mutations[0]);
+
+      expect(response.status).toBe(200);
+      expect(calls).toEqual([
+        'writeback',
+        'writeback',
+        'fetch',
+        `refresh:${taskId}`,
+        'writeback',
+      ]);
+      expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(3);
+      for (const [input] of reconcileRunnerWriteback.mock.calls) {
+        expect(input).toMatchObject({
+          projectId: taskId,
+          taskRoot,
+          dataDir: dataRoot,
+          force: true,
+          strict: true,
+        });
+        expect(input.runnerRoot).toContain(dataRoot);
+      }
+      expect(refreshProjectGitRuntimeRunner).toHaveBeenCalledTimes(1);
+      expect(refreshProjectGitRuntimeRunner).toHaveBeenCalledWith({
+        projectId: taskId,
+        metadata,
+      });
+      expect(getFetchSelected).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: taskId,
+        metadata,
+        projectsRoot,
+        dataDir: dataRoot,
+        refreshRuntimeRunner: expect.any(Function),
+      }));
+      expectNoCommitOrPush();
+    });
+
+    it('stops a commit-message draft before reading context when strict writeback fails', async () => {
+      const generateCommitMessageDraft = vi.fn(async () => 'draft');
+      reconcileRunnerWriteback.mockRejectedValue(
+        new GitRunnerWritebackError(incompleteWritebackResult()),
+      );
+      const { app } = await createFixture({ generateCommitMessageDraft });
+      const base = await listen(app);
+
+      const response = await fetch(
+        `${base}/api/projects/${taskId}/git/commit-message-draft`,
+        { method: 'POST' },
+      );
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'GIT_RUNNER_WRITEBACK_INCOMPLETE' },
+      });
+      expect(getCommitContext).not.toHaveBeenCalled();
+      expect(generateCommitMessageDraft).not.toHaveBeenCalled();
+      expect(getFetchSelected).not.toHaveBeenCalled();
+      expectNoCommitOrPush();
+    });
   });
 
   it('forwards workspace-wide commit and cache refresh options', async () => {
@@ -690,6 +1190,7 @@ describe('project git routes', () => {
     async function createGitContextFixture(): Promise<{
       app: express.Express;
       authorize: ReturnType<typeof vi.fn>;
+      dataRoot: string;
       projectsRoot: string;
       runnerRoot: string;
       taskRoot: string;
@@ -702,9 +1203,11 @@ describe('project git routes', () => {
       resumeProjectGitRuntimeMirror?: (runtimeRoot: string) => Promise<void>;
       ensureProjectGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
       releaseProjectGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+      refreshProjectGitRuntimeRunner?: () => Promise<ProjectGitRunnerRefreshResult>;
     } = {}): Promise<{
       app: express.Express;
       authorize: ReturnType<typeof vi.fn>;
+      dataRoot: string;
       projectsRoot: string;
       runnerRoot: string;
       taskRoot: string;
@@ -761,7 +1264,7 @@ describe('project git routes', () => {
         authorizeProjectRequest: authorize,
         ...options,
       } as never);
-      return { app, authorize, projectsRoot, runnerRoot, taskRoot };
+      return { app, authorize, dataRoot, projectsRoot, runnerRoot, taskRoot };
     }
 
     it('lists only runner HTML while preserving paths and hiding the runner root', async () => {
@@ -783,6 +1286,140 @@ describe('project git routes', () => {
       ]);
       expect(authorize).toHaveBeenCalledTimes(1);
       expect(authorize.mock.calls[0]?.[3]).toEqual({ mode: 'read' });
+    });
+
+    it('uses non-strict runner writeback while listing repository pages', async () => {
+      const { app, dataRoot, runnerRoot, taskRoot } = await createGitContextFixture();
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(1);
+      expect(reconcileRunnerWriteback).toHaveBeenCalledWith({
+        runnerRoot,
+        taskRoot,
+        dataDir: dataRoot,
+        projectId: taskId,
+        force: false,
+        strict: false,
+      });
+    });
+
+    it('surfaces an unexpected repository-page writeback failure instead of swallowing it', async () => {
+      reconcileRunnerWriteback.mockRejectedValueOnce(
+        new Error('unexpected runner writeback failure'),
+      );
+      const { app } = await createGitContextFixture();
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'GIT_OPERATION_FAILED' },
+      });
+      expect(reconcileRunnerWriteback).toHaveBeenCalledTimes(1);
+      expect(reconcileRunnerWriteback).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: taskId,
+        strict: false,
+      }));
+    });
+
+    it('lists compiled runner output pages that Git ignores', async () => {
+      const { app, runnerRoot } = await createGitContextFixture();
+      await writeFile(
+        path.join(runnerRoot, '.gitignore'),
+        'pages/ignored.html\npreview-dist/\n',
+        'utf8',
+      );
+      await mkdir(path.join(runnerRoot, 'preview-dist', 'assets'), { recursive: true });
+      await mkdir(path.join(runnerRoot, 'preview-dist', 'node_modules'), { recursive: true });
+      await writeFile(path.join(runnerRoot, 'preview-dist', 'index.html'), '<h1>compiled</h1>\n', 'utf8');
+      await writeFile(
+        path.join(runnerRoot, 'preview-dist', 'assets', 'app.js'),
+        'console.log(1);\n',
+        'utf8',
+      );
+      await writeFile(
+        path.join(runnerRoot, 'preview-dist', 'node_modules', 'skip.html'),
+        '<h1>dependency</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      const body = await response.json() as {
+        files: { relativePath: string }[];
+        assetPaths: string[];
+      };
+      expect(body.files.map(file => file.relativePath)).toEqual([
+        'dist/site/index.html',
+        'pages/index.html',
+        'pages/untracked.html',
+        'preview-dist/index.html',
+      ]);
+      expect(body.assetPaths).toContain('preview-dist/assets/app.js');
+      expect(body.assetPaths).not.toContain('preview-dist/node_modules/skip.html');
+
+      const raw = await fetch(
+        `${base}/api/projects/${taskId}/git-context/raw/preview-dist/index.html`,
+      );
+      expect(raw.status).toBe(200);
+      await expect(raw.text()).resolves.toBe('<h1>compiled</h1>\n');
+    });
+
+    it('copies runner edits into the task directory while listing pages', async () => {
+      const { app, runnerRoot, taskRoot } = await createGitContextFixture();
+      await writeFile(
+        path.join(runnerRoot, 'pages', 'index.html'),
+        '<h1>edited by the agent</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git-context/files`);
+
+      expect(response.status).toBe(200);
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8'))
+        .toBe('<h1>edited by the agent</h1>\n');
+    });
+
+    it('copies runner edits into the task directory before a commit', async () => {
+      const refreshProjectGitRuntimeRunner = vi.fn(async () => ({
+        state: 'refreshed' as const,
+        runner: EMPTY_RUNNER_CHANGE,
+      }));
+      const { app, runnerRoot, taskRoot } = await createGitContextFixtureWithHooks({
+        refreshProjectGitRuntimeRunner,
+      });
+      mockManagedFetch();
+      createCommit.mockResolvedValue({
+        projectId: taskId,
+        branch: 'main',
+        selectedBranch: 'main',
+        commit: 'abc123',
+        changedFiles: 1,
+      });
+      await writeFile(
+        path.join(runnerRoot, 'pages', 'index.html'),
+        '<h1>edited by the agent</h1>\n',
+        'utf8',
+      );
+      const base = await listen(app);
+
+      const response = await fetch(`${base}/api/projects/${taskId}/git/commit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'Update task outputs' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(createCommit).toHaveBeenCalledTimes(1);
+      expect(await readFile(path.join(taskRoot, 'pages', 'index.html'), 'utf8'))
+        .toBe('<h1>edited by the agent</h1>\n');
     });
 
     it('serves a legitimate relative runner asset', async () => {

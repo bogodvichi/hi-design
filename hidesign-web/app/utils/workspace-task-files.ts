@@ -1,5 +1,5 @@
 import type { Knex } from 'knex';
-import { validOverviewPath, workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { validOverviewPath, workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../packages/contracts/src/api/workspace-overview.ts';
 
 export interface TaskRow { project_id: string; resource_id: string; display_name: string | null; folder_id: string | null; owner_member_id: string; cover_digest: string | null }
 interface Version { resource_id: string; version: number; manifest_digest: string; created_at: Date }

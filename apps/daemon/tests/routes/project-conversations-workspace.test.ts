@@ -77,19 +77,14 @@ afterEach(async () => {
   await new Promise<void>(resolve => current.close(() => resolve()));
 });
 
-it('prepares the Git workspace in the background after the first conversation', async () => {
-  const runnerRoot = '/tmp/unused-cache/git-context-cache/repo/runners/main/task';
-  prepareProjectGitWorktreeMock.mockImplementation(async (input) => {
-    await input.onRuntimeRunnerReady?.(runnerRoot, '/tmp/unused-projects/task');
-    return {
-      gitDir: '/tmp/unused-projects/task/.git',
-      worktreeRoot: '/tmp/unused-projects/task',
-      targetDir: '/tmp/unused-projects/task',
-      branch: 'main',
-      selectedBranch: 'main',
-      contextRoot: runnerRoot,
-      worktreeCreated: true,
-    };
+it('prepares only the task worktree in the background after the first conversation', async () => {
+  prepareProjectGitWorktreeMock.mockResolvedValue({
+    gitDir: '/tmp/unused-projects/task/.worktree/.git',
+    worktreeRoot: '/tmp/unused-projects/task/.worktree',
+    targetDir: '/tmp/unused-projects/task/.worktree',
+    branch: 'main',
+    selectedBranch: 'main',
+    worktreeCreated: true,
   });
   const mirrored: Array<[string, string]> = [];
 
@@ -103,18 +98,22 @@ it('prepares the Git workspace in the background after the first conversation', 
   });
   expect(response.ok).toBe(true);
   await vi.waitFor(() => expect(prepareProjectGitWorktreeMock).toHaveBeenCalledTimes(1));
-  // Preparation creates the runner itself and hands the mirror callbacks over,
-  // so there is no second checkout to warm afterwards.
-  expect(prepareProjectGitWorktreeMock).toHaveBeenCalledWith(expect.objectContaining({
-    projectId: 'task',
+  // First-conversation warming never creates this task's runner or starts its
+  // task-directory mirror. Both stay lazy until an explicit writable action.
+  expect(prepareProjectGitWorktreeMock.mock.calls[0]?.[0]).toEqual({
     preferLocalReference: true,
+    metadata: {
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.com/team/repo.git',
+        branch: 'main',
+      },
+    },
+    projectId: 'task',
+    projectsRoot: '/tmp/unused-projects',
+    dataDir: '/tmp/unused-runtime-data',
     preserveExistingFiles: true,
-    onRuntimeRunnerReady: expect.any(Function),
-  }));
-  expect(mirrored).toEqual([[
-    '/tmp/unused-projects/task',
-    '/tmp/unused-cache/git-context-cache/repo/runners/main/task',
-  ]]);
+  });
+  expect(mirrored).toEqual([]);
 
   await fetch(`${baseUrl}/api/projects/task/conversations`, {
     method: 'POST',

@@ -6,6 +6,7 @@ import {
   getLinkedDirAccessRequest,
   listPendingLinkedDirAccessRequests,
   normalizeLinkedDirAccessReason,
+  requiresDirectoryWriteApproval,
   resetLinkedDirAccessRequestsForTests,
   resolveLinkedDirAccessRequest,
 } from '../../src/services/linked-dir-access-requests.js';
@@ -30,6 +31,15 @@ function ask(overrides: Partial<Parameters<typeof createLinkedDirAccessRequest>[
 }
 
 describe('linked-dir access requests', () => {
+  it('does not require a directory confirmation card on Windows', () => {
+    expect(requiresDirectoryWriteApproval('win32')).toBe(false);
+  });
+
+  it('keeps directory confirmation cards on every other platform', () => {
+    expect(requiresDirectoryWriteApproval('darwin')).toBe(true);
+    expect(requiresDirectoryWriteApproval('linux')).toBe(true);
+  });
+
   it('parks a pending request that expires after the decision window', () => {
     const { request, created } = ask({ reason: 'fix the failing test' });
 

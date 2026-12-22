@@ -200,6 +200,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.autosave.saved': string;
   'manualEdit.autosave.error': string;
   'manualEdit.autosave.retry': string;
+  'manualEdit.sourceSync.notice': string;
+  'manualEdit.sourceSync.pending': string;
+  'manualEdit.sourceSync.running': string;
+  'manualEdit.sourceSync.failed': string;
+  'manualEdit.sourceSync.retry': string;
 
   'personalScope.folderMoveSummary': string;
   'personalScope.folderMoveFailed': string;
@@ -4825,6 +4830,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.openComments': string;
   'fileViewer.closeComments': string;
   'fileViewer.edit': string;
+  'fileViewer.compiledOutputStale': string;
   'fileViewer.draw': string;
   'fileViewer.mark': string;
   'fileViewer.markTool': string;

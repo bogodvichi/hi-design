@@ -250,7 +250,7 @@ describe('test/app/data/preview_template.test.js', () => {
     const start = template.indexOf('// pin-point:start');
     const end = template.indexOf('// pin-point:end');
     assert(start >= 0 && end > start);
-    const context = {};
+    const context = { sharedAnchorBridge: false };
     vm.runInNewContext(template.slice(start, end), context);
 
     let left = 100;

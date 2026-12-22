@@ -27,3 +27,21 @@ export function isSourceProjectHtmlFile(file: ProjectFile): boolean {
     (directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()),
   );
 }
+
+/** The one directory the daemon accepts compiled deliverables in, at the task root. */
+const COMPILED_OUTPUT_DIRECTORY = 'preview-dist';
+
+/**
+ * True for an HTML deliverable the daemon treats as compiled output: a file
+ * directly under the task root's `preview-dist`. Hand edits of these files are
+ * a statement of intent that has to reach the runner source, so the viewer and
+ * the comment send path must agree with the daemon's own check instead of the
+ * looser "any output directory at any depth" rules used for file listing.
+ */
+export function isCompiledOutputHtmlPath(filePath: string | null | undefined): boolean {
+  if (!filePath) return false;
+  const segments = filePath.replace(/\\/gu, '/').split('/').filter(Boolean);
+  if (segments.length < 2 || segments[0] !== COMPILED_OUTPUT_DIRECTORY) return false;
+  if (segments.some(segment => segment === '.' || segment === '..')) return false;
+  return /\.(?:html?|xhtml)$/iu.test(segments[segments.length - 1]!);
+}

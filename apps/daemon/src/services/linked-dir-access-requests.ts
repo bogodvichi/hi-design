@@ -11,10 +11,12 @@ import type {
 import type { SqliteDb } from '../db.js';
 import { isBlockedWriteGrantDir, isInsideDirectory, validateLinkedDirs } from '../linked-dirs.js';
 
-// Write access to an outside folder is granted only when the user presses the
-// confirmation button in the web chat. An agent (or a person at the `od`
-// CLI) can therefore only *ask*: it creates a pending request here, and the
-// grant is written when the user resolves it.
+// Outside Windows, write access to an outside folder is granted only when the
+// user presses the confirmation button in the web chat. An agent (or a person
+// at the `od` CLI) can therefore only *ask*: it creates a pending request
+// here, and the grant is written when the user resolves it. Windows keeps the
+// same path boundaries but grants only run-scoped, user-established targets
+// without creating a confirmation card.
 //
 // Pending requests live in memory. User decisions are also recorded in the
 // database so the chat can show them after a reload or daemon restart.
@@ -26,6 +28,17 @@ const MAX_REQUESTS = 200;
 export const MAX_LINKED_DIR_ACCESS_REASON_LENGTH = 500;
 
 const requests = new Map<string, LinkedDirAccessRequest>();
+
+/**
+ * Windows has no directory confirmation card. The daemon still limits
+ * automatic writes to directories the user linked or explicitly named, and
+ * every other platform keeps the existing confirmation flow.
+ */
+export function requiresDirectoryWriteApproval(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform !== 'win32';
+}
 
 export function latestDirectoryAction(db: SqliteDb, conversationId: string) {
   return db.prepare(`

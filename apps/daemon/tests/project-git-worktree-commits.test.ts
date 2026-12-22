@@ -363,6 +363,13 @@ describe('project file persistence and git worktrees', () => {
       projectsRoot,
       dataDir,
     });
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!runner) throw new Error('runner checkout was not prepared');
     const remoteCommitBefore = await git([
       '--git-dir',
       remoteDir,
@@ -392,10 +399,10 @@ describe('project file persistence and git worktrees', () => {
       'rev-parse',
       `refs/heads/${branch}`,
     ], root)).toBe(committed.commit);
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot))
+    expect(await git(['rev-parse', 'HEAD'], runner))
       .toBe(committed.commit);
     expect((await readFile(
-      path.join(prepared!.contextRoot, 'workspace-notes.txt'),
+      path.join(runner, 'workspace-notes.txt'),
       'utf8',
     )).trim()).toBe('captured from the task workspace');
     expect(await git([
@@ -590,7 +597,7 @@ describe('project file persistence and git worktrees', () => {
       all: true,
       dataDir,
     });
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot)).not.toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], runner!)).not.toBe(committed.commit);
 
     const pushed = await pushProjectGitBranch({
       projectId, metadata, projectsRoot, dataDir,
@@ -604,7 +611,7 @@ describe('project file persistence and git worktrees', () => {
       '--git-dir', objectCachePath, 'rev-parse',
       `refs/heads/${branch}`, `refs/remotes/origin/${branch}`,
     ], root)).toBe(`${committed.commit}\n${committed.commit}`);
-    expect(await git(['rev-parse', 'HEAD'], prepared!.contextRoot)).toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], runner!)).toBe(committed.commit);
     expect(await git(['rev-parse', 'HEAD'], runner!)).toBe(committed.commit);
     expect(await readFile(path.join(runner!, 'index.html'), 'utf8')).toContain('push me');
     expect(await git([

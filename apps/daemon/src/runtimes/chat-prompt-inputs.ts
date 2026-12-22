@@ -9,6 +9,10 @@ import {
 } from '@open-design/contracts';
 import { renderResearchCommandContract } from '../prompts/research-contract.js';
 import {
+  detectSkillInstallIntent,
+  renderSkillInstallContract,
+} from '../prompts/skill-install-contract.js';
+import {
   describeChangedStableSections,
   type StableChangedSection,
   type StableSectionHashes,
@@ -117,6 +121,7 @@ export function composeChatAgentTextPayload({
   daemonSystemPrompt,
   runtimeToolPrompt,
   researchCommandContract,
+  skillInstallContract,
   runContextPrompt,
   connectedExternalMcpReference,
   browserUnavailableGuard,
@@ -136,6 +141,7 @@ export function composeChatAgentTextPayload({
   daemonSystemPrompt: string;
   runtimeToolPrompt: string;
   researchCommandContract: string;
+  skillInstallContract: string;
   runContextPrompt: string;
   connectedExternalMcpReference: string;
   browserUnavailableGuard: string;
@@ -168,6 +174,7 @@ export function composeChatAgentTextPayload({
     daemon_system_prompt: daemonSystemPrompt,
     runtime_tool_prompt: runtimeToolPrompt,
     research_command_contract: researchCommandContract,
+    skill_install_contract: skillInstallContract,
     run_context_prompt: runContextPrompt,
     connected_external_mcp_reference: connectedExternalMcpReference,
     browser_unavailable_guard: browserUnavailableGuard,
@@ -217,6 +224,7 @@ export function composeChatAgentTextPayload({
       frozen_skill_package: odNextRequestBundle.frozenSkillPackage,
       request_input_facts: odNextRequestBundle.requestInputFacts,
       research_command_contract: researchCommandContract,
+      skill_install_contract: skillInstallContract,
       run_context_prompt: runContextPrompt,
       connected_external_mcp_reference: connectedExternalMcpReference,
       browser_unavailable_guard: browserUnavailableGuard,
@@ -248,6 +256,7 @@ export function composeChatAgentTextPayload({
         frozenSkillPackage: odNextRequestBundle.frozenSkillPackage,
         requestInputFacts: odNextRequestBundle.requestInputFacts,
         researchCommandContract,
+        skillInstallContract,
         runContext: runContextPrompt,
         connectedExternalMcp: connectedExternalMcpReference,
         browserUnavailableGuard,
@@ -270,6 +279,7 @@ export function composeChatAgentTextPayload({
 
   const clientInstructionPrompt = [
     researchCommandContract,
+    skillInstallContract,
     runContextPrompt,
     connectedExternalMcpReference,
     browserUnavailableGuard,
@@ -321,6 +331,18 @@ export function resolveResearchCommandContract(
       ? { maxSources: research.maxSources }
       : {}),
   });
+}
+
+/**
+ * Emit the Skill-install destination contract only when the user-authored
+ * text clearly asks for a Skill install. Callers pass already-extracted
+ * user-authored text, so an assistant turn or tool output can never trigger
+ * it.
+ */
+export function resolveSkillInstallContract(
+  ...texts: Array<string | null | undefined>
+): string {
+  return detectSkillInstallIntent(...texts) ? renderSkillInstallContract() : '';
 }
 
 export function resolveChatExtraAllowedDirs({

@@ -535,11 +535,6 @@ async function proxyHttpRequest(
 
   await new Promise<void>((resolveProxy) => {
     const sendAttempt = (attempt: number): void => {
-      // The client may have disconnected while we captured the request body.
-      if (response.destroyed || request.aborted) {
-        resolveProxy();
-        return;
-      }
       const proxyRequest = proxyRequestFactory(
         target,
         {
@@ -552,32 +547,11 @@ async function proxyHttpRequest(
         (proxyResponse) => {
           response.writeHead(proxyResponse.statusCode ?? 502, proxyResponse.headers);
           proxyResponse.pipe(response);
-          proxyResponse.once("end", finish);
-          proxyResponse.once("error", () => response.destroy());
-          proxyResponse.once("close", () => {
-            if (!proxyResponse.complete) response.destroy();
-            finish();
-          });
+          proxyResponse.on("end", resolveProxy);
         },
       );
 
-      // pipe() stops writing on disconnect but leaves the upstream SSE
-      // subscription alive. Cancel only this attempt, never a pooled successor.
-      const finish = () => {
-        response.off("close", onClientClose);
-        resolveProxy();
-      };
-      const onClientClose = () => {
-        if (!response.writableFinished) proxyRequest.destroy();
-        finish();
-      };
-      response.once("close", onClientClose);
-      proxyRequest.once("error", (error) => {
-        response.off("close", onClientClose);
-        if (response.destroyed || request.aborted) {
-          resolveProxy();
-          return;
-        }
+      proxyRequest.on("error", (error) => {
         if (
           shouldReplayProxyRequest({
             attempt,

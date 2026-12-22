@@ -17,7 +17,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, isChatActionCard, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
+import { SOURCE_SYNC_CONVERSATION_PREFIX, eventsEndedWithUnfinishedWork, isChatActionCard, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -3138,6 +3138,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
            FROM conversations
            WHERE project_id = ?
              AND id NOT LIKE 'comment-anchor-%'
+             AND id NOT LIKE '${SOURCE_SYNC_CONVERSATION_PREFIX}%'
         ),
         latest_runs AS (
           SELECT conversation_id AS conversationId,
@@ -4702,6 +4703,7 @@ export function getLatestConversationIdForProject(
       `SELECT id FROM conversations
         WHERE project_id = ?
           AND id NOT LIKE ?
+          AND id NOT LIKE '${SOURCE_SYNC_CONVERSATION_PREFIX}%'
           AND (? IS NULL OR id != ?)
         ORDER BY updated_at DESC, rowid DESC
         LIMIT 1`,

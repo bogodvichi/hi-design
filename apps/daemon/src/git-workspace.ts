@@ -106,24 +106,6 @@ export interface PrepareProjectGitWorktreeInput {
   /** A chat run may reuse the selected branch already present in the shared reference cache. */
   preferLocalReference?: boolean;
   /**
-   * Fetch origin and bring the task runner up to the fetched branch tip.
-   * Preparation that only reuses an already prepared workspace leaves it off
-   * so ordinary runs never pay for a network round trip.
-   */
-  refreshRuntimeRunnerToOrigin?: boolean;
-  /** Mirrors task-directory changes into the runner while it is prepared. */
-  runtimeMirror?: ProjectGitRuntimeMirror;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onReady`. */
-  onRuntimeRunnerReady?: (runtimeRoot: string, taskRoot: string) => Promise<void>;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onStale`. */
-  onRuntimeRunnerStale?: (runtimeRoot: string) => Promise<void>;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onChanged`. */
-  onRuntimeRunnerChanged?: (change: ProjectGitRuntimeChange) => void | Promise<void>;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onRefreshResult`. */
-  onRuntimeRunnerRefreshResult?: (
-    result: ProjectGitRunnerRefreshResult,
-  ) => void | Promise<void>;
-  /**
    * Keep untracked files already present in the task root. Cloud-pull
    * settlement and every later run need it: deliverables such as `dist/` or a
    * cover image may exist before the task root owns its `.git`.
@@ -147,11 +129,6 @@ export interface PrepareProjectGitWorktreeResult {
   targetDir: string;
   branch: string;
   selectedBranch: string;
-  /**
-   * This task's runner below `git-context-cache/<repoKey>/runners/<branchKey>/<projectId>`.
-   * It is both the runtime environment and the repository context source.
-   */
-  contextRoot: string;
   /** True when a new sparse worktree was initialized; false on reuse. */
   worktreeCreated: boolean;
 }
@@ -161,20 +138,6 @@ export interface ActivatePendingProjectGitWorktreeInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
-  /** See `PrepareProjectGitWorktreeInput.refreshRuntimeRunnerToOrigin`. */
-  refreshRuntimeRunnerToOrigin?: boolean;
-  /** See `PrepareProjectGitWorktreeInput.runtimeMirror`. */
-  runtimeMirror?: ProjectGitRuntimeMirror;
-  /** See `PrepareProjectGitWorktreeInput.onRuntimeRunnerReady`. */
-  onRuntimeRunnerReady?: (runtimeRoot: string, taskRoot: string) => Promise<void>;
-  /** See `PrepareProjectGitWorktreeInput.onRuntimeRunnerStale`. */
-  onRuntimeRunnerStale?: (runtimeRoot: string) => Promise<void>;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onChanged`. */
-  onRuntimeRunnerChanged?: (change: ProjectGitRuntimeChange) => void | Promise<void>;
-  /** See `EnsureProjectGitRuntimeCheckoutInput.onRefreshResult`. */
-  onRuntimeRunnerRefreshResult?: (
-    result: ProjectGitRunnerRefreshResult,
-  ) => void | Promise<void>;
   /** See `PrepareProjectGitWorktreeInput.shouldProceed`. */
   shouldProceed?: () => boolean | Promise<boolean>;
 }
@@ -325,8 +288,8 @@ export function renderProjectGitWorktreeHint(
       'After compiling in the runner, build registration mirrors the runner\'s root `preview-dist` directory into the task directory. Compiled deliverables always live in `preview-dist/index.html` at the task root; `dist`, `build`, and `output` are ordinary files, so redirect the build output into `preview-dist` through the build configuration, command-line arguments, or environment variables. The runner is a runtime and build environment, never the delivery location; do not leave compiled results only there.',
       'The runner belongs to this task only. Never write to another task\'s runner. If the same repository branch needs more than one service, run each service from its actual subdirectory inside this task\'s runner. When isolation is required, create another dedicated service subdirectory inside the runner and keep that copy in sync with the task directory yourself; the daemon mirrors the runner root automatically. Never create a service directory inside the task directory.',
       'The daemon refreshes the runner to the latest origin code when the task is activated and on every managed pull. It first attempts an automatic three-way merge for paths this task changed. Only task-modified paths are merged or updated in the task directory; a refresh never adds new repository files there and never deletes task files. A repository deletion leaves an existing task-owned path behind as an uncommitted task change, and untouched paths are never written back or deleted.',
-      'Runner conflict rule (system rule): `od project git pull <projectId> --json` reports the refresh outcome in `runnerRefresh` and exact unresolved paths in `runnerRefresh.runner.conflictedPaths`. The daemon has already tried every safe automatic merge strategy. When that list is non-empty, the current agent must resolve every listed path immediately instead of asking the user to choose. Preserve both the task-local intent and the incoming origin changes, remove every `<<<<<<<`, `=======`, and `>>>>>>>` marker, and make the task copy and runner file end identical. Prefer editing the same-relative-path task-directory copy; daemon mirroring then updates the runner. If no task copy exists, create one at the same relative path from the resolved runner content and edit that copy. For binary or otherwise unmergeable content, inspect repository context and the incoming version with read-only Git commands, preserve the local intent, and integrate incoming changes only when the result is safe.',
-      'Runner refresh failure rule (system rule): when a managed pull returns `runnerRefresh.state === "failed"`, the branch fetch succeeded but the runner is not known to match the latest origin. Never treat that runner as fresh repository context. Retry the same managed `od project git pull <projectId> --json` command; if it keeps failing, stop repository work and report the failure instead of reading or editing stale runner content.',
+      'Runner conflict rule (system rule): `od project git pull <projectId> --json` returns HTTP 409 with `GIT_RUNNER_CONFLICT` and exact unresolved paths in `error.details.runnerRefresh.runner.conflictedPaths` (the nested refresh field is `runnerRefresh.runner.conflictedPaths`). The daemon has already tried every safe automatic merge strategy. When that list is non-empty, the current agent must resolve every listed path immediately instead of asking the user to choose. Preserve both the task-local intent and the incoming origin changes, remove every `<<<<<<<`, `=======`, and `>>>>>>>` marker, and make the task copy and runner file end identical. Prefer editing the same-relative-path task-directory copy; daemon mirroring then updates the runner. If no task copy exists, create one at the same relative path from the resolved runner content and edit that copy. For binary or otherwise unmergeable content, inspect repository context and the incoming version with read-only Git commands, preserve the local intent, and integrate incoming changes only when the result is safe.',
+      'Runner refresh failure rule (system rule): when a managed Git command returns `GIT_RUNNER_REFRESH_FAILED`, or its error details contain `runnerRefresh.state === "failed"`, the branch fetch may have succeeded but the runner is not known to match the latest origin. Never treat that runner as fresh repository context. Retry the same managed command; if it keeps failing, stop repository work and report the failure instead of reading or editing stale runner content. `GIT_RUNNER_NOT_READY` and `GIT_RUNNER_WRITEBACK_INCOMPLETE` are hard gates too: never bypass them with raw Git or manual runner copies.',
       'Never use raw git pull, merge, rebase, reset, checkout, restore, or stash in the runner or task directory to resolve a runner-refresh conflict, and never manually copy task files into the runner. Only stop and report when repository context truly cannot determine a safe result; include the exact paths and reason.',
       'Integrate fetched commits into the task worktree HEAD only when the user asks for it or when committing or pushing requires it; use git fetch and a normal merge, never raw git pull or rebase. Resolve task-HEAD merge conflicts directly, preserving task-local intent and incoming origin changes, instead of asking the user merely to choose. If local changes block the merge, first preserve them in a local task commit. Only stop when repository context truly cannot determine a safe result, and report the exact paths and reason.',
     ] : []),
@@ -2066,43 +2029,6 @@ async function refreshGitCachesToCommit(input: {
   });
 }
 
-/**
- * The runner is the task's repository context source, so every preparation
- * path ensures it before returning.
- */
-async function ensureProjectRuntimeRunnerForPreparation(
-  input: Pick<
-    PrepareProjectGitWorktreeInput,
-    | 'metadata'
-    | 'projectId'
-    | 'projectsRoot'
-    | 'dataDir'
-    | 'refreshRuntimeRunnerToOrigin'
-    | 'runtimeMirror'
-    | 'onRuntimeRunnerReady'
-    | 'onRuntimeRunnerStale'
-    | 'onRuntimeRunnerChanged'
-    | 'onRuntimeRunnerRefreshResult'
-  >,
-): Promise<string> {
-  const runtimeRoot = await ensureProjectGitRuntimeCheckout({
-    metadata: input.metadata,
-    projectId: input.projectId,
-    projectsRoot: input.projectsRoot,
-    dataDir: input.dataDir,
-    ...(input.refreshRuntimeRunnerToOrigin ? { refreshToOrigin: true } : {}),
-    ...(input.runtimeMirror ? { mirror: input.runtimeMirror } : {}),
-    ...(input.onRuntimeRunnerReady ? { onReady: input.onRuntimeRunnerReady } : {}),
-    ...(input.onRuntimeRunnerStale ? { onStale: input.onRuntimeRunnerStale } : {}),
-    ...(input.onRuntimeRunnerChanged ? { onChanged: input.onRuntimeRunnerChanged } : {}),
-    ...(input.onRuntimeRunnerRefreshResult
-      ? { onRefreshResult: input.onRuntimeRunnerRefreshResult }
-      : {}),
-  });
-  if (!runtimeRoot) throw new Error('git runtime runner is unavailable for this task');
-  return runtimeRoot;
-}
-
 async function createSparseTaskWorktree(
   input: PrepareProjectGitWorktreeInput,
   worktreeRoot: string,
@@ -2175,12 +2101,10 @@ async function createSparseTaskWorktree(
     throw new Error('git workspace did not detach HEAD');
   }
   await mkdir(targetDir, { recursive: true });
-  const contextRoot = await ensureProjectRuntimeRunnerForPreparation(input);
   return {
     gitDir: path.join(worktreeRoot, '.git'),
     worktreeRoot,
     targetDir,
-    contextRoot,
     branch,
     selectedBranch: branch,
     worktreeCreated: true,
@@ -2247,9 +2171,9 @@ async function migrateOuterTaskEntries(
 }
 
 /**
- * Ensure a selected branch is represented by a sparse task worktree plus a
- * shared writable runtime checkout. Home creation and the in-project
- * default-branch PATCH share this helper.
+ * Ensure a selected branch is represented by the shared object cache plus a
+ * sparse task worktree. Runner creation stays with callers that explicitly
+ * need a writable repository context, preview, build, or Git operation.
  */
 async function prepareProjectGitWorktreeUnlocked(
   input: PrepareProjectGitWorktreeInput,
@@ -2328,7 +2252,6 @@ async function prepareProjectGitWorktreeUnlocked(
     }
     await migrateLegacyProjectGitHead(worktreeRoot, input.projectId);
     await ensureProjectGitExcludeRules(worktreeRoot);
-    const contextRoot = await ensureProjectRuntimeRunnerForPreparation(input);
     await mkdir(targetDir, { recursive: true });
     if (nestedLayout) {
       await migrateOuterTaskEntries(outerRoot, worktreeRoot, {
@@ -2339,7 +2262,6 @@ async function prepareProjectGitWorktreeUnlocked(
       gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
       targetDir,
-      contextRoot,
       branch,
       selectedBranch: branch,
       worktreeCreated: false,
@@ -2373,11 +2295,6 @@ async function prepareProjectGitWorktreeUnlocked(
       }`,
     );
   }
-
-  // Prepare the runner before any destructive worktree replacement. The call
-  // below still re-ensures after creation because only the new task root can
-  // establish the post-rebuild mirror and watcher.
-  await ensureProjectRuntimeRunnerForPreparation(input);
 
   // The nested layout is the only one that owns a `.worktree` to replace. A
   // legacy task root resolves to itself and must never be emptied or removed.
@@ -2480,8 +2397,10 @@ export async function fetchSelectedProjectGitBranch(input: {
   dataDir: string;
   /**
    * Bring this task's runner up to the fetched origin tip. Callers own the
-   * mirror, the preview release, and the change notification; a runner problem
-   * must never turn a successful pull into a failure.
+   * mirror, the preview release, and the change notification. This low-level
+   * function reports a runner problem in `runnerRefresh`; the managed HTTP
+   * pull route settles that problem as HTTP 409 after it proves whether the
+   * task worktree and runner copies are safe to use.
    */
   refreshRuntimeRunner?: () => Promise<ProjectGitRunnerRefreshResult>;
 }): Promise<ProjectGitPullResult> {
@@ -2865,14 +2784,6 @@ export async function activateProjectGitWorktreeSelection(
     // A plain chat run may have created the task root before Git was attached,
     // so earlier agent output must survive as the worktree's untracked files.
     preserveExistingFiles: true,
-    ...(input.refreshRuntimeRunnerToOrigin ? { refreshRuntimeRunnerToOrigin: true } : {}),
-    ...(input.runtimeMirror ? { runtimeMirror: input.runtimeMirror } : {}),
-    ...(input.onRuntimeRunnerReady ? { onRuntimeRunnerReady: input.onRuntimeRunnerReady } : {}),
-    ...(input.onRuntimeRunnerStale ? { onRuntimeRunnerStale: input.onRuntimeRunnerStale } : {}),
-    ...(input.onRuntimeRunnerChanged ? { onRuntimeRunnerChanged: input.onRuntimeRunnerChanged } : {}),
-    ...(input.onRuntimeRunnerRefreshResult
-      ? { onRuntimeRunnerRefreshResult: input.onRuntimeRunnerRefreshResult }
-      : {}),
     // A repair only restores the directory shape around files this task
     // already owns, so it must not depend on reaching the remote.
     ...(repairing ? { preferLocalReference: true } : {}),
@@ -2894,15 +2805,7 @@ export async function activateProjectGitWorktreeSelection(
  * uncommitted output.
  */
 export async function settlePulledProjectGitWorktree(
-  input: ProjectGitWorktreeInput & Partial<Pick<
-    PrepareProjectGitWorktreeInput,
-    | 'refreshRuntimeRunnerToOrigin'
-    | 'runtimeMirror'
-    | 'onRuntimeRunnerReady'
-    | 'onRuntimeRunnerStale'
-    | 'onRuntimeRunnerChanged'
-    | 'onRuntimeRunnerRefreshResult'
-  >>,
+  input: ProjectGitWorktreeInput,
 ): Promise<PrepareProjectGitWorktreeResult | null> {
   if (!hasGitWorktreeMetadata(input.metadata)) return null;
   const metadata = activatePendingProjectGitWorktree(input.metadata)!;
@@ -2926,15 +2829,10 @@ export async function settlePulledProjectGitWorktree(
         metadata,
       );
       const { repositoryUrl, branch } = metadata.defaultGitBranch!;
-      const contextRoot = await ensureProjectRuntimeRunnerForPreparation({
-        ...input,
-        metadata,
-      });
       return {
         gitDir: path.join(workspace.worktreeRoot, '.git'),
         worktreeRoot: workspace.worktreeRoot,
         targetDir: workspace.outputDir,
-        contextRoot,
         branch: branch.trim(),
         selectedBranch: branch.trim(),
         worktreeCreated: false,

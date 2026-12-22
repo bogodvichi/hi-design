@@ -1,4 +1,4 @@
-import { isChatActionCard, parseConversationExecutionSelection } from '@open-design/contracts';
+import { isChatActionCard, isSourceSyncConversationId, parseConversationExecutionSelection } from '@open-design/contracts';
 import { continuesPreviousWrite, requestsLinkedFolderWrite, resolveConversationOutputTargets } from '../artifacts/conversation-output-folders.js';
 import { isInsideDirectory } from '../linked-dirs.js';
 import { ModelConnectionStore } from '../storage/model-connections.js';
@@ -94,6 +94,7 @@ import {
   isCurrentDirectoryAction,
   latestDirectoryAction,
   previousWriteTargets,
+  requiresDirectoryWriteApproval,
   setRunLinkedDirAccess,
 } from '../services/linked-dir-access-requests.js';
 import {
@@ -2073,8 +2074,10 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       );
       // A frozen strategy cannot pause to update its filesystem permissions.
       // Keep external writes and their continuations on the interactive route.
-      let needsDirectoryApproval = continuesLinkedDirAccess;
-      if (rolloutTaskType && rolloutProject && !explicitUserPlugin && !needsDirectoryApproval
+      // On Windows this does not mean showing an approval card: the ordinary
+      // route derives run-scoped grants from linked and explicitly named dirs.
+      let needsInteractiveDirectoryAccess = continuesLinkedDirAccess;
+      if (rolloutTaskType && rolloutProject && !explicitUserPlugin && !needsInteractiveDirectoryAccess
         && rolloutPolicy.requestedMode === 'active') {
         const prompt = String(requestBody.currentPrompt ?? requestBody.message ?? '');
         const taskDir = resolveProjectDir(PROJECTS_DIR, rolloutProject.id, rolloutProject.metadata, {
@@ -2082,15 +2085,16 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
         });
         const canonicalTask = fs.existsSync(taskDir) ? fs.realpathSync.native(taskDir) : taskDir;
         const targets = await resolveConversationOutputTargets(prompt, canonicalTask);
-        needsDirectoryApproval = targets.some(({ root }) => root !== canonicalTask && !isInsideDirectory(canonicalTask, root))
+        needsInteractiveDirectoryAccess = targets.some(({ root }) => root !== canonicalTask && !isInsideDirectory(canonicalTask, root))
           || (Boolean(rolloutProject.metadata?.linkedDirs?.length) && requestsLinkedFolderWrite(prompt))
+          || (!requiresDirectoryWriteApproval() && continuesPreviousWrite(prompt))
           || (!!snapshotConversationId && continuesPreviousWrite(prompt) && previousWriteTargets(
             db, rolloutProject.id, snapshotConversationId, String(requestBody.userMessageId ?? ''),
           ).length > 0);
       }
       const routeApplicability = explicitUserPlugin
         ? 'explicit_user' as const
-        : rolloutTaskType && !needsDirectoryApproval
+        : rolloutTaskType && !needsInteractiveDirectoryAccess
           ? 'eligible' as const
           : 'not_applicable' as const;
       const rolloutMayObserve = routeApplicability === 'eligible'
@@ -4574,6 +4578,11 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       if (chatConversation && chatConversation.projectId !== requestBody.projectId) {
         return sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'conversation not found for project');
       }
+    }
+    // A source-sync conversation is created by the daemon for its own hidden
+    // run. It is not a chat surface: a public request may never append to it.
+    if (typeof requestBody.conversationId === 'string' && isSourceSyncConversationId(requestBody.conversationId)) {
+      return sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'conversation not found');
     }
     let authorizedBoundMutation = false;
     if (typeof requestBody.projectId === 'string' && requestBody.projectId) {

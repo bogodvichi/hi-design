@@ -7,7 +7,7 @@ const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
 const { normalizePreviewCommentPageAnchor, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentMarker } =
-  require('../../../../packages/contracts/src/api/comments.ts');
+  require('../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
 const VALID_STATUSES = new Set(['open', 'resolved', 'archived']);

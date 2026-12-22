@@ -1,4 +1,4 @@
-import { parseConversationExecutionSelection } from '@open-design/contracts';
+import { isSourceSyncConversationId, parseConversationExecutionSelection } from '@open-design/contracts';
 import type { Express } from 'express';
 import { applyAgentLaunchEnv, resolveAgentLaunch, spawnEnvForAgent } from '../../agents.js';
 import { agentCliEnvForAgent } from '../../app-config.js';
@@ -50,10 +50,6 @@ export interface RegisterProjectConversationRoutesDeps extends RouteDeps<'db' | 
   sendApiError?: (res: any, status: number, code: string, message: string) => unknown;
   /** Runtime data root threaded to comment writes for the current SSO fallback. */
   runtimeDataDir?: string;
-  /** The first Git-backed conversation can warm the task workspace off the request path. */
-  releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
-  /** Starts mirroring task-directory changes into this task's runner. */
-  ensureGitRuntimeMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
 }
 
 function normalizeChatSessionMode(value: unknown): ChatSessionMode {
@@ -89,14 +85,17 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
     ctx.authorizeProjectRequest ?? (async () => true);
   const getRoutableConversation = (projectId: string, conversationId: string) => {
     if (isProjectCommentAnchorConversationId(conversationId)) return null;
+    // Source sync runs in a private conversation; the user must never be able
+    // to address it, read it, or fork it through a project route.
+    if (isSourceSyncConversationId(conversationId)) return null;
     const conversation = getConversation(db, conversationId);
     return conversation?.projectId === projectId ? conversation : null;
   };
 
   /**
-   * Capability buttons should not wait for a separate checkout action. Warm the
-   * first conversation in the background, and let the status endpoint report
-   * `checkoutPending` while Git work is still running.
+   * Warm only the task worktree in the background. The repository object
+   * cache is enough for read-only discovery; this task's runner stays lazy
+   * until a run explicitly needs writable repository context.
    */
   function prepareFirstConversationWorkspace(project: {
     id: string;
@@ -105,29 +104,14 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
     if (!runtimeDataDir || !usesProjectGitWorktree(project.metadata)) return;
     if (listConversations(db, project.id).length !== 1) return;
     void (async () => {
-      const prepared = await prepareProjectGitWorktree({
+      await prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: project.metadata,
         projectId: project.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: runtimeDataDir,
         preserveExistingFiles: true,
-        // Preparation creates this task's runner directly; there is no
-        // separate shared checkout to warm afterwards.
-        ...(ctx.ensureGitRuntimeMirror
-          ? {
-            onRuntimeRunnerReady: (runnerRoot: string, taskRoot: string) =>
-              ctx.ensureGitRuntimeMirror!(taskRoot, runnerRoot),
-          }
-          : {}),
-        ...(ctx.releaseGitRuntimeRoot
-          ? {
-            onRuntimeRunnerStale: (runnerRoot: string) =>
-              ctx.releaseGitRuntimeRoot!(runnerRoot),
-          }
-          : {}),
       });
-      if (!prepared?.contextRoot) return;
     })().catch((error: unknown) => {
       console.warn(
         '[project-git-worktree] first conversation preparation failed:',

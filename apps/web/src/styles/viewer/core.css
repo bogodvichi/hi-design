@@ -279,6 +279,16 @@
   cursor: not-allowed;
   opacity: 0.42;
 }
+/* An action blocked by a reason the user has to read stays hoverable, so it
+   carries the disabled look through aria-disabled instead of `disabled`. */
+.viewer-action[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+.viewer-action[aria-disabled='true']:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text-muted);
+}
 .viewer-action.active {
   /* Selected reads from the tinted fill alone — no ring. The active tool
      button carries a transparent 1px border by default; the global

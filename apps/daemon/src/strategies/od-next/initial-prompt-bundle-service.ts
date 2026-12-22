@@ -31,8 +31,10 @@ import {
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHintForRun,
+  type ProjectGitRuntimeMirror,
 } from '../../git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
@@ -42,6 +44,7 @@ import {
   composeChatAgentTextPayload,
   resolveOdNextRequestUserPrompt,
   resolveResearchCommandContract,
+  resolveSkillInstallContract,
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
@@ -139,6 +142,8 @@ interface OdNextInitialPromptBundleServiceDeps {
   releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
   /** Starts mirroring task-directory changes into a usable runner. */
   syncGitRuntime?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
+  /** Suspendable mirror used while an existing runner catches up with origin. */
+  gitRuntimeMirror?: ProjectGitRuntimeMirror;
 }
 
 export interface PrepareOdNextInitialPromptBundleInput {
@@ -309,29 +314,40 @@ export function createOdNextInitialPromptBundleService(
       && projectGitWorkspaceIntent
       && usesProjectGitWorktree(project.metadata)
     ) {
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      await prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: project.metadata,
         projectId,
         projectsRoot: deps.projectsDir,
         dataDir: deps.runtimeDataDir,
         preserveExistingFiles: true,
-        // Preparation creates this task's runner directly; there is no
-        // separate shared checkout to warm afterwards.
+      });
+      // Preparing `.worktree` never creates a runner. This prompt explicitly
+      // needs writable repository context, so create or refresh only this
+      // task's runner after the task directory is independently available.
+      projectGitRunnerRoot = await ensureProjectGitRuntimeCheckout({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: deps.projectsDir,
+        dataDir: deps.runtimeDataDir,
+        refreshToOrigin: true,
+        ...(deps.gitRuntimeMirror ? { mirror: deps.gitRuntimeMirror } : {}),
         ...(deps.syncGitRuntime
           ? {
-            onRuntimeRunnerReady: (runnerRoot: string, taskRoot: string) =>
+            onReady: (runnerRoot: string, taskRoot: string) =>
               deps.syncGitRuntime!(taskRoot, runnerRoot),
           }
           : {}),
         ...(deps.releaseGitRuntimeRoot
           ? {
-            onRuntimeRunnerStale: (runnerRoot: string) =>
+            onStale: (runnerRoot: string) =>
               deps.releaseGitRuntimeRoot!(runnerRoot),
           }
           : {}),
       });
-      projectGitRunnerRoot = preparedGitWorktree?.contextRoot ?? null;
+      if (!projectGitRunnerRoot) {
+        throw new Error('git runtime runner is unavailable for this task');
+      }
     }
     const projectGitWorktreeHint = project && projectId
       ? await renderProjectGitWorktreeHintForRun(
@@ -410,6 +426,13 @@ export function createOdNextInitialPromptBundleService(
       projectRoot && projectId ? { token: 'available' } : null,
     );
     const researchCommandContract = resolveResearchCommandContract(research, userPrompt);
+    // Same user-authored-only scan as the other intent signals: a turn that
+    // clearly asks for a Skill install carries the contract that keeps the
+    // write on the daemon routes, which resolve into the data directory.
+    const skillInstallContract = resolveSkillInstallContract(
+      extractUserAuthoredSignalText(stringValue(message)),
+      extractUserAuthoredSignalText(stringValue(currentPrompt)),
+    );
     const formAnswerMatch = FORM_ANSWERS_HEADER_RE.exec(
       typeof currentPrompt === 'string' ? currentPrompt : '',
     );
@@ -494,6 +517,7 @@ export function createOdNextInitialPromptBundleService(
       daemonSystemPrompt: '',
       runtimeToolPrompt,
       researchCommandContract,
+      skillInstallContract,
       runContextPrompt,
       connectedExternalMcpReference: renderConnectedExternalMcpDirective(connectedExternalMcp),
       browserUnavailableGuard: renderBrowserUseUnavailablePrompt(browserUse),

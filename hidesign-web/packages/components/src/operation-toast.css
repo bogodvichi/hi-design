@@ -1,0 +1,103 @@
+.od-toast {
+  --toast-content-gap: 8px;
+  --toast-close-size: 20px;
+  box-sizing: border-box;
+  max-width: min(640px, calc(100vw - 32px));
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  border-color: light-dark(#c9c9c9, var(--border));
+  background: light-dark(#f7f7f7, var(--bg-subtle));
+  color: var(--text);
+  padding: 9px 12px;
+  border-radius: 20px;
+  -webkit-backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
+  backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.od-toast.tone-success {
+  border: 1px solid color-mix(in srgb, var(--success, #2da44e) 42%, var(--border, #dbdbdb));
+  background: color-mix(in srgb, var(--success, #2da44e) 14%, var(--bg, #fff));
+  color: var(--text, #494949);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.14),
+    0 0 0 1px color-mix(in srgb, var(--success, #2da44e) 12%, transparent);
+}
+
+.od-toast.tone-error {
+  border: 1px solid color-mix(in srgb, var(--danger, #cf222e) 42%, var(--border, #dbdbdb));
+  background: color-mix(in srgb, var(--danger, #cf222e) 13%, var(--bg, #fff));
+  color: var(--text, #494949);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.14),
+    0 0 0 1px color-mix(in srgb, var(--danger, #cf222e) 12%, transparent);
+}
+
+.od-toast-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--toast-content-gap);
+}
+
+.od-toast-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.od-toast:has(.od-toast-close) .od-toast-actions {
+  margin-inline-end: calc(var(--toast-close-size) + var(--toast-content-gap));
+}
+
+.od-toast-text-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.od-toast-text-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.od-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 20px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.od-toast-text-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.od-toast-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+}
+
+.od-toast.tone-success .od-toast-icon {
+  color: var(--success, #2da44e);
+}
+
+.od-toast.tone-error .od-toast-icon {
+  color: var(--danger, #cf222e);
+}
+
+.od-toast .link-text.od-toast-action,
+.od-toast .link-text.od-toast-more {
+  flex: 0 0 auto;
+  min-height: 20px;
+}

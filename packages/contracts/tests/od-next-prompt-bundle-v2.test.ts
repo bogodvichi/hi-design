@@ -145,6 +145,18 @@ describe('OD Next canonical Prompt Bundle v2', () => {
     }
   });
 
+  it('carries the conditional Skill-install contract slot only when it is set', () => {
+    expect(serializeOdNextPromptBundleV2(bundle())).not.toContain('skill_install_contract');
+
+    const contract = '## Skill install contract\n\nInstall into `$OD_DATA_DIR/skills`.';
+    const input = bundle({
+      context: { ...bundle().context, skillInstallContract: contract },
+    });
+    const xml = serializeOdNextPromptBundleV2(input);
+    expect(xml).toContain('    <skill_install_contract>');
+    expect(parseOdNextPromptBundleV2(xml)).toEqual(input);
+  });
+
   it('keeps every per-task and per-run value out of the cache-stable head', () => {
     const identity = bundle().context.recipeIdentity;
     const xml = serializeOdNextPromptBundleV2(bundle({

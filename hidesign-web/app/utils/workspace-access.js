@@ -7,7 +7,7 @@ const { createKnex } = require('./knex.js');
 const { getSharedSpaceTeamId, getSharedSpaceMemberId, getCollaboratorMemberId } = require('./ids.js');
 const { serializeOASessionCookies } = require('./oa-session-cookies');
 const { validateOASession, usernameFromUserInfo } = require('../controller/api/himind_sso');
-const { WORKSPACE_OVERVIEW_SHARE_TARGET } = require('../../../packages/contracts/src/api/workspace-overview.ts');
+const { WORKSPACE_OVERVIEW_SHARE_TARGET } = require('../../packages/contracts/src/api/workspace-overview.ts');
 
 function denied(status, code) {
   const error = new Error(code);

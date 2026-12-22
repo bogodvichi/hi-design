@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import JSZip from 'jszip';
-import { overviewReviewMatchesFile, type WorkspaceOverviewReviewType } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { overviewReviewMatchesFile, type WorkspaceOverviewReviewType } from '../../packages/contracts/src/api/workspace-overview.ts';
 import { buildOverviewReviewArchive, ReviewArchiveError } from './workspace-overview-review-archive.ts';
 import { overviewSharePath } from './workspace-overview-share.ts';
 
-const axureAssets = new URL('../../../apps/web/public/axure-prototype/', import.meta.url);
+const axureAssets = new URL('../../assets/axure-prototype/', import.meta.url);
 const mb = 1024 * 1024;
 const zipType = 'application/zip';
 const fileTypes = {

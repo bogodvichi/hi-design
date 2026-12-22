@@ -55,6 +55,49 @@
   background: var(--comment-panel-bg);
 }
 
+/* Pinned above the inspector chrome: the panel must keep saying that an edit
+   here rewrites the source, however far the user scrolls. */
+.sourceSyncNotice {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: var(--stroke-thin) solid var(--content-divider);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.sourceSyncNoticeText {
+  color: var(--text);
+}
+
+.sourceSyncState {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sourceSyncState[data-state='failed'] {
+  color: var(--danger, var(--text));
+}
+
+.sourceSyncRetry {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 .saveState {
   color: var(--text-muted);
   font-size: 11px;

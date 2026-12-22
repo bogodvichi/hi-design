@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { planIdentityRepairs, type IdentitySnapshot } from '../../../../scripts/identity-repair-plan.ts';
-import { WORKSPACE_OVERVIEW_SHARE_TARGET } from '../../../../../packages/contracts/src/api/workspace-overview.ts';
+import { WORKSPACE_OVERVIEW_SHARE_TARGET } from '../../../../packages/contracts/src/api/workspace-overview.ts';
 const require = createRequire(import.meta.url);
 const root = new URL('../../../../', import.meta.url);
 const ids = require(fileURLToPath(new URL('app/utils/ids.js', root)));
@@ -15,7 +15,7 @@ runInNewContext(readFileSync(new URL('app/utils/workspace-access.js', root), 'ut
     if (id === 'node:crypto') return require(id);
     if (id === './knex.js') return { createKnex() { throw new Error('Real database forbidden'); } };
     if (id === './ids.js') return ids;
-    if (id === '../../../packages/contracts/src/api/workspace-overview.ts') return { WORKSPACE_OVERVIEW_SHARE_TARGET };
+    if (id === '../../packages/contracts/src/api/workspace-overview.ts') return { WORKSPACE_OVERVIEW_SHARE_TARGET };
     if (id === './community-resource-migration') return require(fileURLToPath(new URL('app/utils/community-resource-migration.js', root)));
     if (id === './oa-session-cookies') return require(fileURLToPath(new URL('app/utils/oa-session-cookies.js', root)));
     if (id === '../controller/api/himind_sso') return {
@@ -130,11 +130,11 @@ function reviewController(
       if (id === './share_link') return { readPreviewData: () => ({
         files: [{ filePath: 'index.html' }], comments: [{ id: 'removed' }],
       }) };
-      if (id === '../../../../packages/preview-comments/src/comment-runtime.ts') {
-        return require(fileURLToPath(new URL('../packages/preview-comments/src/comment-runtime.ts', root)));
+      if (id === '../../../packages/preview-comments/src/comment-runtime.ts') {
+        return require(fileURLToPath(new URL('packages/preview-comments/src/comment-runtime.ts', root)));
       }
-      if (id === '../../../../packages/contracts/src/api/comments.ts') {
-        return require(fileURLToPath(new URL('../packages/contracts/src/api/comments.ts', root)));
+      if (id === '../../../packages/contracts/src/api/comments.ts') {
+        return require(fileURLToPath(new URL('packages/contracts/src/api/comments.ts', root)));
       }
       throw new Error(id);
     },

@@ -11,17 +11,21 @@ const share = requireLocal('../../hidesign-web/app/utils/share-preview-comments.
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
 const { previewNavigation } = requireLocal('../../packages/components/src/preview-navigation.ts') as
   typeof import('../../packages/components/src/preview-navigation.ts');
+const code = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48"><rect width="180" height="48"/></svg>';
 const fixture = `<!doctype html><html><body>
 <main><h1>Catalogue</h1><button type="button" id="reserve">Reserve</button></main>
 <dialog id="loan"><h2>Reserve</h2><form id="booking">
 <label>Start<input id="start" type="text"></label><label>End<input id="end" type="text" size="60"></label>
-</form></dialog>
+</form><img id="code" alt="Collection code" width="180" height="48"></dialog>
 <script>document.querySelector('#reserve').onclick = () => {
   location.hash = '#/loans';
+  const project = new URL(document.baseURI).pathname.match(/^\\/api\\/projects\\/[^/]+/);
+  document.querySelector('#code').src = project
+    ? project[0] + '/raw/preview-dist/assets/code.svg' : './assets/code.svg';
   requestAnimationFrame(() => document.querySelector('dialog').showModal());
 }</script></body></html>`;
 const shareUrl = 'http://localhost/share/testreviewcrossplay';
-const file = 'index.html';
+const file = 'preview-dist/index.html';
 
 // Use the real review template, with its review transport connected to the
 // isolated project API. No published link, remote accounts or shared DOM.
@@ -35,9 +39,12 @@ async function reviewTransport(page: Page, api: string) {
     .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
     .replace('/*LIVE_REVIEW*/false', 'true')
     .replace('/*SHARED_COMMENTS*/null', () => JSON.stringify(share.makeShareCommentDocument()).replaceAll('<', '\\u003c'))
-    .replace('/*HTML_FILES_DATA*/[]', () => JSON.stringify([{ name: file, filePath: file, url: '/artifact' }]));
+    .replace('/*HTML_FILES_DATA*/[]', () => JSON.stringify([{ name: file, filePath: file, url: '/bundle/' + file }]));
   await page.route('http://localhost/**', async route => {
     const request = route.request();
+    if (request.url() === 'http://localhost/bundle/preview-dist/assets/code.svg') {
+      return route.fulfill({ contentType: 'image/svg+xml', body: code });
+    }
     if (request.url() === shareUrl + '/review') {
       if (request.method() === 'GET') {
         const { comments } = await (await page.request.get(api, { maxRetries: 2 })).json();
@@ -61,6 +68,8 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
   expect(created.ok(), await created.text()).toBeTruthy();
   const conversation = (await (await page.request.get(project + '/conversations')).json()).conversations[0].id;
   const api = project + '/conversations/' + conversation + '/comments';
+  const asset = await page.request.post(project + '/files', { data: { name: 'preview-dist/assets/code.svg', content: code } });
+  expect(asset.ok(), await asset.text()).toBeTruthy();
   const seeded = await page.request.post(project + '/files', { data: { name: file, content: fixture } });
   expect(seeded.ok(), await seeded.text()).toBeTruthy();
   const url = new URL('/projects/' + id + '/conversations/' + conversation + '/files/' + file, baseURL).href;
@@ -96,8 +105,7 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       };
     });
     const clients = { Web: page, Desktop: desktop, Share: shared };
-    let startIndex = 0;
-    let followIndex = 0;
+    const pinCounts = new Map<string, number>();
     const open = async (client: Page) => {
       const review = client === shared;
       await client.goto(review ? shareUrl : url);
@@ -113,7 +121,9 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       const card = (note: string) => (review ? shell.locator('[data-comment-card]') : client.getByTestId('comment-side-item')).filter({ hasText: note });
       async function save(field: string, note: string) {
         // Keep each follow-up clear of the pins left by preceding clients.
-        const position = { x: 16 + 48 * (field === '#end' ? followIndex++ : startIndex++), y: 8 };
+        const index = pinCounts.get(field) ?? 0;
+        pinCounts.set(field, index + 1);
+        const position = { x: 16 + 48 * index, y: 8 };
         await frame.locator(field).click({ modifiers: ['Alt'], position });
         const popup = shell.locator('#comment-popover');
         await (review ? popup.getByRole('textbox') : client.getByTestId('comment-popover-input')).fill(note);
@@ -153,6 +163,20 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       }
       return { frame, card, save, focus, toggle };
     };
+    for (const [source, destination] of [['Share', 'Desktop'], ['Desktop', 'Web'], ['Web', 'Share']] as const) {
+      await test.step('Dialog image ' + source + ' → ' + destination, async () => {
+        const note = 'Image from ' + source;
+        const ui = await open(clients[source]);
+        await ui.frame.locator('#reserve').click();
+        await expect(ui.frame.locator('#code')).toHaveAttribute('src', source === 'Share'
+          ? './assets/code.svg' : '/api/projects/' + id + '/raw/preview-dist/assets/code.svg');
+        await ui.save('#code', note);
+        await clients[source].goto('about:blank');
+        const replay = await open(clients[destination]);
+        await replay.focus(note, '#code');
+        await clients[destination].goto('about:blank');
+      });
+    }
     for (const [source, client] of Object.entries(clients)) {
       const note = 'Start from ' + source;
       const ui = await open(client);

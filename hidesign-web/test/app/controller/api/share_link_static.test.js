@@ -6,10 +6,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { previewCommentSourceRevision } = require('../../../../../packages/contracts/src/api/comments.ts');
+const { previewCommentSourceRevision } = require('../../../../packages/contracts/src/api/comments.ts');
 const blobStore = require('../../../../app/utils/blob-store.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
-const { workspaceOverviewPreparedHtmlPath } = require('../../../../../packages/contracts/src/api/workspace-overview.ts');
+const { workspaceOverviewPreparedHtmlPath } = require('../../../../packages/contracts/src/api/workspace-overview.ts');
 
 describe('test/app/controller/api/share_link_static.test.js', () => {
   it('uses the original page revision for comment capture on each shared page', async () => {
@@ -75,6 +75,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const assets = new Map([
         [ 'pages/index.html', '<link rel="stylesheet" href="/assets/style.css">'
           + `<img src="/hdw/api/workspaces/ws/blobs/${imageDigest}">`
+          + '<img src="/assets/receipt%20copy.png?size=2#code">'
           + '<script src="app.js"></script>' ],
         [ runtimePagePath, '<script src="../.od-resources/fixture/app.js"></script>' ],
         [ preparedPath, preparedHtml ],
@@ -82,6 +83,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
         [ 'assets/app.js', 'export const data = "./data.json";' ],
         [ 'assets/data.json', '{"asset":"./image.png"}' ],
         [ 'assets/image.png', png ],
+        [ 'pages/assets/receipt copy.png', Buffer.from('receipt') ],
         [ 'fonts/font.woff2', font ],
       ]);
       for (const content of assets.values()) {
@@ -139,6 +141,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const css = await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8');
       assert.strictEqual(index.includes('../assets/style.css'), true);
       assert.strictEqual(index.includes('../assets/image.png'), true);
+      assert.strictEqual(index.includes('src="assets/receipt%20copy.png?size=2#code"'), true);
       assert.strictEqual(index.includes('src="app.js"'), true);
       assert.strictEqual(css.includes('../fonts/font.woff2'), true);
 

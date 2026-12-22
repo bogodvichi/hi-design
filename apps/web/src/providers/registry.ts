@@ -3247,7 +3247,11 @@ export async function fetchProjectGitContextFiles(
     ) {
       throw error;
     }
-    return { state: 'unavailable', files: EMPTY_GIT_CONTEXT_FILES, assetPaths: [] };
+    return {
+      state: 'unavailable',
+      files: EMPTY_GIT_CONTEXT_FILES,
+      assetPaths: [],
+    };
   }
 }
 

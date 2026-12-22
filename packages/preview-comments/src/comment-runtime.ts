@@ -10,7 +10,9 @@ type Position = {
   artifactAnchor?: WithDisplay & { sourceRevision?: string; target?: { tag: string; selector?: string }; imageRevision?: string };
   reference?: { unresolved?: WithDisplay & { candidate?: WithDisplay['display'] } };
 };
+type ReplayAttempt = 'observed' | 'full';
 type FocusResult = {
+  retryReplay?: ReplayAttempt;
   locationReason?: string;
   locationKind?: string;
   pageId?: string;
@@ -23,7 +25,7 @@ export type CommentPreviewState<T> = {
   visible: string | null;
   pending: string | null;
   frames?: string[];
-  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean } | null;
+  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean; replayAttempt?: ReplayAttempt } | null;
 };
 
 // Serialized into the standalone preview too. A null visible id means the
@@ -75,10 +77,11 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     if (state.focus) host.abort(state.focus.id);
   }
 
-  function request(comment: T, stage?: 'locate' | 'home' | 'reuse', mounted?: string) {
+  function request(comment: T, stage?: 'locate' | 'home' | 'reuse', mounted?: string, replayAttempt?: ReplayAttempt) {
     stop();
     const id = host.requestId();
     const { position } = comment;
+    const mountedOnly = Boolean(mounted || stage === 'reuse' && position.replay);
     // A retained frame is checked without actions. A miss or timeout must
     // still restart recorded actions in an isolated document.
     const unresolved = position.reference?.unresolved;
@@ -88,16 +91,17 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
-      if (mounted) {
-        forgetFrame(mounted);
-        return request(comment);
+      if (mountedOnly) {
+        if (mounted) forgetFrame(mounted);
+        return request(comment, mounted ? undefined : 'home');
       }
       if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
       cancel();
       host.timedOut(comment);
-    }, mounted ? 750 : timeout);
+    }, mountedOnly ? 750 : timeout);
     publish({ visible: state.visible, pending: mounted ?? (stage && stage !== 'reuse' ? id : null),
-      focus: { id, comment, homeOnly: stage === 'home', ...(mounted ? { mountedOnly: true } : {}) } });
+      focus: { id, comment, homeOnly: stage === 'home', ...(replayAttempt && { replayAttempt }),
+        ...(mountedOnly ? { mountedOnly: true } : {}) } });
   }
 
   function cancel() {
@@ -108,7 +112,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 
   return {
     get focus() { return state.focus; },
-    start(comment: T, options: { native?: boolean } = {}) {
+    start(comment: T, options: { native?: boolean; visibleTarget?: boolean } = {}) {
       native = Boolean(options.native);
       if (native) {
         recent.clear();
@@ -119,6 +123,9 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       const key = identity(comment);
       const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
       const view = viewKey(comment.position.pageId, comment.position);
+      if (options.visibleTarget && comment.position.replay && host.canReplay(comment)) {
+        return request(comment, 'reuse');
+      }
       if (key && host.canReplay(comment)) {
         if (state.visible && recent.get(state.visible)?.includes(key)) {
           return request(comment, undefined, comment.position.replay?.steps.length ? state.visible : undefined);
@@ -148,9 +155,18 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       if (!focus || focus.id !== id || focus.comment.id !== commentId) return false;
       const { comment, homeOnly } = focus;
       const { position } = comment;
-      if (focus.mountedOnly && pending && (!valid || data.hidden || data.locationKind !== 'exact')) {
-        forgetFrame(pending);
-        request(comment);
+      if (focus.mountedOnly && (!valid || data.hidden || data.locationKind !== 'exact')) {
+        if (pending) forgetFrame(pending);
+        request(comment, pending ? undefined : 'home');
+        return false;
+      }
+      // Each fallback gets a fresh document. A frame may only advance to a
+      // later recorded route, never restart the same attempt or supply actions.
+      const retry = data.retryReplay;
+      if (pending && !focus.mountedOnly && position.replay?.steps.length && host.canReplay(comment)
+        && (!valid || data.hidden || data.locationKind !== 'exact')
+        && ((retry === 'observed' && !focus.replayAttempt) || (retry === 'full' && focus.replayAttempt !== 'full'))) {
+        request(comment, 'home', undefined, retry);
         return false;
       }
       if (!homeOnly && host.canReplay(comment) && (position.homePoint || position.artifactAnchor)) {

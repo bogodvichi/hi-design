@@ -919,6 +919,7 @@
               }
               var depth = Math.max(0, file.filePath.split('/').length - 1);
               var scope = new URL('../'.repeat(depth) || './', documentUrl);
+              base.setAttribute('data-od-project-root', scope.href);
               parsed.querySelectorAll('link[rel~="stylesheet" i][href]').forEach(function(link) {
                 try {
                   var href = link.getAttribute('href');

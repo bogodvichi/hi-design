@@ -7,6 +7,7 @@ import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
 import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
+import { runSourceSyncCli } from './services/source-sync-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -388,6 +389,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 
 const SUBCOMMAND_MAP = {
   'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
+  'source-sync': args => runSourceSyncCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -1108,6 +1110,11 @@ function printRootHelp() {
   od project-overview <list|sources|save|preview|review|review-update|share <create|get|revoke>> --workspace <id> [--json]
   od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|set-build-output|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od dev-tools run-logged [--json] -- <executable> [args...]
+  od source-sync <status|flush|release|retry> --task <id> [--json]
+      Keep a linked Git branch's source in step with hand-edited compiled
+      outputs. flush hands a pending manual edit to the calling session and
+      can merge its directive into --prompt-file <path|->. release hands a
+      flushed change back when that session could not send it.
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 

@@ -1,0 +1,354 @@
+// These functions also run inside the standalone document. Keep them closure-free.
+type WithDisplay = { display?: { steps: {
+  kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
+}[] } | undefined };
+type Position = {
+  replay?: { view?: string; steps: unknown[] };
+  anchorId?: string;
+  pageId?: string;
+  homePoint?: unknown;
+  artifactAnchor?: WithDisplay & { sourceRevision?: string; target?: { tag: string; selector?: string }; imageRevision?: string };
+  reference?: { unresolved?: WithDisplay & { candidate?: WithDisplay['display'] } };
+};
+type ReplayAttempt = 'observed' | 'full';
+type FocusResult = {
+  retryReplay?: ReplayAttempt;
+  locationReason?: string;
+  locationKind?: string;
+  pageId?: string;
+  anchorUnavailable?: boolean;
+  homeRequired?: boolean;
+  hidden?: boolean;
+};
+
+export type CommentPreviewState<T> = {
+  visible: string | null;
+  pending: string | null;
+  frames?: string[];
+  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean; replayAttempt?: ReplayAttempt } | null;
+};
+
+// Serialized into the standalone preview too. A null visible id means the
+// original document, which stays mounted even while a replay is visible.
+export function createCommentPreviewLifecycle<T extends { id: string; position: Position }>(host: {
+  requestId(): string;
+  canReplay(comment: T): boolean;
+  render(state: CommentPreviewState<T>): void;
+  abort(id: string): void;
+  timedOut(comment: T): void;
+}) {
+  let state: CommentPreviewState<T> = { visible: null, pending: null, focus: null };
+  let timer: ReturnType<typeof setTimeout>;
+
+  // Keep at most three recently verified replays alongside the visible one.
+  // Never reorder mounted iframes: moving a frame reloads its document.
+  const recent = new Map<string, string[]>();
+  const frameSources = new Map<string, string>();
+  const frameComments = new Map<string, string>();
+  const frameViews = new Map<string, string>();
+  let native = false;
+  // Single-page apps can share a source and URL across distinct tabs and dialogs.
+  // This only selects a candidate frame. The bridge still verifies the target.
+  function viewKey(pageId: string | undefined, position: Position) {
+    if (pageId) return 'page:' + pageId;
+    return position.replay?.view ? 'view:' + position.replay.view : undefined;
+  }
+  function forgetFrame(frame: string) {
+    recent.delete(frame);
+    frameSources.delete(frame);
+    frameComments.delete(frame);
+    frameViews.delete(frame);
+  }
+  function identity(comment: T) {
+    const { anchorId, artifactAnchor } = comment.position;
+    return anchorId && artifactAnchor?.sourceRevision
+      ? JSON.stringify([comment.id, anchorId, artifactAnchor.sourceRevision]) : undefined;
+  }
+  function publish(next: CommentPreviewState<T>) {
+    const frames = (state.frames ?? []).filter(id => recent.has(id) || id === next.visible || id === next.pending);
+    if (next.pending && !frames.includes(next.pending)) frames.push(next.pending);
+    if (frames.length) next.frames = frames;
+    state = next;
+    host.render(next);
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    if (state.focus) host.abort(state.focus.id);
+  }
+
+  function request(comment: T, stage?: 'locate' | 'home' | 'reuse', mounted?: string, replayAttempt?: ReplayAttempt) {
+    stop();
+    const id = host.requestId();
+    const { position } = comment;
+    const mountedOnly = Boolean(mounted || stage === 'reuse' && position.replay);
+    // A retained frame is checked without actions. A miss or timeout must
+    // still restart recorded actions in an isolated document.
+    const unresolved = position.reference?.unresolved;
+    if (!mounted && !stage && (position.replay?.steps.length || unresolved?.candidate || unresolved?.display)
+      && host.canReplay(comment)) stage = 'home';
+    const display = position.artifactAnchor?.display ?? unresolved?.display ?? unresolved?.candidate;
+    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
+    timer = setTimeout(() => {
+      if (state.focus?.id !== id) return;
+      if (mountedOnly) {
+        if (mounted) forgetFrame(mounted);
+        return request(comment, mounted ? undefined : 'home');
+      }
+      if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
+      cancel();
+      host.timedOut(comment);
+    }, mountedOnly ? 750 : timeout);
+    publish({ visible: state.visible, pending: mounted ?? (stage && stage !== 'reuse' ? id : null),
+      focus: { id, comment, homeOnly: stage === 'home', ...(replayAttempt && { replayAttempt }),
+        ...(mountedOnly ? { mountedOnly: true } : {}) } });
+  }
+
+  function cancel() {
+    if (!state.focus) return;
+    stop();
+    publish({ visible: state.visible, pending: null, focus: null });
+  }
+
+  return {
+    get focus() { return state.focus; },
+    start(comment: T, options: { native?: boolean; visibleTarget?: boolean } = {}) {
+      native = Boolean(options.native);
+      if (native) {
+        recent.clear();
+        frameSources.clear();
+        frameComments.clear();
+        frameViews.clear();
+      }
+      const key = identity(comment);
+      const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
+      const view = viewKey(comment.position.pageId, comment.position);
+      if (options.visibleTarget && comment.position.replay && host.canReplay(comment)) {
+        return request(comment, 'reuse');
+      }
+      if (key && host.canReplay(comment)) {
+        if (state.visible && recent.get(state.visible)?.includes(key)) {
+          return request(comment, undefined, comment.position.replay?.steps.length ? state.visible : undefined);
+        }
+        for (const [frame, keys] of recent) {
+          if (keys.includes(key)) return request(comment, undefined, frame);
+        }
+      }
+      if (sourceRevision && view) {
+        for (const [frame, frameSource] of frameSources) {
+          if (frame !== state.visible && frameSource === sourceRevision && frameViews.get(frame) === view) {
+            request(comment, undefined, frame);
+            return;
+          }
+        }
+      }
+      if (state.visible && sourceRevision && frameSources.get(state.visible) === sourceRevision
+        && (!view || frameViews.get(state.visible) === view)
+        && frameComments.get(state.visible) !== comment.id) {
+        request(comment, 'reuse');
+        return;
+      }
+      request(comment);
+    },
+    result(id: string | undefined, commentId: string | null, data: FocusResult, valid: boolean) {
+      const { focus, pending, visible } = state;
+      if (!focus || focus.id !== id || focus.comment.id !== commentId) return false;
+      const { comment, homeOnly } = focus;
+      const { position } = comment;
+      if (focus.mountedOnly && (!valid || data.hidden || data.locationKind !== 'exact')) {
+        if (pending) forgetFrame(pending);
+        request(comment, pending ? undefined : 'home');
+        return false;
+      }
+      // Each fallback gets a fresh document. A frame may only advance to a
+      // later recorded route, never restart the same attempt or supply actions.
+      const retry = data.retryReplay;
+      if (pending && !focus.mountedOnly && position.replay?.steps.length && host.canReplay(comment)
+        && (!valid || data.hidden || data.locationKind !== 'exact')
+        && ((retry === 'observed' && !focus.replayAttempt) || (retry === 'full' && focus.replayAttempt !== 'full'))) {
+        request(comment, 'home', undefined, retry);
+        return false;
+      }
+      if (!homeOnly && host.canReplay(comment) && (position.homePoint || position.artifactAnchor)) {
+        if (!pending && data.locationReason === 'blockedByOverlay') {
+          request(comment, 'locate');
+          return false;
+        }
+        if (position.homePoint && (data.homeRequired || data.hidden)) {
+          request(comment, 'home');
+          return false;
+        }
+      }
+      clearTimeout(timer);
+      const confirmed = pending && valid && !data.hidden ? pending : visible;
+      const key = identity(comment);
+      const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
+      if (confirmed && sourceRevision && valid && !data.hidden && data.locationKind === 'exact') {
+        frameSources.set(confirmed, sourceRevision);
+        frameComments.set(confirmed, comment.id);
+        const view = viewKey(data.pageId, comment.position);
+        if (view) frameViews.set(confirmed, view);
+        else frameViews.delete(confirmed);
+      }
+      if (!native && confirmed && key && valid && !data.hidden && data.locationKind === 'exact') {
+        // Opening a modal changes the usable branch even if the original DOM survives behind it.
+        const popup = position.artifactAnchor?.display?.steps.some(step => step.kind !== 'view');
+        const keys = popup ? [] : recent.get(confirmed) ?? [];
+        recent.delete(confirmed);
+        recent.set(confirmed, [key, ...keys.filter(value => value !== key)].slice(0, 8));
+        if (recent.size > 4) forgetFrame(recent.keys().next().value!);
+      }
+      publish({ visible: confirmed, pending: null, focus: null });
+      return true;
+    },
+    cancel,
+    reset(keepFocus = false) {
+      if (!state.visible && !state.focus) return;
+      recent.clear();
+      frameSources.clear();
+      frameComments.clear();
+      frameViews.clear();
+      if (!keepFocus) stop();
+      publish({ visible: null, pending: null, focus: keepFocus ? state.focus : null });
+    },
+  };
+}
+
+export function commentFocusLabel(result: FocusResult) {
+  if (result.locationKind === 'exact' || result.locationKind === 'historical') return null;
+  if (result.locationReason === 'targetRemoved') return 'anchorTargetRemoved';
+  if (result.locationKind === 'reference') return 'anchorReferenceArea';
+  return result.locationKind === 'text' || result.hidden || result.anchorUnavailable ? 'anchorUnavailable' : null;
+}
+
+// Also runs in the self-contained preview document.
+export function installCommentCardTooltips(panel: HTMLElement) {
+  let dismiss: (() => void) | undefined;
+  function show(event: PointerEvent | FocusEvent) {
+    if ('pointerType' in event && event.pointerType === 'touch') return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, a, input, label')) { dismiss?.(); return; }
+    const card = target.closest<HTMLElement>('[data-comment-card]');
+    const copy = card?.querySelector<HTMLElement>('.comment-card-copy');
+    if (!card || !copy || copy.scrollHeight <= copy.clientHeight) return;
+    if (event.type === 'focusin' && !card.matches(':focus-visible')) return;
+
+    dismiss?.();
+    const tip = document.createElement('div');
+    tip.className = 'od-tooltip-layer comment-full-text';
+    tip.setAttribute('role', 'tooltip');
+    tip.textContent = copy.textContent;
+    (document.fullscreenElement || document.body).appendChild(tip);
+    const rect = card.getBoundingClientRect();
+    const width = tip.offsetWidth;
+    const left = rect.left - width;
+    const above = rect.top > innerHeight - rect.bottom;
+    if (left < 8) tip.style.maxHeight = Math.max(0, (above ? rect.top : innerHeight - rect.bottom) - 8) + 'px';
+    const top = left >= 8 ? (rect.top + rect.bottom - tip.offsetHeight) / 2
+      : above ? rect.top - tip.offsetHeight : rect.bottom;
+    tip.style.left = (left >= 8 ? left : Math.max(8, Math.min(rect.left, innerWidth - width - 8))) + 'px';
+    tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    const hide = () => {
+      events.abort();
+      tip.remove();
+      dismiss = undefined;
+    };
+    dismiss = hide;
+    const leave = (e: MouseEvent) => {
+      if (e.relatedTarget instanceof Node && (card.contains(e.relatedTarget) || tip.contains(e.relatedTarget))) return;
+      hide();
+    };
+    card.addEventListener('pointerleave', leave, options);
+    tip.addEventListener('pointerleave', leave, options);
+    card.addEventListener('focusout', hide, options);
+    card.addEventListener('pointerdown', hide, options);
+    panel.addEventListener('scroll', hide, { ...options, capture: true });
+    window.addEventListener('resize', hide, options);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); }, options);
+  }
+  panel.addEventListener('pointerover', show);
+  panel.addEventListener('focusin', show);
+  return () => {
+    dismiss?.();
+    panel.removeEventListener('pointerover', show);
+    panel.removeEventListener('focusin', show);
+  };
+}
+
+type Thread = {
+  id: string; parentId?: string; rootCommentId?: string; filePath: string;
+  status: string; note: string; authorMemberId?: string;
+  createdAt: number; updatedAt: number; sortKey?: number;
+};
+
+export function visibleCommentThreads<T extends Thread>(
+  comments: readonly T[], replies: readonly T[],
+  options: {
+    searchQuery: string; sortMode: 'newest' | 'oldest'; resolvedOnly: boolean;
+    relatedMemberId?: string | null; author: (comment: T) => string;
+    number: (comment: T) => number | undefined; target: (comment: T) => string;
+  },
+) {
+  const query = options.searchQuery.trim().toLowerCase();
+  const member = options.relatedMemberId?.trim().toLowerCase();
+  const related = new Set<string>();
+  if (member) {
+    for (const reply of replies) {
+      if (reply.parentId && reply.authorMemberId?.trim().toLowerCase() === member) {
+        related.add(reply.rootCommentId || reply.parentId);
+      }
+    }
+  }
+  const visible = comments.filter(comment => {
+    if (comment.parentId || (comment.status === 'resolved') !== options.resolvedOnly) return false;
+    if (member && !related.has(comment.id) && comment.authorMemberId?.trim().toLowerCase() !== member) return false;
+    if (!query) return true;
+    const number = options.number(comment);
+    const location = [number === undefined ? '' : '#' + number, comment.filePath, options.target(comment)].filter(Boolean).join(' · ');
+    return [comment.note, options.author(comment), location].some(value => value?.toLowerCase().includes(query));
+  });
+  return visible.sort((a, b) => {
+    const left = a.sortKey ?? Math.max(a.createdAt || 0, a.updatedAt || 0);
+    const right = b.sortKey ?? Math.max(b.createdAt || 0, b.updatedAt || 0);
+    return options.sortMode === 'oldest' ? left - right : right - left;
+  });
+}
+
+export function formatCommentTime(ts: number): string {
+  const date = new Date(ts);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = [date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes()]
+    .map(value => String(value).padStart(2, '0'));
+  return `${date.getFullYear()}/${parts[0]}/${parts[1]} ${parts[2]}:${parts[3]}`;
+}
+
+type CommentPermissions = {
+  readOnly?: boolean;
+  canCreate?: boolean;
+  canReply?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  canChangeStatus?: boolean;
+  canSend?: boolean;
+  canReorder?: boolean;
+  multipleFiles?: boolean;
+};
+
+// A per-comment grant can narrow the host's capabilities, never expand them.
+export function commentCapabilities(host: CommentPermissions, grant?: CommentPermissions) {
+  const writable = !host.readOnly;
+  return {
+    canCreate: writable && !!host.canCreate,
+    canReply: writable && !!host.canReply,
+    canEdit: writable && !!host.canEdit && (!grant || !!grant.canEdit),
+    canDelete: writable && !!host.canDelete && (!grant || !!grant.canDelete),
+    canChangeStatus: writable && !!host.canChangeStatus && (!grant || !!grant.canChangeStatus),
+    canSend: writable && !!host.canSend && (!grant || !!grant.canSend),
+    canReorder: writable && !!host.canReorder,
+    multipleFiles: !!host.multipleFiles,
+  };
+}

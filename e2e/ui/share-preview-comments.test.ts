@@ -342,7 +342,8 @@ for (const overview of [false, true]) {
         // The review API stores blank points with zero size and no DOM selector.
         const point = body.elementId.startsWith('pin-');
         if (point) Object.assign(body.position, { width: 0, height: 0 });
-        const id = actor.id + (point ? '-point' : body.note === 'Fresh image comment' ? '-image' : '-comment');
+        const id = actor.id + (point ? '-point' : body.note === 'Fresh image comment' ? '-image'
+          : body.note === 'Heading' ? '-heading' : '-comment');
         comments.push({ ...body, id, memberId: actor.id, displayName: actor.displayName, status: 'open', createdAt: Date.now() });
         return route.fulfill({ json: { id, seq: comments.length } });
       }
@@ -486,11 +487,18 @@ for (const overview of [false, true]) {
       await expect(artifact.getByText('Review settings')).toBeVisible();
       await artifact.getByRole('link', { name: 'Go home' }).click();
       await expect(artifact.getByText('Review home')).toBeVisible();
+      const pageHeight = () => artifact.locator('html').evaluate(el => Math.max(innerHeight, el.getBoundingClientRect().height));
+      const captureHeight = await pageHeight();
       await artifact.locator('html').click({ position: { x: 3, y: 380 }, modifiers: ['Alt'] });
       await popover.getByRole('textbox').fill('5');
       await popover.getByRole('button', { name: '评论', exact: true }).click();
       await expect(cardFor('member-point')).toBeVisible();
       expect(comments.at(-1)?.position).toMatchObject({ replay: { kind: 'point', steps: [expect.anything(), expect.anything()] } });
+      await popover.getByRole('button', { name: '关闭' }).click();
+      await artifact.getByRole('heading', { name: 'Review home' }).click({ modifiers: ['Alt'] });
+      await popover.getByRole('textbox').fill('Heading');
+      await popover.getByRole('button', { name: '评论', exact: true }).click();
+      await expect(cardFor('member-heading')).toBeVisible();
       await page.reload();
       await open.click();
       const point = surface.locator('button[data-comment-id="member-point"]');
@@ -509,6 +517,30 @@ for (const overview of [false, true]) {
       await cardFor('marked-dates').click();
       await expect(artifact.getByText('Date range information')).toBeVisible();
       await locatePoint();
+      await page.setViewportSize({ width: page.viewportSize()!.width - 160, height: page.viewportSize()!.height });
+      await page.reload();
+      await open.click();
+      await expect(artifact.locator('body')).toHaveAttribute('data-ready', 'true');
+      const viewport = () => surface.locator('iframe#preview').evaluate(frame => {
+        const rect = frame.getBoundingClientRect();
+        return [frame.clientWidth, frame.clientHeight, rect.width, rect.height];
+      });
+      const currentSize = await viewport();
+      await locatePoint();
+      expect(await viewport()).toEqual(currentSize);
+      const rect = (await surface.locator('iframe#preview').boundingBox())!;
+      const pin = (await point.boundingBox())!;
+      const expectedY = rect.y + 380 * (await pageHeight()) / captureHeight;
+      expect(Math.abs(pin.y + pin.height / 2 - expectedY)).toBeLessThan(2);
+      await cardFor('member-heading').click();
+      await expect(popover).toContainText('Heading');
+      await expect(surface.locator('button[data-comment-id="member-heading"]')).toHaveAttribute('data-comment-location', 'exact');
+      expect(await viewport()).toEqual(currentSize);
+      await locatePoint();
+      expect(await viewport()).toEqual(currentSize);
+      await cardFor('member-comment').click();
+      await expect(artifact.locator('#detail-dialog[open]')).toHaveAttribute('data-source', 'b2');
+      expect(await viewport()).toEqual(currentSize);
     });
   });
 

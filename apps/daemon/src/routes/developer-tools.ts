@@ -27,6 +27,9 @@ import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import { checkRunnerOutput, assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { withCompiledOutputLock } from '../services/source-sync/compiled-output-lock.js';
+import type { SourceSyncRouteHost } from '../services/source-sync/host.js';
+import { SOURCE_SYNC_SUPERSEDED_BUILD_ERROR } from '../services/source-sync/scheduler.js';
 import {
   developerToolsGitContext,
   ensureProjectGitRuntimeCheckout,
@@ -34,7 +37,17 @@ import {
   projectWorktreePreparations,
 } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
-import { frontendCapabilities, localServiceCapability } from '../services/frontend-capabilities.js';
+import {
+  frontendCapabilities,
+  frontendCapabilitiesFromTrees,
+  localServiceCapability,
+} from '../services/frontend-capabilities.js';
+import { resolveGitObjectContext } from '../services/git-object-context.js';
+import {
+  fileSystemSourceTree,
+  gitObjectSourceTree,
+  type SourceTree,
+} from '../services/source-tree.js';
 import type { OfflinePageCapture } from '../browser/offline-page.js';
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
 import { TaskBrowserError } from '../browser/task-browser-error.js';
@@ -52,9 +65,6 @@ import { SYNC_KEEPS_UPDATED_AT, updateProject } from '../db.js';
 const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
 /** Keep the Run watchdog fed while a daemon-owned compile command owns the turn. */
 const BUILD_COMMAND_KEEPALIVE_INTERVAL_MS = 60_000;
-const warmingCapabilityRunners = new Map<string, Promise<void>>();
-const failedCapabilityRunners = new Set<string>();
-const completedCapabilityRunners = new Set<string>();
 /** Debounce before a burst of runtime file events becomes one refresh signal. */
 const PREVIEW_REFRESH_DEBOUNCE_MS = 750;
 
@@ -87,6 +97,7 @@ function selectedCapabilityBranch(metadata: ProjectMetadata | null | undefined) 
  */
 function confirmedMetadataCapabilities(
   metadata: ProjectMetadata | null | undefined,
+  revision: string | null,
 ): ProjectFrontendCapabilities | null {
   const selection = selectedCapabilityBranch(metadata);
   const record = metadata?.frontendCapabilities;
@@ -95,6 +106,10 @@ function confirmedMetadataCapabilities(
   // switch invalidates it instead of silently reusing it.
   if ((record.repositoryUrl ?? '') !== (selection?.repositoryUrl ?? '')
     || (record.branch ?? '') !== (selection?.branch ?? '')) return null;
+  // A linked answer is only valid for the immutable object revision it
+  // scanned. Legacy records and records from an advanced object cache must be
+  // detected again; neither case may fall back to a task runner.
+  if (selection ? !revision || record.revision !== revision : record.revision !== undefined) return null;
   // A scan that confirmed nothing is never recorded, so an older record can
   // only be a positive one — but treat a negative record as "detect again".
   // Service implies both user-facing actions regardless of how preview/build
@@ -129,7 +144,8 @@ function persistFrontendCapabilities(
         && existing.build === record.build
         && existing.service === record.service
         && (existing.repositoryUrl ?? '') === (record.repositoryUrl ?? '')
-        && (existing.branch ?? '') === (record.branch ?? '')) return;
+        && (existing.branch ?? '') === (record.branch ?? '')
+        && existing.revision === record.revision) return;
       updateProject(ctx.db, projectId, {
         metadata: { ...metadata, frontendCapabilities: record },
         // A capability read is not a task edit: it must not move the card.
@@ -140,60 +156,6 @@ function persistFrontendCapabilities(
     console.warn('[developer-tools] capability record failed:',
       error instanceof Error ? error.message : error);
   }
-}
-
-/** Warm this task's runner without blocking a capability status read. */
-function warmCapabilityRunnerCheckout(input: {
-  projectId: string;
-  metadata: ProjectMetadata | null | undefined;
-  projectsRoot: string;
-  dataDir: string;
-  /** Stop managed previews before a stale runner is rebuilt. */
-  releaseRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
-  /** Start mirroring task-directory changes into the warmed runner. */
-  ensureMirror?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
-  afterCheckout?: (checkoutPath: string) => Promise<unknown>;
-}): boolean {
-  const selection = selectedCapabilityBranch(input.metadata);
-  if (!selection) return false;
-  // The runner is per task, so one task's warm-up never satisfies another's.
-  const cacheKey = `${input.projectId}\0${selection.repositoryUrl}\0${selection.branch}`;
-  if (warmingCapabilityRunners.has(cacheKey) || completedCapabilityRunners.has(cacheKey)) {
-    return warmingCapabilityRunners.has(cacheKey);
-  }
-  if (failedCapabilityRunners.has(cacheKey)) return false;
-
-  const operation = ensureProjectGitRuntimeCheckout({
-    metadata: input.metadata,
-    projectId: input.projectId,
-    projectsRoot: input.projectsRoot,
-    dataDir: input.dataDir,
-    ...(input.releaseRuntimeRoot
-      ? { onStale: (runtimeRoot: string) => input.releaseRuntimeRoot!(runtimeRoot) }
-      : {}),
-    ...(input.ensureMirror
-      ? { onReady: (runnerRoot: string, taskRoot: string) => input.ensureMirror!(taskRoot, runnerRoot) }
-      : {}),
-  }).then(async runnerPath => {
-    if (!runnerPath) return;
-    completedCapabilityRunners.add(cacheKey);
-    try {
-      await input.afterCheckout?.(runnerPath);
-    } catch (error) {
-      console.warn('[developer-tools] capability scan failed:',
-        error instanceof Error ? error.message : error);
-    }
-  }).catch((error: unknown) => {
-    console.warn('[developer-tools] capability runner warm-up failed:',
-      error instanceof Error ? error.message : error);
-    failedCapabilityRunners.add(cacheKey);
-  }).finally(() => {
-    if (warmingCapabilityRunners.get(cacheKey) === operation) {
-      warmingCapabilityRunners.delete(cacheKey);
-    }
-  });
-  warmingCapabilityRunners.set(cacheKey, operation);
-  return true;
 }
 
 function validRunLoggedScope(scope: TaskCommandLogScope | undefined): scope is TaskCommandLogScope {
@@ -260,6 +222,11 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   notifyPreviewRefresh?: (projectId: string, payload: DevelopmentPreviewRefreshSsePayload) => void;
   /** The ready build receipt lets callers regenerate derived views, such as covers. */
   onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
+  /**
+   * Keeps a hand-edited compiled deliverable and the branch source in step.
+   * Absent in fixtures that never exercise manual edits of `preview-dist`.
+   */
+  sourceSync?: SourceSyncRouteHost;
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps) {
@@ -560,10 +527,20 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
     }
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
-    const key = conversation.id;
+    // A hidden source-sync run owns a private conversation but works on behalf
+    // of the conversation the user is looking at, so its compile receipt is
+    // the visible one and it never records development results of its own.
+    const sourceSyncScope = toolGrant && ctx.sourceSync
+      ? ctx.sourceSync.scopeForRun(toolGrant.runId)
+      : null;
+    const key = sourceSyncScope?.visibleConversationId ?? conversation.id;
+    const developmentRunId = sourceSyncScope ? undefined : body?.runId;
+    const statusRunId = sourceSyncScope
+      ? undefined
+      : (typeof req.query.runId === 'string' ? req.query.runId : undefined);
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
-  const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
-    || action === 'restart' || action === 'build-complete' || action === 'capture-offline-page';
+    const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
+      || action === 'restart' || action === 'build-complete' || action === 'capture-offline-page';
     const gitContext = developerToolsGitContext({
       projectsRoot: ctx.paths.PROJECTS_DIR,
       dataDir: ctx.paths.RUNTIME_DATA_DIR,
@@ -572,35 +549,39 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     });
     let runtimeRoot: string | null = null;
     try {
-      runtimeRoot = preparesRuntimeCheckout
-        ? await ensureProjectGitRuntimeCheckout({
-          metadata: project.metadata,
-          projectId: project.id,
-          projectsRoot: ctx.paths.PROJECTS_DIR,
-          dataDir: ctx.paths.RUNTIME_DATA_DIR,
-          onStale: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
-          onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
-        })
-        : reusesRuntimeCheckout
+      // A status read is checkout-free: it may inspect the immutable object
+      // cache, but it must not create, stat, or read this task's runner.
+      if (method !== 'get') {
+        runtimeRoot = preparesRuntimeCheckout
           ? await ensureProjectGitRuntimeCheckout({
             metadata: project.metadata,
             projectId: project.id,
             projectsRoot: ctx.paths.PROJECTS_DIR,
             dataDir: ctx.paths.RUNTIME_DATA_DIR,
-            allowRecreate: false,
             onStale: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
             onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
           })
-        : gitContext?.runtimeRoot ?? null;
-      runtimeRoot ??= gitContext?.runtimeRoot ?? null;
+          : reusesRuntimeCheckout
+            ? await ensureProjectGitRuntimeCheckout({
+              metadata: project.metadata,
+              projectId: project.id,
+              projectsRoot: ctx.paths.PROJECTS_DIR,
+              dataDir: ctx.paths.RUNTIME_DATA_DIR,
+              allowRecreate: false,
+              onStale: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
+              onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
+            })
+            : gitContext?.runtimeRoot ?? null;
+        runtimeRoot ??= gitContext?.runtimeRoot ?? null;
+      }
       if (method === 'get') {
-        const status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
-        if (typeof req.query.runId === 'string') {
-          const results = developmentResultMessage(ctx.db, key, req.query.runId).results;
+        const status = await ctx.developerTools.status(key, root);
+        if (statusRunId !== undefined) {
+          const results = developmentResultMessage(ctx.db, key, statusRunId).results;
           const build = results.find(item => item.kind === 'build');
           const currentBuild = status.build;
           status.build = build?.kind === 'build'
-            ? await verifyCompiledArtifact(root, build.build, undefined, runtimeRoot ?? undefined)
+            ? await verifyCompiledArtifact(root, build.build)
             : null;
           if (status.build) {
             const output = await readRunBuildOutput(root, status.build, currentBuild);
@@ -610,17 +591,35 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (!results.some(item => item.kind === 'preview')) {
             Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
           }
-          if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== req.query.runId) delete status.preview.representativePage;
+          if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== statusRunId) delete status.preview.representativePage;
         } else {
-          const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
-            projectId: project.id, metadata: project.metadata });
           const checkoutPending = projectWorktreePreparationState(projectWorktreePreparations, {
             projectsRoot: ctx.paths.PROJECTS_DIR,
             dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id,
             metadata: project.metadata,
           });
-          const confirmed = confirmedMetadataCapabilities(project.metadata);
+          const selection = selectedCapabilityBranch(project.metadata);
+          let repositoryTree: SourceTree | null = null;
+          let revision: string | null = null;
+          if (selection && project.metadata?.framework !== 'vue') {
+            try {
+              const context = await resolveGitObjectContext({
+                dataDir: ctx.paths.RUNTIME_DATA_DIR,
+                repositoryUrl: selection.repositoryUrl,
+                branch: selection.branch,
+              });
+              revision = context.revision;
+              repositoryTree = await gitObjectSourceTree(context);
+            } catch {
+              // Object-cache discovery is intentionally read-only. A cache that
+              // is not ready leaves only task-owned evidence and must never
+              // fall back to creating or inspecting a runner.
+              repositoryTree = null;
+              revision = null;
+            }
+          }
+          const confirmed = confirmedMetadataCapabilities(project.metadata, revision);
           if (project.metadata?.framework === 'vue') {
             status.capabilities = {
               preview: true,
@@ -629,54 +628,49 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               checkoutPending,
             };
           } else if (confirmed) {
-            // Metadata already answers this repository/branch, so entering the
-            // task must not scan the tree (or warm a shared checkout) again.
+            // Metadata already answers this immutable repository revision, so
+            // entering the task must not scan the tree again.
             status.capabilities = {
               preview: confirmed.preview,
               build: confirmed.build,
-              service: git ? confirmed.service : false,
+              service: selection ? confirmed.service : false,
               checkoutPending,
             };
           } else {
             // Existing artifact records remain openable, but capability buttons
             // describe the code on the currently selected branch, not history.
-            status.capabilities = await frontendCapabilities(root, git, runtimeRoot ?? undefined);
+            status.capabilities = await frontendCapabilitiesFromTrees({
+              taskTree: fileSystemSourceTree(root),
+              repositoryTree,
+              sourceKey: [
+                path.resolve(root),
+                selection?.repositoryUrl ?? '',
+                selection?.branch ?? '',
+              ].join('\0'),
+              revision,
+              gitLinked: selection !== null,
+              checkoutPending,
+            });
             if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
-            const selection = selectedCapabilityBranch(project.metadata);
-            if (status.capabilities.preview || status.capabilities.build || status.capabilities.service) {
+            if ((!selection || revision)
+              && (status.capabilities.preview || status.capabilities.build || status.capabilities.service)) {
               persistFrontendCapabilities(ctx, project.id, {
                 schemaVersion: 1,
                 preview: status.capabilities.preview,
                 build: status.capabilities.build,
                 service: status.capabilities.service,
-                ...(selection ? { repositoryUrl: selection.repositoryUrl, branch: selection.branch } : {}),
+                ...(selection ? {
+                  repositoryUrl: selection.repositoryUrl,
+                  branch: selection.branch,
+                  revision: revision!,
+                } : {}),
                 detectedAt: Date.now(),
               });
-            }
-            // The first capability read has no runner yet. Warm this task's
-            // runner in the background; the next poll can inspect it.
-            if (!runtimeRoot && git && !(status.capabilities.preview && status.capabilities.build)) {
-              const warming = warmCapabilityRunnerCheckout({
-                projectId: project.id,
-                metadata: project.metadata,
-                projectsRoot: ctx.paths.PROJECTS_DIR,
-                dataDir: ctx.paths.RUNTIME_DATA_DIR,
-                releaseRuntimeRoot: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
-                ensureMirror: (taskRoot, runnerRoot) =>
-                  ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
-                afterCheckout: runnerPath => frontendCapabilities(root, {
-                  directory: runnerPath,
-                  preparing: false,
-                }),
-              });
-              status.capabilities.checkoutPending ||= warming;
             }
           }
           // Entering a conversation is cheap: keep a healthy existing cover.
           if (status.preview.state === 'running' && status.preview.url) {
-            mirrorTaskRootIntoRuntime(root, runtimeRoot);
             schedulePreviewCover(project.id, key, root, project.metadata);
-            watchPreviewFiles(project.id, key, root, project.metadata, runtimeRoot ?? undefined);
           } else {
             void closePreviewWatcher(key);
           }
@@ -704,21 +698,21 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         const result = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
         return res.json(result);
       }
-      if (body?.runId !== undefined) {
-        if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
-        developmentResultMessage(ctx.db, key, body.runId);
+      if (developmentRunId !== undefined) {
+        if (typeof developmentRunId !== 'string' || !developmentRunId || developmentRunId.length > 128) throw new Error('Invalid runId');
+        developmentResultMessage(ctx.db, key, developmentRunId);
       }
       const finish = async (status: DeveloperToolsStatus, kind?: 'preview' | 'build') => {
-        if (body?.runId) {
+        if (developmentRunId) {
           if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
-            status = await ctx.developerTools.observeExpectedPage(key, root, body.runId, status, body.action === 'prompt-preview');
+            status = await ctx.developerTools.observeExpectedPage(key, root, developmentRunId, status, body?.action === 'prompt-preview');
             if (status.preview.state === 'running' && status.preview.url) {
-              recordDevelopmentResult(ctx.db, key, body.runId, { kind, url: status.preview.url,
+              recordDevelopmentResult(ctx.db, key, developmentRunId, { kind, url: status.preview.url,
                 generation: status.preview.generation, ownership: status.preview.ownership ?? 'managed',
                 ...(status.preview.instanceId ? { instanceId: status.preview.instanceId } : {}) });
             }
           }
-          if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
+          if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, developmentRunId, { kind, build: status.build });
         }
         if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
           mirrorTaskRootIntoRuntime(root, runtimeRoot);
@@ -914,17 +908,33 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (runtimeRoot && !await stat(runtimeRoot).catch(() => null)) {
             throw new Error('Git runtime runner is missing; run prompt-build again before completing this build');
           }
-          if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
-          const status = await ctx.developerTools.completeBuild(
-            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined, toolGrant?.runId,
-          );
-          const completedBuild = status.build;
-          if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
-          ctx.onBuildCompleted?.(project.id, completedBuild);
-          return await finish(status, 'build');
+          // Mirroring the runner output tree into the task directory and a
+          // manual edit of that tree replace the same bytes, so they queue.
+          return await withCompiledOutputLock(root, async () => {
+            // A hidden source-sync run edited runner source itself. Mirroring
+            // the task directory back first would push the older task copy
+            // over the change the agent just made.
+            if (runtimeRoot && !sourceSyncScope) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
+            if (sourceSyncScope && ctx.sourceSync
+              && ctx.sourceSync.beforeBuildComplete(project.id, sourceSyncScope.jobId) === 'superseded') {
+              return await finish(
+                await ctx.developerTools.failBuild(key, root, body.buildId, SOURCE_SYNC_SUPERSEDED_BUILD_ERROR),
+                'build',
+              );
+            }
+            const status = await ctx.developerTools.completeBuild(
+              key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined, toolGrant?.runId,
+            );
+            const completedBuild = status.build;
+            if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
+            ctx.onBuildCompleted?.(project.id, completedBuild);
+            await ctx.sourceSync?.afterBuildComplete(project.id, sourceSyncScope?.jobId);
+            return await finish(status, 'build');
+          });
         }
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
+          if (sourceSyncScope) ctx.sourceSync?.jobFailed(project.id, sourceSyncScope.jobId, body.error);
           return await finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }

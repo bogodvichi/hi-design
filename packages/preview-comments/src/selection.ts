@@ -1292,17 +1292,50 @@ function meaningfulDomFallbackTarget(el) {
     return /[?&#](token|access_token|auth|authorization|password|api[-_]?key|signature|sig)=/i.test(hash)
       ? 'private-' + automaticAnchorId(hash) : hash;
   }
+  // The same file can be served through a scoped preview, an inlined raw
+  // URL or a share bundle. Only strip the current project's transport prefix.
+  function projectResourcePath(url, base){
+    var root = base.getAttribute('data-od-project-root');
+    if (root) {
+      var share = new URL(root);
+      if (url.origin === share.origin && url.pathname.startsWith(share.pathname)) {
+        url.searchParams.delete('asset_key');
+        return url.pathname.slice(share.pathname.length);
+      }
+      return;
+    }
+    var owner = new URL(base.href);
+    if (url.origin !== owner.origin) return;
+    var project = owner.pathname.match(/^\\/api\\/projects\\/[^/]+\\//);
+    if (!project || !url.pathname.startsWith(project[0])) return;
+    var path = url.pathname.slice(project[0].length);
+    var route = path.match(/^(?:(?:git-context\\/)?raw|preview\\/[^/]+)\\//);
+    if (!route) return;
+    url.searchParams.delete('workspaceId');
+    url.searchParams.delete('workspaceMemberId');
+    return path.slice(route[0].length);
+  }
+  function resourceIdentity(value){
+    if (!value || value.startsWith('blob:')) return;
+    if (value.startsWith('data:')) return value;
+    try {
+      var base = !/^[#?]/.test(value) && document.querySelector('base[data-od-project-preview-base],base[data-od-project-root]');
+      var url = new URL(value, base && base.href || 'https://preview.invalid/');
+      stripTransientParameters(url);
+      var path = base && projectResourcePath(url, base);
+      if (path) {
+        var encoded = path.split('/').map(function(part){ return encodeURIComponent(decodeURIComponent(part)); });
+        return 'project:/' + encoded.join('/') + url.search + url.hash;
+      }
+      return url.protocol + '//' + url.host + url.pathname + url.search + url.hash;
+    } catch (_) { return value; }
+  }
   function resourceHash(element){
     var tag = element.localName;
     var values = [];
     function add(value){
-      if (!value || value.startsWith('blob:')) return;
-      if (value.startsWith('data:')) { values.push(value); return; }
-      try {
-        var url = new URL(value, 'https://preview.invalid/');
-        stripTransientParameters(url);
-        values.push(url.protocol + '//' + url.host + url.pathname + url.search + url.hash);
-      } catch (_) {}
+      var identity = resourceIdentity(value);
+      if (identity) values.push(identity);
     }
     if (tag === 'a') add(element.getAttribute('href'));
     else if (tag === 'svg') {
@@ -1628,7 +1661,7 @@ function meaningfulDomFallbackTarget(el) {
     var binding = readRecordOwner(owner), control = binding.control;
     if (!control || !homeOnly || signal.aborted || revision !== artifactSourceRevision || activeCommentModal()
       || !commentViewMatches(evidence, activeCommentPage())
-      || !control.matches('button[type="button"]') || control.form || !validDisplayTrigger(control)
+      || !control.matches('button') || !validDisplayTrigger(control)
       || !commentElementRendered(control)) return binding.status;
     activateDisplayControl(control, 'click', true);
     var deadline = Date.now() + commentRenderWait;
@@ -1668,9 +1701,9 @@ function meaningfulDomFallbackTarget(el) {
     var label = group.querySelector(':scope > legend') || group.closest(hui.selectors.formGroup)?.querySelector('label');
     var name = group.getAttribute('aria-label') || (label && commentTargetText(label));
     if (!name?.trim() || name.length >= 160) return null;
-    var fields = Array.from(group.querySelectorAll(native ? 'input[type="radio"]' : radio ? '[role="radio"]' : 'button[type="button"][aria-pressed]'));
+    var fields = Array.from(group.querySelectorAll(native ? 'input[type="radio"]' : radio ? '[role="radio"]' : 'button[aria-pressed]'));
     if (fields.length < 2 || fields.length > 32 || fields.some(function(field){
-      return field.closest(choiceGroups) !== group || !radio && field.form
+      return field.closest(choiceGroups) !== group
         || native && (!field.name || field.name !== fields[0].name || field.form !== fields[0].form);
     })) return null;
     var options = fields.map(function(field){
@@ -1775,10 +1808,10 @@ function meaningfulDomFallbackTarget(el) {
       if (binding.status !== 'stateMismatch') return binding.status;
       var control = binding.control;
       if (!homeOnly || evidence.sourceRevision !== artifactSourceRevision || !commentViewMatches(evidence, activeCommentPage())
-        || !control || !commentElementRendered(control) || control.closest('[inert], [aria-disabled="true"], :disabled, a, [download]')
+        || !control || !commentElementRendered(control) || control.closest('[inert], [aria-disabled="true"], :disabled')
         || control.matches(hui.selectors.disabled) || activeCommentModal() || signal.aborted) return 'stateMismatch';
       if (!choice.scope) return 'stateMismatch';
-      if (choice.kind === 'radio' && !control.matches('label, [role="radio"][type="button"], input[type="radio"]:enabled')) return 'stateMismatch';
+      if (choice.kind === 'radio' && !control.matches('label, [role="radio"], input[type="radio"]:enabled')) return 'stateMismatch';
       if (control.control && (!control.contains(control.control) || !control.control.matches('input[type="radio"]:enabled'))) return 'stateMismatch';
       control.click();
       var deadline = Date.now() + commentRenderWait;
@@ -2179,7 +2212,7 @@ function meaningfulDomFallbackTarget(el) {
     var control = controlForDisplayPopup(popup);
     var trigger = control && displayIdentity(control);
     var container = displayIdentity(popup, control);
-    if (!trigger || !container || !replayableDisplayAction(control)) return [];
+    if (!trigger || !container) return [];
     var parent = owningDisplayPopup(control.parentElement);
     if (parent === popup) parent = owningDisplayPopup(popup.parentElement);
     var outer = displayPopupPath(parent, visited);
@@ -2210,20 +2243,10 @@ function meaningfulDomFallbackTarget(el) {
     return group ? { owner:group } : {};
   }
   function validDisplayTrigger(control, inline){
-    if (!control?.isConnected || !(control.matches(displayTriggerSelector) || hui.control(control)?.setOpen || hui.control(control)?.directTrigger || inline && commentPointer.controlAt(control) === control)
-      || control.closest('[inert], [aria-disabled="true"], :disabled, [download]')
-      || control.matches('button[type="submit"], button[type="reset"], input[type="submit"], input[type="reset"]')
-      || (control.matches('button') && control.form && control.type !== 'button')) return false;
-    if (control.matches(hui.selectors.disabled)) return false;
-    if (control.matches('a[href]')) {
-      var href = control.getAttribute('href').trim();
-      if (href.startsWith('#')) return true;
-      try {
-        return !control.target && (location.protocol === 'http:' || location.protocol === 'https:')
-          && new URL(control.href, location.href).origin === location.origin;
-      } catch (_) { return false; }
-    }
-    return true;
+    return !!control?.isConnected && !control.closest('[inert], [aria-disabled="true"], :disabled')
+      && !control.matches(hui.selectors.disabled)
+      && (control.matches(displayTriggerSelector) || hui.control(control)?.setOpen || hui.control(control)?.directTrigger
+        || inline && commentPointer.controlAt(control) === control);
   }
   function renderedDisplayTrigger(control, inline){
     return validDisplayTrigger(control, inline) && commentElementRendered(control);
@@ -2295,7 +2318,7 @@ function meaningfulDomFallbackTarget(el) {
     return candidates.length === 1 ? candidates[0] : null;
   }
   function inlineControl(control){
-    return renderedDisplayTrigger(control, true) && !control.form && !control.matches(':any-link');
+    return renderedDisplayTrigger(control, true);
   }
   function rememberInlineOpening(panel, control, trigger, action){
     inlineOpenings.set(domSelectorFor(panel), { action:action, trigger:trigger, control:control, panel:panel, text:commentTargetText(panel), view:readDisplayView() });
@@ -2623,7 +2646,7 @@ function meaningfulDomFallbackTarget(el) {
     if (select && hui.control(select)) control = select;
     if (event.type === 'click' && target?.onclick && hui.control(target)?.directTrigger) control = target;
     if (!control && event.type === 'click') control = commentPointer.controlAt(target);
-    if (!validDisplayTrigger(control, event.type === 'click') || !replayableDisplayAction(control)) return;
+    if (!validDisplayTrigger(control, event.type === 'click')) return;
     var action = ['click', 'dblclick', 'contextmenu', 'pointerdown'].includes(event.type) ? event.type : event.type === 'mouseover' ? 'hover'
       : event.type === 'focus' ? 'focus' : event.key;
     if (!['click', 'dblclick', 'contextmenu', 'pointerdown', 'hover', 'focus', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(action)) return;
@@ -2652,7 +2675,7 @@ function meaningfulDomFallbackTarget(el) {
     var previousPanel = visiblePeer(panelGroup(control));
     var trackInline = action === 'click' || action === 'focus' && !displayGestures.length;
     var owner = displayTriggerOwner(control, trigger);
-    var navigation = action === 'click' && !parent && !owner.ownerRegion && !control.form && !owner.table
+    var navigation = action === 'click' && !parent && !owner.ownerRegion && !owner.table
       && (trigger.key || trigger.text) && resolveDisplayTrigger(trigger, null, owner.owner) === control;
     var panels = trackInline && !previousPanel && inlineControl(control) ? visibleBranches(control) : null;
     if (pendingDisplay?.element === control && panels) pendingDisplay.visible = panels.visible;
@@ -3233,7 +3256,7 @@ function meaningfulDomFallbackTarget(el) {
     window.addEventListener('hashchange', onHashChange);
     try {
       var input = restoredInput(signal, control, action);
-      var pressed = executeDisplayInput(control, action);
+      var pressed = activateDisplayControl(control, action, true);
       var frames = 0;
       while (!signal.aborted && Date.now() < deadline) {
         await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
@@ -3316,8 +3339,9 @@ function meaningfulDomFallbackTarget(el) {
   var lastFocusedImages = new WeakMap();
   var recoveredPopupImages = new WeakMap();
   function popupImageRevision(image){
-    var source = image.getAttribute('src');
-    if (!source || source.startsWith('blob:') || image.hasAttribute('srcset') || image.closest('picture')) return;
+    if (image.hasAttribute('srcset') || image.closest('picture')) return;
+    var source = resourceIdentity(image.getAttribute('src'));
+    if (!source) return;
     var cached = popupImageRevisions.get(image);
     if (cached?.source === source) return cached.revision;
     var hash = 2166136261;
@@ -3402,34 +3426,6 @@ function meaningfulDomFallbackTarget(el) {
     var scopePath = domSelectorFor(scope) + ' > ';
     return candidates.find(function(el){ return domSelectorFor(el) === scopePath + relativePath; }) || null;
   }
-  function linkedConfirmation(control){
-    var ids = controlledIds(control);
-    if (ids.length !== 1) return null;
-    var matches = declaredNodes('id', ids[0]);
-    var dialog = matches.length === 1 && matches[0];
-    return dialog?.matches('[role="alertdialog"]') ? dialog : null;
-  }
-  function replayableDisplayAction(control){
-    return !prohibitedDisplayAction(control) || Boolean(linkedConfirmation(control));
-  }
-  function prohibitedDisplayAction(control){
-    if (control.closest('[download], [contenteditable="true"], input[type="password"]')
-      || control.form && (control.type === 'submit' || control.type === 'reset')) return true;
-    if (hui.control(control)?.setOpen || !control.matches('button, a, input[type=button], [role=button], [role^=menuitem]')) return false;
-    var caption = displayCaption(control);
-    return /^(?:删除|移除|保存|提交|确认支付|支付|审批通过|同意|拒绝|下载|下单|购买|转账|退出登录)|^(?:delete|remove|save|submit|pay|approve|reject|download|purchase|transfer|sign out)\\b/i.test(caption);
-  }
-  function executeDisplayInput(control, action, toggle){
-    if (prohibitedDisplayAction(control)) {
-      var dialog = action === 'click' && linkedConfirmation(control);
-      if (!dialog) return false;
-      dialog.hidden = false;
-      if (dialog.localName === 'dialog' && !dialog.open) dialog.showModal();
-      return true;
-    }
-    var handled = activateDisplayControl(control, action, toggle ? !hui.control(control)?.expanded : true);
-    return toggle && action === 'pointerdown' ? true : handled;
-  }
   function activateDisplayControl(control, action, open){
     var component = hui.control(control);
     displayGestures = [];
@@ -3504,7 +3500,7 @@ function meaningfulDomFallbackTarget(el) {
     var backdrops = step.kind === 'dialog' ? visibleArtifactBackdrops() : [];
     var prior = new Map(Array.from(control.attributes, attr => [attr.name, attr.value]));
     var path = (displayOpenings.get(scope)?.path || displayPopupPath(scope)).concat(step);
-    if (executeDisplayInput(control, step.action) === false && step.action !== 'pointerdown') return null;
+    activateDisplayControl(control, step.action, true);
     var deadline = Date.now() + commentRenderWait;
     do {
       await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
@@ -4000,11 +3996,11 @@ function meaningfulDomFallbackTarget(el) {
     if (!current.matches('button, [role="button"]') || !/^[1-9][0-9]*$/.test(current.textContent.trim())) return null;
     var root = current.closest('nav, [role="navigation"], [data-pagination]')
       || current.hasAttribute('data-page') && current.parentElement;
-    if (!root || root.closest('form, [inert]') || root.querySelector('table')) return null;
+    if (!root || root.closest('[inert]') || root.querySelector('table')) return null;
     var buttons = Array.from(root.querySelectorAll('button, [role="button"]')).filter(function(button){
       var number = button.textContent.trim();
       return /^[1-9][0-9]*$/.test(number) && (!button.hasAttribute('data-page') || button.getAttribute('data-page') === number)
-        && !button.matches('a, [type="submit"], [type="reset"], [download]') && !button.form && commentElementRendered(button);
+        && commentElementRendered(button);
     });
     if (!buttons.includes(current) || buttons.length < 2 || !buttons.every(function(button, index){
       return !index || Number(button.textContent) > Number(buttons[index-1].textContent);
@@ -4356,6 +4352,14 @@ function meaningfulDomFallbackTarget(el) {
       return target && layerMatches(last, owningDisplayPopup(target), target) ? target : null;
     }
     var owner = legacyItemOwner(evidence);
+    // A compiler-generated Vue key cannot identify a record. Keep the
+    // enclosing scope and require a unique match within it.
+    if (owner?.itemKey?.startsWith('vue:') && !hui.vueIdentityKey(owner.itemKey.slice(4))
+      && !owner.record && !owner.parentKeys?.length && !evidence.row) {
+      var root = scopeElement(owner.root);
+      var local = root && resolveArtifactTarget(evidence, root);
+      return local && root.contains(local) && matchesContext({ ...evidence, owner:undefined }, local) ? local : null;
+    }
     if (owner !== evidence.owner) evidence = { ...evidence, owner:owner };
     var binding = owner && readOwner(owner);
     if (binding && !binding.root) return null;
@@ -4981,6 +4985,7 @@ function meaningfulDomFallbackTarget(el) {
     var legacyApplicationPage = applicationDocument && !anchorId && !position.reference
       && typeof pageId === 'string' && commentPageIdPattern.test(pageId);
     var homeRequired = false;
+    var retryReplay;
     var unowned = unownedMenuOption(data);
     var owner = savedCommentOwner(position);
     function post(payload, reason, kind){
@@ -4993,7 +4998,7 @@ function meaningfulDomFallbackTarget(el) {
         return step.kind !== 'view';
       });
       if (missingOpener && !data.homeOnly && position.homePoint) homeRequired = true;
-      var allowReference = !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
+      var allowReference = !retryReplay && !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
         && (!position.replay || !position.artifactAnchor?.view?.pageId || commentViewMatches(position.artifactAnchor, page))
         && !position.artifactAnchor?.objectView && !currentObjectEntry() && !missingOpener && !position.reference?.unresolved?.reason && reason !== 'blockedByOverlay' && reason !== 'stateMismatch'
         && reason !== 'entryAmbiguous' && reason !== 'ownerAmbiguous' && reason !== 'renderTimeout'
@@ -5029,6 +5034,7 @@ function meaningfulDomFallbackTarget(el) {
       window.parent.postMessage(Object.assign({}, payload, {
         origins:origins, type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
         locationKind:locationKind, outcome:outcome[locationKind], locationReason:reason,
+        retryReplay:!payload && !signal.aborted ? retryReplay : undefined,
         hidden:!payload, anchorUnavailable:Boolean(anchorId && !payload), homeRequired:homeRequired,
       }), '*');
       scheduleCommentVisibility();
@@ -5068,27 +5074,32 @@ function meaningfulDomFallbackTarget(el) {
       var declaredPath = replayPage && anchor.display?.view.pageId === anchor.view.pageId
         && !anchor.objectView && !anchor.owner?.record && !anchor.view.choices;
       // Current page and target evidence take precedence over incidental actions.
-      var scopedTarget = data.staged && anchor && position.replay.steps.length
-        && (anchor.display || anchor.row || position.homePoint?.view && displayViewMatches(position.homePoint.view))
+      var scopedTarget = anchor && (!position.replay.steps.length || data.staged && (anchor.display || anchor.row
+        || position.homePoint?.view && displayViewMatches(position.homePoint.view)))
         && declaredCommentTarget(position).el;
       // Restore a popup through its own opener. Keep observed actions
       // inside the popup, e.g. an arrow key revealing a nested option.
       var entry = popupEntry(anchor?.display);
       var opener = data.staged && !scopedTarget && entry && displayViewMatches(anchor.display.view) && resolveDisplayStep(entry, null);
-      var localPopup = opener && position.replay.steps.at(-1)?.control.identity === displayNode(opener).identity;
-      var observedPath = !declaredPath && !scopedTarget && !localPopup && position.replay.steps.length > 0
-        && (!anchor?.row || navigatesToRow);
-      // Static positions still carry an observed view and a hit witness. Use
-      // those when a remounted control discarded its generated anchor ID.
-      var direct = !position.replay.steps.length && !rowTab && !declaredCommentTarget(position).el;
-      if (data.staged && observedPath || direct || !position.anchorId) {
-        var candidate = !data.staged && displayTarget(position.replay);
-        var located = data.staged ? await replayDisplayPosition(data, request, signal) : candidate && displayHit(data, candidate);
+      var localPopup = opener && position.replay.steps.length && matchesDisplayNode(opener, position.replay.steps.at(-1).control);
+      var preferEntry = declaredPath || localPopup || entry?.table && displayViewMatches(anchor.display.view)
+        || anchor?.row && !navigatesToRow;
+      if (!scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
+        var candidate = displayTarget(position.replay);
+        var direct = candidate && displayHit(data, candidate);
+        var routes = direct ? [] : replayCandidates(data, preferEntry);
+        var selected = routes[0];
+        if (!direct) retryReplay = routes[1]?.kind;
+        var plan = direct ? { ...position.replay, steps:[] } : selected?.plan;
+        var located = data.staged && plan ? await replayDisplayPosition(data, request, signal, plan) : direct;
         if (signal.aborted || request !== commentFocusRequest) return;
         if (located) {
-          if (candidate) followObservedTarget(data, candidate);
+          if (!data.staged) followObservedTarget(data, candidate);
           post(located);
           return;
+        }
+        if (selected?.plan && retryReplay && !(anchor?.row && commentViewMatches(anchor, activeCommentPage()))) {
+          post(null, 'stateMismatch'); return;
         }
         if (!position.anchorId) { homeRequired = !data.staged; post(null, 'stateMismatch'); return; }
       }
@@ -5365,7 +5376,8 @@ function meaningfulDomFallbackTarget(el) {
         found = findTarget();
         if (found.el || found.reason || displayResult.status === 'blocked') break;
         // A lazy home route may finish mounting after the replay frame loads.
-        if (!restoreDisplay && hasRevealSteps && displayViewMatches(display.view)) {
+        if (!restoreDisplay && (hasRevealSteps && displayViewMatches(display.view)
+          || replayFromHome && displayViewMatches(homeView))) {
           restoreDisplay = true;
           displayResult = await restoreArtifactDisplay(position, signal);
           continue;
@@ -5568,6 +5580,11 @@ function meaningfulDomFallbackTarget(el) {
       var match = element && lookup().el === element && liveMarkedPayload(data, page);
       if (match?.locationKind !== 'exact') match = null;
       if (match) followCommentDisplay(data.commentId, element, position);
+      else if (!element && position.replay) {
+        var observed = displayTarget(position.replay);
+        match = observed && displayHit(data, observed);
+        if (match) followObservedTarget(data, observed);
+      }
       completedCommentFocusId = data.requestId;
       window.parent.postMessage(Object.assign({}, match, { type:'od:comment-focus-result', requestId:data.requestId,
         pageId:commentPageId(page), locationKind:match ? 'exact' : 'text', hidden:!match,
@@ -5602,7 +5619,7 @@ function meaningfulDomFallbackTarget(el) {
     return marked;
   }
   function targetFrom(el, allowDomFallback, clickedEl, clickPoint, page, requestedPosition){
-    var notice = clickPoint && commentEnabled && !inspectEnabled && (el.closest(transientNotice) || confirmationNotice(el));
+    var notice = clickPoint && commentEnabled && !inspectEnabled && el.closest(transientNotice);
     if (notice) el = notice;
     if (clickPoint && commentEnabled && !inspectEnabled && !notice) {
       // A framework can reuse the marked node before the mutation observer's next frame.

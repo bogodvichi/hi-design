@@ -91,6 +91,23 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     const preparedB = await prepareProjectGitWorktree({
       metadata, projectId: projectIdB, projectsRoot, dataDir,
     });
+    const expectedRunnerA = gitContextRunnerPath(
+      dataDir,
+      remoteDir,
+      'feature/runner',
+      projectIdA,
+    );
+    const expectedRunnerB = gitContextRunnerPath(
+      dataDir,
+      remoteDir,
+      'feature/runner',
+      projectIdB,
+    );
+
+    // Preparation owns only the object cache and sparse task worktrees. A
+    // runner stays absent until an action explicitly needs writable context.
+    await expect(stat(expectedRunnerA)).rejects.toThrow();
+    await expect(stat(expectedRunnerB)).rejects.toThrow();
 
     const runnerA = await ensureProjectGitRuntimeCheckout({
       metadata, projectId: projectIdA, projectsRoot, dataDir,
@@ -102,9 +119,9 @@ describe('ensureProjectGitRuntimeCheckout', () => {
       metadata, projectId: projectIdB, projectsRoot, dataDir,
     });
 
-    expect(runnerA).toBe(gitContextRunnerPath(dataDir, remoteDir, 'feature/runner', projectIdA));
+    expect(runnerA).toBe(expectedRunnerA);
     expect(runnerAAgain).toBe(runnerA);
-    expect(runnerB).toBe(gitContextRunnerPath(dataDir, remoteDir, 'feature/runner', projectIdB));
+    expect(runnerB).toBe(expectedRunnerB);
     expect(runnerA).not.toBe(runnerB);
     expect(path.dirname(runnerA!)).toBe(gitContextRunnersDir(dataDir, remoteDir, 'feature/runner'));
     expect(await git(['config', '--worktree', 'od.projectId'], runnerA!)).toBe(projectIdA);
@@ -114,9 +131,8 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     expect(await git(['rev-parse', 'HEAD'], runnerB!))
       .toBe(await git(['rev-parse', 'HEAD'], preparedB!.worktreeRoot));
     expect(await readFile(path.join(runnerA!, 'README.md'), 'utf8')).toContain('feature/runner');
-    // Preparation already created this task's runner: it is the only checkout.
-    expect(runnerA).toBe(preparedA!.contextRoot);
-    expect(runnerB).toBe(preparedB!.contextRoot);
+    expect(preparedA).not.toHaveProperty('contextRoot');
+    expect(preparedB).not.toHaveProperty('contextRoot');
   });
 
   it('fast-forwards only the changed task runner when its worktree HEAD advances', { timeout: 120_000 }, async () => {

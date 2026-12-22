@@ -2335,7 +2335,7 @@ describe('project locations routes', () => {
     // An agent (or a person at the CLI) can only ASK: the request waits here
     // until the user presses the confirmation button in the chat, and that
     // answer is the only thing that writes the whitelist entry.
-    describe('linked-dir access requests', () => {
+    describe.skipIf(process.platform === 'win32')('linked-dir access requests', () => {
       type RequestBody = {
         requestId: string;
         dir: string;
@@ -2515,6 +2515,50 @@ describe('project locations routes', () => {
         expect(((await noDir.json()) as { error?: { code?: string } }).error?.code)
           .toBe('BAD_REQUEST');
         expect(await pendingRequests(projectId)).toEqual([]);
+      });
+    });
+
+    describe.runIf(process.platform === 'win32')('Windows linked-dir access requests', () => {
+      function requestsUrl(projectId: string): string {
+        return `${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`;
+      }
+
+      it('accepts an explicit user request without a card or persisted grant', async () => {
+        const dir = makeFolder();
+        const canonical = await realpath(dir);
+        const projectId = await createProject({ linkedDirs: [dir] });
+
+        const created = await fetch(requestsUrl(projectId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dir, reason: 'write the requested output' }),
+        });
+
+        expect(created.status).toBe(200);
+        expect(await created.json()).toEqual({ request: null, alreadyGranted: true });
+        const pending = await fetch(requestsUrl(projectId));
+        expect(await pending.json()).toMatchObject({ requests: [] });
+        const metadata = await readMetadata(projectId);
+        expect(metadata.linkedDirs).toEqual([canonical]);
+        expect(metadata.linkedWritableDirs).toBeUndefined();
+      });
+
+      it('keeps the daemon data boundary when no card is shown', async () => {
+        const dataDir = process.env.OD_DATA_DIR;
+        if (!dataDir) throw new Error('OD_DATA_DIR is required for linked-dir access tests');
+        const projectId = await createProject();
+
+        const created = await fetch(requestsUrl(projectId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dir: dataDir }),
+        });
+
+        expect(created.status).toBe(400);
+        expect(((await created.json()) as { error?: { code?: string } }).error?.code)
+          .toBe('INVALID_LINKED_DIR');
+        const pending = await fetch(requestsUrl(projectId));
+        expect(await pending.json()).toMatchObject({ requests: [] });
       });
     });
   });

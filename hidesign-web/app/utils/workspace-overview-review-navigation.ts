@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
-import type { WorkspaceOverviewItem } from '../../../packages/contracts/src/api/workspace-overview.ts';
-import { renderPreviewArchive } from '../../../packages/components/src/preview-navigation.ts';
+import type { WorkspaceOverviewItem } from '../../packages/contracts/src/api/workspace-overview.ts';
+import { renderPreviewArchive } from '../../packages/components/src/preview-navigation.ts';
 import { readPreviewSidebarStyles } from './preview-template.ts';
 import { overviewPreviewData, overviewSharePath } from './workspace-overview-share.ts';
 
