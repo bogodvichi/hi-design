@@ -947,6 +947,7 @@ export function buildPreviewCommentDocument(
     var sortMenuOpen = false;
     var connected = false;
     var activeCommentId = null;
+    var anchoredShareCommentId = null;
     var hoveredCommentId = null;
     var focusRequest = null;
     var originalFrame = frame;
@@ -1342,6 +1343,7 @@ export function buildPreviewCommentDocument(
       showLocationNotice(null);
       if (activeCommentId !== comment.id) editDraft = null;
       activeCommentId = comment.id;
+      anchoredShareCommentId = null;
       currentTarget = null;
       setStatus("", false);
       activateTarget(comment);
@@ -2315,18 +2317,25 @@ export function buildPreviewCommentDocument(
       };
     }
     function positionPopover() {
-      if (popover.hidden) return;
+      var followsPin = anchoredShareCommentId && anchoredShareCommentId === activeCommentId;
+      if (popover.hidden && !(followsPin && commentMode && !focusRequest)) return;
       var comment = findComment(activeCommentId);
       var anchor = comment
         ? !focusRequest && savedMarkerPoint(comment)
         : anchorPoint(currentTarget);
       if (!anchor) {
-        if (!comment) popover.hidden = true;
+        // Keep the reply mounted while its pin is clipped. Only an unlocated
+        // thread should use the corner fallback.
+        if (!comment || followsPin) popover.hidden = true;
         else {
           popover.style.left = POPOVER_PAD + "px";
           popover.style.top = POPOVER_PAD + "px";
         }
         return;
+      }
+      if (CONFIG.sharePreview && comment) {
+        anchoredShareCommentId = comment.id;
+        popover.hidden = false;
       }
       var width = Math.max(1, stage.clientWidth || window.innerWidth);
       var height = Math.max(1, stage.clientHeight || window.innerHeight);

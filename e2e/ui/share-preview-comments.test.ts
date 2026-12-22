@@ -92,10 +92,23 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
   await expect.poll(async () => Math.round(beforeScroll - ((await markerBox('banner'))?.y ?? beforeScroll))).toBe(70);
   await expect.poll(async () => Math.round(beforePinScroll - ((await markerBox('free'))?.y ?? beforePinScroll))).toBe(70);
+  const popover = surface.locator('#comment-popover');
+  await surface.locator('button[data-comment-id="banner"]').click();
+  const reply = popover.getByRole('textbox');
+  await reply.fill('Unsent reply');
+  await artifact.locator('#content').evaluate(node => { node.scrollTop = 420; });
+  await expect.poll(() => markerBox('banner')).toBeNull();
+  await expect(popover).toBeHidden();
+  await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
+  await expect.poll(() => markerBox('banner')).not.toBeNull();
+  await expect(reply).toBeVisible();
+  await expect(reply).toHaveValue('Unsent reply');
+  await popover.getByRole('button', { name: '关闭' }).click();
   await banner.evaluate(node => node.remove());
   await expect.poll(() => markerBox('banner')).toBeNull();
   await surface.locator('[data-comment-card][data-comment-id="banner"]').click();
-  await expect(surface.locator('#comment-popover')).toContainText('Comment on banner');
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('Comment on banner');
 
 });
 

@@ -4912,6 +4912,20 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { el:element };
   }
+  // A gradient pseudo-element reports its parent as the hit. Only accept the
+  // image directly beneath it when the picker still selects that same image.
+  function imageUnderDecoration(element, hit, point){
+    if (element.localName !== 'img' || hit !== element.parentElement || !hit || hit.onclick
+      || hit.closest(${JSON.stringify(COMMENT_ACTION_SELECTOR)} + ', [tabindex], dialog, [role="dialog"], [aria-modal="true"]')) return false;
+    var overlay = ['::before', '::after'].some(function(pseudo){
+      var style = getComputedStyle(hit, pseudo);
+      return style.content === '""' && style.position === 'absolute' && style.pointerEvents !== 'none'
+        && style.backgroundImage.includes('gradient(');
+    });
+    if (!overlay) return false;
+    var stack = document.elementsFromPoint(point.x, point.y).filter(node => !pinLayer.ownsHost(node));
+    return stack[1] === element && closestTarget({ target:hit, clientX:point.x, clientY:point.y })?.target === element;
+  }
   function declaredViewportPoint(element, preferred, onClipped){
     var bounds = element?.getBoundingClientRect();
     if (!elementVisibleForComment(element, bounds)) return null;
@@ -4939,7 +4953,7 @@ function meaningfulDomFallbackTarget(el) {
     if (pinLayer.ownsHost(hit)) {
       hit = document.elementsFromPoint(point.x, point.y).find(function(node){ return !pinLayer.ownsHost(node); });
     }
-    if (!document.elementFromPoint || element.contains(hit)) return point;
+    if (!document.elementFromPoint || element.contains(hit) || imageUnderDecoration(element, hit, point)) return point;
     // A fixed header or footer can cover a point inside the viewport. Move
     // the original element once and let the next samples verify the same hit.
     if (onClipped && hit && !owningDisplayPopup(hit)) {
