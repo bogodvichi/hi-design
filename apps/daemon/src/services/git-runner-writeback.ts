@@ -65,7 +65,7 @@ interface WritebackState {
 }
 
 export interface GitRunnerWritebackInput {
-  /** Task-owned runner: both the runtime environment and the context source. */
+  /** Task-owned execution checkout whose changed files may need task copies. */
   runnerRoot: string;
   /** Task worktree that holds modified files and compiled deliverables. */
   taskRoot: string;

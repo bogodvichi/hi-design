@@ -117,6 +117,37 @@ describe('mergeGitContextFiles', () => {
       'docs/legacy.HTM',
     ]);
   });
+
+  it('never surfaces preview-dist repository pages at any depth', () => {
+    const merged = mergeGitContextFiles(
+      [],
+      [
+        runnerFile('preview-dist/index.html'),
+        runnerFile('pages/preview-dist/detail.HTM'),
+        runnerFile('pages\\Preview-Dist\\case.html'),
+        runnerFile('preview-distribution/index.html'),
+        runnerFile('pages/home.html'),
+      ],
+      { caseInsensitivePaths: false },
+    );
+
+    expect(merged.map((file) => file.name)).toEqual([
+      'preview-distribution/index.html',
+      'pages/home.html',
+    ]);
+  });
+
+  it('keeps a copied-back preview-dist file as a task file', () => {
+    const merged = mergeGitContextFiles(
+      [taskFile('preview-dist/index.html')],
+      [runnerFile('preview-dist/index.html')],
+      { caseInsensitivePaths: false },
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.name).toBe('preview-dist/index.html');
+    expect(isGitContextFile(merged[0]!)).toBe(false);
+  });
 });
 
 describe('isGitContextPagePath', () => {
@@ -126,6 +157,10 @@ describe('isGitContextPagePath', () => {
     expect(isGitContextPagePath('docs/home.html.bak')).toBe(false);
     expect(isGitContextPagePath('docs/app.js')).toBe(false);
     expect(isGitContextPagePath('docs/folder.html/asset.css')).toBe(false);
+    expect(isGitContextPagePath('preview-dist/index.html')).toBe(false);
+    expect(isGitContextPagePath('pages/preview-dist/detail.HTM')).toBe(false);
+    expect(isGitContextPagePath('pages\\Preview-Dist\\case.html')).toBe(false);
+    expect(isGitContextPagePath('preview-distribution/index.html')).toBe(true);
   });
 });
 

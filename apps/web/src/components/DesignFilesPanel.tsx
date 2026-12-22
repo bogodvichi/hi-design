@@ -1078,10 +1078,11 @@ export function DesignFilesPanel({
   // workspace tab; the name button is the inline-rename entry point for
   // editors (read-only viewers open instead), and the ⋯ menu carries
   // open / rename / copy-path / download / delete.
-  // A repository page served from the task's runner. It uses the exact same
-  // card anatomy and ordinary workspace viewer as a task-directory page. The
-  // only difference is the Git badge; runner entries deliberately expose no
-  // task-directory mutation controls before the first edit materializes one.
+  // A repository page served from the object cache or this task's existing
+  // runner. It uses the exact same card anatomy and ordinary workspace viewer
+  // as a task-directory page. The only difference is the Git badge;
+  // repository entries deliberately expose no task-directory mutation
+  // controls before the first edit materializes one.
   function renderGitContextPageCard(f: ProjectFile, category: FileCategory) {
     const { directory, baseName } = designFileNameParts(f.name);
     const displayName = currentDir ? baseName : `${directory}${baseName}`;
@@ -2074,7 +2075,7 @@ function HtmlCardThumbnail({
   projectId: string;
   file: ProjectFile;
   filesRefreshKey: number;
-  /** Render the task's Git runner bytes instead of the task directory's. */
+  /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
 }) {
   const {
@@ -2082,8 +2083,8 @@ function HtmlCardThumbnail({
     workspaceContextLoading,
   } = useProjectCollabContext();
   const tooLargeForThumbnail = file.size > HTML_THUMBNAIL_INLINE_MAX_BYTES;
-  // Runner pages are fetched with workspace headers (a plain fetch can carry
-  // them) while their relative assets resolve through navigation query
+  // Repository pages are fetched with workspace headers (a plain fetch can
+  // carry them) while their relative assets resolve through navigation query
   // authority on the directory base href.
   const url = gitContext
     ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
@@ -2098,7 +2099,7 @@ function HtmlCardThumbnail({
     ? {
         authorizationScopeKey,
         projectId,
-        // Runner bytes live under a different route than task-directory
+        // Repository bytes live under a different route than task-directory
         // bytes, so they must never share a cache slot.
         fileName: gitContext ? `git-context:${file.name}` : file.name,
         refreshKey,
@@ -2187,8 +2188,8 @@ function HtmlCardThumbnail({
                 ? `v=${Math.round(file.mtime)}`
                 : `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
             ),
-            // The runner route is workspace-scoped and has no share token, so
-            // a plain fetch must carry the workspace headers.
+            // The repository-context route is workspace-scoped and has no
+            // share token, so a plain fetch must carry workspace headers.
             gitContext && workspaceContext
               ? { headers: workspaceProjectHeaders(workspaceContext) }
               : {},

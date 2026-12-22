@@ -95,9 +95,10 @@ export interface ProjectFilesResponse {
 }
 
 /**
- * One HTML page that lives in the task's Git runner instead of the task
- * directory. The runner is the repository context source, so these entries
- * are shown next to task files without ever being copied into the task.
+ * One HTML page that lives in the task's Git repository context instead of
+ * the task directory. Committed pages come from the shared object cache; an
+ * existing task runner only contributes untracked context and compiled
+ * output. Entries stay virtual until an edit materializes a task-owned file.
  */
 export interface ProjectGitContextFile {
   /** Repository-relative path, always `/`-separated. */
@@ -109,9 +110,11 @@ export interface ProjectGitContextFile {
 }
 
 /**
- * `ready` — the runner exists and its pages are listed.
- * `pending` — the runner is still being prepared; poll again.
- * `unavailable` — the task has no Git branch, so there is no runner.
+ * `ready` — repository context is readable from the object cache and/or an
+ * existing task runner.
+ * `pending` — a compatible daemon is still preparing repository context;
+ * poll again.
+ * `unavailable` — the task has no readable Git repository context.
  */
 export type ProjectGitContextFilesState = 'ready' | 'pending' | 'unavailable';
 
@@ -119,18 +122,19 @@ export interface ProjectGitContextFilesResponse {
   state: ProjectGitContextFilesState;
   files: ProjectGitContextFile[];
   /**
-   * Every repository-context path exposed by the runner, including linked
-   * stylesheets, scripts, images, and other non-HTML resources. Paths are
-   * `/`-separated and exclude ignored and daemon-reserved entries.
+   * Every repository-context path exposed by the object cache and optional
+   * task runner, including linked stylesheets, scripts, images, and other
+   * non-HTML resources. Paths are `/`-separated and exclude ignored and
+   * daemon-reserved entries.
    *
-   * Optional for compatibility with daemons that predate runner resource
+   * Optional for compatibility with daemons that predate repository-resource
    * discovery; callers must treat a missing value as an empty list.
    */
   assetPaths?: string[];
   /**
    * Whether the daemon resolves paths case-insensitively. The panel uses this
-   * instead of guessing from the browser platform so task files shadow runner
-   * pages exactly as the daemon filesystem does.
+   * instead of guessing from the browser platform so task files shadow
+   * repository pages exactly as the daemon filesystem does.
    */
   caseInsensitivePaths?: boolean;
 }
@@ -139,15 +143,15 @@ export interface ProjectGitContextFileWriteRequest {
   content: string;
   /**
    * Revision returned by the latest raw read. When it no longer matches the
-   * runner file, the daemon rejects the write. Older clients may omit it and
-   * keep the legacy unconditional-write shape.
+   * current repository-context bytes, the daemon rejects the write. Older
+   * clients may omit it and keep the legacy unconditional-write shape.
    */
   expectedRevision?: string;
   /**
-   * Records that replacing the current runner content is intentional. It
-   * does not disable revision checking: callers must first re-read the latest
-   * revision and submit that value, so an update that races this write is
-   * still reported as a conflict.
+   * Records that replacing the current repository-context content is
+   * intentional. It does not disable revision checking: callers must first
+   * re-read the latest revision and submit that value, so an update that
+   * races this write is still reported as a conflict.
    */
   overwrite?: boolean;
 }
@@ -156,7 +160,7 @@ export interface ProjectGitContextFileWriteResponse {
   relativePath: string;
   size: number;
   mtime: number;
-  /** SHA-256 revision of the bytes now stored in the runner. */
+  /** SHA-256 revision of the bytes now stored in the task-owned file. */
   revision: string;
 }
 
@@ -468,9 +472,9 @@ export function buildProjectRawFileUrl(
 }
 
 /**
- * URL of a directory inside the task's Git runner, always ending in `/` so a
- * browser resolves a page's relative assets against the runner instead of the
- * hosting document. An empty `relativeDir` addresses the runner root.
+ * URL of a directory inside the task's Git repository context, always ending
+ * in `/` so a browser resolves a page's relative assets against that context
+ * instead of the hosting document. An empty `relativeDir` addresses its root.
  */
 export function buildProjectGitContextDirUrl(
   baseUrl: string,
@@ -490,8 +494,8 @@ export function buildProjectGitContextDirUrl(
 }
 
 /**
- * URL of a runner-hosted repository page. It serves the runner's own bytes and
- * never copies them into the task directory.
+ * URL of a repository page. It serves the pinned object-cache blob (or an
+ * existing runner's bytes) and never copies them into the task directory.
  */
 export function buildProjectGitContextRawUrl(
   baseUrl: string,
@@ -502,9 +506,9 @@ export function buildProjectGitContextRawUrl(
 }
 
 /**
- * URL used to write an edited runner-hosted repository page. The daemon
- * updates the runner file and keeps a task-directory copy at the same
- * relative path.
+ * URL used to write an edited repository page. The daemon materializes a
+ * task-directory file at the same relative path and, when this task already
+ * has a runner, keeps the runner copy identical.
  */
 export function buildProjectGitContextFileUrl(
   baseUrl: string,

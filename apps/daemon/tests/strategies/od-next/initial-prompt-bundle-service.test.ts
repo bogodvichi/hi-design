@@ -161,6 +161,7 @@ describe('OD Next initial prompt bundle service', () => {
       meta: {
         agentId: 'hint-agent',
         message: 'Fix the login page on the pinned repository branch.',
+        developmentAction: 'build',
         sessionMode: 'design',
         projectId,
         conversationId: 'conversation-1',
@@ -218,7 +219,7 @@ describe('OD Next initial prompt bundle service', () => {
     });
 
     expect(mockedPrepareProjectGitWorktree).toHaveBeenCalledOnce();
-    expect(mockedEnsureProjectGitRuntimeCheckout).toHaveBeenCalledOnce();
+    expect(mockedEnsureProjectGitRuntimeCheckout).not.toHaveBeenCalled();
     expect(resumedEdit.text).toContain('Managed Git workspace rule');
 
     mockedPrepareProjectGitWorktree.mockClear();
@@ -244,7 +245,7 @@ describe('OD Next initial prompt bundle service', () => {
     expect(conversational.text).not.toContain('Managed Git workspace rule');
   });
 
-  it('keeps worktree preparation independent from a failed runner checkout', async () => {
+  it('keeps worktree preparation independent from a failed preview runner checkout', async () => {
     const dataRoot = os.tmpdir();
     const projectId = 'project-runner-failure';
     const metadata = {
@@ -295,6 +296,7 @@ describe('OD Next initial prompt bundle service', () => {
       meta: {
         agentId: 'hint-agent',
         message: '修改登录页源码',
+        developmentAction: 'preview',
         sessionMode: 'design',
         projectId,
         conversationId: 'conversation-runner-failure',

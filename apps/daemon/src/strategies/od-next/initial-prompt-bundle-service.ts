@@ -48,7 +48,10 @@ import {
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
-import { shouldPrepareProjectGitWorkspace } from '../../runtimes/project-git-workspace-intent.js';
+import {
+  shouldPrepareProjectGitRuntimeRunner,
+  shouldPrepareProjectGitWorkspace,
+} from '../../runtimes/project-git-workspace-intent.js';
 import type { RunWorkspaceScope } from '../../runtimes/project-amr-trace-env.js';
 import type { RuntimeAgentDef } from '../../runtimes/types.js';
 import type { DetectedRuntimeVersions } from '../../runtimes/detection.js';
@@ -304,6 +307,7 @@ export function createOdNextInitialPromptBundleService(
     const conversationId = stringValue(rawConversationId);
     const project = projectId ? getProject(deps.db, projectId) : null;
     const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(meta);
+    const projectGitRunnerIntent = shouldPrepareProjectGitRuntimeRunner(meta);
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
@@ -322,31 +326,33 @@ export function createOdNextInitialPromptBundleService(
         dataDir: deps.runtimeDataDir,
         preserveExistingFiles: true,
       });
-      // Preparing `.worktree` never creates a runner. This prompt explicitly
-      // needs writable repository context, so create or refresh only this
-      // task's runner after the task directory is independently available.
-      projectGitRunnerRoot = await ensureProjectGitRuntimeCheckout({
-        metadata: project.metadata,
-        projectId,
-        projectsRoot: deps.projectsDir,
-        dataDir: deps.runtimeDataDir,
-        refreshToOrigin: true,
-        ...(deps.gitRuntimeMirror ? { mirror: deps.gitRuntimeMirror } : {}),
-        ...(deps.syncGitRuntime
-          ? {
-            onReady: (runnerRoot: string, taskRoot: string) =>
-              deps.syncGitRuntime!(taskRoot, runnerRoot),
-          }
-          : {}),
-        ...(deps.releaseGitRuntimeRoot
-          ? {
-            onStale: (runnerRoot: string) =>
-              deps.releaseGitRuntimeRoot!(runnerRoot),
-          }
-          : {}),
-      });
-      if (!projectGitRunnerRoot) {
-        throw new Error('git runtime runner is unavailable for this task');
+      // Preparing `.worktree` never creates a runner. Repository reads and
+      // source edits use the object cache plus this sparse worktree; only a
+      // prompt that must execute repository code gets a runner.
+      if (projectGitRunnerIntent) {
+        projectGitRunnerRoot = await ensureProjectGitRuntimeCheckout({
+          metadata: project.metadata,
+          projectId,
+          projectsRoot: deps.projectsDir,
+          dataDir: deps.runtimeDataDir,
+          refreshToOrigin: true,
+          ...(deps.gitRuntimeMirror ? { mirror: deps.gitRuntimeMirror } : {}),
+          ...(deps.syncGitRuntime
+            ? {
+              onReady: (runnerRoot: string, taskRoot: string) =>
+                deps.syncGitRuntime!(taskRoot, runnerRoot),
+            }
+            : {}),
+          ...(deps.releaseGitRuntimeRoot
+            ? {
+              onStale: (runnerRoot: string) =>
+                deps.releaseGitRuntimeRoot!(runnerRoot),
+            }
+            : {}),
+        });
+        if (!projectGitRunnerRoot) {
+          throw new Error('git runtime runner is unavailable for this task');
+        }
       }
     }
     const projectGitWorktreeHint = project && projectId

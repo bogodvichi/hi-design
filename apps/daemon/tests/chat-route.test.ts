@@ -772,7 +772,7 @@ process.stdin.on('end', () => {
     );
   });
 
-  it('grants the advertised git runtime runner while the task worktree is pending', async () => {
+  it('does not advertise a git runtime runner for repository reading', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for pending worktree runner permission tests');
     }
@@ -823,9 +823,12 @@ process.stdin.on('end', () => {
           permission?: { external_directory?: Record<string, string> };
         };
         const externalDirectory = parsed.permission?.external_directory ?? {};
-        expect(externalDirectory[runnerRoot]).toBe('allow');
-        expect(externalDirectory[`${runnerRoot}${sep}*`]).toBe('allow');
-        expect(externalDirectory[`${runnerRoot}${sep}**`]).toBe('allow');
+        // Repository reading uses the object cache plus the sparse task
+        // worktree. An existing runner is an execution checkout and must stay
+        // unavailable unless this turn explicitly previews or builds.
+        expect(externalDirectory).not.toHaveProperty(runnerRoot);
+        expect(externalDirectory).not.toHaveProperty(`${runnerRoot}${sep}*`);
+        expect(externalDirectory).not.toHaveProperty(`${runnerRoot}${sep}**`);
       },
     );
   });

@@ -176,7 +176,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
-  /** True when this task owns a Git runner whose repository pages are shown. */
+  /** True when this task has a Git branch whose repository pages are shown. */
   gitContextEnabled?: boolean;
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
@@ -862,9 +862,10 @@ export function FileWorkspace({
   const flushPendingSketchAutosavesRef = useRef<() => void>(() => {});
   const sketchPreloadInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const [projectFolders, setProjectFolders] = useState<ProjectFolder[]>(EMPTY_PROJECT_FOLDERS);
-  // Repository pages are listed from this task's Git runner. They stay
-  // virtual workspace entries until an edit materializes a task-directory
-  // copy, so this state must never be folded into task mutation helpers.
+  // Repository pages are listed from the shared object cache plus this task's
+  // optional runner. They stay virtual workspace entries until an edit
+  // materializes a task-directory copy, so this state must never be folded
+  // into task mutation helpers.
   const [gitContextFiles, setGitContextFiles] = useState<ProjectGitContextFile[]>([]);
   const [gitContextAssetPaths, setGitContextAssetPaths] = useState<string[]>([]);
   const [gitContextCaseInsensitivePaths, setGitContextCaseInsensitivePaths] = useState<
@@ -886,9 +887,9 @@ export function FileWorkspace({
     try {
       await onRefreshFiles();
     } finally {
-      // A runner save writes both sources. Re-list both even when the task
-      // refresh fails so a transient task-list error cannot leave a stale
-      // runner card (or a missing Git badge) on screen.
+      // A repository-page save materializes a task file. Re-list both sources
+      // even when the task refresh fails so a transient task-list error cannot
+      // leave a stale repository card (or a missing Git badge) on screen.
       if (gitContextEnabled) setGitContextRefreshKey((key) => key + 1);
     }
   }, [gitContextEnabled, onRefreshFiles]);
@@ -911,13 +912,14 @@ export function FileWorkspace({
         });
         if (cancelled) return;
         setGitContextFiles(response.files);
-        // Older daemons omit runner resource discovery. Treat that exactly
-        // like an empty asset list so a runner page still opens through the
-        // ordinary viewer instead of crashing the workspace.
+        // Older daemons omit repository-resource discovery. Treat that
+        // exactly like an empty asset list so a repository page still opens
+        // through the ordinary viewer instead of crashing the workspace.
         setGitContextAssetPaths(response.assetPaths ?? []);
         setGitContextCaseInsensitivePaths(response.caseInsensitivePaths);
-        // Runner activation is asynchronous. Keep the ordinary file surface
-        // usable and poll only while the daemon explicitly reports pending.
+        // Compatible daemons may prepare repository context asynchronously.
+        // Keep the ordinary file surface usable and poll only while the daemon
+        // explicitly reports pending.
         if (response.state === 'pending') {
           timer = setTimeout(() => { void load(); }, GIT_CONTEXT_POLL_INTERVAL_MS);
         }
@@ -1128,9 +1130,9 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
-  // The workspace surface merges virtual runner pages after task files.
+  // The workspace surface merges virtual repository pages after task files.
   // Task-only operations continue to use `visibleFiles` so they can never
-  // mutate a path that exists only in the runner.
+  // mutate a path that exists only in repository context.
   const workspaceFiles = useMemo(
     () => mergeGitContextFiles(visibleFiles, gitContextFiles, {
       caseInsensitivePaths: gitContextCaseInsensitivePaths
