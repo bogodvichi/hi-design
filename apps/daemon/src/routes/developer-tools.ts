@@ -26,7 +26,7 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { checkRunnerOutput, assertCompiledOutputFile, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { checkRunnerOutput, assertCompiledOutputFile, CompiledArtifactInputsChangedError, isCompiledArtifactBuilding, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import { withCompiledOutputLock } from '../services/source-sync/compiled-output-lock.js';
 import type { SourceSyncRouteHost } from '../services/source-sync/host.js';
 import { SOURCE_SYNC_SUPERSEDED_BUILD_ERROR } from '../services/source-sync/scheduler.js';
@@ -812,6 +812,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
           return await finish(await ctx.developerTools.beginBuild(key, root, {
             file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
+            ...(body.volatile === undefined ? {} : { volatile: body.volatile }),
             ...(runtimeRoot && toolGrant ? { runId: toolGrant.runId } : {}),
           }, runtimeRoot ?? undefined), 'build');
         case 'set-build-output':
@@ -942,6 +943,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       if (res.headersSent) return;
       if (error instanceof TaskBrowserError) {
         return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error.message, { details: { browserCode: error.code } });
+      }
+      if (error instanceof CompiledArtifactInputsChangedError) {
+        return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error.message, { details: error.details });
       }
       return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error instanceof Error ? error.message : String(error));
     }

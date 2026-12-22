@@ -8,7 +8,8 @@ import JSZip from 'jszip';
 import { expect, it, vi } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
-  declareCompiledArtifactOutput, readCompiledArtifact, readCompiledArtifactStatus, readRunBuildOutput,
+  CompiledArtifactInputsChangedError, declareCompiledArtifactOutput, readCompiledArtifact,
+  readCompiledArtifactStatus, readRunBuildOutput,
   resolveCompiledArtifactStatus, resolveCompiledDelivery, syncCompiledArtifactOutputs, verifyCompiledArtifact,
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
@@ -661,5 +662,125 @@ it('tracks source edits through file metadata instead of file contents', async (
     await writeFile(main, 'export const version = 3');
     await utimes(main, new Date(edited), new Date(edited));
     expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('ready');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('keeps a registration valid when compilation only moves input timestamps', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-touch-'));
+  const main = path.join(root, 'main.ts');
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(main, 'export const version = 1');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const input = { file: 'preview-dist/index.html', sourceFile: 'index.html' };
+    const build = await beginCompiledArtifact(root, 'conversation', input);
+
+    // A compiler rewrites an input with identical bytes: only its timestamp moves.
+    const touchedAt = Date.now() + 5_000;
+    await writeFile(main, 'export const version = 1');
+    await utimes(main, new Date(touchedAt), new Date(touchedAt));
+    expect((await completeCompiledArtifact(root, 'conversation', build.id, input.file, input.sourceFile)).status).toBe('ready');
+
+    // Touching a registered input later must not make the artifact stale either.
+    await utimes(main, new Date(touchedAt + 5_000), new Date(touchedAt + 5_000));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('ready');
+
+    // A real edit is still a real change.
+    await writeFile(main, 'export const version = 2');
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('names the input paths that changed during compilation', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-changed-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    await writeFile(path.join(root, 'styles.css'), 'body { margin: 0 }');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const input = { file: 'preview-dist/index.html', sourceFile: 'index.html' };
+    const build = await beginCompiledArtifact(root, 'conversation', input);
+
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 2');
+    await writeFile(path.join(root, 'generated.json'), '{}');
+    await rm(path.join(root, 'styles.css'));
+    const failure = await completeCompiledArtifact(root, 'conversation', build.id, input.file, input.sourceFile)
+      .then(() => null, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(CompiledArtifactInputsChangedError);
+    const changed = failure as CompiledArtifactInputsChangedError;
+    expect(changed.message).toContain('inputs changed');
+    expect(changed.message).toContain('main.ts');
+    expect(changed.details).toEqual({
+      changed: ['main.ts'], added: ['generated.json'], removed: ['styles.css'], total: 3, truncated: false,
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('falls back to the metadata comparison when no captured inventory is available', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-legacy-inputs-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const input = { file: 'preview-dist/index.html', sourceFile: 'index.html' };
+    const build = await beginCompiledArtifact(root, 'conversation', input);
+    await rm(path.join(root, '.od-compiled-artifacts.json.inputs.json'));
+
+    // This is the historical rule: a timestamp alone invalidates the registration.
+    const touchedAt = Date.now() + 5_000;
+    await utimes(path.join(root, 'main.ts'), new Date(touchedAt), new Date(touchedAt));
+    await expect(completeCompiledArtifact(root, 'conversation', build.id, input.file, input.sourceFile))
+      .rejects.toThrow('inputs changed');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('accepts declared volatile paths only when the source repository does not track them', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-volatile-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  try {
+    await execFileAsync('git', ['init', '--initial-branch=main', runner]);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.email', 'test@example.com']);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.name', 'Test']);
+    await writeFile(path.join(runner, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(runner, 'main.ts'), 'export const version = 1');
+    await execFileAsync('git', ['-C', runner, 'add', 'index.html']);
+    await execFileAsync('git', ['-C', runner, 'add', 'main.ts']);
+    await execFileAsync('git', ['-C', runner, 'commit', '-m', 'base']);
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const input = { file: 'preview-dist/index.html', sourceFile: 'index.html' };
+
+    await expect(beginCompiledArtifact(root, 'conversation', { ...input, volatile: ['main.ts'] }, runner))
+      .rejects.toThrow('untracked');
+    await expect(beginCompiledArtifact(root, 'conversation', { ...input, volatile: ['../escape'] }, runner))
+      .rejects.toThrow('inside the source root');
+    await expect(beginCompiledArtifact(root, 'conversation', { ...input, volatile: ['index.html'] }, runner))
+      .rejects.toThrow('must not cover the source entry');
+
+    const build = await beginCompiledArtifact(root, 'conversation', {
+      ...input, volatile: ['export.config.json', 'tmp-export'],
+    }, runner);
+    // The compiler writes files it declared as volatile: registration must still pass.
+    await writeFile(path.join(runner, 'export.config.json'), '{"out":"preview-dist"}');
+    await mkdir(path.join(runner, 'tmp-export'), { recursive: true });
+    await writeFile(path.join(runner, 'tmp-export/stamp'), 'x');
+    expect((await completeCompiledArtifact(
+      root, 'conversation', build.id, input.file, input.sourceFile, undefined, runner,
+    )).status).toBe('ready');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it('refuses volatile paths outside a Git source root', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-volatile-plain-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    await expect(beginCompiledArtifact(root, 'conversation', {
+      file: 'preview-dist/index.html', sourceFile: 'index.html', volatile: ['generated.json'],
+    })).rejects.toThrow('Git source root');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

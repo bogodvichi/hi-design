@@ -463,7 +463,7 @@ export function createDeveloperToolsService(
     async beginBuild(
       key: string,
       root: string,
-      input?: { file: string; sourceFile: string; buildId?: string; runId?: string },
+      input?: { file: string; sourceFile: string; buildId?: string; runId?: string; volatile?: readonly string[] },
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
