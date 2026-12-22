@@ -1,28 +1,26 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@open-design/components';
 import { Crop, MoveHorizontal, MoveVertical, PanelLeftRightDashed, X } from 'lucide-react';
-import type { Matrix } from '@svgdotjs/svg.js';
 import { useT } from '../../i18n';
 import { outputMapping, viewBoxPatch } from './canvas-layout';
 import type { Bounds } from './selection-geometry';
 import { svgLayers } from './svg-document';
-import type { LayerPatch } from './svg-patches';
+import { applyPatch, type LayerPatch } from './svg-patches';
 import styles from './SvgEditor.module.css';
 
 type Props = {
-  doc: XMLDocument; patch?: LayerPatch[]; box?: Bounds; transform?: Matrix;
-  roots: number[]; nodes: RefObject<SVGGraphicsElement[]>; close: () => void;
+  doc: XMLDocument; patch?: LayerPatch[]; box?: Bounds; preview?: LayerPatch[]; close: () => void;
 };
 
 const labels = { meet: 'outputMargin', slice: 'outputCrop', none: 'outputStretch' } as const;
 const refreshInterval = 80;
 
-export function OutputPreview({ doc, patch, box, transform, roots, nodes, close }: Props) {
+export function OutputPreview({ doc, patch, box, preview, close }: Props) {
   const t = useT();
   const [image, setImage] = useState<ReturnType<typeof outputMapping> & { url: string }>();
   const last = useRef(0);
   const url = useRef<string>();
-  const moving = transform ? roots : undefined;
+  const moving = !!preview;
   const cropping = !!box;
   // Only an uncommitted gesture needs a private tree. Reuse it throughout
   // the drag, and never serialize the editor's scaled, sanitized iframe.
@@ -36,15 +34,11 @@ export function OutputPreview({ doc, patch, box, transform, roots, nodes, close 
     function paint() {
       const source = draft?.copy ?? doc;
       if (draft && box) draft.copy.documentElement.setAttribute('viewBox', viewBoxPatch(box).viewBox.join(' '));
-      if (draft && moving) {
-        for (const index of moving) {
-          const value = nodes.current?.[index]?.getAttribute('transform');
-          if (value != null) draft.layers[index]?.setAttribute('transform', value);
-        }
-      }
+      const inverse = draft && preview && applyPatch(draft.layers, preview);
       // Like the full preview, load SVG as an image. A blob keeps large files
       // out of the React tree and the URL is released on replacement or close.
       const blob = new Blob([new XMLSerializer().serializeToString(source)], { type: 'image/svg+xml;charset=utf-8' });
+      if (draft && inverse) applyPatch(draft.layers, inverse);
       last.current = performance.now();
       if (url.current) URL.revokeObjectURL(url.current);
       url.current = URL.createObjectURL(blob);
@@ -54,7 +48,7 @@ export function OutputPreview({ doc, patch, box, transform, roots, nodes, close 
     if (delay <= 0) { paint(); return; }
     const timer = window.setTimeout(paint, delay);
     return () => window.clearTimeout(timer);
-  }, [doc, patch, draft, box, transform, moving, nodes]);
+  }, [doc, patch, draft, box, preview]);
 
   useEffect(() => () => { if (url.current) URL.revokeObjectURL(url.current); }, []);
 

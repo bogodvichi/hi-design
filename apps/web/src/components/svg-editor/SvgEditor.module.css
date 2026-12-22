@@ -65,15 +65,15 @@
 }
 .tools { top: 14px; left: 50%; transform: translateX(-50%); overflow-x: auto; scrollbar-width: thin; gap: 2px; }
 .contextTools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
-.contextTools:not(:empty)::before, .tools > button:nth-child(3)::before {
+.contextTools:not(:empty)::before, .tools > button[data-tool='pen']::before {
   content: '';
   width: 1px;
   height: 16px;
   background: var(--content-divider);
   margin: 0 6px;
 }
-.tools > button:nth-child(3) { margin-left: 12px; position: relative; }
-.tools > button:nth-child(3)::before { position: absolute; left: -14px; }
+.tools > button[data-tool='pen'] { margin-left: 12px; position: relative; }
+.tools > button[data-tool='pen']::before { position: absolute; left: -14px; }
 .contextTools button { padding: 0 8px; height: 30px; gap: 4px; white-space: nowrap; flex: none; }
 .footer, .tip {
   bottom: 14px;
@@ -92,14 +92,6 @@
 }
 .tip svg { flex: none; }
 .tip > span { text-wrap: balance; }
-.editor button.dimensions {
-  height: 20px;
-  padding: 0 3px 0 9px;
-  border-left: 1px solid var(--content-divider);
-  border-radius: 0;
-  white-space: nowrap;
-  font: inherit;
-}
 .footer { right: 14px; padding: 4px 6px; }
 .outputDivider {
   height: 15px;
@@ -606,6 +598,7 @@
 .field > input::-webkit-inner-spin-button { appearance: none; }
 .field:has(> input[aria-invalid='true']) { border-color: var(--red); }
 .field > small { color: var(--text-muted); font-size: 13px; }
+.field > .objectScale { color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .fields p { font-size: 12px; }
 .numbers {
   display: grid;
@@ -730,7 +723,6 @@
 .stopEditor strong { margin-right: auto; }
 .stopEditor .row button { width: 26px; height: 26px; padding: 0; color: var(--text-muted); }
 @container (max-width: 460px) {
-  .dimensions { display: none; }
   .tools { top: 10px; }
   .footer { bottom: 10px; right: 10px; }
   .outputPreview { right: 10px; bottom: 54px; width: 198px; }

@@ -303,6 +303,7 @@ export const REPLAY_OBSERVER = String.raw`
     // shadow host as an obstruction toggles the marker on every refresh.
     var hits = document.elementsFromPoint?.(point.x,point.y) || [document.elementFromPoint?.(point.x,point.y)];
     var hit = hits.find(function(node){ return node && !pinLayer.ownsHost(node); });
+    if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
     if (!hit || (plan.kind === 'point' ? hit !== el : !el.contains(hit))
       || plan.hit && displayNode(hit).identity !== plan.hit) return null;
     var selector = plan.kind === 'point' ? coordinatePinSelector(data) : data.selector;

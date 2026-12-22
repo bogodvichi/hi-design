@@ -9,6 +9,20 @@ import { zoomAt } from '../../src/components/svg-editor/useCanvasZoom';
 
 describe('SVG layout', () => {
   const box = { left: -20, top: 10, width: 100, height: 60 };
+  it('snaps to an invisible one-unit grid by default without hiding nearby alignment guides', () => {
+    const matrix = { a: 2, d: 2, e: 0, f: 0 };
+    const axes = drawingAxes(matrix, defaultAids);
+    expect(defaultAids).toMatchObject({ rulers: true, grid: false, coordinates: false, spacing: 1, gridSnap: true });
+    expect(snapPoint(axes, { x: 7.2, y: 10.4 })).toEqual({ x: 8, y: 10 });
+    const index = guideIndex([{ left: 93, top: 200, width: 50, height: 40 }]);
+    const move = snapDrag(index, box, 'move', { x: 11.2, y: 10.4 }, false, axes);
+    expect(move.delta.x).toBeCloseTo(13, 10);
+    expect(move.delta.y).toBeCloseTo(10, 10);
+    expect(move.guides).toHaveLength(1);
+    expect(drawingAxes(matrix, { ...defaultAids, grid: true })).toEqual(axes);
+    expect(drawingAxes(matrix, { ...defaultAids, grid: true, gridSnap: false }).x.step).toBe(0);
+  });
+
   it('locks squares and circles to the starting corner in all quadrants, including on a guide', () => {
     const start = { x: 80, y: 60 };
     for (const tool of ['rect', 'ellipse'] as const) {

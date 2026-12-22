@@ -7,7 +7,7 @@ export type DrawingAids = {
   showGuides: boolean; guides: ManualGuide[];
 };
 export const defaultAids: DrawingAids = {
-  rulers: false, grid: false, spacing: 10, gridSnap: false, coordinates: false, showGuides: true, guides: [],
+  rulers: true, grid: false, spacing: 1, gridSnap: true, coordinates: false, showGuides: true, guides: [],
 };
 
 type Scale = { origin: number; scale: number; step: number; guides: number[] };

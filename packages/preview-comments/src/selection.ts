@@ -513,13 +513,13 @@ export function buildPreviewSelectionBridge(
     return null;
   }
   // A scope can own visible descendants without a box of its own (display:contents).
-  function commentElementHidden(el){
+  function commentElementHidden(el, ignoreOpacity){
     if (!el?.isConnected) return true;
     var target = el;
     for (; el; el = el.parentElement) {
       var style = window.getComputedStyle(el);
       if (el === target && (style.visibility === 'hidden' || style.visibility === 'collapse')) return true;
-      if (style.display === 'none' || Number(style.opacity) === 0 || style.contentVisibility === 'hidden') return true;
+      if (style.display === 'none' || (!ignoreOpacity && Number(style.opacity) === 0) || style.contentVisibility === 'hidden') return true;
       if (el.matches(commentStateSelector)) {
         var kind = commentStateKind(el);
         if (kind === 'details' && (el === target || target.closest('summary')?.parentElement === el)) continue;
@@ -1152,6 +1152,32 @@ function meaningfulDomFallbackTarget(el) {
         commentScrollableOverflow.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight ? ancestor.clientHeight : 0);
     }
     await scrollPoint(root, 0, 0, root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
+  }
+  // A scroll-triggered entrance can keep a laid-out element transparent until
+  // it intersects the viewport. This candidate is only for scrolling, never a hit.
+  function scrollRevealCandidate(position){
+    var anchor = position.artifactAnchor, plan = position.replay;
+    if (!artifactSourceRevision || anchor?.sourceRevision !== artifactSourceRevision
+      || anchor.display || anchor.row || anchor.objectView || position.presentation
+      || plan && (plan.kind !== 'element' || plan.steps.length || plan.sourceRevision !== artifactSourceRevision)) return;
+    var target = resolveCommentFingerprint(anchor.target);
+    if (!target || commentElementRendered(target) || commentElementHidden(target, true)
+      || target.closest('[hidden],[inert],[aria-hidden="true"],' + displayPopupSelector)) return;
+    var rect = target.getBoundingClientRect();
+    if (!rect.width || !rect.height || activeCommentModal() || !commentViewMatches(anchor, activeCommentPage())
+      || plan && !matchesDisplayNode(target, plan.target)) return;
+    var owner = anchor.owner && readOwner(anchor.owner);
+    // The owning section itself may fade in. Its key must still identify
+    // the same section, without relaxing record or collection bindings.
+    if (owner && !owner.root && anchor.owner.root.key && !anchor.owner.record && !anchor.owner.itemKey) {
+      var section = resolveCommentFingerprint(anchor.owner.root);
+      if (!section || resolveCommentFingerprint(captureOwner(target)?.root) !== section) return;
+      owner = { root:section };
+    }
+    var root = anchor.scope ? resolveCommentFingerprint(anchor.scope) : owner?.root || document;
+    if (!root?.contains(target) || !matchesContext(anchor, target, owner)) return;
+    var matches = Array.from(root.getElementsByTagName(anchor.target.tag)).filter(node => matchesFingerprint(node, anchor.target));
+    if (matches.length === 1 && matches[0] === target) return target;
   }
   function commentGeometryAnimating(target){
     for (var node = target; node; node = node.parentElement) {
@@ -4926,6 +4952,20 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { el:element };
   }
+  // A gradient pseudo-element reports its parent as the hit. Only accept the
+  // image directly beneath it when the picker still selects that same image.
+  function imageUnderDecoration(element, hit, point){
+    if (element.localName !== 'img' || hit !== element.parentElement || !hit || hit.onclick
+      || hit.closest(${JSON.stringify(COMMENT_ACTION_SELECTOR)} + ', [tabindex], dialog, [role="dialog"], [aria-modal="true"]')) return false;
+    var overlay = ['::before', '::after'].some(function(pseudo){
+      var style = getComputedStyle(hit, pseudo);
+      return style.content === '""' && style.position === 'absolute' && style.pointerEvents !== 'none'
+        && style.backgroundImage.includes('gradient(');
+    });
+    if (!overlay) return false;
+    var stack = document.elementsFromPoint(point.x, point.y).filter(node => !pinLayer.ownsHost(node));
+    return stack[1] === element && closestTarget({ target:hit, clientX:point.x, clientY:point.y })?.target === element;
+  }
   function declaredViewportPoint(element, preferred, onClipped){
     var bounds = element?.getBoundingClientRect();
     if (!elementVisibleForComment(element, bounds)) return null;
@@ -4953,7 +4993,7 @@ function meaningfulDomFallbackTarget(el) {
     if (pinLayer.ownsHost(hit)) {
       hit = document.elementsFromPoint(point.x, point.y).find(function(node){ return !pinLayer.ownsHost(node); });
     }
-    if (!document.elementFromPoint || element.contains(hit)) return point;
+    if (!document.elementFromPoint || element.contains(hit) || imageUnderDecoration(element, hit, point)) return point;
     // A fixed header or footer can cover a point inside the viewport. Move
     // the original element once and let the next samples verify the same hit.
     if (onClipped && hit && !owningDisplayPopup(hit)) {
@@ -5160,6 +5200,19 @@ function meaningfulDomFallbackTarget(el) {
       && steps.length === 1 && steps[0]?.key === 'page' && anchor.view.pageId && steps[0].value === anchor.view.pageId
       && (!presentation.pageKey || presentation.pageKey === anchor.view.pageId) && route?.page?.sideEffect === 'display'
       && typeof route.page.read === 'function' && typeof route.page.verify === 'function' && typeof route.page.set === 'function';
+    var scrollTarget = platformAnchor && released && !unowned && scrollRevealCandidate(position);
+    if (scrollTarget) {
+      await revealCommentAnchor(scrollTarget, request, position, true);
+      // IntersectionObserver runs asynchronously. Let the page reveal its
+      // section before the normal owner and hit checks run again.
+      var revealDeadline = Date.now() + commentRenderWait;
+      while (!signal.aborted && request === commentFocusRequest && scrollTarget.isConnected
+        && (!commentElementRendered(scrollTarget) || commentGeometryAnimating(scrollTarget))) {
+        if (Date.now() >= revealDeadline) { post(null, 'renderTimeout'); return; }
+        await nextGeometrySample();
+      }
+      if (signal.aborted || request !== commentFocusRequest) return;
+    }
     var ticker = repeatedTickerText(position);
     // A cold preview can still be fading in the heading that verifies a section link.
     if (ticker && ticker.display?.view.landmark && ticker.view.hash && !location.hash && !displayLandmark()) {

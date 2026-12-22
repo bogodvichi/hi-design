@@ -1399,6 +1399,74 @@ for (const action of ['dblclick', 'contextmenu']) {
   });
 }
 
+test('[P1] first focus scrolls a transparent section into view and verifies its revealed text', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (fadeSection = false) => ui.render(
+    '<div style="height:1100px"></div><section id="about"' + (fadeSection ? ' class="reveal"' : '') + '>'
+      + '<div class="reveal"><p class="probe">Reply hours</p></div></section>',
+    `<style>
+      .reveal { opacity:0; transform:translateY(22px); transition:opacity .2s, transform .2s }
+      .reveal.shown { opacity:1; transform:none }
+    </style><script>
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) entry.target.classList.add('shown');
+      });
+      document.querySelectorAll('.reveal').forEach(node => observer.observe(node));
+    </script>`,
+  );
+  const note = ui.frame.locator('.probe');
+  await render();
+  await note.scrollIntoViewIfNeeded();
+  await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  const saved = await ui.capture();
+  expect(saved.position.anchorId).toBeTruthy();
+  for (const staged of [false, true]) {
+    await render();
+    await expect(note).not.toBeInViewport();
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '0');
+    await ui.verify(saved, staged);
+    await expect(ui.frame.locator('.reveal')).toHaveCSS('opacity', '1');
+  }
+  await render(true);
+  await ui.verify(saved);
+  for (const change of ['duplicate', 'hidden', 'permanent']) {
+    await render();
+    await note.evaluate((el, change) => {
+      if (change === 'duplicate') el.after(el.cloneNode(true));
+      if (change === 'hidden') el.style.visibility = 'hidden';
+      if (change === 'permanent') el.style.opacity = '0';
+    }, change);
+    expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+    if (change !== 'permanent') expect(await ui.frame.locator('body').evaluate(() => scrollY)).toBe(0);
+  }
+});
+
+test('[P1] a decorative gradient preserves the image hit without piercing a control or dialog', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (extra = '') => ui.render(
+    '<section class="probe"><img id="cover" alt="Landscape" src="' + image + '">' + extra + '</section>',
+    `<style>
+      section {position:relative}
+      img,section::after,button,dialog {position:absolute;inset:0;width:100%;height:100%;margin:0}
+      section::after {content:"";background:linear-gradient(transparent,rgba(0,0,0,.4))}
+    </style>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.tag).toBe('img');
+  await render();
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  expect(result.position.anchorId).toBe(saved.position.anchorId);
+  expect(await ui.frame.locator('#cover').evaluate((el, point) =>
+    document.elementsFromPoint(point!.x, point!.y)[1] === el, result.hoverPoint)).toBe(true);
+  expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+  for (const blocker of ['<button>Open</button>', '<dialog open>Confirm</dialog>']) {
+    await render(blocker);
+    expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+  }
+});
+
 test('[P1] a decorative ticker freezes only the verified repeating text while its comment is open', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(
