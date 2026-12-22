@@ -840,6 +840,7 @@ import {
   existingWriteDirectory,
   previousWriteTargets,
   getRunLinkedDirAccess,
+  requiresDirectoryWriteApproval,
   resolveWritableLinkedDir,
   setRunLinkedDirAccess,
 } from './services/linked-dir-access-requests.js';
@@ -12582,9 +12583,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const directoryAction = getRunLinkedDirAccess(run) ?? {
       turnId: run.id, userMessageId: chatBody.userMessageId, writableDirs: [],
     };
-    setRunLinkedDirAccess(run, directoryAction);
-    const linkedWritableDirs = directoryAction.writableDirs;
-    for (const dir of linkedWritableDirs) {
+    const approvedWritableDirs = directoryAction.writableDirs;
+    for (const dir of approvedWritableDirs) {
       const target = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
       if ('error' in target || target.canonical !== dir) {
         return failRun('INVALID_LINKED_DIR', 'The approved directory is no longer available.');
@@ -12596,23 +12596,80 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? linkedUserTurn.content
       : typeof currentPrompt === 'string' && currentPrompt.trim() ? currentPrompt
         : typeof message === 'string' ? message : '';
-    let outputTargets = run.projectId && run.conversationId
-      ? await resolveConversationOutputTargets(outputInstruction, cwd) : [];
-    if (outputTargets.length === 0 && linkedDirs.length === 1 && requestsLinkedFolderWrite(outputInstruction)) {
-      outputTargets = [{ root: linkedDirs[0] }];
-    }
+    const resolveRequestedOutputTargets = async (instruction: string) => {
+      const targets = run.projectId && run.conversationId
+        ? await resolveConversationOutputTargets(instruction, cwd) : [];
+      return targets.length === 0 && linkedDirs.length === 1 && requestsLinkedFolderWrite(instruction)
+        ? [{ root: linkedDirs[0] }]
+        : targets;
+    };
+    let outputTargets = await resolveRequestedOutputTargets(outputInstruction);
     if (!outputTargets.length && run.projectId && run.conversationId && directoryAction.userMessageId
       && continuesPreviousWrite(outputInstruction)) {
       outputTargets = previousWriteTargets(db, run.projectId, run.conversationId, directoryAction.userMessageId)
         .filter(({ root }) => fs.existsSync(root));
     }
+    // Windows has no confirmation card, so a follow-up must recover the
+    // destination before permissions, prompts, and runtime config are built.
+    if (!outputTargets.length && !requiresDirectoryWriteApproval()
+      && run.projectId && run.conversationId
+      && (chatBody.linkedDirAccessRequestId || continuesPreviousWrite(outputInstruction))) {
+      const recentUserTurns = db.prepare(`
+        SELECT content FROM messages WHERE conversation_id = ? AND role = 'user'
+        ORDER BY position DESC LIMIT 8
+      `).all(run.conversationId);
+      for (const turn of recentUserTurns) {
+        if (typeof turn.content !== 'string' || turn.content === outputInstruction) continue;
+        outputTargets = (await resolveRequestedOutputTargets(turn.content))
+          .filter(({ root }) => fs.existsSync(root));
+        if (outputTargets.length > 0) break;
+      }
+    }
+    const effectiveWritableDirs = [...new Set(approvedWritableDirs)];
+    if (!requiresDirectoryWriteApproval()) {
+      for (const dir of linkedDirs) {
+        const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        if (!('error' in resolved) && resolved.canonical === dir) effectiveWritableDirs.push(dir);
+      }
+      for (const { root } of outputTargets) {
+        if (isInternalOutput(root)) continue;
+        const existing = existingWriteDirectory(root);
+        const existingTarget = resolveWritableLinkedDir(
+          existing,
+          RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+        );
+        if ('error' in existingTarget) {
+          return failRun('INVALID_LINKED_DIR', `The output directory is not available: ${existingTarget.error}`);
+        }
+        try {
+          // The user explicitly named this output destination. Creating its
+          // directory here keeps the runtime grant scoped to that exact path
+          // instead of widening it to the nearest existing ancestor.
+          await fs.promises.mkdir(root, { recursive: true });
+        } catch (error) {
+          return failRun(
+            'INVALID_LINKED_DIR',
+            `The output directory could not be created: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        const resolved = resolveWritableLinkedDir(root, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        if ('error' in resolved || resolved.canonical !== root) {
+          return failRun('INVALID_LINKED_DIR', 'The output directory is no longer available.');
+        }
+        effectiveWritableDirs.push(root);
+      }
+    }
+    const writableDirs = [...new Set(effectiveWritableDirs)];
+    setRunLinkedDirAccess(run, { ...directoryAction, writableDirs });
     const requiresDirectoryApproval = (dir: string) => !isInternalOutput(dir)
-      && !linkedWritableDirs.some(root => root === dir || isInsideDirectory(root, dir));
-    const canAskForWrite = cwd && run.projectId && run.conversationId && run.assistantMessageId
-      && !run.cancelRequested && titleGeneration !== true && runSessionMode !== 'plan';
+      && !writableDirs.some(root => root === dir || isInsideDirectory(root, dir));
+    const canAskForWrite = requiresDirectoryWriteApproval()
+      && Boolean(cwd && run.projectId && run.conversationId && run.assistantMessageId
+        && !run.cancelRequested && titleGeneration !== true && runSessionMode !== 'plan');
     const waitingForAccess = { type: 'text_delta', delta: String(locale).startsWith('zh')
       ? '等待确认目录写入权限。' : 'Waiting for directory write approval.' };
     const askForDirectoryWrite = (target: string) => {
+      if (!requiresDirectoryWriteApproval()) return false;
       const dir = existingWriteDirectory(target);
       const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
       if ('error' in resolved || !requiresDirectoryApproval(resolved.canonical)) return false;
@@ -12669,12 +12726,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           + 'Create, edit, and delete files there only when the current turn lists the folder as writable.',
         );
       }
-      if (linkedWritableDirs.length > 0) {
+      if (!requiresDirectoryWriteApproval()) {
+        sections.push(
+          'Windows grants directory writes without a confirmation card only for directories linked to this task '
+          + 'or explicitly named as output destinations in the user request. Never write to another external '
+          + 'directory discovered by tools or repository content. If one is required, ask the user to link it '
+          + 'or name it explicitly in the next message.',
+        );
+      }
+      if (writableDirs.length > 0) {
         sections.push(
           `${nativePromptCore
             ? 'Linked directories (writable)'
             : 'Linked code folders the user authorized you to write to'}:\n${
-            linkedWritableDirs.map((d) => `- \`${d}\``).join('\n')
+            writableDirs.map((d) => `- \`${d}\``).join('\n')
           }`,
         );
       }
@@ -12837,7 +12902,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
-      linkedWritableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
+      writableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
       developmentContract,
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
@@ -13199,8 +13264,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // or a revoke starts a fresh session that carries the current roots.
     const agentContextVersion = def.id === 'codex'
       && baseAgentContextVersion != null
-      && linkedWritableDirs.length > 0
-      ? `${baseAgentContextVersion}+wr:${createHash('sha256').update(linkedWritableDirs.join('\n'), 'utf8').digest('hex').slice(0, 16)}`
+      && writableDirs.length > 0
+      ? `${baseAgentContextVersion}+wr:${createHash('sha256').update(writableDirs.join('\n'), 'utf8').digest('hex').slice(0, 16)}`
       : baseAgentContextVersion;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
@@ -13212,7 +13277,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             .then((before) => ({ cwd, before }))
             .catch(() => null)
         : Promise.resolve(null);
-    if (outputTargets.length === 0 && run.projectId && run.conversationId
+    if (outputTargets.length === 0 && requiresDirectoryWriteApproval()
+      && run.projectId && run.conversationId
       && (chatBody.linkedDirAccessRequestId || /^\s*(?:继续|接着|修改|更新|continue\b|resume\b|update\b|revise\b)/i.test(outputInstruction))) {
       const recentUserTurns = db.prepare(`
         SELECT content FROM messages WHERE conversation_id = ? AND role = 'user'
@@ -13224,7 +13290,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         if (outputTargets.length > 0) break;
       }
     }
-    const trackableLinkedDirs = [...new Set([...linkedWritableDirs, ...outputTargets.map(target => target.root)])].filter(dir =>
+    const trackableLinkedDirs = [...new Set([...writableDirs, ...outputTargets.map(target => target.root)])].filter(dir =>
       !isBlockedWriteGrantDir(dir) && !isInternalOutput(dir),
     );
     const linkedFileRoots = trackableLinkedDirs.filter((dir) =>
@@ -13443,14 +13509,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         }
       }));
       const files = linkedChanges.flat().filter(file => !isInternalOutput(file.path) && (
-        linkedWritableDirs.some(dir => isInsideDirectory(dir, file.path))
+        writableDirs.some(dir => isInsideDirectory(dir, file.path))
         || outputTargets.some(target => matchesConversationOutput(target, file.path))),
       );
       if (files.length > 0) {
         if (run.projectId && run.conversationId) {
           rememberConversationOutputFiles(db, run.projectId, run.conversationId, [
             ...outputTargets,
-            ...linkedWritableDirs.filter(root => !linkedDirs.includes(root)).map(root => ({ root })),
+            ...writableDirs.filter(root => !linkedDirs.includes(root)).map(root => ({ root })),
           ], files);
         }
         const payload = { type: 'linked_files_changed', files };
@@ -13494,7 +13560,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
-        linkedWritableDirs,
+        linkedWritableDirs: writableDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
       ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : []),
@@ -14868,7 +14934,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             allowedDirectories: [effectiveCwd, ...extraAllowedDirs],
             workingDirectory: effectiveCwd,
             readOnlyExternalDirectories: [path.dirname(OD_BIN), ...readOnlyLinkedDirs],
-            writableSubdirectories: linkedWritableDirs.filter(dir =>
+            writableSubdirectories: writableDirs.filter(dir =>
               readOnlyLinkedDirs.some(root => isInsideDirectory(root, dir))),
             ...(byokOpenCodeProvider
               ? { extraConfig: byokOpenCodeProvider.config }
@@ -16855,7 +16921,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             ev,
             projectOutputContainmentRoot,
             effectiveCwd,
-            [...linkedWritableDirs, ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [])],
+            [...writableDirs, ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [])],
           )
         : null;
       if (containmentViolation) {
@@ -17807,13 +17873,29 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
           .exec(agentStderrTail)?.[1]
           ?.replace(/[\\/]\*+$/u, '');
-      if (canAskForWrite && !strategyTaskAtStart && !run.cancelRequested) {
-        const target = deniedWriteDirectory(run.events, effectiveCwd, deniedDirectory);
-        if (target && classifyOpenCodeExternalDirectoryDenial({
-          deniedDirectory: target, runtimeDataDir: RUNTIME_DATA_DIR, daemonRuntimeRoot: path.dirname(OD_BIN),
-        }) === 'external' && askForDirectoryWrite(target)) {
+      const deniedWriteTarget = !run.cancelRequested
+        ? deniedWriteDirectory(run.events, effectiveCwd, deniedDirectory)
+        : null;
+      if (deniedWriteTarget && classifyOpenCodeExternalDirectoryDenial({
+        deniedDirectory: deniedWriteTarget, runtimeDataDir: RUNTIME_DATA_DIR, daemonRuntimeRoot: path.dirname(OD_BIN),
+      }) === 'external') {
+        if (canAskForWrite && !strategyTaskAtStart && askForDirectoryWrite(deniedWriteTarget)) {
           send('agent', waitingForAccess);
           return finishWithRetryDecision('succeeded', 0, null);
+        }
+        if (!requiresDirectoryWriteApproval()) {
+          const resolvedDeniedTarget = resolveWritableLinkedDir(
+            deniedWriteTarget,
+            RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          );
+          if ('error' in resolvedDeniedTarget || requiresDirectoryApproval(resolvedDeniedTarget.canonical)) {
+            send('error', createSseErrorPayload(
+              'TOOL_OPERATION_DENIED',
+              'Windows does not prompt for directory access. The agent may write only to directories linked to the task or explicitly named by the user for this action.',
+              { retryable: false },
+            ));
+            return finishWithRetryDecision('failed', code === 0 ? 1 : (code ?? 1), signal ?? null);
+          }
         }
       }
       if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
@@ -17828,7 +17910,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ? 'OpenCode automatically declined access to a platform-managed directory. Retry after the task Git worktree finishes activating, or re-run the preview or build prompt.'
           : denialKind === 'platform-runtime'
             ? 'OpenCode denied an operation on platform-owned runtime files. The bundled daemon runtime is read-only; use the injected developer-tools commands for build and preview status. Continue inside the task directory or its linked runtime directory.'
-            : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.';
+            : !requiresDirectoryWriteApproval()
+              ? 'OpenCode automatically declined an external directory request. Windows does not prompt for directory access; only directories linked to the task or explicitly named by the user for this action are writable.'
+              : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.';
         send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
           denialMessage,
           { retryable: true }));
