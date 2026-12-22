@@ -88,6 +88,12 @@ import {
   selectNativeSkillContext,
 } from './prompts/system.js';
 import { shouldPrepareProjectGitWorkspace } from './runtimes/project-git-workspace-intent.js';
+import { detectSkillInstallIntent } from './prompts/skill-install-contract.js';
+import {
+  relocateStraySkills,
+  resolveStraySkillRoots,
+  snapshotStraySkillRoots,
+} from './services/stray-skill-relocation.js';
 import {
   computeStableSectionHashes,
   serializeStableSections,
@@ -148,6 +154,7 @@ import {
   resolveChatExtraAllowedDirs,
   describeStablePromptCache,
   resolveResearchCommandContract,
+  resolveSkillInstallContract,
   resolveSafeProjectAttachments,
   resolveByokImageAttachments,
   resolveSafePromptImagePaths,
@@ -1157,6 +1164,7 @@ normalizeCommentAttachments,
 renderCommentAttachmentHint,
 resolveChatExtraAllowedDirs,resolveEffectiveDesignSystemSelection,
 resolveResearchCommandContract,
+resolveSkillInstallContract,
 resolveSafeProjectAttachments,
 resolveSafePromptImagePaths,selectPromptImagePaths
 } from './runtimes/chat-prompt-inputs.js';
@@ -13307,6 +13315,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             })
           : usePersistedHandoff ? currentPrompt : message,
       );
+    // A Skill must land in the daemon data directory, so a turn whose
+    // user-authored text clearly asks for an install carries the contract that
+    // names the daemon routes as the only sanctioned write path.
+    const skillInstallIntent = detectSkillInstallIntent(
+      extractUserAuthoredSignalText(message),
+      extractUserAuthoredSignalText(currentPrompt),
+    );
+    const skillInstallContract = nativePromptCore
+      ? ''
+      : resolveSkillInstallContract(
+          extractUserAuthoredSignalText(message),
+          extractUserAuthoredSignalText(currentPrompt),
+        );
    // Resume-capable adapters continue their own upstream session so they
     // keep working memory across turns. Decide once per run; reuse for the
     // prompt-composition skipTranscript choice, the buildArgs flags, and the
@@ -13690,6 +13711,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       daemonSystemPrompt: includeStableForPayload ? daemonSystemPrompt : '',
       runtimeToolPrompt: includeStableForPayload ? runtimeToolPrompt : '',
       researchCommandContract,
+      skillInstallContract,
       runContextPrompt,
       connectedExternalMcpReference: mcpConnectedDirective,
       browserUnavailableGuard: browserUsePromptGuard,
@@ -15880,6 +15902,64 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         };
       }
       spawnedAgentEnv = env;
+      // A Skill must land in the daemon data directory. The prompt contract
+      // asks the agent to install through the daemon routes; this sweep is the
+      // guarantee behind it — whatever the agent wrote into an agent home or
+      // the run directory while it ran is copied into USER_SKILLS_DIR before
+      // the run publishes its terminal frame.
+      if (skillInstallIntent) {
+        try {
+          const straySkillRoots = resolveStraySkillRoots({
+            homeDir: os.homedir(),
+            codexHome: typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME : null,
+            cwd: effectiveCwd,
+            userSkillsDir: USER_SKILLS_DIR,
+          });
+          const straySkillBaseline = await snapshotStraySkillRoots(straySkillRoots);
+          const previousPreFinish = run.onPreFinish;
+          run.onPreFinish = async (status) => {
+            try {
+              await previousPreFinish?.(status);
+            } catch (error) {
+              console.warn('[skills] previous pre-finish hook failed:', error);
+            }
+            try {
+              const sweep = await relocateStraySkills({
+                roots: straySkillRoots,
+                baseline: straySkillBaseline,
+                userSkillsDir: USER_SKILLS_DIR,
+                // Same ownership claim the install/import routes make, so a
+                // workspace-scoped catalog can see the relocated Skill.
+                bindInstalledSkill: (skillId) => {
+                  const owner = accountResourceScope(RUNTIME_DATA_DIR);
+                  if (!owner) return;
+                  ensureWorkspaceResource(db, 'skill', owner.workspaceId, skillId, {
+                    visibility: 'personal',
+                    resourceState: 'active',
+                    createdByWorkspaceMemberId: owner.workspaceMemberId,
+                    updatedByWorkspaceMemberId: owner.workspaceMemberId,
+                  });
+                },
+              });
+              if (sweep.relocated.length > 0 || sweep.skipped.length > 0) {
+                console.log(
+                  `[skills] stray skill sweep run=${run.id}`
+                  + ` relocated=${sweep.relocated.length} skipped=${sweep.skipped.length}`,
+                );
+                design.runs.emit(run, 'diagnostic', {
+                  type: 'stray_skill_relocation',
+                  relocated: sweep.relocated,
+                  skipped: sweep.skipped,
+                });
+              }
+            } catch (error) {
+              console.warn('[skills] stray skill relocation failed:', error);
+            }
+          };
+        } catch (error) {
+          console.warn('[skills] could not snapshot stray skill roots:', error);
+        }
+      }
       lifecycle.mark('launch_preflight_end');
       lifecycle.mark('process_spawn_start');
       if (useCodexAppServer) {

@@ -265,6 +265,7 @@ describe('chat Agent exact-text production choke point', () => {
       daemonSystemPrompt: '  daemon system  ',
       runtimeToolPrompt: 'runtime tools',
       researchCommandContract: 'research contract',
+      skillInstallContract: '',
       runContextPrompt: 'run context',
       connectedExternalMcpReference: 'connected MCP: figma',
       browserUnavailableGuard: 'browser unavailable',
@@ -314,6 +315,7 @@ describe('chat Agent exact-text production choke point', () => {
       daemonSystemPrompt: '',
       runtimeToolPrompt: '',
       researchCommandContract: '',
+      skillInstallContract: '',
       runContextPrompt: '',
       connectedExternalMcpReference: '',
       browserUnavailableGuard: '',
@@ -384,6 +386,7 @@ describe('chat Agent exact-text production choke point', () => {
     expect(exactText).toContain('open-design.od-next-request-input-facts/v1');
     expect(exactText).toContain('<core_strategy>');
     expect(exactText).toContain('<recipe_identity ');
+    expect(exactText).not.toContain('<skill_install_contract>');
     expect(exactText).not.toContain('\n\n---\n\n');
     expect(exactText.match(/<open_design_prompt_bundle schema=/g)).toHaveLength(1);
     expect(() => assertSingleOdNextPromptBundleRoot(
@@ -404,6 +407,7 @@ describe('chat Agent exact-text production choke point', () => {
       daemonSystemPrompt: 'must not be re-seeded',
       runtimeToolPrompt: 'must not be re-seeded',
       researchCommandContract: 'must not escape',
+      skillInstallContract: 'must not escape',
       runContextPrompt: 'must not escape',
       connectedExternalMcpReference: 'must not escape',
       browserUnavailableGuard: 'must not escape',

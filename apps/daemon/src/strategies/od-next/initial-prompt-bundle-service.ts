@@ -42,6 +42,7 @@ import {
   composeChatAgentTextPayload,
   resolveOdNextRequestUserPrompt,
   resolveResearchCommandContract,
+  resolveSkillInstallContract,
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
@@ -410,6 +411,13 @@ export function createOdNextInitialPromptBundleService(
       projectRoot && projectId ? { token: 'available' } : null,
     );
     const researchCommandContract = resolveResearchCommandContract(research, userPrompt);
+    // Same user-authored-only scan as the other intent signals: a turn that
+    // clearly asks for a Skill install carries the contract that keeps the
+    // write on the daemon routes, which resolve into the data directory.
+    const skillInstallContract = resolveSkillInstallContract(
+      extractUserAuthoredSignalText(stringValue(message)),
+      extractUserAuthoredSignalText(stringValue(currentPrompt)),
+    );
     const formAnswerMatch = FORM_ANSWERS_HEADER_RE.exec(
       typeof currentPrompt === 'string' ? currentPrompt : '',
     );
@@ -494,6 +502,7 @@ export function createOdNextInitialPromptBundleService(
       daemonSystemPrompt: '',
       runtimeToolPrompt,
       researchCommandContract,
+      skillInstallContract,
       runContextPrompt,
       connectedExternalMcpReference: renderConnectedExternalMcpDirective(connectedExternalMcp),
       browserUnavailableGuard: renderBrowserUseUnavailablePrompt(browserUse),
