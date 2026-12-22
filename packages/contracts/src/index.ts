@@ -98,3 +98,4 @@ export * from './api/workspace-overview.js';
 export * from './api/developer-tools.js';
 export * from './api/task-file-actions.js';
 export * from './api/source-sync.js';
+export * from './api/svg.js';

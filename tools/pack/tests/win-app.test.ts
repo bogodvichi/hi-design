@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ToolPackConfig } from "@/config/index.js";
 import { INTERNAL_PACKAGES } from "@/win/constants.js";
+import { SVG_WORKER_BUNDLE } from "@/resources/svg-path-worker.js";
 import { WIN_PREBUNDLE_POLICIES, WIN_PREBUNDLE_RUNTIME_DEPENDENCIES } from "@/win/prebundle.js";
 import { createWinPackagedAppCacheKey, createWorkspaceTarballsCacheKey } from "@/win/app.js";
 import type { PackedTarballInfo } from "@/win/types.js";
@@ -167,6 +168,17 @@ describe("createWinPackagedAppCacheKey", () => {
     try {
       const config = createConfig(root, "standalone");
       const baseline = await createWinPackagedAppCacheKey(config, "tarballs-a", packedTarballs);
+      for (const change of [
+        { entry: "changed.js" }, { output: "changed.cjs" }, { flags: ["--minify"] },
+      ]) {
+        await expect(createWinPackagedAppCacheKey(config, "tarballs-a", packedTarballs,
+          WIN_PREBUNDLE_RUNTIME_DEPENDENCIES, WIN_PREBUNDLE_POLICIES,
+          { ...SVG_WORKER_BUNDLE, ...change })).resolves.not.toBe(baseline);
+      }
+      const server = createConfig(root, "server");
+      await expect(createWinPackagedAppCacheKey(server, "tarballs-a", packedTarballs,
+        WIN_PREBUNDLE_RUNTIME_DEPENDENCIES, WIN_PREBUNDLE_POLICIES, { ...SVG_WORKER_BUNDLE, output: "ignored.cjs" }))
+        .resolves.toBe(await createWinPackagedAppCacheKey(server, "tarballs-a", packedTarballs));
 
       await expect(createWinPackagedAppCacheKey(
         { ...config, electronVersion: "41.4.0" },

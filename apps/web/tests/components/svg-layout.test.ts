@@ -4,11 +4,40 @@ import { parseSvg } from '../../src/components/svg-editor/parse-svg';
 import { alignmentOnAxis, canvasBounds, cropDrag, drawingSheet, editViewBox, importedCanvas, matchingViewBox, measuredViewBox, outputMapping, paddedBounds, viewAlignmentAxis, viewBoxPatch, workspaceBounds } from '../../src/components/svg-editor/canvas-layout';
 import { updateCanvas, viewAlignments, viewAspect } from '../../src/components/svg-editor/svg-document';
 import { guideIndex, snapDrag } from '../../src/components/svg-editor/smart-guides';
-import { defaultAids, drawingAxes, rulerTicks, snapPoint } from '../../src/components/svg-editor/drawing-aids';
+import { defaultAids, drawingAxes, rulerTicks, shapeEndpoint, snapPoint } from '../../src/components/svg-editor/drawing-aids';
 import { zoomAt } from '../../src/components/svg-editor/useCanvasZoom';
 
 describe('SVG layout', () => {
   const box = { left: -20, top: 10, width: 100, height: 60 };
+  it('locks squares and circles to the starting corner in all quadrants, including on a guide', () => {
+    const start = { x: 80, y: 60 };
+    for (const tool of ['rect', 'ellipse'] as const) {
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+        const p = { x: 80 + sx * 25, y: 60 + sy * 42 };
+        expect(shapeEndpoint(tool, start, p, true)).toEqual({ x: 80 + sx * 42, y: 60 + sy * 42 });
+        expect(shapeEndpoint(tool, start, p, false)).toEqual(p);
+      }
+    }
+    const axes = drawingAxes({ a: 1, d: 1, e: 0, f: 0 }, { ...defaultAids, gridSnap: true, spacing: 10,
+      guides: [{ id: 1, axis: 'y', value: 103, locked: false }] });
+    expect(shapeEndpoint('ellipse', start, { x: 121, y: 79 }, true, axes)).toEqual({ x: 123, y: 103 });
+    expect(shapeEndpoint('line', start, { x: 117, y: 85 }, true, axes)).toEqual({ x: 110, y: 90 });
+  });
+
+  it('snaps lines to the nearest of eight directions and keeps the unsnapped end without Shift', () => {
+    const start = { x: -10, y: 15 };
+    for (let angle = 0; angle < 360; angle += 45) {
+      for (const offset of [-22, 22]) {
+        const radians = (angle + offset) * Math.PI / 180;
+        const p = { x: start.x + 90 * Math.cos(radians), y: start.y + 90 * Math.sin(radians) };
+        const end = shapeEndpoint('line', start, p, true);
+        const degrees = Math.atan2(end.y - start.y, end.x - start.x) * 180 / Math.PI;
+        expect((degrees + 360) % 360).toBeCloseTo(angle, 6);
+        expect(shapeEndpoint('line', start, p, false)).toEqual(p);
+      }
+    }
+  });
+
   it('preserves successive cursor anchors when batching wheel samples and reversing direction', () => {
     const start = { zoom: 1, left: 300.25, top: 245.5 };
     const first = zoomAt(start, -120, -85, 36, 800, 500);

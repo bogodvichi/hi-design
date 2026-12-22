@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { Matrix } from '@svgdotjs/svg.js';
 import { parseSvg } from '../../src/components/svg-editor/parse-svg';
 import { svgLayers } from '../../src/components/svg-editor/svg-document';
-import { mapBounds, angleOf, geometryDelta, toScreen } from '../../src/components/svg-editor/selection-geometry';
+import { mapBounds, mapPoint, frameGeometry, angleOf, geometryDelta, toScreen } from '../../src/components/svg-editor/selection-geometry';
+import { guideIndex, snapDrag } from '../../src/components/svg-editor/smart-guides';
 import { boundsOf, boxFrom, enclosed, gestureMatrix, layoutOffsets, localTransform, writeTransforms } from '../../src/components/svg-editor/selection-geometry';
 
 describe('SVG selection geometry', () => {
@@ -32,6 +33,30 @@ describe('SVG selection geometry', () => {
     { left: 90, top: 80, width: 10, height: 20 },
   ];
   const bounds = { left: 0, top: 0, width: 100, height: 100 };
+
+  it('keeps the local anchor fixed for both inspector and drag resizing under rotation', () => {
+    const turn = new Matrix().rotate(37);
+    const box = { ...bounds, height: 40 };
+    const fields = frameGeometry(box, turn);
+    const change = geometryDelta(fields, 'width', 130, false);
+    const drag = gestureMatrix('e', box, { x: 0, y: 0 }, mapPoint({ x: 30, y: 7 }, turn), false, false, turn);
+    expect(change.equals(drag)).toBe(true);
+    expect(mapPoint({ x: 0, y: 0 }, drag)).toEqual({ x: 0, y: 0 });
+    const next = frameGeometry(box, drag.multiply(turn));
+    expect(next.width).toBeCloseTo(130);
+    expect(next.height).toBeCloseTo(40);
+    expect(next.rotation).toBeCloseTo(37);
+  });
+
+  it('snaps a rotated side in screen space and never moves the opposite edge', () => {
+    const index = guideIndex([{ left: 0, top: 120, width: 10, height: 20 }]);
+    const turn = new Matrix().rotate(90);
+    const result = snapDrag(index, bounds, 'e', { x: -4, y: 18 }, false, undefined, turn);
+    expect(result.delta.y).toBeCloseTo(20);
+    expect(result.guides).toMatchObject([{ axis: 'y', value: 120 }]);
+    const drag = gestureMatrix('e', bounds, { x: 0, y: 0 }, result.delta, false, false, turn);
+    expect(drag.equals(new Matrix(1, 0, 0, 1.2, 0, 0))).toBe(true);
+  });
 
   it('normalizes a reverse marquee, including fully enclosed lines but not partial shapes', () => {
     expect(boundsOf(rects)).toEqual(bounds);

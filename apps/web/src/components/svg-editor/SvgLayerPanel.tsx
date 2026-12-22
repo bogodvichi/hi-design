@@ -2,12 +2,13 @@ import { useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'reac
 import { Button, Input } from '@open-design/components';
 import {
   ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Group, Image, Lock, LockOpen, Pentagon, RectangleHorizontal,
-  Shapes, Slash, Spline, TextCursor, TrendingUp, Type, Ungroup, type LucideIcon,
+  Shapes, Slash, Spline, TextCursor, TrendingUp, Type, Ungroup, Scan, ScanLine, type LucideIcon,
 } from 'lucide-react';
 import { useT } from '../../i18n';
 import { layerName, layerOrder, layerTree, type LayerState } from './svg-layers';
 import { dropParent, movable, pickLayer, selectionRoots, type LayerAction, type LayerPick, type Placement } from './layer-actions';
 import { layerPitch, useLayerWindow } from './useLayerWindow';
+import { maskInfo } from './svg-masks';
 import styles from './SvgEditor.module.css';
 
 const layerIcons: Record<string, LucideIcon> = {
@@ -16,6 +17,7 @@ const layerIcons: Record<string, LucideIcon> = {
 };
 
 interface Props {
+  editMask?: (index: number) => void;
   layers: SVGGraphicsElement[];
   stateFor: (index: number) => LayerState | undefined;
   picked: LayerPick;
@@ -29,13 +31,23 @@ interface Props {
   arrange: (action: LayerAction, indices?: number[]) => void;
 }
 
-export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, disabled, onAutoRows, select, rename, toggle, arrange }: Props) {
+export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, disabled, onAutoRows, select, rename, toggle, arrange, editMask }: Props) {
   const selected = picked.indices.at(-1) ?? -1;
   const active = useMemo(() => new Set(picked.indices), [picked]);
   const t = useT();
   const tree = useMemo(() => layerTree(layers), [layers]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const order = useMemo(() => layerOrder(tree, expanded), [tree, expanded]);
+  const rows = useMemo(() => layerOrder(tree, expanded), [tree, expanded]);
+  const order = useMemo(() => {
+    const result: { index: number; depth: number; outline?: boolean }[] = [];
+    for (const row of rows) {
+      result.push(row);
+      if (expanded.has(tree.keys[row.index]!) && maskInfo(layers[row.index])) {
+        result.push({ index: row.index, depth: row.depth + 1, outline: true });
+      }
+    }
+    return result;
+  }, [rows, tree, expanded, layers, stateFor]);
   const selectedPosition = useMemo(() => order.findIndex(row => row.index === selected), [order, selected]);
   const { list, start, end } = useLayerWindow(order.length, selected, selectedPosition);
   const current = useRef<HTMLDivElement>(null);
@@ -120,7 +132,8 @@ export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, 
           const open = expanded.has(branch);
           const Arrow = open ? ChevronDown : ChevronRight;
           const name = layerName(layer) || t('svgEditor.unnamedLayer', { index: index + 1 });
-          const Icon = layerIcons[layer.localName] ?? Shapes;
+          const mask = maskInfo(layer);
+          const Icon = mask ? Scan : layerIcons[layer.localName] ?? Shapes;
           const icon = <Icon size={14} strokeWidth={1.7} aria-hidden="true" data-type={layer.localName}/>;
           const visibility = t(state?.hidden ? 'svgEditor.showLayer' : 'svgEditor.hideLayer') + ' ' + name;
           const lock = t(state?.locked ? 'svgEditor.unlockLayer' : 'svgEditor.lockLayer') + ' ' + name;
@@ -129,6 +142,13 @@ export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, 
           const canRename = !disabled && !state?.locked;
           const draggable = canRename && !state?.lockedChild;
           const indent = { paddingLeft: 8 + Math.min(depth, 6) * 10 };
+          if (order[position]!.outline && mask) return <div key={'mask-' + index} className={styles.layerRow}
+            style={{ top: position * layerPitch }}>
+            <Button variant="ghost" className={styles.layerName} style={indent} disabled={disabled || state?.locked || state?.hidden}
+              aria-label={t('svgEditor.maskEdit') + ' ' + name} onClick={() => editMask?.(index)}>
+              <ScanLine size={14}/><span>{t('svgEditor.maskOutline')}{!mask.enabled && ' · ' + t('svgEditor.maskOff')}</span>
+            </Button>
+          </div>;
           const title = [name, canRename && t('svgEditor.renameLayer'), draggable && t('svgEditor.sortLayer')].filter(Boolean).join(' · ');
           return <div key={index} ref={selected === index ? current : undefined} className={styles.layerRow}
             style={{ top: position * layerPitch }} data-selected={active.has(index)}
@@ -177,7 +197,7 @@ export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, 
                 source.current = { index, indices, nodes };
                 event.dataTransfer.effectAllowed = 'move';
                 event.dataTransfer.setData('application/x-hidesign-svg-layer', String(index));
-              }} onClick={event => select(pickLayer(picked, index, order, event))}>
+              }} onClick={event => select(pickLayer(picked, index, rows, event))}>
               {icon}<span>{name}</span>
             </Button>}
             <Button className={styles.layerAction} size="icon" variant="ghost" title={visibility} aria-label={visibility}
@@ -188,7 +208,7 @@ export function SvgLayerPanel({ layers, stateFor, picked, canGroup, canUngroup, 
               disabled={disabled || state?.inheritedLock} onClick={() => toggle(index, 'lock')}>
               <Locked size={14}/>
             </Button>
-            {tree.children[index]!.length > 0 && <Button className={styles.branch} size="icon" variant="ghost"
+            {(tree.children[index]!.length > 0 || mask) && <Button className={styles.branch} size="icon" variant="ghost"
               aria-label={t(open ? 'svgEditor.collapseLayer' : 'svgEditor.expandLayer') + ' ' + name}
               aria-expanded={open} onClick={() => toggleBranch(branch)}>
               <Arrow size={14}/>

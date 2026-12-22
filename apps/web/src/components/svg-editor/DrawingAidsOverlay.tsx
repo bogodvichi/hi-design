@@ -1,6 +1,6 @@
 import { forwardRef, memo, useImperativeHandle, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent, type RefObject } from 'react';
 import { useT } from '../../i18n';
-import { gridPosition, rulerTicks, type Axes, type Axis, type ManualGuide } from './drawing-aids';
+import { gridPosition, readoutPosition, rulerTicks, type Axes, type Axis, type ManualGuide } from './drawing-aids';
 import type { Bounds } from './selection-geometry';
 import type { AidProps } from './DrawingAidsMenu';
 import type { ZoomPreview } from './useCanvasZoom';
@@ -153,10 +153,7 @@ function Overlay({ aids, change, frame, viewport, page, axes, interactive, previ
       const read = (axis: Axis, pixel: number) => Number(((pixel - axes[axis].origin) / axes[axis].scale).toFixed(2));
       badge.current.textContent = 'X ' + read('x', x) + '   Y ' + read('y', y);
       badge.current.hidden = false;
-      const flip = event.clientX > rect.right - 160;
-      badge.current.style.left = px + (flip ? -14 : 14) + 'px';
-      badge.current.style.transform = flip ? 'translateX(-100%)' : '';
-      badge.current.style.top = (event.clientY > rect.bottom - 48 ? py - 36 : py + 16) + 'px';
+      Object.assign(badge.current.style, readoutPosition(event, rect));
     }, options);
     return () => { preview.current = undefined; reposition.current = undefined; events.abort(); observer.disconnect(); };
   }, [viewport, frame, visible, aids.rulers, aids.coordinates, preview]);

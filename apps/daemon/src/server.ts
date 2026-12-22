@@ -790,6 +790,7 @@ import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
 import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
 import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
+import { registerSvgPathRoutes } from './routes/svg-paths.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
 import { registerPluginMarketplaceRoutes } from './routes/plugins/marketplaces.js';
@@ -10947,6 +10948,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     assembleExample,
   });
 
+  registerSvgPathRoutes(app);
   registerGenuiRoutes(app, {
     db,
     design,
