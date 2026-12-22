@@ -1,8 +1,10 @@
 import express from 'express';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 
 import type { DeveloperToolsResponse, ProjectMetadata } from '@open-design/contracts';
@@ -13,7 +15,7 @@ import {
   insertProject,
   openDatabase,
 } from '../../src/db.js';
-import { developerToolsGitContext } from '../../src/git-workspace.js';
+import { repositoryObjectCachePath } from '../../src/git-cache-paths.js';
 import {
   registerDeveloperToolsRoutes,
   type RegisterDeveloperToolsRoutesDeps,
@@ -29,42 +31,94 @@ vi.mock('../../src/services/frontend-capabilities.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/services/frontend-capabilities.js')>();
   return {
     ...actual,
-    frontendCapabilities: (...args: Parameters<typeof actual.frontendCapabilities>) => {
+    frontendCapabilitiesFromTrees: (...args: Parameters<typeof actual.frontendCapabilitiesFromTrees>) => {
       scanCalls.count += 1;
-      return actual.frontendCapabilities(...args);
+      return actual.frontendCapabilitiesFromTrees(...args);
     },
   };
 });
 
+const execFileAsync = promisify(execFile);
+
+async function git(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true });
+  return stdout;
+}
+
+async function writeRepositoryFiles(
+  repositoryRoot: string,
+  files: Readonly<Record<string, string | null>>,
+): Promise<void> {
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(repositoryRoot, ...name.split('/'));
+    if (content === null) {
+      await rm(target, { force: true });
+      continue;
+    }
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, content);
+  }
+}
+
 interface CapabilityRoute {
   root: string;
+  taskRoot: string;
+  dataDir: string;
   db: ReturnType<typeof openDatabase>;
   read: () => Promise<DeveloperToolsResponse>;
   metadata: () => ProjectMetadata | undefined;
+  repositoryUrl?: string;
+  revision?: string;
+  advanceRepository: (files: Readonly<Record<string, string | null>>) => Promise<string>;
   stop: () => Promise<void>;
 }
 
-async function startCapabilityRoute(metadata: Omit<ProjectMetadata, 'kind'>): Promise<CapabilityRoute> {
+async function startCapabilityRoute(
+  metadata: Omit<ProjectMetadata, 'kind'>,
+  options: {
+    repositoryFiles?: Readonly<Record<string, string>>;
+    /** Keep a linked record at the legacy shape so its missing revision is observable. */
+    omitRecordRevision?: boolean;
+  } = {},
+): Promise<CapabilityRoute> {
   const root = await mkdtemp(path.join(tmpdir(), 'capability-metadata-'));
+  const taskRoot = path.join(root, 'task');
   const dataDir = path.join(root, '.database');
+  await mkdir(taskRoot, { recursive: true });
   const db = openDatabase(root, { dataDir });
   const now = Date.now();
   const projectMetadata: ProjectMetadata = { kind: 'prototype', ...metadata };
+  const requestedSelection = projectMetadata.defaultGitBranch;
+  let repositoryUrl: string | undefined;
+  let revision: string | undefined;
+  let repositoryRoot: string | undefined;
+  let cachePath: string | undefined;
+  if (requestedSelection) {
+    repositoryRoot = path.join(root, 'repository');
+    repositoryUrl = repositoryRoot;
+    const branch = requestedSelection.branch;
+    await mkdir(repositoryRoot, { recursive: true });
+    await git(['init', '-b', branch], repositoryRoot);
+    await git(['config', 'user.name', 'Test User'], repositoryRoot);
+    await git(['config', 'user.email', 'test@example.com'], repositoryRoot);
+    await writeRepositoryFiles(repositoryRoot, options.repositoryFiles ?? {});
+    await git(['add', '--all'], repositoryRoot);
+    await git(['commit', '--allow-empty', '-m', 'initial'], repositoryRoot);
+    cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
+    await mkdir(path.dirname(cachePath), { recursive: true });
+    await git(['clone', '--bare', repositoryUrl, cachePath], root);
+    revision = (await git(['rev-parse', `refs/heads/${branch}`], cachePath)).trim();
+    projectMetadata.defaultGitBranch = { ...requestedSelection, repositoryUrl };
+    if (projectMetadata.frontendCapabilities) {
+      projectMetadata.frontendCapabilities = {
+        ...projectMetadata.frontendCapabilities,
+        repositoryUrl,
+        ...(options.omitRecordRevision ? {} : { revision }),
+      };
+    }
+  }
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now, metadata: projectMetadata });
   insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
-  // A linked branch resolves its runtime checkout through path math; give the
-  // scan real (empty) directories so the result never depends on a checkout
-  // that happens to be missing.
-  const git = developerToolsGitContext({
-    projectsRoot: root,
-    dataDir,
-    projectId: 'task',
-    metadata: projectMetadata,
-  });
-  if (git) {
-    await mkdir(git.directory, { recursive: true });
-    await mkdir(git.runtimeRoot, { recursive: true });
-  }
 
   const app = express();
   app.use(express.json());
@@ -73,8 +127,8 @@ async function startCapabilityRoute(metadata: Omit<ProjectMetadata, 'kind'>): Pr
     db,
     projectStore: { getProject },
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
-    projectFiles: { resolveProjectDir: () => root },
-    paths: { PROJECTS_DIR: root, RUNTIME_DATA_DIR: dataDir },
+    projectFiles: { resolveProjectDir: () => taskRoot },
+    paths: { PROJECTS_DIR: taskRoot, RUNTIME_DATA_DIR: dataDir },
     http: {
       resolvedPortRef: { current: 1234 },
       sendApiError: (res: express.Response, code: number, kind: string, message: string) =>
@@ -90,9 +144,26 @@ async function startCapabilityRoute(metadata: Omit<ProjectMetadata, 'kind'>): Pr
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
   return {
     root,
+    taskRoot,
+    dataDir,
     db,
     read: () => fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>),
     metadata: () => getProject(db, 'task')?.metadata,
+    ...(repositoryUrl ? { repositoryUrl } : {}),
+    ...(revision ? { revision } : {}),
+    advanceRepository: async (files) => {
+      if (!repositoryRoot || !cachePath || !requestedSelection) throw new Error('route has no linked repository');
+      await writeRepositoryFiles(repositoryRoot, files);
+      await git(['add', '--all'], repositoryRoot);
+      await git(['commit', '--allow-empty', '-m', 'advance'], repositoryRoot);
+      await git([
+        'fetch',
+        'origin',
+        `+refs/heads/${requestedSelection.branch}:refs/heads/${requestedSelection.branch}`,
+      ], cachePath);
+      revision = (await git(['rev-parse', `refs/heads/${requestedSelection.branch}`], cachePath)).trim();
+      return revision;
+    },
     stop: async () => {
       await service.shutdown();
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -102,18 +173,18 @@ async function startCapabilityRoute(metadata: Omit<ProjectMetadata, 'kind'>): Pr
   };
 }
 
-const repositoryUrl = 'https://example.invalid/repo.git';
+const requestedRepositoryUrl = 'https://example.invalid/repo.git';
 
 it('answers from a recorded capability without scanning the tree again', async () => {
   scanCalls.count = 0;
   const route = await startCapabilityRoute({
-    defaultGitBranch: { repositoryUrl, branch: 'main', worktreeState: 'active' },
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'main', worktreeState: 'active' },
     frontendCapabilities: {
       schemaVersion: 1,
       preview: true,
       build: true,
       service: true,
-      repositoryUrl,
+      repositoryUrl: requestedRepositoryUrl,
       branch: 'main',
       detectedAt: 1,
     },
@@ -131,9 +202,10 @@ it('answers from a recorded capability without scanning the tree again', async (
     expect(scanCalls.count).toBe(0);
     // Reading a task must not rewrite the record it just trusted.
     expect(route.metadata()?.frontendCapabilities?.detectedAt).toBe(1);
+    expect(route.metadata()?.frontendCapabilities?.revision).toBe(route.revision);
 
     // A later entry keeps the same answer and still never detects.
-    await writeFile(path.join(route.root, 'index.html'), '<!doctype html><title>static</title>');
+    await writeFile(path.join(route.taskRoot, 'index.html'), '<!doctype html><title>static</title>');
     const again = await route.read();
     expect(again.status.capabilities).toEqual({
       preview: true,
@@ -176,13 +248,13 @@ it('never offers a recorded service capability without a linked branch', async (
 it('trusts an incomplete service capability record without scanning again', async () => {
   scanCalls.count = 0;
   const route = await startCapabilityRoute({
-    defaultGitBranch: { repositoryUrl, branch: 'main', worktreeState: 'active' },
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'main', worktreeState: 'active' },
     frontendCapabilities: {
       schemaVersion: 1,
       preview: false,
       build: false,
       service: true,
-      repositoryUrl,
+      repositoryUrl: requestedRepositoryUrl,
       branch: 'main',
       detectedAt: 1,
     },
@@ -240,7 +312,7 @@ it('records a confirmed scan once and stops detecting afterwards', async () => {
   scanCalls.count = 0;
   const route = await startCapabilityRoute({});
   try {
-    await writeFile(path.join(route.root, 'index.html'), '<!doctype html><title>static</title>');
+    await writeFile(path.join(route.taskRoot, 'index.html'), '<!doctype html><title>static</title>');
     const before = getProject(route.db, 'task')?.updatedAt;
     const first = await route.read();
     expect(first.status.capabilities).toEqual({
@@ -262,7 +334,7 @@ it('records a confirmed scan once and stops detecting afterwards', async () => {
 
     // The tree no longer proves anything, and the task still answers from the
     // record instead of detecting again.
-    await rm(path.join(route.root, 'index.html'));
+    await rm(path.join(route.taskRoot, 'index.html'));
     const second = await route.read();
     expect(second.status.capabilities).toEqual({
       preview: true,
@@ -280,19 +352,19 @@ it('records a confirmed scan once and stops detecting afterwards', async () => {
 it('detects again after the selected branch changes', async () => {
   scanCalls.count = 0;
   const route = await startCapabilityRoute({
-    defaultGitBranch: { repositoryUrl, branch: 'feature', worktreeState: 'active' },
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'feature', worktreeState: 'active' },
     frontendCapabilities: {
       schemaVersion: 1,
       preview: true,
       build: true,
       service: true,
-      repositoryUrl,
+      repositoryUrl: requestedRepositoryUrl,
       branch: 'main',
       detectedAt: 1,
     },
   });
   try {
-    await writeFile(path.join(route.root, 'index.html'), '<!doctype html><title>static</title>');
+    await writeFile(path.join(route.taskRoot, 'index.html'), '<!doctype html><title>static</title>');
     const { status } = await route.read();
     // The record described another branch, so the answer comes from this tree.
     expect(status.capabilities).toEqual({
@@ -303,11 +375,12 @@ it('detects again after the selected branch changes', async () => {
     });
     expect(scanCalls.count).toBe(1);
     expect(route.metadata()?.frontendCapabilities).toMatchObject({
-      repositoryUrl,
+      repositoryUrl: route.repositoryUrl,
       branch: 'feature',
       preview: true,
       build: false,
       service: false,
+      revision: route.revision,
     });
 
     const again = await route.read();
@@ -318,6 +391,109 @@ it('detects again after the selected branch changes', async () => {
       checkoutPending: false,
     });
     expect(scanCalls.count).toBe(1);
+  } finally {
+    await route.stop();
+  }
+});
+
+it('detects a linked branch from object cache without creating a runner', async () => {
+  scanCalls.count = 0;
+  const route = await startCapabilityRoute({
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'main', worktreeState: 'active' },
+  }, {
+    repositoryFiles: {
+      'package.json': JSON.stringify({
+        dependencies: { vue: '*', vite: '*' },
+        scripts: { dev: 'vite', build: 'vite build' },
+      }),
+      'index.html': '<h1>repository</h1>',
+    },
+  });
+  try {
+    const { status } = await route.read();
+    expect(status.capabilities).toEqual({
+      preview: true,
+      build: true,
+      // `vite` is explicit local-service evidence; object-cache discovery can
+      // prove it without materializing the task runner.
+      service: true,
+      checkoutPending: false,
+    });
+    expect(scanCalls.count).toBe(1);
+    expect(route.metadata()?.frontendCapabilities).toMatchObject({
+      repositoryUrl: route.repositoryUrl,
+      branch: 'main',
+      revision: route.revision,
+    });
+    await expect(stat(path.join(route.dataDir, 'git-context-cache')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await route.stop();
+  }
+});
+
+it('invalidates a legacy linked capability record without an object revision', async () => {
+  scanCalls.count = 0;
+  const route = await startCapabilityRoute({
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'main', worktreeState: 'active' },
+    frontendCapabilities: {
+      schemaVersion: 1,
+      preview: true,
+      build: true,
+      service: false,
+      repositoryUrl: requestedRepositoryUrl,
+      branch: 'main',
+      detectedAt: 1,
+    },
+  }, {
+    omitRecordRevision: true,
+    repositoryFiles: {
+      'package.json': JSON.stringify({
+        dependencies: { react: '*', 'react-dom': '*', vite: '*' },
+        scripts: { dev: 'vite', build: 'vite build' },
+      }),
+      'index.html': '<h1>repository</h1>',
+    },
+  });
+  try {
+    const { status } = await route.read();
+    expect(status.capabilities).toMatchObject({ preview: true, build: true });
+    expect(scanCalls.count).toBe(1);
+    expect(route.metadata()?.frontendCapabilities).toMatchObject({ revision: route.revision });
+  } finally {
+    await route.stop();
+  }
+});
+
+it('rescans once when the object cache revision advances', async () => {
+  scanCalls.count = 0;
+  const route = await startCapabilityRoute({
+    defaultGitBranch: { repositoryUrl: requestedRepositoryUrl, branch: 'main', worktreeState: 'active' },
+  }, {
+    repositoryFiles: {
+      'package.json': JSON.stringify({
+        dependencies: { vue: '*', vite: '*' },
+        scripts: { dev: 'vite', build: 'vite build' },
+      }),
+      'index.html': '<h1>repository</h1>',
+    },
+  });
+  try {
+    expect((await route.read()).status.capabilities).toMatchObject({ preview: true, build: true });
+    const previousRevision = route.revision;
+    const nextRevision = await route.advanceRepository({
+      'package.json': '{}',
+      'index.html': null,
+    });
+    expect(nextRevision).not.toBe(previousRevision);
+
+    expect((await route.read()).status.capabilities).toEqual({
+      preview: false,
+      build: false,
+      service: false,
+      checkoutPending: false,
+    });
+    expect(scanCalls.count).toBe(2);
   } finally {
     await route.stop();
   }

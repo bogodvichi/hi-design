@@ -23,4 +23,19 @@ describe('shared API error codes', () => {
     const code: ApiErrorCode = 'AGENT_RUNTIME_DEF_INVALID';
     expect(code).toBe('AGENT_RUNTIME_DEF_INVALID');
   });
+
+  it('exposes every managed Git runner gate returned by the daemon', () => {
+    const codes = [
+      'GIT_RUNNER_NOT_READY',
+      'GIT_RUNNER_REFRESH_FAILED',
+      'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+      'GIT_RUNNER_CONFLICT',
+    ] as const;
+
+    expect(API_ERROR_CODES).toEqual(expect.arrayContaining([...codes]));
+    for (const code of codes) {
+      const assignable: ApiErrorCode = code;
+      expect(assignable).toBe(code);
+    }
+  });
 });

@@ -9377,20 +9377,18 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   ) {
     try {
       const projectRoot = await ensureProject(PROJECTS_DIR, project.id, project.metadata);
-      let contextRoot: string | undefined;
       if (usesProjectGitWorktree(project.metadata)) {
         try {
-          const preparedGitWorktree = await prepareProjectGitWorktree({
+          await prepareProjectGitWorktree({
             metadata: project.metadata,
             projectId: project.id,
             projectsRoot: PROJECTS_DIR,
             dataDir: RUNTIME_DATA_DIR,
             preferLocalReference: true,
           });
-          contextRoot = preparedGitWorktree?.contextRoot;
         } catch (error) {
           console.warn(
-            `[project-cover] Git Vue classification continues without the context checkout (${project.id}):`,
+            `[project-cover] Git Vue classification continues without the task worktree (${project.id}):`,
             error instanceof Error ? error.message : error,
           );
         }
@@ -9399,7 +9397,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         db,
         projectId: project.id,
         projectRoot,
-        ...(contextRoot ? { contextRoot } : {}),
         ...(project.metadata?.defaultGitBranch?.repositoryUrl
           && project.metadata?.defaultGitBranch?.branch
           ? {
@@ -9408,7 +9405,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
               dataDir: RUNTIME_DATA_DIR,
             }
           : {}),
-        gitBacked: false,
+        gitBacked: true,
         force: true,
       });
       return inspected.project;

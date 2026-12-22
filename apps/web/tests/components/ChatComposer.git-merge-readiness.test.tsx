@@ -105,8 +105,12 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   expect(pullPrompt).toContain(
     'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
   );
-  expect(pullPrompt).toContain('runnerRefresh.runner.conflictedPaths');
-  expect(pullPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(pullPrompt).toContain('error.details.runnerRefresh.runner.conflictedPaths');
+  expect(pullPrompt).toContain('GIT_RUNNER_CONFLICT');
+  expect(pullPrompt).toContain('GIT_RUNNER_REFRESH_FAILED');
+  expect(pullPrompt).toContain('GIT_RUNNER_WRITEBACK_INCOMPLETE');
+  expect(pullPrompt).toContain('GIT_RUNNER_NOT_READY');
+  expect(pullPrompt).toContain('error.details.activation.worktreeReady');
   expect(pullPrompt).toContain('不要把选择题交给用户');
   expect(pullPrompt).toContain('不会向任务目录写入新的仓库文件');
   expect(onSend).toHaveBeenCalledWith(
@@ -127,18 +131,16 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByRole('button', { name: '提交更改' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
   const commitPrompt = onSend.mock.calls[1]?.[0] as string;
-  expect(commitPrompt).toContain(
-    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
-  );
+  expect(commitPrompt).not.toContain('od project git pull');
   expect(commitPrompt).toContain(
     'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --message "Update the task outputs" --refresh-context --json',
   );
-  expect(commitPrompt.indexOf('od project git pull'))
-    .toBeLessThan(commitPrompt.indexOf('od project git commit'));
   expect(commitPrompt).toContain('GIT_COMMIT_CONFLICT');
-  expect(commitPrompt).toContain('提交命令不会隐式拉取远程更新');
-  expect(commitPrompt).toContain('runnerRefresh.runner.conflictedPaths');
-  expect(commitPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(commitPrompt).toContain('GIT_RUNNER_CONFLICT');
+  expect(commitPrompt).toContain('error.details.runnerRefresh.runner.conflictedPaths');
+  expect(commitPrompt).toContain('GIT_RUNNER_WRITEBACK_INCOMPLETE');
+  expect(commitPrompt).toContain('GIT_RUNNER_NOT_READY');
+  expect(commitPrompt).toContain('GIT_RUNNER_REFRESH_FAILED');
   expect(onSend.mock.calls[1]?.[3]).toEqual(
     expect.objectContaining({ actionCard: 'git-commit' }),
   );
@@ -148,14 +150,14 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
   const pushPrompt = onSend.mock.calls[2]?.[0] as string;
   expect(pushPrompt).toContain(
-    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
-  );
-  expect(pushPrompt).toContain(
     'od project git push project-1 --workspace workspace-1 --workspace-member member-1 --json',
   );
-  expect(pushPrompt.match(/od project git pull/gu)).toHaveLength(2);
-  expect(pushPrompt).toContain('runnerRefresh.runner.conflictedPaths');
-  expect(pushPrompt).toContain('runnerRefresh.state === "failed"');
+  expect(pushPrompt).not.toContain('od project git pull');
+  expect(pushPrompt).toContain('error.details.runnerRefresh.runner.conflictedPaths');
+  expect(pushPrompt).toContain('GIT_RUNNER_CONFLICT');
+  expect(pushPrompt).toContain('GIT_RUNNER_WRITEBACK_INCOMPLETE');
+  expect(pushPrompt).toContain('GIT_RUNNER_NOT_READY');
+  expect(pushPrompt).toContain('GIT_RUNNER_REFRESH_FAILED');
   expect(pushPrompt).toContain('GIT_PUSH_REJECTED');
   expect(pushPrompt).toContain('禁止 force');
   expect(pushPrompt).not.toMatch(/--force(?:-with-lease)?\b/u);
@@ -198,17 +200,16 @@ it('uses the automatic commit-message command when no description is provided', 
 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   const prompt = onSend.mock.calls[0]?.[0] as string;
-  expect(prompt).toContain(
-    'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json',
-  );
+  expect(prompt).not.toContain('od project git pull');
   expect(prompt).toContain(
     'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --refresh-context --json',
   );
-  expect(prompt.indexOf('od project git pull'))
-    .toBeLessThan(prompt.indexOf('od project git commit'));
   expect(prompt).toContain('GIT_COMMIT_CONFLICT');
-  expect(prompt).toContain('runnerRefresh.runner.conflictedPaths');
-  expect(prompt).toContain('runnerRefresh.state === "failed"');
+  expect(prompt).toContain('GIT_RUNNER_CONFLICT');
+  expect(prompt).toContain('error.details.runnerRefresh.runner.conflictedPaths');
+  expect(prompt).toContain('GIT_RUNNER_WRITEBACK_INCOMPLETE');
+  expect(prompt).toContain('GIT_RUNNER_NOT_READY');
+  expect(prompt).toContain('GIT_RUNNER_REFRESH_FAILED');
   expect(prompt).not.toContain('--message');
   expect(prompt).not.toContain('{projectId}');
 });
@@ -228,8 +229,12 @@ it('omits workspace flags when no workspace context is available', async () => {
   const prompt = onSend.mock.calls[0]?.[0] as string;
   expect(prompt).toContain('od project git pull project-1 --json');
   expect(prompt).not.toContain('--workspace');
-  expect(prompt).toContain('runnerRefresh.runner.conflictedPaths');
-  expect(prompt).toContain('runnerRefresh.state === "failed"');
+  expect(prompt).toContain('error.details.runnerRefresh.runner.conflictedPaths');
+  expect(prompt).toContain('GIT_RUNNER_CONFLICT');
+  expect(prompt).toContain('GIT_RUNNER_REFRESH_FAILED');
+  expect(prompt).toContain('GIT_RUNNER_WRITEBACK_INCOMPLETE');
+  expect(prompt).toContain('GIT_RUNNER_NOT_READY');
+  expect(prompt).toContain('error.details.activation.worktreeReady');
   expect(prompt).toContain('不要把选择题交给用户');
   expect(prompt).toContain('不会向任务目录写入新的仓库文件');
 });

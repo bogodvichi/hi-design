@@ -31,8 +31,10 @@ import {
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHintForRun,
+  type ProjectGitRuntimeMirror,
 } from '../../git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
@@ -139,6 +141,8 @@ interface OdNextInitialPromptBundleServiceDeps {
   releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
   /** Starts mirroring task-directory changes into a usable runner. */
   syncGitRuntime?: (taskRoot: string, runtimeRoot: string) => Promise<void>;
+  /** Suspendable mirror used while an existing runner catches up with origin. */
+  gitRuntimeMirror?: ProjectGitRuntimeMirror;
 }
 
 export interface PrepareOdNextInitialPromptBundleInput {
@@ -309,29 +313,40 @@ export function createOdNextInitialPromptBundleService(
       && projectGitWorkspaceIntent
       && usesProjectGitWorktree(project.metadata)
     ) {
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      await prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: project.metadata,
         projectId,
         projectsRoot: deps.projectsDir,
         dataDir: deps.runtimeDataDir,
         preserveExistingFiles: true,
-        // Preparation creates this task's runner directly; there is no
-        // separate shared checkout to warm afterwards.
+      });
+      // Preparing `.worktree` never creates a runner. This prompt explicitly
+      // needs writable repository context, so create or refresh only this
+      // task's runner after the task directory is independently available.
+      projectGitRunnerRoot = await ensureProjectGitRuntimeCheckout({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: deps.projectsDir,
+        dataDir: deps.runtimeDataDir,
+        refreshToOrigin: true,
+        ...(deps.gitRuntimeMirror ? { mirror: deps.gitRuntimeMirror } : {}),
         ...(deps.syncGitRuntime
           ? {
-            onRuntimeRunnerReady: (runnerRoot: string, taskRoot: string) =>
+            onReady: (runnerRoot: string, taskRoot: string) =>
               deps.syncGitRuntime!(taskRoot, runnerRoot),
           }
           : {}),
         ...(deps.releaseGitRuntimeRoot
           ? {
-            onRuntimeRunnerStale: (runnerRoot: string) =>
+            onStale: (runnerRoot: string) =>
               deps.releaseGitRuntimeRoot!(runnerRoot),
           }
           : {}),
       });
-      projectGitRunnerRoot = preparedGitWorktree?.contextRoot ?? null;
+      if (!projectGitRunnerRoot) {
+        throw new Error('git runtime runner is unavailable for this task');
+      }
     }
     const projectGitWorktreeHint = project && projectId
       ? await renderProjectGitWorktreeHintForRun(

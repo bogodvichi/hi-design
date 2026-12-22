@@ -15,6 +15,7 @@ import type {
   ProjectGitPushResponse,
   ProjectGitRunnerRefreshResult,
   ProjectMetadata,
+  ProjectGitWorktreeActivationDetails,
 } from '@open-design/contracts';
 import type { RouteDeps } from '../../server-context.js';
 import type { AuthorizeProjectRequest } from '../../collab/project-request-authority.js';
@@ -44,7 +45,11 @@ import {
   resolveGitContextTaskFile,
   writeGitContextFilePair,
 } from '../../services/git-context-files.js';
-import { reconcileGitRunnerWriteback } from '../../services/git-runner-writeback.js';
+import {
+  GitRunnerWritebackError,
+  reconcileGitRunnerWriteback,
+  type GitRunnerWritebackResult,
+} from '../../services/git-runner-writeback.js';
 import { withProjectGitRuntimeRunnerOperation } from '../../services/project-git-runtime-operation.js';
 
 export interface RegisterProjectGitRoutesDeps extends
@@ -56,7 +61,9 @@ export interface RegisterProjectGitRoutesDeps extends
   syncProjectAfterWorktreeInit?: (projectId: string, req: unknown) => Promise<void>;
   /**
    * Bring this task's runner up to the fetched origin tip after a pull. The
-   * daemon owns the merge; a runner problem never fails the pull itself.
+   * daemon owns the merge. A runner problem does not prevent first-time
+   * `.worktree` materialization, but Git mutations report it instead of
+   * claiming that the task directory and runner are current.
    */
   refreshProjectGitRuntimeRunner?: (input: {
     projectId: string;
@@ -344,9 +351,53 @@ async function listRunnerContextFiles(runnerRoot: string): Promise<RunnerContext
   };
 }
 
-type GitRouteFailure = { status: number; code: string };
+type GitRouteFailure = {
+  status: number;
+  code: string;
+  details?: Record<string, unknown>;
+};
+
+/** A safe, public Git-operation failure with an optional machine-readable payload. */
+class GitRouteOperationError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'GitRouteOperationError';
+  }
+}
+
+function gitRunnerWritebackDetails(
+  result: GitRunnerWritebackResult,
+): Record<string, unknown> {
+  return {
+    written: [...result.written],
+    unchanged: result.unchanged,
+    conflicted: [...result.conflicted],
+    failed: [...result.failed],
+    skipped: [...result.skipped],
+    complete: result.complete,
+  };
+}
 
 function gitRouteFailure(error: unknown): GitRouteFailure {
+  if (error instanceof GitRouteOperationError) {
+    return {
+      status: error.status,
+      code: error.code,
+      ...(error.details ? { details: error.details } : {}),
+    };
+  }
+  if (error instanceof GitRunnerWritebackError) {
+    return {
+      status: 409,
+      code: 'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+      details: { runnerWriteback: gitRunnerWritebackDetails(error.result) },
+    };
+  }
   if (error instanceof ProjectGitOperationError) {
     if (error.code === 'GIT_COMMIT_CONFLICT' || error.code === 'GIT_PUSH_REJECTED') {
       return { status: 409, code: error.code };
@@ -448,50 +499,217 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     });
   };
 
+  const requireGitContextRunnerRoot = (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): string => {
+    const runnerRoot = resolveGitContextRunnerRoot(taskId, metadata);
+    if (!runnerRoot) {
+      throw new GitRouteOperationError(
+        'the task does not have a valid Git runner selection',
+        409,
+        'GIT_WORKSPACE_INVALID',
+      );
+    }
+    return runnerRoot;
+  };
+
+  const requireTaskWorktreeRoot = (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): string => {
+    const taskRoot = resolveProjectWorktreeRoot(ctx.paths.PROJECTS_DIR, taskId, metadata);
+    return taskRoot;
+  };
+
   /**
-   * Copy what the agent changed in the runner into the task directory.
+   * Opportunistically copy runner changes for the read-only repository page
+   * listing. Incomplete reconciliation is reported in the daemon log, while
+   * unexpected filesystem/Git failures still surface instead of pretending
+   * the listing represents a settled task directory.
    *
-   * The runner is where agents edit and build, but the task directory is what
-   * gets committed, previewed, and shared, so every surface that reads the task
-   * directory reconciles first. It is best-effort by design: a reconciliation
-   * problem must never fail a listing, a commit, a push, or a pull.
+   * Git mutations use `reconcileRunnerChangesStrict` below instead.
    */
   const reconcileRunnerChanges = async (
     taskId: string,
     metadata: ProjectMetadata | null | undefined,
     options: { force?: boolean } = {},
-  ): Promise<void> => {
+  ): Promise<GitRunnerWritebackResult | null> => {
     const runnerRoot = resolveGitContextRunnerRoot(taskId, metadata);
-    if (!runnerRoot) return;
+    if (!runnerRoot) return null;
     const runnerKey = gitContextPathKey(runnerRoot);
     const now = Date.now();
     pruneRunnerWritebackDebounce(now);
     if (!options.force) {
       const last = recentRunnerWritebacks.get(runnerKey);
-      if (last !== undefined && now - last < GIT_CONTEXT_WRITEBACK_DEBOUNCE_MS) return;
+      if (last !== undefined && now - last < GIT_CONTEXT_WRITEBACK_DEBOUNCE_MS) return null;
+    }
+    if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) return null;
+    const taskRoot = requireTaskWorktreeRoot(taskId, metadata);
+    const result = await reconcileGitRunnerWriteback({
+      runnerRoot,
+      taskRoot,
+      dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      projectId: taskId,
+      force: options.force === true,
+      // A panel poll may observe an unresolved path, but it must never turn
+      // that observation into a repository-page listing failure.
+      strict: false,
+    });
+    recentRunnerWritebacks.set(runnerKey, Date.now());
+    if (!result.complete) {
+      console.warn(
+        `[git-runner-writeback] ${taskId} listing is not fully reconciled:`,
+        JSON.stringify(gitRunnerWritebackDetails(result)),
+      );
+    }
+    return result;
+  };
+
+  /**
+   * Strict runner -> task reconciliation for every Git mutation. The caller
+   * must stop when this throws: continuing would commit, push, or report a
+   * pull against a task directory that is known not to match the runner.
+   */
+  const reconcileRunnerChangesStrict = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<GitRunnerWritebackResult> => {
+    const runnerRoot = requireGitContextRunnerRoot(taskId, metadata);
+    const taskRoot = requireTaskWorktreeRoot(taskId, metadata);
+    if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
+      throw new GitRouteOperationError(
+        'the task Git runner is not ready',
+        409,
+        'GIT_RUNNER_NOT_READY',
+      );
+    }
+    return await reconcileGitRunnerWriteback({
+      runnerRoot,
+      taskRoot,
+      dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      projectId: taskId,
+      force: true,
+      strict: true,
+    });
+  };
+
+  /**
+   * Guarantee that this task owns a usable runner before a Git mutation.
+   * Existing runner work is written back before `ensure` may update or rebuild
+   * it; a newly created runner is reconciled once more before it is used.
+   */
+  const prepareRunnerForGitOperation = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<void> => {
+    if (!hasGitWorktreeMetadata(metadata)) return;
+    const runnerRoot = requireGitContextRunnerRoot(taskId, metadata);
+    if (await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
+      await reconcileRunnerChangesStrict(taskId, metadata);
     }
     try {
-      const taskRoot = resolveProjectWorktreeRoot(ctx.paths.PROJECTS_DIR, taskId, metadata);
-      if (!await stat(taskRoot).then(entry => entry.isDirectory(), () => false)) return;
-      if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) return;
-      recentRunnerWritebacks.set(runnerKey, Date.now());
-      const result = await reconcileGitRunnerWriteback({
-        runnerRoot,
-        taskRoot,
-        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      await ensureProjectGitRuntimeCheckout({
+        metadata,
         projectId: taskId,
-        force: options.force === true,
+        projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+        ...(ctx.ensureProjectGitRuntimeMirror
+          ? {
+            onReady: (readyRunnerRoot: string, readyTaskRoot: string) =>
+              ctx.ensureProjectGitRuntimeMirror!(readyTaskRoot, readyRunnerRoot),
+          }
+          : {}),
+        ...(ctx.releaseProjectGitRuntimeRoot
+          ? { onStale: (staleRunnerRoot: string) => ctx.releaseProjectGitRuntimeRoot!(staleRunnerRoot) }
+          : {}),
       });
-      if (result.conflicted.length > 0) {
-        console.warn(
-          `[git-runner-writeback] ${taskId} kept task copies over runner changes:`,
-          result.conflicted.join(', '),
-        );
-      }
     } catch (error) {
       console.warn(
-        `[git-runner-writeback] reconcile failed for ${taskId}:`,
+        `[project-git] runner preparation failed for ${taskId}:`,
         error instanceof Error ? error.message : error,
+      );
+      throw new GitRouteOperationError(
+        'the task Git runner could not be prepared',
+        409,
+        'GIT_RUNNER_NOT_READY',
+      );
+    }
+    await reconcileRunnerChangesStrict(taskId, metadata);
+  };
+
+  /** Fetch origin and ask the daemon to move only this task's runner to it. */
+  const fetchAndRefreshRunner = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ) => await fetchSelectedProjectGitBranch({
+    projectId: taskId,
+    metadata,
+    projectsRoot: ctx.paths.PROJECTS_DIR,
+    dataDir: ctx.paths.RUNTIME_DATA_DIR,
+    // The daemon owns the runner merge; the agent never merges or pulls
+    // inside the runner itself.
+    ...(ctx.refreshProjectGitRuntimeRunner
+      ? {
+        refreshRuntimeRunner: () => ctx.refreshProjectGitRuntimeRunner!({
+          projectId: taskId,
+          metadata,
+        }),
+      }
+      : {}),
+  });
+
+  /**
+   * Prove that the origin refresh completed and that every resulting runner
+   * change reached the task directory. Conflict markers are deliberately
+   * written back before the conflict is reported, so the current agent can
+   * resolve the task-owned copy under the existing system rule.
+   */
+  const settleRunnerRefresh = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+    result: { runnerRefresh?: ProjectGitRunnerRefreshResult },
+  ): Promise<void> => {
+    if (!hasGitWorktreeMetadata(metadata)) return;
+    const runnerRefresh = result.runnerRefresh;
+    if (!runnerRefresh) {
+      throw new GitRouteOperationError(
+        'the task Git runner did not report an origin refresh outcome',
+        409,
+        'GIT_RUNNER_REFRESH_FAILED',
+      );
+    }
+    if (runnerRefresh.state === 'failed') {
+      throw new GitRouteOperationError(
+        'the task Git runner could not be refreshed to origin',
+        409,
+        'GIT_RUNNER_REFRESH_FAILED',
+        { runnerRefresh },
+      );
+    }
+    try {
+      await reconcileRunnerChangesStrict(taskId, metadata);
+    } catch (error) {
+      if (error instanceof GitRunnerWritebackError) {
+        throw new GitRouteOperationError(
+          'runner changes after the origin refresh could not reach the task directory',
+          409,
+          'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+          {
+            runnerRefresh,
+            runnerWriteback: gitRunnerWritebackDetails(error.result),
+          },
+        );
+      }
+      throw error;
+    }
+    const conflictedPaths = runnerRefresh.runner?.conflictedPaths ?? [];
+    if (conflictedPaths.length > 0) {
+      throw new GitRouteOperationError(
+        'the task Git runner has origin merge conflicts to resolve',
+        409,
+        'GIT_RUNNER_CONFLICT',
+        { runnerRefresh },
       );
     }
   };
@@ -762,15 +980,24 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
 
   app.post('/api/projects/:id/git/pull', async (req, res) => {
     const taskId = String(req.params.id);
-    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    const fail = (
+      status: number,
+      code: string,
+      details?: Record<string, unknown>,
+    ) => ctx.http.sendApiError(
+      res,
+      status,
+      code,
+      code,
+      details ? { details } : undefined,
+    );
     if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
     if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    let activation: ProjectGitWorktreeActivationDetails | undefined;
+    let settledMetadata = task.metadata;
     try {
-      // Agent edits land in the runner first; a pull, a commit, and a push all
-      // operate on the task directory, so it must hold them before they run.
-      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
       const gitWorkspaceActive = isActiveProjectGitWorktreeState(
         task.metadata?.defaultGitBranch?.worktreeState,
       );
@@ -778,35 +1005,39 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         task.metadata?.defaultGitBranch
         && !gitWorkspaceActive,
       );
-      const result = await fetchSelectedProjectGitBranch({
-        projectId: taskId,
-        metadata: task.metadata,
-        projectsRoot: ctx.paths.PROJECTS_DIR,
-        dataDir: ctx.paths.RUNTIME_DATA_DIR,
-        // The daemon owns the runner merge; the agent never merges or pulls
-        // inside the runner itself.
-        ...(ctx.refreshProjectGitRuntimeRunner
-          ? {
-            refreshRuntimeRunner: () => ctx.refreshProjectGitRuntimeRunner!({
-              projectId: taskId,
-              metadata: task.metadata,
-            }),
-          }
-          : {}),
-      });
+      const taskRoot = hasGitWorktreeMetadata(task.metadata)
+        ? requireTaskWorktreeRoot(taskId, task.metadata)
+        : null;
+      const taskRootReady = taskRoot
+        ? await stat(taskRoot).then(entry => entry.isDirectory(), () => false)
+        : false;
+      // An already-materialized task must preserve runner edits before the
+      // origin refresh mirrors the task directory into the runner. A first
+      // activation deliberately skips this step: runner failure must never
+      // prevent `fetchSelectedProjectGitBranch` from creating `.worktree`.
+      if (gitWorkspaceActive && taskRootReady) {
+        await prepareRunnerForGitOperation(taskId, task.metadata);
+      }
+      const result = await fetchAndRefreshRunner(taskId, task.metadata);
       if (
         task.metadata?.defaultGitBranch
         && !gitWorkspaceActive
       ) {
-        ctx.projectStore.updateProject(ctx.db, taskId, {
-          metadata: {
-            ...task.metadata,
-            defaultGitBranch: {
-              ...task.metadata.defaultGitBranch,
-              worktreeState: 'active',
-            },
+        const activeMetadata: ProjectMetadata = {
+          ...task.metadata,
+          defaultGitBranch: {
+            ...task.metadata.defaultGitBranch,
+            worktreeState: 'active',
           },
+        };
+        ctx.projectStore.updateProject(ctx.db, taskId, {
+          metadata: activeMetadata,
         });
+        settledMetadata = activeMetadata;
+        activation = {
+          worktreeState: 'active',
+          worktreeReady: true,
+        };
       }
       if (initialActivation && ctx.inspectProjectVueAfterWorktreeInit) {
         try {
@@ -829,20 +1060,40 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
           );
         }
       }
+      // The task worktree is now materialized even when the runner refresh
+      // failed, so activation side effects above intentionally run first.
+      await settleRunnerRefresh(taskId, settledMetadata, result);
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
     } catch (error) {
-      // A failed first pull keeps the task. The project stays in `pending`
-      // so the user can retry the branch from project settings; deleting the
-      // task here also discarded the prompt that was typed alongside it.
+      // A fetch failure before activation keeps the task in `pending` so the
+      // user can retry without losing the prompt typed alongside it. Once the
+      // metadata update succeeds, a later runner gate may still return 409,
+      // but the task directory is already active and must be reported as such.
       const routeFailure = gitRouteFailure(error);
-      return fail(routeFailure.status, routeFailure.code);
+      return fail(
+        routeFailure.status,
+        routeFailure.code,
+        activation
+          ? { ...(routeFailure.details ?? {}), activation }
+          : routeFailure.details,
+      );
     }
   });
 
   app.post('/api/projects/:id/git/commit', async (req, res) => {
     const taskId = String(req.params.id);
-    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    const fail = (
+      status: number,
+      code: string,
+      details?: Record<string, unknown>,
+    ) => ctx.http.sendApiError(
+      res,
+      status,
+      code,
+      code,
+      details ? { details } : undefined,
+    );
     const body = req.body && typeof req.body === 'object' ? req.body as Partial<ProjectGitCommitRequest> : {};
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!ctx.validation.isSafeId(taskId) || !message) return fail(400, 'INVALID_REQUEST');
@@ -850,7 +1101,14 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
-      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
+      if (hasGitWorktreeMetadata(task.metadata)) {
+        // A commit must never use stale repository context or omit runner
+        // edits. Fetch origin, refresh only this task's runner, and prove the
+        // resulting task directory is complete before staging anything.
+        await prepareRunnerForGitOperation(taskId, task.metadata);
+        const refreshed = await fetchAndRefreshRunner(taskId, task.metadata);
+        await settleRunnerRefresh(taskId, task.metadata, refreshed);
+      }
       const result = await createProjectGitCommit({
         projectId: taskId,
         metadata: task.metadata,
@@ -865,19 +1123,35 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       return res.json(response);
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
-      return fail(routeFailure.status, routeFailure.code);
+      return fail(routeFailure.status, routeFailure.code, routeFailure.details);
     }
   });
 
   app.post('/api/projects/:id/git/push', async (req, res) => {
     const taskId = String(req.params.id);
-    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    const fail = (
+      status: number,
+      code: string,
+      details?: Record<string, unknown>,
+    ) => ctx.http.sendApiError(
+      res,
+      status,
+      code,
+      code,
+      details ? { details } : undefined,
+    );
     if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
     if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
-      await reconcileRunnerChanges(taskId, task.metadata, { force: true });
+      if (hasGitWorktreeMetadata(task.metadata)) {
+        // Pushing stale runner context can omit runner-only work or report a
+        // false success after origin advanced. Reconcile and refresh first.
+        await prepareRunnerForGitOperation(taskId, task.metadata);
+        const refreshed = await fetchAndRefreshRunner(taskId, task.metadata);
+        await settleRunnerRefresh(taskId, task.metadata, refreshed);
+      }
       const result = await pushProjectGitBranch({
         projectId: taskId,
         metadata: task.metadata,
@@ -889,13 +1163,23 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       return res.json(response);
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
-      return fail(routeFailure.status, routeFailure.code);
+      return fail(routeFailure.status, routeFailure.code, routeFailure.details);
     }
   });
 
   app.post('/api/projects/:id/git/commit-message-draft', async (req, res) => {
     const taskId = String(req.params.id);
-    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    const fail = (
+      status: number,
+      code: string,
+      details?: Record<string, unknown>,
+    ) => ctx.http.sendApiError(
+      res,
+      status,
+      code,
+      code,
+      details ? { details } : undefined,
+    );
     if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
     if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
     const task = await loadTask(req);
@@ -909,8 +1193,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
     try {
       // The draft summarizes the task directory, so agent work still sitting
-      // in the runner has to reach it first.
-      await reconcileRunnerChanges(taskId, task.metadata);
+      // in the runner has to reach it first. This read-only operation does not
+      // fetch origin, but it still refuses to summarize divergent copies.
+      await prepareRunnerForGitOperation(taskId, task.metadata);
       const changeContext = await getProjectGitCommitMessageContext({
         projectId: taskId,
         metadata: task.metadata,
@@ -935,7 +1220,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       if (controller.signal.aborted) return;
       const routeFailure = gitRouteFailure(error);
       if (routeFailure.code === 'MODEL_UNAVAILABLE') return fail(503, 'MODEL_UNAVAILABLE');
-      return fail(routeFailure.status, routeFailure.code);
+      return fail(routeFailure.status, routeFailure.code, routeFailure.details);
     } finally {
       res.off('close', abort);
     }

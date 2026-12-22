@@ -62,6 +62,13 @@ export const API_ERROR_CODES = [
   'AGENT_RUNTIME_DEF_INVALID',
   'PROJECT_NOT_FOUND',
   'PROJECT_MATERIALIZATION_PENDING',
+  // Managed Git runner gates. These are returned as HTTP 409 when a task's
+  // runner cannot be prepared, refreshed to origin, reconciled back into the
+  // task directory, or automatically merged without conflicts.
+  'GIT_RUNNER_NOT_READY',
+  'GIT_RUNNER_REFRESH_FAILED',
+  'GIT_RUNNER_WRITEBACK_INCOMPLETE',
+  'GIT_RUNNER_CONFLICT',
   // A linked directory the daemon refuses to link or to grant writes on: it
   // does not exist, is not a directory, overlaps daemon-owned data, or is a
   // credential / home directory. Write grants to an outside folder must fail

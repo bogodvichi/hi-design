@@ -3208,20 +3208,6 @@ export async function startServer({
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
         shouldProceed: stillOwesThisWorktree,
-        // Activation is one of the two moments this task's runner catches up
-        // with origin. The daemon owns that merge; the task's working tree is
-        // only touched to keep an unmodified copy consistent with the runner.
-        refreshRuntimeRunnerToOrigin: true,
-        runtimeMirror: projectGitRuntimeRunnerMirror,
-        onRuntimeRunnerReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
-        onRuntimeRunnerStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
-        onRuntimeRunnerRefreshResult: (result) => {
-          // A successful refresh always re-scans repository pages, including
-          // a no-op refresh, so the right-hand panel cannot keep a stale list.
-          if (result.state === 'refreshed') {
-            emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
-          }
-        },
       });
       if (!activeMetadata) {
         // Superseded mid-flight: another surface owns the selection now, so
@@ -9398,7 +9384,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
         projectId,
         project.metadata,
       );
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      await prepareProjectGitWorktree({
         metadata: project.metadata,
         projectId,
         projectsRoot: PROJECTS_DIR,
@@ -9409,9 +9395,6 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
         db,
         projectId,
         projectRoot,
-        ...(preparedGitWorktree?.contextRoot
-          ? { contextRoot: preparedGitWorktree.contextRoot }
-          : {}),
         ...(project.metadata?.defaultGitBranch?.repositoryUrl
           && project.metadata?.defaultGitBranch?.branch
           ? {
@@ -10020,10 +10003,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     suspend: (runtimeRoot: string) => gitRuntimeSync.suspend(runtimeRoot),
     resume: (runtimeRoot: string) => gitRuntimeSync.resume(runtimeRoot),
   };
-  /**
-   * Bring one task's runner up to the fetched origin tip. Explicit pulls use
-   * this; activation passes the same inputs straight into preparation.
-   */
+  /** Bring one task's runner up to the fetched origin tip for explicit pulls. */
   const refreshProjectGitRuntimeRunner = async (input: {
     projectId: string;
     metadata: ProjectMetadata | null | undefined;
@@ -11820,6 +11800,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     composeDaemonSystemPrompt,
     releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
     syncGitRuntime: (taskRoot, runtimeRoot) => gitRuntimeSync.ensure(taskRoot, runtimeRoot),
+    gitRuntimeMirror: projectGitRuntimeRunnerMirror,
   });
   // Plan §3.I1 / §3.D / spec §10.1: fire the pipeline schedule on a
   // run's SSE stream. Synchronous first emit (the first
@@ -12429,21 +12410,41 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && projectGitWorkspaceIntent
       && usesProjectGitWorktree(projectRecord.metadata)
     ) {
-      const preparedGitWorktree = await lifecycle.measurePreparation('gitPreparationDurationMs', () => prepareProjectGitWorktree({
-        preferLocalReference: true,
-        metadata: projectRecord.metadata,
-        projectId: projectRecord.id,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: RUNTIME_DATA_DIR,
-        preserveExistingFiles: true,
-        onRuntimeRunnerStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
-        onRuntimeRunnerReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
-      }));
-      // The runner is both the runtime environment and the repository context
-      // source, so preparation already ensured it.
-      projectGitContextRoot = preparedGitWorktree?.contextRoot ?? null;
-      projectGitRuntimeRoot = projectGitContextRoot;
-      projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
+      const prepared = await lifecycle.measurePreparation('gitPreparationDurationMs', async () => {
+        const preparedGitWorktree = await prepareProjectGitWorktree({
+          preferLocalReference: true,
+          metadata: projectRecord!.metadata,
+          projectId: projectRecord!.id,
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+          preserveExistingFiles: true,
+        });
+        // The worktree is independent from the runner. A runner failure may
+        // fail this repository-context run, but it must leave `.worktree`
+        // created and reusable for the next attempt.
+        const runtimeRoot = await ensureProjectGitRuntimeCheckout({
+          metadata: projectRecord!.metadata,
+          projectId: projectRecord!.id,
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+          refreshToOrigin: true,
+          mirror: projectGitRuntimeRunnerMirror,
+          onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+          onStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
+          onRefreshResult: (result) => {
+            // A successful refresh always re-scans repository pages, including
+            // a no-op refresh, so the right-hand panel cannot keep a stale list.
+            if (result.state === 'refreshed') {
+              emitProjectEvent(projectRecord!.id, { type: 'file-changed', path: '', kind: 'change' });
+            }
+          },
+        });
+        if (!runtimeRoot) throw new Error('git runtime runner is unavailable for this task');
+        return { preparedGitWorktree, runtimeRoot };
+      });
+      projectGitContextRoot = prepared.runtimeRoot;
+      projectGitRuntimeRoot = prepared.runtimeRoot;
+      projectGitWorktreeInitializedForRun ||= prepared.preparedGitWorktree?.worktreeCreated === true;
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord

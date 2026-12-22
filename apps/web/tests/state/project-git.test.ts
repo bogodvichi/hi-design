@@ -88,7 +88,11 @@ describe('project git API helpers', () => {
 
   it('preserves a linked-branch push rejection for the caller', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-      error: { code: 'GIT_PUSH_REJECTED', message: 'linked branch advanced' },
+      error: {
+        code: 'GIT_PUSH_REJECTED',
+        message: 'linked branch advanced',
+        details: { remoteCommit: 'def456' },
+      },
     }, { status: 409 })));
 
     await expect(submitProjectGitPush('project-git', workspaceContext)).rejects.toMatchObject({
@@ -96,6 +100,44 @@ describe('project git API helpers', () => {
       status: 409,
       code: 'GIT_PUSH_REJECTED',
       message: 'linked branch advanced',
+      details: { remoteCommit: 'def456' },
+    });
+  });
+
+  it('preserves runner gate details from a managed Git failure', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      error: {
+        code: 'GIT_RUNNER_CONFLICT',
+        message: 'the task Git runner has origin merge conflicts to resolve',
+        details: {
+          runnerRefresh: {
+            state: 'refreshed',
+            runner: {
+              updatedPaths: [],
+              mergedPaths: ['pages/index.html'],
+              conflictedPaths: ['pages/index.html'],
+              removedPaths: [],
+            },
+          },
+          activation: {
+            worktreeState: 'active',
+            worktreeReady: true,
+          },
+        },
+      },
+    }, { status: 409 })));
+
+    await expect(pullProjectGitBranch('project-git', workspaceContext)).rejects.toMatchObject({
+      code: 'GIT_RUNNER_CONFLICT',
+      details: {
+        runnerRefresh: {
+          runner: { conflictedPaths: ['pages/index.html'] },
+        },
+        activation: {
+          worktreeState: 'active',
+          worktreeReady: true,
+        },
+      },
     });
   });
 

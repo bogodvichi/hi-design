@@ -1,9 +1,23 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { frontendCapabilities, localServiceCapability } from '../../src/services/frontend-capabilities.js';
+import { repositoryObjectCachePath } from '../../src/git-cache-paths.js';
+import {
+  frontendCapabilities,
+  frontendCapabilitiesFromTrees,
+  localServiceCapability,
+} from '../../src/services/frontend-capabilities.js';
+import { resolveGitObjectContext } from '../../src/services/git-object-context.js';
+import {
+  fileSystemSourceTree,
+  gitObjectSourceTree,
+  type SourceTree,
+} from '../../src/services/source-tree.js';
 
+const execFileAsync = promisify(execFile);
 let root: string;
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-')); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
@@ -12,6 +26,58 @@ async function file(name: string, content = '') {
   const full = path.join(root, name);
   await mkdir(path.dirname(full), { recursive: true });
   await writeFile(full, content);
+}
+
+async function git(args: readonly string[], cwd: string): Promise<void> {
+  await execFileAsync('git', [...args], { cwd, windowsHide: true });
+}
+
+async function objectRepository(files: Readonly<Record<string, string>>) {
+  const repositoryUrl = path.join(root, 'repository');
+  const dataDir = path.join(root, 'data');
+  await mkdir(repositoryUrl, { recursive: true });
+  await git(['init', '-b', 'main'], repositoryUrl);
+  await git(['config', 'user.name', 'Test User'], repositoryUrl);
+  await git(['config', 'user.email', 'test@example.com'], repositoryUrl);
+  for (const [name, content] of Object.entries(files)) {
+    const full = path.join(repositoryUrl, ...name.split('/'));
+    await mkdir(path.dirname(full), { recursive: true });
+    await writeFile(full, content);
+  }
+  await git(['add', '.'], repositoryUrl);
+  await git(['commit', '-m', 'initial'], repositoryUrl);
+  const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
+  await mkdir(path.dirname(cachePath), { recursive: true });
+  await git(['clone', '--bare', repositoryUrl, cachePath], root);
+  const context = await resolveGitObjectContext({ dataDir, repositoryUrl, branch: 'main' });
+  return { dataDir, repositoryUrl, context };
+}
+
+function memorySourceTree(files: Readonly<Record<string, string>>): SourceTree {
+  return {
+    async list(directory = '') {
+      const prefix = directory ? `${directory}/` : '';
+      const entries = new Map<string, 'file' | 'directory'>();
+      for (const filePath of Object.keys(files)) {
+        if (!filePath.startsWith(prefix)) continue;
+        const [name, ...rest] = filePath.slice(prefix.length).split('/');
+        if (name) entries.set(name, rest.length ? 'directory' : 'file');
+      }
+      return [...entries].map(([name, kind]) => ({ name, kind }));
+    },
+    async stat(relativePath: string) {
+      const content = files[relativePath];
+      if (content !== undefined) return { name: path.posix.basename(relativePath), kind: 'file' as const };
+      const prefix = `${relativePath}/`;
+      return Object.keys(files).some(filePath => filePath.startsWith(prefix))
+        ? { name: path.posix.basename(relativePath), kind: 'directory' as const }
+        : null;
+    },
+    async read(relativePath: string) {
+      const content = files[relativePath];
+      return content === undefined ? null : Buffer.from(content, 'utf8');
+    },
+  };
 }
 
 it.each([
@@ -189,4 +255,87 @@ it('re-reads the branch before authorizing service compilation', async () => {
   } finally {
     await rm(runtime, { recursive: true, force: true });
   }
+});
+
+it('detects capabilities from the object cache without creating a runner', async () => {
+  const fixture = await objectRepository({
+    'package.json': JSON.stringify({
+      dependencies: { vue: '*', vite: '*' },
+      scripts: { dev: 'custom dev', build: 'custom build' },
+    }),
+    'index.html': '<h1>repository</h1>',
+  });
+  const taskRoot = path.join(root, 'task');
+  await mkdir(taskRoot, { recursive: true });
+
+  expect(await frontendCapabilitiesFromTrees({
+    taskTree: fileSystemSourceTree(taskRoot),
+    repositoryTree: await gitObjectSourceTree(fixture.context),
+    sourceKey: taskRoot,
+    revision: fixture.context.revision,
+    gitLinked: true,
+  })).toEqual({ preview: true, build: true, service: false, checkoutPending: false });
+  expect(await stat(path.join(fixture.dataDir, 'git-context-cache')).catch(() => null)).toBeNull();
+});
+
+it('lets task-owned files override the object tree during capability detection', async () => {
+  const fixture = await objectRepository({
+    'package.json': JSON.stringify({ dependencies: { vue: '*', vite: '*' } }),
+    'index.html': '<h1>repository</h1>',
+  });
+  const taskRoot = path.join(root, 'task');
+  await mkdir(taskRoot, { recursive: true });
+  await writeFile(path.join(taskRoot, 'package.json'), '{}');
+  await writeFile(path.join(taskRoot, 'index.html'), '');
+
+  expect(await frontendCapabilitiesFromTrees({
+    taskTree: fileSystemSourceTree(taskRoot),
+    repositoryTree: await gitObjectSourceTree(fixture.context),
+    sourceKey: taskRoot,
+    revision: fixture.context.revision,
+    gitLinked: true,
+  })).toEqual({ preview: false, build: false, service: false, checkoutPending: false });
+});
+
+it('treats task and repository paths as equal when matching case-insensitively', async () => {
+  const fixture = await objectRepository({
+    'source/package.json': JSON.stringify({ dependencies: { vue: '*', vite: '*' } }),
+    'source/index.html': '<h1>repository</h1>',
+  });
+  const taskRoot = path.join(root, 'task');
+  await mkdir(path.join(taskRoot, 'SOURCE'), { recursive: true });
+  await writeFile(path.join(taskRoot, 'SOURCE', 'PACKAGE.JSON'), '{}');
+  await writeFile(path.join(taskRoot, 'SOURCE', 'INDEX.HTML'), '');
+
+  expect(await frontendCapabilitiesFromTrees({
+    taskTree: fileSystemSourceTree(taskRoot),
+    repositoryTree: await gitObjectSourceTree(fixture.context),
+    sourceKey: taskRoot,
+    revision: fixture.context.revision,
+    gitLinked: true,
+    caseInsensitive: true,
+  })).toEqual({ preview: false, build: false, service: false, checkoutPending: false });
+});
+
+it('rescans when the object revision changes', async () => {
+  const taskTree = memorySourceTree({});
+  const capable = memorySourceTree({
+    'package.json': JSON.stringify({ dependencies: { vue: '*', vite: '*' } }),
+    'index.html': '<h1>repository</h1>',
+  });
+
+  expect(await frontendCapabilitiesFromTrees({
+    taskTree,
+    repositoryTree: capable,
+    sourceKey: 'same-task',
+    revision: 'revision-a',
+    gitLinked: true,
+  })).toMatchObject({ preview: true, build: true });
+  expect(await frontendCapabilitiesFromTrees({
+    taskTree,
+    repositoryTree: memorySourceTree({}),
+    sourceKey: 'same-task',
+    revision: 'revision-b',
+    gitLinked: true,
+  })).toEqual({ preview: false, build: false, service: false, checkoutPending: false });
 });

@@ -34,6 +34,9 @@ export interface SourceSyncServiceDeps {
 }
 
 export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSyncRouteHost {
+  const activeHiddenJobs = new Map<string, string>();
+  const deferredBuildCompletions = new Set<string>();
+
   const runJob = async (job: SourceSyncJob): Promise<void | 'postpone'> => {
     const context = deps.gitContext(job.projectId);
     if (!context) throw new Error('The linked Git branch is no longer available');
@@ -44,6 +47,9 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
     if (await deps.isBuildInFlight(job.projectId, visibleConversationId)) return 'postpone';
     const build = await deps.beginBuild(job.projectId, visibleConversationId);
     if (!build) return 'postpone';
+    let runFailed = false;
+    let runError: unknown;
+    activeHiddenJobs.set(job.projectId, job.jobId);
     try {
       await deps.startHiddenRun({
         projectId: job.projectId,
@@ -61,15 +67,44 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
           platform: deps.platform,
         }),
       });
-    } finally {
-      // The agent edited source in the runner; the task directory is the
-      // record of what this task changed, so it has to see those edits too.
-      await deps.writeback(job.projectId).catch((error: unknown) => {
-        console.warn(
-          '[source-sync] runner writeback failed:',
-          error instanceof Error ? error.message : error,
+    } catch (error) {
+      runFailed = true;
+      runError = error;
+    }
+    // The agent edited source in the runner; the task directory is the record
+    // of what this task changed, so it has to see those edits even when the
+    // hidden run itself failed. Neither failure may hide the other.
+    let writebackFailed = false;
+    let writebackError: unknown;
+    try {
+      await deps.writeback(job.projectId);
+    } catch (error) {
+      writebackFailed = true;
+      writebackError = error;
+    }
+    try {
+      if (runFailed && writebackFailed) {
+        const runMessage = runError instanceof Error ? runError.message : String(runError);
+        const writebackMessage = writebackError instanceof Error
+          ? writebackError.message
+          : String(writebackError);
+        throw new AggregateError(
+          [runError, writebackError],
+          `Source sync run failed: ${runMessage}; runner writeback failed: ${writebackMessage}`,
         );
-      });
+      }
+      if (runFailed) throw runError;
+      if (writebackFailed) throw writebackError;
+      // Settling the scheduler is deliberately last: a build that completed
+      // before a failed writeback must stay pending and retryable.
+      if (deferredBuildCompletions.has(job.projectId)) {
+        await scheduler.afterBuildComplete(job.projectId, job.jobId);
+      }
+    } finally {
+      if (activeHiddenJobs.get(job.projectId) === job.jobId) {
+        activeHiddenJobs.delete(job.projectId);
+      }
+      deferredBuildCompletions.delete(job.projectId);
     }
   };
 
@@ -88,7 +123,15 @@ export function createSourceSyncService(deps: SourceSyncServiceDeps): SourceSync
     release: scheduler.release,
     retry: scheduler.retry,
     beforeBuildComplete: scheduler.beforeBuildComplete,
-    afterBuildComplete: scheduler.afterBuildComplete,
+    async afterBuildComplete(projectId, jobId) {
+      if (jobId && activeHiddenJobs.get(projectId) === jobId) {
+        // The hidden run still has to write its runner edits back. Settling
+        // now would prune the retryable change before that write succeeds.
+        deferredBuildCompletions.add(projectId);
+        return;
+      }
+      await scheduler.afterBuildComplete(projectId, jobId);
+    },
     jobFailed: scheduler.jobFailed,
     forget: scheduler.forget,
     scopeForRun: deps.scopeForRun,

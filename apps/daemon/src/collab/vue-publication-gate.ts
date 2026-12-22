@@ -41,20 +41,18 @@ export async function ensureProjectVueClassificationBeforePublication(
     project.metadata,
   );
   const gitBacked = usesProjectGitWorktree(project.metadata);
-  let contextRoot: string | undefined;
   if (gitBacked) {
     try {
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      await prepareProjectGitWorktree({
         metadata: project.metadata,
         projectId: input.projectId,
         projectsRoot: input.projectsRoot,
         dataDir: input.dataDir,
         preferLocalReference: true,
       });
-      contextRoot = preparedGitWorktree?.contextRoot;
     } catch (error) {
       console.warn(
-        `[od] Vue publication classification continues without the Git context checkout (${input.projectId}):`,
+        `[od] Vue publication classification continues without the task worktree (${input.projectId}):`,
         error,
       );
     }
@@ -65,7 +63,6 @@ export async function ensureProjectVueClassificationBeforePublication(
     db: input.db,
     projectId: input.projectId,
     projectRoot,
-    ...(contextRoot ? { contextRoot } : {}),
     ...(defaultGitBranch?.repositoryUrl && defaultGitBranch?.branch
       ? {
           repositoryUrl: defaultGitBranch.repositoryUrl,
@@ -73,9 +70,9 @@ export async function ensureProjectVueClassificationBeforePublication(
           dataDir: input.dataDir,
         }
       : {}),
-    // The task directory is the publication root, so scan it even when the
-    // shared Git context checkout is unavailable.
-    gitBacked: false,
+    // The task directory is the publication root. Repository evidence is read
+    // from the object cache when available, never from an implicit runner.
+    gitBacked: true,
     force: true,
   });
   const metadata = inspected.project.metadata;
