@@ -68,6 +68,7 @@ import {
   listPendingLinkedDirAccessRequests,
   normalizeLinkedDirAccessReason,
   recordLinkedDirAccessDecision,
+  requiresDirectoryWriteApproval,
   resolveLinkedDirAccessRequest,
   resolveWritableLinkedDir as resolveLinkedDirWriteTarget,
 } from '../../services/linked-dir-access-requests.js';
@@ -7599,12 +7600,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
   // ---- Linked-directory write access -------------------------------------
   //
   // Linked directories are read-only reference code by default. Write access
-  // is the user's explicit decision, and the decision is made by pressing the
-  // confirmation button in the web chat. An agent (or a person at the `od`
-  // CLI) can therefore only ASK: `POST .../linked-dir-access-requests` parks a
-  // request, the chat shows it, and the grant below is spent when the user
-  // answers. A run token can neither spend the grant nor answer its own
-  // request, so the agent has to ask a human.
+  // is the user's explicit decision outside Windows, and the decision is made
+  // by pressing the confirmation button in the web chat. An agent (or a person
+  // at the `od` CLI) can therefore only ASK: `POST
+  // .../linked-dir-access-requests` parks a request, the chat shows it, and
+  // the grant below is spent when the user answers. A run token can neither
+  // spend the grant nor answer its own request, so the agent has to ask a
+  // human. Windows keeps the same path boundaries without a confirmation
+  // card: linked and explicitly named destinations are granted for one run
+  // only, and agent-discovered destinations are refused.
 
   function linkedDirStringList(value: unknown): string[] {
     return Array.isArray(value)
@@ -7797,6 +7801,21 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       if (writableDirs.some(dir => dir === resolved.canonical || isInsideDirectory(dir, resolved.canonical))) {
         const body: CreateLinkedDirAccessRequestResponse = { request: null, alreadyGranted: true };
         return res.json(body);
+      }
+      if (!requiresDirectoryWriteApproval()) {
+        if (requester.source === 'cli') {
+          // The user explicitly named this directory at the CLI/browser
+          // boundary. Windows needs no follow-up card, and the automatic
+          // authority stays run-scoped instead of being persisted.
+          const body: CreateLinkedDirAccessRequestResponse = { request: null, alreadyGranted: true };
+          return res.json(body);
+        }
+        return sendApiError(
+          res,
+          403,
+          'TOOL_OPERATION_DENIED',
+          'Windows does not prompt for directory access. The agent may write only to directories linked to the task or explicitly named by the user for this action.',
+        );
       }
       const { request, created } = createLinkedDirAccessRequest({
         projectId,

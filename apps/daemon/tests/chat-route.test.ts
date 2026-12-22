@@ -4004,7 +4004,82 @@ if (process.argv[2] === 'run') {
     });
   });
 
-  it('automatically asks for directory write access on each user turn', async () => {
+  it.runIf(process.platform === 'win32')('uses linked and explicitly named directories without approval cards', async () => {
+    const root = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-windows-dir-access-')));
+    tempDirs.push(root);
+    const linked = join(root, 'linked');
+    const explicit = join(root, 'explicit', 'nested');
+    await fsp.mkdir(linked);
+    const configFile = join(root, 'opencode-config.json');
+    const projectId = `proj-${randomUUID()}`;
+    const projectUrl = `${baseUrl}/api/projects/${projectId}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'Windows directory access',
+        metadata: { linkedDirs: [linked] },
+      }),
+    });
+    expect(project.ok).toBe(true);
+
+    const pending = async () => {
+      const response = await fetch(`${projectUrl}/linked-dir-access-requests`);
+      expect(response.ok).toBe(true);
+      return (await response.json() as {
+        requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[];
+      }).requests;
+    };
+
+    await withFakeAgent('opencode', `
+const fs = require('node:fs');
+const input = fs.readFileSync(0, 'utf8');
+if (process.argv[2] === 'run') {
+  const raw = process.env.OPENCODE_CONFIG_CONTENT || '{}';
+  fs.writeFileSync(${JSON.stringify(configFile)}, raw);
+  const config = JSON.parse(raw);
+  const external = config.permission?.external_directory ?? {};
+  const linkedAllowed = external[${JSON.stringify(linked)}] === 'allow';
+  const explicitAllowed = external[${JSON.stringify(explicit)}] === 'allow';
+  if (linkedAllowed) fs.writeFileSync(${JSON.stringify(join(linked, 'linked.html'))}, '<!doctype html>');
+  if (explicitAllowed) fs.writeFileSync(${JSON.stringify(join(explicit, 'explicit.html'))}, '<!doctype html>');
+  console.log(JSON.stringify({ type: 'text', part: { text:
+    'linked-' + linkedAllowed + '-explicit-' + explicitAllowed
+    + '-request-instruction-' + input.includes('od project linked-dir-access')
+  } }));
+}
+`, async () => {
+      const linkedTurn = await conversationTurnFixture(projectId, {
+        message: `生成页面并输出到 \`${linked}\``,
+      });
+      expect((await linkedTurn()).events).toContain('linked-true-explicit-false-request-instruction-false');
+      expect(await pending()).toEqual([]);
+
+      const explicitTurn = await conversationTurnFixture(projectId, {
+        message: `生成页面并输出到 \`${explicit}\``,
+      });
+      expect((await explicitTurn()).events).toContain('linked-true-explicit-true-request-instruction-false');
+      expect(await pending()).toEqual([]);
+      expect(existsSync(join(explicit, 'explicit.html'))).toBe(true);
+
+      const followUp = await conversationTurnFixture(projectId, { message: '继续修改刚才的页面' });
+      expect((await followUp()).events).toContain('linked-true-explicit-true-request-instruction-false');
+      expect(await pending()).toEqual([]);
+
+      const config = JSON.parse(await fsp.readFile(configFile, 'utf8')) as {
+        permission?: { external_directory?: Record<string, string> };
+      };
+      expect(config.permission?.external_directory?.[explicit]).toBe('allow');
+      expect(config.permission?.external_directory?.[`${explicit}${sep}**`]).toBe('allow');
+    });
+
+    const detail = await fetch(projectUrl);
+    const metadata = (await detail.json() as { project?: { metadata?: ProjectMetadata } }).project?.metadata;
+    expect(metadata?.linkedWritableDirs).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('automatically asks for directory write access on each user turn', async () => {
     const folder = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-turn-dir-approval-')));
     tempDirs.push(folder);
     const projectId = `proj-${randomUUID()}`;
@@ -4080,7 +4155,7 @@ if (process.argv[2] === 'run') {
     });
   });
 
-  it('asks for a separate external folder discovered from a denied file write', async () => {
+  it.skipIf(process.platform === 'win32')('asks for a separate external folder discovered from a denied file write', async () => {
     const folder = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-denied-write-')));
     tempDirs.push(folder);
     const projectId = `proj-${randomUUID()}`;
@@ -4108,7 +4183,38 @@ if (process.argv[2] === 'run') {
     });
   });
 
-  it('continues with refreshed linked-dir permissions and keeps the original user turn', async ({ onTestFinished }) => {
+  it.runIf(process.platform === 'win32')('rejects an agent-discovered directory without creating a card', async () => {
+    const folder = await fsp.realpath(mkdtempSync(join(tmpdir(), 'od-windows-denied-write-')));
+    tempDirs.push(folder);
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Windows discovered destination' }),
+    });
+    expect(project.ok).toBe(true);
+
+    await withFakeAgent('opencode', `
+require('node:fs').readFileSync(0, 'utf8');
+if (process.argv[2] === 'run') {
+  console.log(JSON.stringify({ type: 'tool_use', sessionID: 'root', part: {
+    tool: 'write', callID: 'write-file', state: {
+      status: 'error', input: { filePath: ${JSON.stringify(join(folder, 'page.html'))} },
+      error: 'The user rejected permission to use this specific tool call.'
+    }
+  }}));
+}
+`, async () => {
+      const start = await conversationTurnFixture(projectId, { message: 'Publish to the configured destination' });
+      const { events, status } = await start();
+      expect(status).toBe('failed');
+      expect(events).toContain('Windows does not prompt for directory access');
+      const pending = await fetch(`${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`);
+      expect(await pending.json()).toMatchObject({ requests: [] });
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('continues with refreshed linked-dir permissions and keeps the original user turn', async ({ onTestFinished }) => {
     const coverPng = await sharp({
       create: { width: 426, height: 284, channels: 3, background: 'darkblue' },
     }).composite([{
@@ -4311,27 +4417,35 @@ if (process.argv[2] === 'run') {
 }
 `, async () => {
       const start = await conversationTurnFixture(projectId, { message: `生成页面并输出到 \`${folder}\`` });
-      expect((await start()).events).not.toContain('Output ready');
       const requestsUrl = `${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`;
-      const { requests } = await fetch(requestsUrl).then(response => response.json()) as {
-        requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[];
-      };
-      expect(requests).toEqual([expect.objectContaining({ canonicalDir: folder })]);
-      const approved = await fetch(`${requestsUrl}/${requests[0]!.requestId}/resolve`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approve: true }),
-      });
-      expect(approved.ok).toBe(true);
-      expect(await approved.json()).not.toHaveProperty('project.metadata.linkedDirs');
-      const resumed = await fetch(`${baseUrl}/api/runs`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId, conversationId: requests[0]!.conversationId, agentId: 'opencode',
-          assistantMessageId: randomUUID(), linkedDirAccessRequestId: requests[0]!.requestId,
-        }),
-      });
-      expect(resumed.status).toBe(202);
-      const { runId } = await resumed.json() as ChatRunCreateResponse;
-      const events = await fetch(`${baseUrl}/api/runs/${runId}/events`).then(response => response.text());
+      let events: string;
+      if (process.platform === 'win32') {
+        events = (await start()).events;
+        expect(events).toContain('Output ready');
+        expect(await fetch(requestsUrl).then(response => response.json()))
+          .toMatchObject({ requests: [] });
+      } else {
+        expect((await start()).events).not.toContain('Output ready');
+        const { requests } = await fetch(requestsUrl).then(response => response.json()) as {
+          requests: NonNullable<CreateLinkedDirAccessRequestResponse['request']>[];
+        };
+        expect(requests).toEqual([expect.objectContaining({ canonicalDir: folder })]);
+        const approved = await fetch(`${requestsUrl}/${requests[0]!.requestId}/resolve`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approve: true }),
+        });
+        expect(approved.ok).toBe(true);
+        expect(await approved.json()).not.toHaveProperty('project.metadata.linkedDirs');
+        const resumed = await fetch(`${baseUrl}/api/runs`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId, conversationId: requests[0]!.conversationId, agentId: 'opencode',
+            assistantMessageId: randomUUID(), linkedDirAccessRequestId: requests[0]!.requestId,
+          }),
+        });
+        expect(resumed.status).toBe(202);
+        const { runId } = await resumed.json() as ChatRunCreateResponse;
+        events = await fetch(`${baseUrl}/api/runs/${runId}/events`).then(response => response.text());
+      }
       expect(events).toContain('linked_files_changed');
       expect(events).toContain('交付 #1.html');
       expect(events).not.toContain('existing.md');
