@@ -297,7 +297,7 @@ describe('ChatPane streaming state', () => {
       onDeleteConversation: vi.fn(), projectMetadata,
     };
     const collab = {
-      workspaceContext: team, workspaceContextLoading: false, enabled: true, member: null,
+      taskVisibility: 'team' as const, workspaceContext: team, workspaceContextLoading: false, enabled: true, member: null,
       present: [], publishedVersion: null, syncState: null, viewerOnly: false,
       writerAuthority: 'allowed' as const, isOwner: true, isEffectiveOwner: true,
       isSharedNonOwner: false, ownerDisplayName: null, ownerRole: null, downloadPending: false,
@@ -314,6 +314,8 @@ describe('ChatPane streaming state', () => {
       expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
     }
     view.rerender(<CollabProvider value={collab}><ChatPane {...props} messages={[...props.messages, { id: 'next-question', role: 'user', content: 'Continue', createdAt: 2 }]} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={{ ...collab, taskVisibility: 'personal' }}><ChatPane {...props} streaming={false} /></CollabProvider>);
     expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
     view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, role: 'guest' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
     expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
@@ -1983,7 +1985,8 @@ describe('context size recovery shortcuts', () => {
   });
   it('runs the native command against the current conversation and records the returned message', async () => {
     const message = { id: 'compacted', role: 'assistant', content: 'Context compacted', createdAt: 2 };
-    const fetch = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ compacted: true, message })));
+    const fetch = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) =>
+      String(url).endsWith('/compact') ? Response.json({ compacted: true, message }) : new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetch);
     const { onNativeCommandComplete, onSend } = renderFailure();
     fireEvent.click(within(screen.getByTestId('context-recovery-actions')).getByRole('button', { name: 'chat.compact.action' }));
@@ -1992,7 +1995,8 @@ describe('context size recovery shortcuts', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
   it('routes a typed /compact command without the ordinary prompt pipeline', async () => {
-    const fetch = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ compacted: true, message: { id: 'native', role: 'assistant', content: 'Compacted', createdAt: 2 } })));
+    const fetch = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) =>
+      String(url).endsWith('/compact') ? Response.json({ compacted: true, message: { id: 'native', role: 'assistant', content: 'Compacted', createdAt: 2 } }) : new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetch);
     const { onSend, onNativeCommandComplete } = renderFailure();
     fireEvent.click(screen.getByTestId('composer-compact'));

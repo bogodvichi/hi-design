@@ -1,5 +1,6 @@
 import { Menu, Tray, ipcMain, nativeImage, type BrowserWindow, type IpcMainEvent } from "electron";
 import type { OpenDesignHostRecentProject } from "@open-design/host";
+import { forceReloadMainWindow } from "./force-reload.js";
 
 /** Closing hides to the tray; minimizing and startup keep normal window behavior. */
 export function installWindowsTray(window: BrowserWindow, options: {
@@ -34,6 +35,12 @@ export function installWindowsTray(window: BrowserWindow, options: {
           }))
         : [{ label: chinese ? "暂无最近项目" : "No recent projects", enabled: false }]),
       { type: "separator" },
+      { label: chinese ? "强制刷新" : "Force Reload", click: () => activate(() => {
+        if (contents.isDestroyed()) return;
+        options.show();
+        if (contents.isCrashed()) void forceReloadMainWindow(window);
+        else contents.send("od:tray:force-reload");
+      }) },
       { label: chinese ? "退出程序" : "Quit", click: () => {
         quitting = true;
         options.quit();

@@ -78,11 +78,15 @@ export function developerToolsPrompt(input: {
     `任务目录中的改动由守护进程自动同步到 ${JSON.stringify(runtimeRoot)}：修改、新增和未跟踪文件（包括未提交改动）会按原相对路径即时镜像，已跟踪文件的删除也会同步；不要手动复制任务文件到运行目录，也不要把稀疏工作树中本来未检出的文件误判为删除。在该运行目录中执行安装、构建和预览命令；静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根，不得以任务目录或稀疏 .worktree 为服务根。`,
     '预览/编译辅助文件只写入任务专属运行目录，不写入任务目录；包括 preview.config.json、独立 Vite/export 配置、构建或导出脚本、mock 适配/启动配置，以及这类流程专用的环境或配置文件。可以修改运行目录中已有的工程配置，但不要为了让预览或产出物可渲染而向任务目录新增这些文件。',
     '判定当前任务能否启动预览或编译产出物时，只能依据当前关联 Git 分支在运行目录中的实际代码、入口、依赖和配置；其他分支能启动或能编译，不能推断当前分支也能启动或能编译。逐分支区分能力：只有包含可编译源码和导出/构建配置的分支才尝试编译；只包含 dist/preview-dist/静态 HTML 等产出物的分支只能提供预览服务，不得编译。',
-    '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
+    '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。登记前直接验证运行目录里的产物，无需等待任务目录出现该文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
     '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
+  const runnerCheck = runtimeRoot ? `在 begin-build 后，使用 ${shortCli} browser --config-file -，通过标准输入发送 ${JSON.stringify({
+    operation: 'open', target: { kind: 'runner-file', buildId: input.buildId,
+      file: input.existingBuildFile && isCompiledOutputFile(input.existingBuildFile) ? input.existingBuildFile : COMPILED_OUTPUT_FILE },
+  })}。file 必须与 begin-build 的实际输出相对路径一致。直接检查运行目录的 preview-dist，不要用 file 打开任务目录旧文件。修改产物后重新打开并验证，通过后再执行 build-complete。` : '';
+  const validate = runnerCheck + `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
   const sharedTaskTempFilesRule = taskTempFilesRule(taskTempFilesManifestPath(input.cwd), runtimeRoot);
-  const validate = `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   const installRule = `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录内的实际工程目录（实际包含 package.json 的目录）' : '实际包含 package.json 的工程目录'}，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`;
@@ -102,7 +106,8 @@ export function developerToolsPrompt(input: {
     '交付时简要说明复用/新增模拟能力和移除 mock 的具体步骤；不要展开无关信息。',
   ];
   const finishPreviewRule = '完成启动验证后立即结束本轮：最终反馈“预览服务已启动”和预览地址即可；不要继续检查交互、复核资源、清理无关文件或补充建议。';
-  const outputRule = `编译成果物统一输出到任务目录根下的 ${COMPILED_OUTPUT_FILE}（入口文件不是 index.html 时也必须位于 preview-dist 内）。任务目录和运行目录中的 dist、build、output、.output 等目录只是普通文件，不是编译成果物位置，不要把成果物登记到这些目录。先根据构建配置（例如 vite.config.js 的 outDir、导出脚本或构建配置）确认实际产出目录：如果它不是任务目录根下的 preview-dist，必须通过修改构建配置、命令行参数或环境变量等方式，把输出重定向到任务目录根下的 preview-dist；产出目录层级很深时同样重定向到任务根的 preview-dist，不要使用嵌套的 preview-dist。`;
+  const outputDirectory = runtimeRoot ? '运行目录' : '任务目录';
+  const outputRule = `编译成果物统一输出到${outputDirectory}根下的 ${COMPILED_OUTPUT_FILE}（入口文件不是 index.html 时也必须位于 preview-dist 内）。任务目录和运行目录中的 dist、build、output、.output 等目录只是普通文件，不是编译成果物位置，不要把成果物登记到这些目录。先根据构建配置（例如 vite.config.js 的 outDir、导出脚本或构建配置）确认实际产出目录：如果它不是${outputDirectory}根下的 preview-dist，必须通过修改构建配置、命令行参数或环境变量等方式，把输出重定向到${outputDirectory}根下的 preview-dist；产出目录层级很深时同样重定向到${outputDirectory}根的 preview-dist，不要使用嵌套的 preview-dist。`;
   const declareOutputRule = `本次输出位置固定为 ${COMPILED_OUTPUT_FILE}。构建配置确认入口不是 index.html 时（例如 preview-dist/app.html），立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <preview-dist 内的实际入口HTML路径>，让「开发工具」面板显示实际输出位置。尽量在 begin-build 之前执行；begin-build 捕获输入后输出路径再变化时，必须重新执行 begin-build 捕获版本。`;
   const outputContext = [
     outputRule,
@@ -239,7 +244,7 @@ export function developerToolsPrompt(input: {
       ? `目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，并把输出重定向到运行目录根下的 preview-dist，再通过 build-complete 把该目录同步到任务目录的 preview-dist。任务目录只接收编译产出物，不保留工程源码。`
       : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，保留源代码。',
     ...outputContext,
-    `先检查任务目录 preview-dist 中已有的编译成果物。确认最终 HTML 在 file:// 下正确渲染，且资源路径、页面初始化、数据和接口展示都没有问题时，直接沿用该产出物，不需要做路径改写、内联或新增导出配置。dist、build、output 等目录只是普通文件，不能直接登记为成果物；没有可用的 preview-dist 成果物时必须重新编译并输出到 preview-dist。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。出现空白页、布局异常、缺失资源或数据/接口展示问题时，先定位并修复对应原因，再做验证。`,
+    runtimeRoot ? '在运行目录根下生成或核对本次 preview-dist 产物，不能用任务目录旧文件代替本次输出。' : `先检查任务目录 preview-dist 中已有的编译成果物。确认最终 HTML 在 file:// 下正确渲染，且资源路径、页面初始化、数据和接口展示都没有问题时，直接沿用该产出物，不需要做路径改写、内联或新增导出配置。dist、build、output 等目录只是普通文件，不能直接登记为成果物；没有可用的 preview-dist 成果物时必须重新编译并输出到 preview-dist。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。出现空白页、布局异常、缺失资源或数据/接口展示问题时，先定位并修复对应原因，再做验证。`,
     '普通 vite build 的 ES module/chunk 目录不足以满足此要求。先用独立导出构建配置保证最终 HTML 可通过 file:// 打开，并优先保留工程已有的资源拆分形态：JS、CSS、字体和图片输出为独立 assets 文件，使用 ./assets/... 相对路径引用。file:// 下的资源加载错误优先按路径、base、CORS 和路由问题修复，不要用内联掩盖；只有确认相对引用确实无法修复，或成果物必须随单个 HTML 携带时，才用单文件打包/data: 内联兜底。脚本使用浏览器可直接执行的 classic script（必要时 IIFE），本地经典脚本可用相对路径引用；不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
     '以不改业务源码为原则，先复用工程已有的离线 mock 数据和交互能力；真实接口不可用或拿不到数据时，用已有或可剥离的 mock 数据兜底，确保最终页面能通过 file:// 打开并完成验证。确实缺少必要能力时，可新增独立导出入口/适配层、mock 配置或 Vite 导出配置，并只在导出构建中启用；新增辅助文件必须放在任务专属运行目录内，不要写入任务目录。不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失原有交互。',
     ...mockRules,

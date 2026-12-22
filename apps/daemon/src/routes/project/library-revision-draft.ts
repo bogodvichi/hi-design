@@ -1,5 +1,6 @@
 import type { Express } from 'express';
 import { WORKSPACE_LIBRARY_REVISION_MAX_CHARS, type ChatMessage, type WorkspaceLibraryRevisionDraftResponse } from '@open-design/contracts';
+import { getSharedSpaceTeamId } from '../../ids.js';
 import type { RouteDeps } from '../../server-context.js';
 import type { AuthorizeProjectRequest } from '../../collab/project-request-authority.js';
 import { LanzAccountService } from '../../integrations/lanz-account.js';
@@ -39,11 +40,18 @@ export function registerLibraryRevisionDraftRoutes(app: Express, ctx: RegisterLi
     const taskId = String(req.params.id);
     const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
     if (!ctx.validation.isSafeId(taskId) || typeof workspaceId !== 'string' || typeof conversationId !== 'string' || !ctx.validation.isSafeId(conversationId)) return fail(400, 'INVALID_REQUEST');
-    const authorize = () => ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' });
+    const authorize = async () => {
+      if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return false;
+      const binding = ctx.projectStore.getWorkspaceProjectByProjectId(ctx.db, taskId);
+      if (binding?.workspaceId !== workspaceId || binding.visibility !== 'team' || workspaceId === getSharedSpaceTeamId()) {
+        fail(403, 'WORKSPACE_MISMATCH');
+        return false;
+      }
+      return true;
+    };
     if (!await authorize()) return;
     const task = ctx.projectStore.getProject(ctx.db, taskId);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
-    if (ctx.projectStore.getWorkspaceProjectByProjectId(ctx.db, taskId)?.workspaceId !== workspaceId) return fail(403, 'WORKSPACE_MISMATCH');
     if (ctx.conversations.getConversation(ctx.db, conversationId)?.projectId !== taskId) return fail(404, 'CONVERSATION_NOT_FOUND');
     const controller = new AbortController();
     const abort = () => controller.abort();

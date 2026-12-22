@@ -212,6 +212,7 @@ import type {
 } from '../types';
 import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
+import { SvgViewerPanel, type SvgViewerProps } from './svg-editor/SvgViewerPanel';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
@@ -1600,6 +1601,7 @@ interface Props {
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  onSvgSelectionPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
@@ -1631,6 +1633,7 @@ interface Props {
   // Read-only viewer of a team-shared project: the viewer can comment but not
   // edit, export, share, download, or send changes to Chat.
   viewerOnly?: boolean;
+  mutationBlocked?: boolean;
   projectName?: string;
   projectDir?: string | null;
   agents?: AgentInfo[];
@@ -1689,6 +1692,7 @@ function FileViewerContent({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  onSvgSelectionPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
@@ -1706,6 +1710,7 @@ function FileViewerContent({
   downloadRequest,
   slideNavRequest,
   viewerOnly = false,
+  mutationBlocked = false,
   projectName,
   projectDir,
   agents,
@@ -1856,7 +1861,10 @@ function FileViewerContent({
     );
   }
   if (rendererMatch?.renderer.id === 'svg') {
-    return <SvgViewer projectId={projectId} file={file} />;
+    return <SvgViewer projectId={projectId} file={file} onFileSaved={onFileSaved}
+      onSvgSelectionPrompt={onSvgSelectionPrompt}
+      viewerOnly={viewerOnly || mutationBlocked || !manualEditEntryAllowed || file.artifactManifest?.status === 'streaming'}
+      onRetainActivityChange={onRetainActivityChange} onManualEditExitHandlerChange={onManualEditExitHandlerChange} />;
   }
   if (file.kind === 'image') {
     return <ImageViewer projectId={projectId} file={file} />;
@@ -11983,8 +11991,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!workspaceActive) return;
     function onMessage(ev: MessageEvent) {
-      if (ev.source !== srcDocPreviewIframeRef.current?.contentWindow) return;
-      const data = ev.data as { type?: string } | null;
+      const frame = srcDocPreviewIframeRef.current;
+      if (!frame || ev.source !== frame.contentWindow) return;
+      const data = ev.data as { type?: string; generation?: string } | null;
+      if (data?.type === 'od:srcdoc-transport-reset') {
+        if (data.generation !== srcDocTransportGeneration || applicationPreview) return;
+        // The sandbox cannot reload a parent-owned Blob URL itself. Navigate
+        // the same iframe to its trusted bootstrap and let ready replay the
+        // latest generation, including edits made while navigation is pending.
+        if (frame.getAttribute('srcdoc') === lazySrcDocTransport) {
+          frame.srcdoc = lazySrcDocTransport;
+        } else if (persistentSrcDocTransportUrl && frame.getAttribute('src') === persistentSrcDocTransportUrl) {
+          frame.src = persistentSrcDocTransportUrl;
+        } else return;
+        setSrcDocShellReady(false);
+        return;
+      }
       if (data?.type !== 'od:srcdoc-transport-ready') return;
       setSrcDocShellReady(true);
       // A persistent shell reloads itself when authored code calls
@@ -11999,7 +12021,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [workspaceActive]);
+  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, workspaceActive]);
   // A frame `load` only proves that some document finished loading. It cannot
   // distinguish the lazy shell from the real artifact written into that shell,
   // and a prewarmed real artifact may have loaded before Edit is activated.
@@ -18677,91 +18699,12 @@ function AudioViewer({
   );
 }
 
-type SvgViewerMode = 'preview' | 'source';
-
-interface SvgViewerProps {
-  projectId: string;
-  file: ProjectFile;
-  initialMode?: SvgViewerMode;
-  initialSource?: string | null | undefined;
-}
-
-export function SvgViewer({
-  projectId,
-  file,
-  initialMode = 'preview',
-  initialSource,
-}: SvgViewerProps) {
-  const t = useT();
+export function SvgViewer(props: SvgViewerProps) {
   const { workspaceContext } = useProjectCollabContext();
-  const [mode, setMode] = useState<SvgViewerMode>(initialMode);
-  const [source, setSource] = useState<string | null>(initialSource ?? null);
-  const [loadingSource, setLoadingSource] = useState(false);
-  const [sourceError, setSourceError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const url = appendResourceQuery(
-    projectFileUrl(projectId, file.name, workspaceContext),
-    `v=${Math.round(file.mtime)}&r=${reloadKey}`,
-  );
-
-  useEffect(() => {
-    if (mode !== 'source') return;
-    if (initialSource !== undefined && reloadKey === 0) return;
-    let cancelled = false;
-    setLoadingSource(true);
-    setSourceError(false);
-    void fetchProjectFileText(projectId, file.name, {
-      cache: 'no-store',
-      cacheBustKey: `${Math.round(file.mtime)}-${reloadKey}`,
-      workspaceContext,
-    }).then((next) => {
-      if (cancelled) return;
-      if (next === null) {
-        setSource('');
-        setSourceError(true);
-      } else {
-        setSource(next);
-      }
-      setLoadingSource(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    projectId,
-    file.name,
-    file.mtime,
-    initialSource,
-    mode,
-    reloadKey,
-    workspaceContext,
-  ]);
-
-  return (
-    <div className="viewer svg-viewer">
-      <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
-        <div className="viewer-toolbar-left">
-          <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode} onChange={setMode}
-            options={[
-              { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
-              { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
-            ]} />
-        </div>
-        <FileActions projectId={projectId} file={file} />
-      </div>
-      <div className={`viewer-body ${mode === 'preview' ? 'image-body' : ''}`}>
-        {mode === 'preview' ? (
-          <img alt={file.name} src={url} />
-        ) : loadingSource ? (
-          <div className="viewer-empty">{t('fileViewer.loading')}</div>
-        ) : sourceError ? (
-          <div className="viewer-empty">{t('fileViewer.previewUnavailable')}</div>
-        ) : (
-          <pre className="viewer-source">{source ?? ''}</pre>
-        )}
-      </div>
-    </div>
-  );
+  const readOnly = props.viewerOnly || workspaceContext?.role === 'guest';
+  return <SvgViewerPanel {...props} viewerOnly={readOnly}
+    key={JSON.stringify([props.projectId, props.file.name, workspaceIdentityCacheKey(workspaceContext)])}
+    actions={!readOnly && <FileActions projectId={props.projectId} file={props.file} />} />;
 }
 
 // Read-only fallback viewer for `text` / `code` files (JSON tokens, configs,

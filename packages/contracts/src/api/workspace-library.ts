@@ -31,7 +31,7 @@ export interface WorkspaceLibraryMaterial {
   permissions: WorkspaceLibraryPermissions;
 }
 export interface WorkspaceLibraryListResponse { items: WorkspaceLibraryMaterial[] }
-export interface WorkspaceLibraryRevisionRequest { content: string }
+export interface WorkspaceLibraryRevisionRequest { content: string; taskId?: string }
 export interface WorkspaceLibraryRevisionResponse { item: WorkspaceLibraryMaterial }
 export interface WorkspaceLibraryRevisionDraftRequest { workspaceId: string; conversationId: string }
 export interface WorkspaceLibraryRevisionDraftResponse { content: string }

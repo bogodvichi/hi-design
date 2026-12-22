@@ -7,7 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import chokidar, { type FSWatcher } from 'chokidar';
 
-import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from './artifact-output-dirs.js';
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, isCompiledArtifactReceiptFile } from './artifact-output-dirs.js';
 import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
 import { writebackProtectedRunnerDigest } from './services/git-runner-writeback.js';
 
@@ -63,7 +63,9 @@ function pathKey(value: string): string {
 
 function isIgnoredSegment(segment: string): boolean {
   const normalized = segment.toLowerCase();
-  return SYNC_IGNORED_DIRECTORY_NAMES.has(normalized) || isIgnoredProjectDirName(normalized);
+  return SYNC_IGNORED_DIRECTORY_NAMES.has(normalized)
+    || isIgnoredProjectDirName(normalized)
+    || isCompiledArtifactReceiptFile(normalized);
 }
 
 function relativePath(root: string, target: string): string | null {

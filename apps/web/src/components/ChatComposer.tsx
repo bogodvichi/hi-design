@@ -313,6 +313,7 @@ interface Props {
 // push text into the composer without owning its draft state.
 export interface ChatComposerDraftOptions {
   entryFrom?: ChatAnalyticsEntryFrom;
+  append?: boolean;
 }
 
 /** Which of the two standalone quick-pill popovers is open, if either. */
@@ -1278,6 +1279,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       ref,
       () => ({
         setDraft: (text: string, options?: ChatComposerDraftOptions) => {
+          if (options?.append && draftRef.current) text = draftRef.current + '\n' + text;
+          draftRef.current = text;
           pendingEntryFromRef.current = options?.entryFrom ?? null;
           setDraft(text);
           editorRef.current?.setText(text);

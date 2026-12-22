@@ -26,6 +26,9 @@ export interface DeveloperToolsMenuProps {
   conversationId: string;
   /** Confirmed Vue projects are treated as preview/build capable without waiting for discovery. */
   assumedCapabilities?: boolean;
+  gitLinked?: boolean;
+  fileNames?: ReadonlySet<string>;
+  readProjectText?: (name: string) => Promise<string | null>;
   workspaceContext?: WorkspaceCollabContext | null;
   refreshKey?: string;
   disabled?: boolean;
@@ -86,6 +89,32 @@ function PanelDetail({ message, error }: { message: string; error?: boolean }) {
     <RemixIcon className={styles.detailIcon} name="error-warning-line" size={15} />
     <span className={styles.detailText}>{message}</span>
   </p>;
+}
+
+// Preview-only capabilities also cover real projects. Keep the entry if the
+// available files or launch configuration don't establish a static page.
+async function isPlainStaticHtml(files: ReadonlySet<string>, read: NonNullable<DeveloperToolsMenuProps['readProjectText']>) {
+  const entries: string[] = [];
+  let hasScripts = false;
+  for (const name of files) {
+    if (/(^|\/)(package\.json|angular\.json|[^/]+\.config\.js|(?:dist|build|output|preview-dist|\.output)\/index\.html)$/i.test(name)) return false;
+    if (!/\.(?:html?|css|js|json|map|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp[34]|webm|wav|md|txt|csv|pdf)$/i.test(name)) return false;
+    if (/(^|\/)index\.html$/.test(name)) entries.push(name);
+    if (/\.js$/i.test(name)) hasScripts = true;
+  }
+  if (!entries.length) return false;
+  if (files.has('preview.config.json')) {
+    const config = JSON.parse(await read('preview.config.json') ?? 'null');
+    if (config?.static !== true || 'command' in config || 'args' in config) return false;
+  }
+  // Local module entry points can be preview-only even without a package manifest.
+  if (hasScripts) {
+    for (const entry of entries) {
+      const html = await read(entry);
+      if (!html || /<script\b[^>]*\btype\s*=\s*["']?module\b/i.test(html)) return false;
+    }
+  }
+  return true;
 }
 
 /** Mount with a conversation/authority key; late responses cannot affect another conversation. */
@@ -290,7 +319,21 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build.start');
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
   const showBuild = canBuild || building || Boolean(artifactFile);
-  const hasActions = showPreview || showBuild;
+  const { readProjectText } = props;
+  const localFiles = props.gitLinked === false ? props.fileNames : undefined;
+  const previewOnly = !assumed && capabilities?.preview && !capabilities.build && !capabilities.service && !detecting;
+  const [staticFiles, setStaticFiles] = useState<ReadonlySet<string>>();
+  useEffect(() => {
+    if (!previewOnly || !localFiles || !readProjectText) return;
+    let cancelled = false;
+    void isPlainStaticHtml(localFiles, readProjectText).catch(() => false).then(plain => {
+      if (!cancelled) setStaticFiles(plain ? localFiles : undefined);
+    });
+    return () => { cancelled = true; };
+  }, [previewOnly, localFiles, readProjectText]);
+  const hideStatic = previewOnly && localFiles && staticFiles === localFiles && preview?.state === 'stopped'
+    && !busy.preview && !preparingPreview && !showBuild;
+  const hasActions = !hideStatic && (showPreview || showBuild);
   useEffect(() => {
     if (!hasActions || detecting) setOpen(false);
   }, [detecting, hasActions]);

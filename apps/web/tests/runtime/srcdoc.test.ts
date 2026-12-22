@@ -220,6 +220,31 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain('message.bodyChildCount = document.body ? document.body.children.length : 0');
   });
 
+  it('acknowledges duplicate activations and requests a fresh global for edited scripts', () => {
+    const parent = { postMessage: vi.fn() };
+    const dom = new JSDOM(buildSrcdoc('<body><main>Ready</main><script>const offlineResponses = {};</script></body>', {
+      transportActivationGeneration: 'first',
+    }), {
+      runScripts: 'dangerously',
+      beforeParse(window) { Object.defineProperty(window, 'parent', { value: parent }); },
+    });
+    const write = vi.spyOn(dom.window.document, 'write').mockImplementation(() => {});
+    const activate = (generation: string) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: { type: 'od:srcdoc-transport-activate', generation, html: '<script>const offlineResponses = {};</script>' },
+    }));
+    parent.postMessage.mockClear();
+    activate('first');
+    expect(parent.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:srcdoc-transport-activated', generation: 'first',
+    }), '*');
+    activate('edited');
+    expect(parent.postMessage).toHaveBeenCalledWith({
+      type: 'od:srcdoc-transport-reset', generation: 'edited',
+    }, '*');
+    expect(write).not.toHaveBeenCalled();
+    dom.window.close();
+  });
+
   it('keeps parser completion latched after authored code removes the completed body', async () => {
     const messages: Array<Record<string, unknown>> = [];
     const generation = 'generation-remove-body';

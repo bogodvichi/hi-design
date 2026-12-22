@@ -55,7 +55,7 @@ import {
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
 import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
-import { navigate } from '../../src/router';
+import { navigate, prepareForHostReload } from '../../src/router';
 
 describe('settleManualEditExit', () => {
   it.each([
@@ -2236,7 +2236,7 @@ describe('FileWorkspace launcher tab creation', () => {
     )).toHaveLength(1);
   });
 
-  it('waits for the active inline edit before navigating away from the project', async () => {
+  it.each(['navigate', 'reload'])('waits for the active inline edit before leaving the project via %s', async (action) => {
     const alpha = workspaceFile('alpha.html');
     mockedFetchProjectFileText.mockResolvedValue(
       '<html><body><p data-od-id="copy">alpha.html</p></body></html>',
@@ -2278,8 +2278,10 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(window.dispatchEvent(beforeUnload)).toBe(false);
     expect(beforeUnload.defaultPrevented).toBe(true);
 
-    navigate({ kind: 'home', view: 'projects' });
+    const reload = action === 'reload' ? prepareForHostReload() : null;
+    if (!reload) navigate({ kind: 'home', view: 'projects' });
     expect(window.location.pathname).toBe('/projects/project-1');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
 
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -2293,7 +2295,15 @@ describe('FileWorkspace launcher tab creation', () => {
         },
       }));
     });
-    await waitFor(() => expect(window.location.pathname).toBe('/projects'));
+    if (reload) {
+      await act(async () => {
+        expect(await reload).toBe('ready');
+        expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+      });
+      expect(window.location.pathname).toBe('/projects/project-1');
+    } else {
+      await waitFor(() => expect(window.location.pathname).toBe('/projects'));
+    }
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
   });
 

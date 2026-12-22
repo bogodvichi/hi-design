@@ -16,7 +16,7 @@ function workspace(type: 'team' | 'personal' = 'team'): WorkspaceCollabContext {
   return workspaceContextFromDirectoryItem({ workspaceId: `capture-${++sequence}`, workspaceName: 'Design', workspaceType: type, workspaceMemberId: 'member-1', role: 'member', memberStatus: 'active', lifecycleState: 'active', isDefaultTeam: false });
 }
 function Harness({ context, files = ['design.png'] }: { context: WorkspaceCollabContext; files?: string[] }) {
-  const capture = useWorkspaceLibraryCapture(context, { taskId: 'task-1', conversationId: 'conversation-1' });
+  const capture = useWorkspaceLibraryCapture(context, 'team', { taskId: 'task-1', conversationId: 'conversation-1' });
   return <>{capture.available && <><button disabled={capture.importing} onClick={() => void capture.importTaskFiles('task-1', files)}>Capture files</button><button onClick={capture.createRevision}>Create revision</button></>}{capture.dialog}</>;
 }
 function view(context: WorkspaceCollabContext, files?: string[]) { return <I18nProvider initial="en"><Harness context={context} files={files} /></I18nProvider>; }
@@ -53,7 +53,7 @@ describe('project library capture shortcuts', () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ item: { id: 'revision-log', pinned: true } }));
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1]?.[1]?.body))).toEqual({ content: '已调整导航布局，确认间距' });
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1]?.[1]?.body))).toEqual({ content: '已调整导航布局，确认间距', taskId: 'task-1' });
   });
 
   it('retains manual content on generation failure, enforces the length limit and aborts on close', async () => {
@@ -92,7 +92,7 @@ describe('project library capture shortcuts', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     }
     expect(saved).toEqual(['First decision', 'Second decision']);
-    expect(fetch).toHaveBeenCalledWith(`/api/hdw/api/workspaces/${context.workspaceId}/library/revisions`, expect.objectContaining({ method: 'POST', body: JSON.stringify({ content: 'Second decision' }) }));
+    expect(fetch).toHaveBeenCalledWith(`/api/hdw/api/workspaces/${context.workspaceId}/library/revisions`, expect.objectContaining({ method: 'POST', body: JSON.stringify({ content: 'Second decision', taskId: 'task-1' }) }));
     const records = readLibrarySession(JSON.stringify([identity.account, context.workspaceId]));
     expect(records).toHaveLength(1);
     expect(records[0]?.pinned).toBe(true);
@@ -130,7 +130,9 @@ describe('project library capture shortcuts', () => {
   });
 
   it('does not expose project revision or library capture in personal tasks', () => {
-    render(view(workspace('personal')));
+    const ui = render(view(workspace('personal')));
+    expect(screen.queryByRole('button')).toBeNull();
+    ui.rerender(view({ ...workspace(), isDefaultTeam: true }));
     expect(screen.queryByRole('button', { name: 'Create revision' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Capture files' })).toBeNull();
   });

@@ -100,11 +100,13 @@
 .projectPanel {
   --picker-content-padding: 12px;
   container-type: inline-size;
+  max-height: min(328px, var(--picker-available-height, 100dvh));
   padding-inline: 0;
 }
 .projectPanel > .searchWrap,
 .projectPanel > .divider,
 .projectPanel > .item {
+  flex-shrink: 0;
   margin-inline: var(--picker-content-padding);
 }
 .projectPanel > .item {
@@ -148,7 +150,7 @@
   appearance: none;
 }
 .spaceList {
-  max-height: min(202px, 36vh);
+  min-height: 0;
   padding-inline-start: var(--picker-content-padding);
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -526,8 +526,8 @@ export function DesignFilesPanel({
   navState,
   onNavStateChange,
 }: Props) {
-  const { workspaceContext } = useProjectCollabContext();
-  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
+  const { workspaceContext, taskVisibility } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, taskVisibility);
   const t = useT();
   useProjectCoverRefresh();
   const analytics = useAnalytics();

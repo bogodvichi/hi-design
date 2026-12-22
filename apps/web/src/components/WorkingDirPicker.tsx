@@ -112,7 +112,7 @@ export function WorkingDirPicker({
         data-folder-linked={(compact && !!selectedFolder) || undefined}
         data-icon-only={iconOnly || undefined}
         clearAction={workingDir && onClear ? {
-          label: t('homeWorkingDir.clear'),
+          label: t('homeWorkingDir.unlink'),
           onClear: clearSelectedFolder,
         } : undefined}
         onClick={() =>
@@ -148,7 +148,7 @@ export function WorkingDirPicker({
             }}
           >
             <Icon name="folder" size={16} className={styles.itemIcon} />
-            <span>{workingDir && !compact ? t('homeWorkingDir.replace') : t('homeWorkingDir.pick')}</span>
+            <span>{workingDir ? t('homeWorkingDir.replace') : t('homeWorkingDir.pick')}</span>
           </button>
 
           <div
@@ -209,7 +209,7 @@ export function WorkingDirPicker({
               onClick={clearSelectedFolder}
             >
               <Icon name="close" size={16} className={styles.itemIcon} />
-              <span>{t('homeWorkingDir.clear')}</span>
+              <span>{t('homeWorkingDir.unlink')}</span>
             </button>
           ) : null}
         </div>

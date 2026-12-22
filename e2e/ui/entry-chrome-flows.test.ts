@@ -1352,7 +1352,7 @@ test('[P0] @critical clearing the home working directory removes linked dirs fro
   const folderIconBounds = await folderIcon.boundingBox();
   expect(folderIconBounds).not.toBeNull();
   await folderTrigger.getByText('Dashboard-UI-Liquid-Glass').hover();
-  const clearFolder = page.getByRole('button', { name: 'Stop reading this folder' });
+  const clearFolder = page.getByRole('button', { name: 'Unlink folder' });
   await expect(clearFolder).toHaveCSS('opacity', '1');
   await expect.poll(() => clearFolder.locator('svg').boundingBox()).toEqual(folderIconBounds);
   await clearFolder.click();

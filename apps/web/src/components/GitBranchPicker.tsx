@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ProjectDefaultGitBranch,
   WorkspaceCollabContext,
@@ -6,9 +6,11 @@ import type {
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
+import { useComposerPickerPanel } from './useComposerPickerPanel';
 import { CreateGitRepositoryDialog, GIT_REPOSITORY_OPTIONS_CHANGED } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
+import picker from './WorkingDirPicker.module.css';
 
 interface Props {
   /** Currently selected default branch, or null to show the default label. */
@@ -249,62 +251,23 @@ async function fetchGitRefGroups(
   return Array.from(groups.values());
 }
 
-/** "https://host/owner/repo(.git)" -> "owner / repo"; URL otherwise. */
-function repositoryName(repositoryUrl: string): string {
-  const input = repositoryUrl.trim();
-  if (!input) return '';
-  let normalized = input;
-  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
-  const scpHost = scpLikeMatch?.[2];
-  const scpPath = scpLikeMatch?.[3];
-  if (input.startsWith('ssh://')) {
-    normalized = input.replace(/^ssh:\/\//i, 'https://');
-  } else if (scpHost && scpPath?.includes('/')) {
-    normalized = `https://${scpHost}/${scpPath}`;
-  }
+function repositoryDisplay(input: string) {
+  // Convert Git's scp-like syntax before parsing the full namespace.
+  const address = input.trim();
+  const normalized = address.includes('://')
+    ? address
+    : address.replace(/^(?:[^/@\s]+@)?([^/:@\s]+):/, 'ssh://$1/');
   try {
     const url = new URL(normalized);
-    const pathParts = url.pathname.split('/').filter(Boolean);
-    if (pathParts.length >= 2) {
-      return `${pathParts.at(-2)} / ${pathParts.at(-1)!.replace(/\.git$/i, '')}`;
-    }
+    const parts = url.pathname.split('/').filter(Boolean);
+    const name = parts.pop()?.replace(/\.git$/i, '') || url.hostname;
+    const prefix = url.hostname.replace(/^www\./, '').split('.')[0] ?? '';
+    const service = prefix === 'github' ? 'GitHub' : prefix === 'gitlab' ? 'GitLab'
+      : prefix.charAt(0).toUpperCase() + prefix.slice(1);
+    return { name, namespace: parts.join('/'), service };
   } catch {
-    // Unparseable URL — fall through to the raw value below.
+    return { name: address, namespace: '', service: '' };
   }
-  return input;
-}
-
-/** "https://iris.example.com/..." -> "iris"; SSH URLs are normalized first. */
-function repositoryHost(repositoryUrl: string): string | null {
-  const input = repositoryUrl.trim();
-  if (!input) return null;
-  let normalized = input;
-  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
-  const scpHost = scpLikeMatch?.[2];
-  const scpPath = scpLikeMatch?.[3];
-  if (input.startsWith('ssh://')) {
-    normalized = input.replace(/^ssh:\/\//i, 'https://');
-  } else if (scpHost && scpPath?.includes('/')) {
-    normalized = `https://${scpHost}/${scpPath}`;
-  }
-  try {
-    return new URL(normalized).hostname || null;
-  } catch {
-    return null;
-  }
-}
-
-function pastelHostTag(host: string): CSSProperties {
-  let hash = 0;
-  for (let index = 0; index < host.length; index += 1) {
-    hash = (hash * 31 + host.charCodeAt(index)) % 360;
-  }
-  const hue = hash;
-  return {
-    backgroundColor: `hsl(${hue} 72% 93%)`,
-    borderColor: `hsl(${hue} 42% 82%)`,
-    color: `hsl(${hue} 38% 31%)`,
-  };
 }
 
 /**
@@ -332,11 +295,15 @@ export function GitBranchPicker({
 }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [actionsOpen, setActionsOpen] = useState(false);
   const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
   const [reposScopeKey, setReposScopeKey] = useState<string | null>(null);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const repoNameRef = useRef<HTMLSpanElement>(null);
+  const branchNameRef = useRef<HTMLElement>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
 
@@ -356,7 +323,8 @@ export function GitBranchPicker({
       setActionsOpen(false);
     }
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !createOpen) {
+      if (event.key === 'Escape' && !createOpen && !event.isComposing) {
+        triggerRef.current?.focus();
         setOpen(false);
         setActionsOpen(false);
       }
@@ -413,15 +381,33 @@ export function GitBranchPicker({
       ...(gitRefId ? { gitRefId } : {}),
     });
     setOpen(false);
+    triggerRef.current?.focus();
   }
 
   function clearSelectedBranch() {
+    triggerRef.current?.focus();
     onChange(null);
     setOpen(false);
   }
 
   const canClear = value !== null && !readOnly;
-  const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
+  const selectedName = value && repositoryDisplay(value.repositoryUrl).name;
+  // Measure on entry so the tooltip reflects the current composer width.
+  function updateTriggerTooltip() {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const truncated = [repoNameRef.current, branchNameRef.current].some(
+      label => label && label.scrollWidth > label.clientWidth,
+    );
+    if (value && truncated) {
+      trigger.dataset.tooltip = [selectedName, value.branch].join(' / ');
+    } else if (canClear) {
+      trigger.dataset.tooltip = t('homeGitBranch.change');
+    } else {
+      delete trigger.dataset.tooltip;
+    }
+  }
+
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
   // Never let a result from the previous project leak into the current scope,
   // and do not inject the previous project's bound branch while the new refs
@@ -431,6 +417,21 @@ export function GitBranchPicker({
     ? null
     : withSelectedBranchOption(value, visibleRepos);
   const panelOpen = open && !createOpen && !readOnly;
+  const panelRef = useComposerPickerPanel(wrapRef, panelOpen, placement);
+
+  const search = query.trim().toLowerCase();
+  const results = panelOpen && reposWithOptions ? reposWithOptions.flatMap(repo => {
+    const display = repositoryDisplay(repo.repositoryUrl);
+    const matchesRepo = [display.namespace, display.name].join('/').toLowerCase().includes(search);
+    const options = matchesRepo ? repo.configuredBranches
+      : repo.configuredBranches.filter(branch => branch.toLowerCase().includes(search));
+    return matchesRepo || options.length ? [{ repo, display, options }] : [];
+  }) : [];
+
+  useEffect(() => {
+    setQuery('');
+  }, [panelOpen, repositoryScopeKey]);
+
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
   const triggerControlsActions = readOnly
     && showGitActions && Boolean(value);
@@ -443,14 +444,16 @@ export function GitBranchPicker({
       data-testid="git-branch-picker"
     >
       <ComposerPickerTrigger
+        triggerRef={triggerRef}
         icon="fork"
         iconClassName={styles.triggerIcon}
         className={`git-branch-picker-trigger ${styles.trigger} od-tooltip`}
         data-testid="git-branch-trigger"
         aria-expanded={triggerControlsActions ? actionsPanelOpen : panelOpen}
-        aria-label={t('homeGitBranch.trigger')}
+        aria-label={value ? [t('homeGitBranch.trigger'), selectedName, value.branch].join(' / ') : t('homeGitBranch.trigger')}
         title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
-        data-tooltip={canClear ? t('homeGitBranch.change') : undefined}
+        onPointerOver={updateTriggerTooltip}
+        onFocus={updateTriggerTooltip}
         clearAction={canClear ? {
           label: t('homeGitBranch.clear'),
           onClear: clearSelectedBranch,
@@ -466,7 +469,13 @@ export function GitBranchPicker({
         }}
       >
         <span className={`git-branch-picker-label ${styles.triggerLabel}`}>
-          {triggerLabel}
+          {value ? (
+            <>
+              <span ref={repoNameRef} className={styles.triggerRepo}>{selectedName}</span>
+              <span> / </span>
+              <strong ref={branchNameRef} className={styles.triggerBranch}>{value.branch}</strong>
+            </>
+          ) : t('homeGitBranch.trigger')}
         </span>
         {actionsBusy ? (
           <Icon
@@ -553,102 +562,105 @@ export function GitBranchPicker({
 
       {panelOpen ? (
         <div
-          className={`${styles.panel}${placement === 'up' ? ` ${styles.panelUp}` : ''}`}
-          role="menu"
+          ref={panelRef}
+          className={`${picker.panel} ${picker.projectPanel} ${styles.panel}${placement === 'up' ? ` ${picker.panelUp}` : ''}`}
+          role="dialog"
           aria-label={t('homeGitBranch.trigger')}
           data-testid="git-branch-panel"
           data-placement={placement}
         >
-          {!readOnly ? (
-            <div className={styles.repoList}>
-              {visibleRepos === null ? (
-                <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
-              ) : reposWithOptions?.length === 0 ? (
-                <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
-              ) : (
-                reposWithOptions?.map((repo) => {
-                  const options = repo.configuredBranches;
-                  const host = repositoryHost(repo.repositoryUrl);
-                  return (
-                    <div
-                      key={repo.key}
-                      className={styles.repoGroup}
-                      data-testid="git-branch-repo-group"
-                    >
-                      <div className={styles.repoHeader} title={repo.repositoryUrl}>
-                        <span className={styles.repoName}>
-                          {repositoryName(repo.repositoryUrl)}
-                        </span>
-                        {host ? (
-                          <span
-                            className={styles.repoHost}
-                            style={pastelHostTag(host)}
-                          >
-                            {host}
-                          </span>
-                        ) : null}
-                      </div>
-                      {options.length === 0 ? (
-                        <div className={styles.empty}>
-                          {t('homeGitBranch.branchesEmpty')}
-                        </div>
-                      ) : (
-                        options.map((branch) => {
-                          const isSelected = selectedRepositoryKey === repo.key
-                            && value?.branch === branch;
-                          return (
-                            <button
-                              key={branch}
-                              type="button"
-                              role="menuitem"
-                              className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
-                              aria-current={isSelected ? 'true' : undefined}
-                              data-testid="git-branch-item"
-                              title={branch}
-                              onClick={() => selectBranch(repo, branch)}
-                            >
-                              <Icon name="fork" size={16} className={styles.itemIcon} />
-                              <span className={styles.itemLabel}>{branch}</span>
-                              {isSelected ? (
-                                <Icon name="check" size={16} className={styles.itemActiveIcon} />
-                              ) : null}
-                            </button>
-                          );
-                        })
+          <div className={picker.searchWrap}>
+            <Icon name="search" size={16} className={picker.searchIcon} />
+            <input
+              type="search"
+              className={picker.searchInput}
+              aria-label={t('homeGitBranch.search')}
+              placeholder={t('homeGitBranch.search')}
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') event.preventDefault();
+              }}
+            />
+          </div>
+          <div className={picker.divider} role="separator" />
+          <div className={picker.spaceList}>
+            {visibleRepos === null ? (
+              <div className={picker.empty}>{t('homeGitBranch.reposLoading')}</div>
+            ) : reposWithOptions?.length === 0 ? (
+              <div className={picker.empty}>{t('homeGitBranch.reposEmpty')}</div>
+            ) : results.length === 0 ? (
+              <div className={picker.empty} role="status">{t('homeGitBranch.noMatches')}</div>
+            ) : (
+              results.map(({ repo, display, options }) => {
+                return (
+                  <div
+                    key={repo.key}
+                    className={styles.repoGroup}
+                    data-testid="git-branch-repo-group"
+                  >
+                    <div className={styles.repoHeader} title={repo.repositoryUrl}>
+                      {display.namespace && (
+                        <>
+                          <span className={styles.namespace}>{display.namespace}</span>
+                          <span>/</span>
+                        </>
                       )}
+                      <strong className={styles.repoName}>{display.name}</strong>
+                      {display.service && <span className={styles.repoHost}>{display.service}</span>}
                     </div>
-                  );
-                })
-              )}
-            </div>
-          ) : null}
-
-          {!readOnly ? (
-            <>
-              <div className={styles.divider} aria-hidden />
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                data-testid="git-branch-configure"
-                onClick={() => setCreateOpen(true)}
-              >
-                <Icon name="plus" size={16} className={styles.itemIcon} />
-                <span className={styles.itemLabel}>{t('homeGitBranch.configure')}</span>
-              </button>
-              {value ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-clear"
-                  onClick={clearSelectedBranch}
-                >
-                  <Icon name="close" size={16} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
-                </button>
-              ) : null}
-            </>
+                    {options.length === 0 ? (
+                      <div className={picker.empty}>
+                        {t('homeGitBranch.branchesEmpty')}
+                      </div>
+                    ) : (
+                      options.map((branch) => {
+                        const isSelected = selectedRepositoryKey === repo.key
+                          && value?.branch === branch;
+                        return (
+                          <button
+                            key={branch}
+                            type="button"
+                            className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
+                            aria-current={isSelected ? 'true' : undefined}
+                            data-testid="git-branch-item"
+                            title={branch}
+                            onClick={() => selectBranch(repo, branch)}
+                          >
+                            <Icon name="fork" size={16} className={styles.itemIcon} />
+                            <span className={styles.itemLabel}>{branch}</span>
+                            {isSelected ? (
+                              <Icon name="check" size={16} className={styles.itemActiveIcon} />
+                            ) : null}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <div className={picker.divider} role="separator" />
+          <button
+            type="button"
+            className={picker.item}
+            data-testid="git-branch-configure"
+            onClick={() => setCreateOpen(true)}
+          >
+            <Icon name="plus" size={16} className={picker.itemIcon} />
+            <span>{t('homeGitBranch.addRepository')}</span>
+          </button>
+          {canClear ? (
+            <button
+              type="button"
+              className={picker.item}
+              data-testid="git-branch-stop-repository"
+              onClick={clearSelectedBranch}
+            >
+              <Icon name="close" size={16} className={picker.itemIcon} />
+              <span>{t('homeGitBranch.stopRepository')}</span>
+            </button>
           ) : null}
         </div>
       ) : null}

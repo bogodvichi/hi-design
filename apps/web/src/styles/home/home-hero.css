@@ -1182,7 +1182,6 @@
   opacity: 0.85;
 }
 .home-hero__workdir-row .project-location-picker-label,
-.home-hero__workdir-row .home-hero__git-branch-picker .git-branch-picker-label,
 .home-hero__workdir-row [data-folder-linked] .working-dir-picker-label {
   max-width: min(160px, 26vw);
 }

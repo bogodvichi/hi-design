@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import type { TaskBrowserCommand } from '@open-design/contracts';
 import { findBrowserExecutables } from '../../src/browser-sessions.js';
 import { openPrivateBrowser } from '../../src/browser/private-browser.js';
-import { createTaskBrowserService } from '../../src/browser/task-browser.js';
+import { createTaskBrowserService, parseTaskBrowserCommand } from '../../src/browser/task-browser.js';
 
 const page = `<!doctype html><title>Browser fixture</title>
 <input id="search" value="old value" disabled><button id="hint">Hint</button><output id="result"></output>
@@ -114,3 +114,24 @@ it.runIf(process.env.OD_TEST_SYSTEM_BROWSER === '1' && process.platform === 'win
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.runIf(process.env.OD_TEST_SYSTEM_BROWSER === '1')('opens runner HTML with local assets but blocks scripts outside preview-dist', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runner-browser-'));
+  const service = createTaskBrowserService(join(root, 'profiles'));
+  try {
+    const file = 'preview-dist/index.html';
+    await mkdir(join(root, 'preview-dist'));
+    await writeFile(join(root, file), '<script src="./app.js"></script><script src="../outside.js"></script>');
+    await writeFile(join(root, 'preview-dist/app.js'), 'window.loaded = true');
+    await writeFile(join(root, 'outside.js'), 'window.escaped = true');
+    const target = { kind: 'runner-file', file, buildId: 'current' } as const;
+    const result = await service.execute('run', root, parseTaskBrowserCommand({ operation: 'open', target }));
+    expect(result.url).toMatch(/^file:/);
+    await service.execute('run', root, { operation: 'waitFor', selector: 'body', state: 'attached' });
+    expect((await service.execute('run', root, { operation: 'evaluate', expression: '[!!window.loaded, !!window.escaped]' })).value)
+      .toEqual([true, false]);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);

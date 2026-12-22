@@ -69,6 +69,8 @@ describe('git runtime sync', () => {
     await writeFile(path.join(taskRoot, '.github', 'workflows', 'ci.yml'), 'ci\n', 'utf8');
     await writeFile(path.join(taskRoot, 'dist', 'old.txt'), 'old\n', 'utf8');
     await writeFile(path.join(taskRoot, '.od-process', 'state.json'), '{}\n', 'utf8');
+    await writeFile(path.join(taskRoot, '.od-compiled-artifacts.json'), '{}\n', 'utf8');
+    await writeFile(path.join(taskRoot, '.od-compiled-artifacts.json.build.tmp'), '{}\n', 'utf8');
     await writeFile(path.join(taskRoot, 'node_modules', 'pkg', 'index.js'), 'module\n', 'utf8');
 
     const sync = makeSync();
@@ -78,6 +80,8 @@ describe('git runtime sync', () => {
     expect(await readFile(path.join(runtimeRoot, '.github', 'workflows', 'ci.yml'), 'utf8')).toBe('ci\n');
     expect(await exists(path.join(runtimeRoot, 'dist'))).toBe(false);
     expect(await exists(path.join(runtimeRoot, '.od-process'))).toBe(false);
+    expect(await exists(path.join(runtimeRoot, '.od-compiled-artifacts.json'))).toBe(false);
+    expect(await exists(path.join(runtimeRoot, '.od-compiled-artifacts.json.build.tmp'))).toBe(false);
     expect(await exists(path.join(runtimeRoot, 'node_modules'))).toBe(false);
 
     await writeFile(path.join(taskRoot, 'src', 'b.txt'), 'b\n', 'utf8');

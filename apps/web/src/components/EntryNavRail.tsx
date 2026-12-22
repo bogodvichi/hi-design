@@ -26,6 +26,7 @@ import { PageRefreshButton } from './PageRefreshButton';
 // personal_byok workspace still has full team features.
 
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -92,7 +93,7 @@ import { useWorkspaceInvalidation } from '../collab/workspace-events';
 import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4-flash';
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
-import { navigate, type EntryHomeView } from '../router';
+import { navigate, prepareForHostReload, type EntryHomeView } from '../router';
 import { notifyWorkspaceDeleted } from '../lib/project-events';
 import { TeamTreeSection } from './TeamTreeSection';
 import { PersonalFuncSection } from './PersonalFuncSection';
@@ -596,7 +597,26 @@ export function EntryTopRightCluster({
   const canOpenDeveloperTools = typeof getOpenDesignHost()?.developerTools?.open === 'function';
   const [developerToolsError, setDeveloperToolsError] = useState<string | null>(null);
   const canForceReload = typeof getOpenDesignHost()?.browser?.forceReload === 'function';
-  const [forceReloadError, setForceReloadError] = useState<string | null>(null);
+  const [forceReloadError, setForceReloadError] = useState<'entry.forceReloadFailed' | 'entry.forceReloadUnsaved' | null>(null);
+  const reloading = useRef(false);
+  const requestForceReload = useCallback(async () => {
+    if (reloading.current) return;
+    reloading.current = true;
+    setForceReloadError(null);
+    try {
+      const status = await prepareForHostReload();
+      if (status === 'superseded') return;
+      if (status === 'blocked') {
+        setForceReloadError('entry.forceReloadUnsaved');
+        return;
+      }
+      const result = await forceReloadHostWindow();
+      if (!result.ok) setForceReloadError('entry.forceReloadFailed');
+    } finally {
+      reloading.current = false;
+    }
+  }, []);
+  useEffect(() => getOpenDesignHost()?.tray?.subscribeForceReload?.(requestForceReload), [requestForceReload]);
   const analytics = useAnalytics();
   const workspaceDimensions = workspaceAnalyticsDimensions(context);
   const clusterRef = useRef<HTMLDivElement | null>(null);
@@ -1071,10 +1091,7 @@ export function EntryTopRightCluster({
                         role="menuitem"
                         onClick={() => {
                           closeAccountMenu();
-                          setForceReloadError(null);
-                          void forceReloadHostWindow().then((result) => {
-                            if (!result.ok) setForceReloadError(result.reason);
-                          });
+                          void requestForceReload();
                         }}
                       >
                         <Icon name="refresh" size={16} /> {t('entry.forceReload')}
@@ -1129,8 +1146,7 @@ export function EntryTopRightCluster({
       ) : null}
       {forceReloadError !== null ? (
         <Toast
-          message={t('entry.forceReloadFailed')}
-          details={forceReloadError}
+          message={t(forceReloadError)}
           tone="error"
           role="alert"
           onDismiss={() => setForceReloadError(null)}

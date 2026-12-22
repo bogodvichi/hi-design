@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { installForceReload } from "../../src/main/force-reload.js";
 
 function fixture() {
-  const contents = { mainFrame: {}, reloadIgnoringCache: vi.fn(), reload: vi.fn() };
+  const contents = Object.assign(new EventEmitter(), { mainFrame: {}, reloadIgnoringCache: vi.fn(), reload: vi.fn() });
   const window = Object.assign(new EventEmitter(), {
     webContents: contents,
     isDestroyed: vi.fn(() => false),
@@ -20,18 +20,32 @@ function fixture() {
 }
 
 describe("native force reload", () => {
-  it("uses Electron's cache-bypassing reload for the main frame only", () => {
+  it("uses Electron's cache-bypassing reload for the main frame only", async () => {
     const f = fixture();
     const reload = f.handlers.get("od:browser:force-reload")!;
     expect(() => reload({ ...f.event, sender: {} } as IpcMainInvokeEvent)).toThrow("main HiDesign frame");
     expect(() => reload({ ...f.event, senderFrame: {} } as IpcMainInvokeEvent)).toThrow("main HiDesign frame");
     expect(f.contents.reloadIgnoringCache).not.toHaveBeenCalled();
-    expect(reload(f.event)).toEqual({ ok: true });
+    const result = reload(f.event);
+    f.contents.emit("did-navigate");
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(f.contents.eventNames()).toHaveLength(0);
     expect(f.contents.reloadIgnoringCache).toHaveBeenCalledOnce();
     expect(f.contents.reload).not.toHaveBeenCalled();
     f.window.isDestroyed.mockReturnValue(true);
     expect(() => reload(f.event)).toThrow("main HiDesign frame");
     expect(f.contents.reloadIgnoringCache).toHaveBeenCalledOnce();
+    f.dispose();
+  });
+
+  it.each(["will-prevent-unload", "did-stop-loading", "destroyed"])("reports %s without overriding an unload guard", async event => {
+    const f = fixture();
+    const result = f.handlers.get("od:browser:force-reload")!(f.event);
+    const preventDefault = vi.fn();
+    f.contents.emit(event, { preventDefault });
+    await expect(result).resolves.toMatchObject({ ok: false });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(f.contents.eventNames()).toHaveLength(0);
     f.dispose();
   });
 

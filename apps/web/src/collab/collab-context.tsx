@@ -12,6 +12,7 @@ export interface CollabContextValue extends ProjectCollab {
   /** Exact persisted scope of the project being rendered. Never shell navigation state. */
   workspaceContext: WorkspaceCollabContext | null;
   workspaceContextLoading: boolean;
+  taskVisibility?: 'personal' | 'team';
   /** Whether project-owned resources may use local or exact Workspace reads.
    * Optional only for standalone consumers; ProjectView always supplies it. */
   projectResourceAuthority?: ProjectResourceAuthority;

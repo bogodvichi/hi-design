@@ -181,6 +181,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       return;
     }
     if (domain === 'workspaceLibrary') {
+      if (action === 'write' && p.workspaceId === personalWorkspace) throw denied(403, 'WORKSPACE_ACCESS_DENIED');
       const actor = await member(username, p.workspaceId, action === 'write');
       const workspace = await k('workspaces').where({ workspace_id: p.workspaceId }).first();
       if (!workspace || workspace.deleted_at || workspace.lifecycle_state === 'deleted' || (action === 'write' && (workspace.lifecycle_state || 'active') !== 'active')) throw denied(403, 'WORKSPACE_ACCESS_DENIED');

@@ -4,9 +4,32 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CustomSelect } from '../../src/components/CustomSelect';
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('CustomSelect', () => {
+  it('anchors a wider menu to the right edge and fits it above the field on small screens', () => {
+    vi.stubGlobal('innerWidth', 640);
+    vi.stubGlobal('innerHeight', 480);
+    render(<CustomSelect ariaLabel="Scaling" value="fit" onChange={vi.fn()} menuMinWidth={352}
+      options={[{ value: 'fit', label: 'Fit', description: 'Keep proportions', icon: <svg/> }]}/>);
+    const trigger = screen.getByRole('combobox');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(400, 400, 216, 36));
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('listbox');
+    expect(menu.style.width).toBe('352px');
+    expect(menu.style.left).toBe('264px');
+    expect(menu.style.bottom).toBe('84px');
+    expect(trigger.textContent).toBe('Fit');
+    expect(trigger.querySelector('.od-select-value svg')).toBeNull();
+    const option = screen.getByRole('option', { name: 'Fit' });
+    expect(option.textContent).toContain('Keep proportions');
+    expect(option.querySelector('.od-select-option-label svg')).toBeTruthy();
+    vi.stubGlobal('innerWidth', 320);
+    fireEvent.resize(window);
+    expect(menu.style.left).toBe('12px');
+    expect(menu.style.width).toBe('296px');
+  });
+
   it('renders the selected label and chooses an option from the portal menu', () => {
     const onChange = vi.fn();
     render(

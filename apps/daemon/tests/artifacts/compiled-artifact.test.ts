@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdtemp, mkdir, readFile, rm, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, mkdir, readFile, rename, rm, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
   declareCompiledArtifactOutput, readCompiledArtifact, readCompiledArtifactStatus, readRunBuildOutput,
@@ -13,6 +13,11 @@ import {
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { createProjectArchiveStream } from '../../src/projects.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: vi.fn(fs.rename), copyFile: vi.fn(fs.copyFile) };
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -306,6 +311,113 @@ it('syncs only the runner preview-dist and leaves other build outputs alone', as
     expect(await syncCompiledArtifactOutputs(runner, root)).toEqual([]);
     expect(await readFile(path.join(root, 'preview-dist/index.html'), 'utf8')).toBe(html);
   } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it.runIf(process.platform === 'win32').each([
+  { previous: false, outcome: 'success' },
+  { previous: true, outcome: 'success' },
+  { previous: true, outcome: 'failure' },
+] as const)('handles Windows rename denial with copy $outcome and previous output $previous', async ({ previous, outcome }) => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-locked-sync-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  const destination = path.join(root, 'preview-dist');
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const denied = Object.assign(new Error('Output directory is locked'), { code: 'EPERM' });
+  try {
+    await mkdir(path.join(runner, 'preview-dist', 'assets'), { recursive: true });
+    await mkdir(root);
+    if (previous) {
+      await mkdir(destination);
+      await writeFile(path.join(destination, 'index.html'), 'previous');
+      await writeFile(path.join(destination, 'old.js'), 'old asset');
+    }
+    await writeFile(path.join(runner, 'preview-dist/index.html'), 'verified');
+    await writeFile(path.join(runner, 'preview-dist/assets/new.js'), 'new asset');
+    vi.mocked(rename).mockImplementation((from, to) => {
+      if (String(to) === destination && /(?:[.]sync-|staged$)/.test(String(from))) return Promise.reject(denied);
+      return fs.rename(from, to);
+    });
+    if (outcome === 'failure') {
+      vi.mocked(copyFile).mockImplementation((from, to, mode) => {
+        if (String(to) === path.join(destination, 'index.html')) return Promise.reject(denied);
+        return fs.copyFile(from, to, mode);
+      });
+      await expect(syncCompiledArtifactOutputs(runner, root)).rejects.toMatchObject({ code: 'EPERM' });
+      expect(await readFile(path.join(destination, 'index.html'), 'utf8')).toBe('previous');
+      expect(await readFile(path.join(destination, 'old.js'), 'utf8')).toBe('old asset');
+      await expect(lstat(path.join(destination, 'assets'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(await syncCompiledArtifactOutputs(runner, root)).toEqual(['preview-dist']);
+      expect(await readFile(path.join(destination, 'index.html'), 'utf8')).toBe('verified');
+      expect(await readFile(path.join(destination, 'assets/new.js'), 'utf8')).toBe('new asset');
+      await expect(lstat(path.join(destination, 'old.js'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  } finally {
+    vi.mocked(rename).mockImplementation(fs.rename);
+    vi.mocked(copyFile).mockImplementation(fs.copyFile);
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === 'win32').each([false, true])('updates a preview-dist that cannot be moved with a copy failure of %s', async failCopy => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-existing-lock-'));
+  const runnerOutput = path.join(parent, 'runner', 'preview-dist');
+  const root = path.join(parent, 'task');
+  const destination = path.join(root, 'preview-dist');
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const denied = Object.assign(new Error('Output is locked'), { code: 'EPERM' });
+  try {
+    await mkdir(path.join(runnerOutput, 'assets'), { recursive: true });
+    await mkdir(path.join(destination, 'assets'), { recursive: true });
+    await writeFile(path.join(destination, 'index.html'), 'previous HTML');
+    await writeFile(path.join(destination, 'assets/app.js'), 'previous asset');
+    await writeFile(path.join(destination, 'assets/stale.js'), 'stale asset');
+    await writeFile(path.join(runnerOutput, 'index.html'), 'new HTML');
+    await writeFile(path.join(runnerOutput, 'assets/app.js'), 'new asset');
+    vi.mocked(rename).mockImplementation((from, to) => {
+      if (String(from) === destination) return Promise.reject(denied);
+      return fs.rename(from, to);
+    });
+    if (failCopy) {
+      vi.mocked(copyFile).mockImplementation(async (from, to, mode) => {
+        if (String(to) === path.join(destination, 'index.html')) {
+          expect(await fs.readFile(path.join(destination, 'assets/app.js'), 'utf8')).toBe('new asset');
+          throw denied;
+        }
+        return fs.copyFile(from, to, mode);
+      });
+    }
+
+    const publish = syncCompiledArtifactOutputs(path.dirname(runnerOutput), root);
+    if (failCopy) {
+      await expect(publish).rejects.toMatchObject({ code: 'EPERM' });
+      expect(await readFile(path.join(destination, 'index.html'), 'utf8')).toBe('previous HTML');
+      expect(await readFile(path.join(destination, 'assets/app.js'), 'utf8')).toBe('previous asset');
+      expect(await readFile(path.join(destination, 'assets/stale.js'), 'utf8')).toBe('stale asset');
+    } else {
+      await expect(publish).resolves.toEqual(['preview-dist']);
+      expect(await readFile(path.join(destination, 'index.html'), 'utf8')).toBe('new HTML');
+      expect(await readFile(path.join(destination, 'assets/app.js'), 'utf8')).toBe('new asset');
+      await expect(lstat(path.join(destination, 'assets/stale.js'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  } finally {
+    vi.mocked(rename).mockImplementation(fs.rename);
+    vi.mocked(copyFile).mockImplementation(fs.copyFile);
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it('retries a temporarily blocked build receipt rename', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-receipt-lock-'));
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  try {
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('Receipt is locked'), { code: 'EPERM' }));
+    const build = await beginCompiledArtifact(root, 'conversation');
+    expect(await readCompiledArtifact(root, 'conversation')).toEqual(build);
+  } finally {
+    vi.mocked(rename).mockImplementation(fs.rename);
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('uses source mtime and ignores output-tree changes for ready builds', async () => {

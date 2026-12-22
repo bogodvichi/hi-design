@@ -28,6 +28,8 @@ interface OfflineCaptureHarness {
   root: string;
   runtime: string;
   token: string;
+  otherToken: string;
+  browser: ReturnType<typeof vi.fn>;
   captureOfflinePage: ReturnType<typeof vi.fn>;
   post: (body: unknown, token?: string) => Promise<Response>;
   stop: () => Promise<void>;
@@ -65,6 +67,7 @@ async function startHarness(options: { linked: boolean; service: boolean; previe
 
   const registry = new ToolTokenRegistry();
   const grant = registry.mint({ runId: 'run', projectId: 'task' });
+  const browser = vi.fn(async () => ({ state: 'open' }));
   const captureOfflinePage = vi.fn(async (_url: string) => ({
     html: Buffer.from(offlineHtml, 'utf8'), inlined: 3, skipped: ['https://cdn.example.com/font.woff2'],
   }));
@@ -80,9 +83,9 @@ async function startHarness(options: { linked: boolean; service: boolean; previe
     developerTools: service, authorizeProjectRequest: async () => true,
     observePreviewPage: async () => ({ state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok' }),
     capturePreviewPage: async () => null, captureOfflinePage,
-    taskBrowser: { execute: async () => ({ state: 'unavailable' as const, message: 'No browser' }) },
+    taskBrowser: { execute: browser },
     authorizeProjectToolRequest, auth: createToolRequestAuth(registry), isApiTokenAuthorization: () => false,
-    findRunConversation: (runId: string) => runId === 'run' ? { projectId: 'task', conversationId: 'conversation' } : null,
+    findRunConversation: (runId: string) => ['run', 'other'].includes(runId) ? { projectId: 'task', conversationId: 'conversation' } : null,
   } as unknown as RegisterDeveloperToolsRoutesDeps);
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -90,7 +93,8 @@ async function startHarness(options: { linked: boolean; service: boolean; previe
   if (!address || typeof address === 'string') throw new Error('No port');
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
   return {
-    root, runtime, token: grant.token, captureOfflinePage,
+    root, runtime, token: grant.token, captureOfflinePage, browser,
+    otherToken: registry.mint({ runId: 'other', projectId: 'task' }).token,
     post: (body, token) => fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -183,4 +187,41 @@ it('rejects output outside preview-dist, non-HTML files, and routes that leave t
     }
     expect(harness.captureOfflinePage).not.toHaveBeenCalled();
   } finally { await harness.stop(); }
+});
+
+it('checks the current Run output before replacing a previous delivery', async () => {
+  const { root, runtime, token, otherToken, browser, post, stop } = await startHarness({ linked: true, service: true });
+  try {
+    const file = 'preview-dist/orders.html';
+    await mkdir(path.join(root, 'preview-dist'));
+    await writeFile(path.join(root, file), offlineHtml);
+    const pending = await (await post({ action: 'prompt-build' })).json() as DeveloperToolsResponse;
+    const buildId = pending.status.build!.id;
+    expect(pending.prompt).toContain('"kind":"runner-file"');
+    const input = { buildId, file, sourceFile: 'server.js' };
+    expect((await post({ action: 'begin-build', ...input }, token)).status).toBe(200);
+    await mkdir(path.join(runtime, 'preview-dist'), { recursive: true });
+    const updated = offlineHtml.replace('offline orders', 'new orders');
+    await writeFile(path.join(runtime, file), updated);
+    const open = (auth: string, entry = file) => post({ action: 'browser',
+      command: { operation: 'open', target: { kind: 'runner-file', buildId, file: entry } } }, auth);
+    const complete = () => post({ action: 'build-complete', ...input }, token);
+    expect((await post({ action: 'begin-build', ...input }, otherToken)).status).toBe(400);
+    expect((await open(otherToken)).status).toBe(400);
+    expect((await open(token, 'preview-dist/other.html')).status).toBe(400);
+    expect((await open(token, 'preview-dist/../index.html')).status).toBe(400);
+    expect(browser).not.toHaveBeenCalled();
+    expect((await complete()).status).toBe(400);
+    expect((await open(token)).status).toBe(200);
+    expect(browser).toHaveBeenCalledWith('run', runtime, expect.anything(), undefined);
+    await writeFile(path.join(runtime, 'preview-dist/app.js'), 'changed');
+    expect((await complete()).status).toBe(400);
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(offlineHtml);
+    expect((await open(token)).status).toBe(200);
+    const response = await complete();
+    expect(response.status, await response.text()).toBe(200);
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(updated);
+    expect((await open(token)).status).toBe(400);
+    expect((await post({ action: 'begin-build', ...input }, token)).status).toBe(400);
+  } finally { await stop(); }
 });

@@ -6,15 +6,18 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* Borderless text trigger — matches the working-directory picker trigger. */
 .trigger {
+  min-width: 0;
+  max-width: 100%;
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 4px;
   padding: 4px 6px;
   border: 0;
   border-radius: var(--radius);
@@ -38,10 +41,26 @@
 }
 .triggerLabel {
   min-width: 0;
-  max-width: 200px;
+  max-width: min(240px, 48vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.triggerLabel:has(> .triggerRepo) {
+  /* Short names keep their natural width and leave the rest to the longer name. */
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content minmax(0, max-content);
+  gap: 4px;
+  align-items: baseline;
+}
+.triggerRepo,
+.triggerBranch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.triggerBranch {
+  font-weight: 600;
 }
 .triggerChevron {
   flex: 0 0 auto;
@@ -53,33 +72,10 @@
   animation: gbpSpin 900ms linear infinite;
 }
 
-/* Same panel chrome as the working-directory picker; repository groups and
-   their branch items scroll inside the list body. */
-.panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 90;
-  box-sizing: border-box;
-  width: 260px;
-  min-width: 260px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 4px;
-  border: 1px solid var(--border-soft, var(--border));
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.04),
-    0 10px 28px -10px rgba(0, 0, 0, 0.18);
-  animation: gbpFade 200ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.panelUp {
-  top: auto;
-  bottom: calc(100% + 6px);
-  animation: gbpFadeUp 200ms cubic-bezier(0.23, 1, 0.32, 1);
+/* Keep the project picker's layout but allow space for full Git paths. */
+.panel[data-placement] {
+  width: min(360px, 100vw - 24px);
+  min-width: 0;
 }
 
 .actionsPanel {
@@ -107,56 +103,46 @@
   animation: gbpFadeUp 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.repoList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 280px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
 .repoGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  width: min(100%, calc(100cqi - 2 * var(--picker-content-padding)));
 }
-
+.repoGroup + .repoGroup {
+  margin-top: 4px;
+}
 .repoHeader {
-  min-height: 20px;
+  min-height: 24px;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   padding: 0 9px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-muted, var(--text));
-  opacity: 0.75;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text-muted);
   white-space: nowrap;
-  text-align: left;
 }
-
-.repoName {
+.namespace,
+.repoName,
+.repoHost {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-.repoHost {
-  flex: 0 0 auto;
-  max-width: 104px;
-  overflow: hidden;
-  padding: 0 5px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: 10px;
+.namespace {
+  flex-shrink: 3;
+}
+.repoName {
   font-weight: 600;
-  line-height: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-strong);
+}
+.repoHost {
+  margin-left: auto;
+  flex: none;
+  max-width: 90px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-weight: 600;
+  line-height: 19px;
+  color: light-dark(#32754e, #94dfb2);
+  background: light-dark(#e9f7ef, #193e2c);
 }
 
 .item {
@@ -178,23 +164,28 @@
   cursor: pointer;
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.panel .item {
-  height: 30px;
-  min-height: 30px;
+
+.repoGroup .item {
+  min-height: 28px;
+  padding-inline-start: 24px;
 }
 .item:hover:not(:disabled),
 .item:focus-visible:not(:disabled) {
   outline: none;
   background: var(--bg-subtle);
 }
+.item:focus-visible:not(:disabled) {
+  outline: 1px solid var(--text-muted);
+  outline-offset: -1px;
+}
 .itemActive,
 .itemActive:hover,
 .itemActive:focus-visible {
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  background: var(--bg-subtle);
   color: var(--text-strong);
 }
 .itemActive .itemIcon {
-  color: var(--accent);
+  color: var(--text-strong);
   opacity: 1;
 }
 .trigger:disabled,
@@ -217,7 +208,7 @@
 }
 .itemActiveIcon {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--text-strong);
   opacity: 1;
 }
 .itemHelp {
@@ -231,20 +222,6 @@
 }
 .item:disabled .itemHelp {
   opacity: 0.55;
-}
-
-.divider {
-  height: 1px;
-  margin: 2px 1px;
-  background: var(--border-soft, var(--border));
-}
-
-.empty {
-  padding: 6px 9px;
-  font-size: 12px;
-  color: var(--text-muted, var(--text));
-  opacity: 0.7;
-  white-space: nowrap;
 }
 
 .actionGroup {

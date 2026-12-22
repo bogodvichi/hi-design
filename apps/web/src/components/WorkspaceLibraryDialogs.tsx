@@ -415,7 +415,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
     if (action.kind === 'revision') {
       if (!content.trim()) { setError(t('workspaceLibrary.issue.empty')); return; }
       if (content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS) { setError(t('workspaceLibrary.revisionLimit', { count: WORKSPACE_LIBRARY_REVISION_MAX_CHARS })); return; }
-      const { item } = await appendWorkspaceLibraryRevision(workspaceId, content.trim());
+      const { item } = await appendWorkspaceLibraryRevision(workspaceId, content.trim(), action.source?.taskId);
       await commit([...items.filter(existing => existing.id !== item.id), item], t('workspaceLibrary.revisionSaved'));
       return;
     }

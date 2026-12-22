@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EntryNavRail, resetWorkspaceDirectoryCache } from '../../src/components/EntryNavRail';
 import { I18nProvider } from '../../src/i18n';
+import { registerNavigationGuard } from '../../src/router';
 
 function teamContext(): WorkspaceCollabContext {
   return {
@@ -75,6 +76,60 @@ async function advancePastHoverClose() {
 }
 
 describe('EntryNavRail account menu interaction state', () => {
+  it('waits for edits before reloading and coalesces tray and menu clicks', async () => {
+    const forceReload = vi.fn(async () => ({ ok: true as const }));
+    let fromTray: (() => void) | undefined;
+    const restore = installMockOpenDesignHost({ host: {
+      browser: { forceReload },
+      tray: {
+        setRecentProjects: vi.fn(), subscribeOpenProject: () => () => {},
+        subscribeForceReload: listener => {
+          fromTray = listener;
+          return () => { fromTray = undefined; };
+        },
+      },
+    } });
+    let finishSave!: (ok: boolean) => void;
+    const save = new Promise<boolean>(resolve => { finishSave = resolve; });
+    const guard = vi.fn(() => save);
+    const unregister = registerNavigationGuard(guard);
+    try {
+      const view = renderRail();
+      fireEvent.click(screen.getByTestId('entry-nav-account'));
+      fireEvent.click(screen.getByRole('menuitem', { name: '强制刷新' }));
+      expect(fromTray).toBeDefined();
+      act(() => { fromTray!(); });
+      expect(guard).toHaveBeenCalledOnce();
+      expect(forceReload).not.toHaveBeenCalled();
+      await act(async () => finishSave(true));
+      expect(forceReload).toHaveBeenCalledOnce();
+      view.unmount();
+      expect(fromTray).toBeUndefined();
+    } finally { unregister(); restore(); }
+  });
+
+  it('keeps the current document when a tray reload cannot save edits and allows a retry', async () => {
+    const forceReload = vi.fn(async () => ({ ok: true as const }));
+    let fromTray!: () => void;
+    const restore = installMockOpenDesignHost({ host: {
+      browser: { forceReload },
+      tray: {
+        setRecentProjects: vi.fn(), subscribeOpenProject: () => () => {},
+        subscribeForceReload: listener => { fromTray = listener; return () => {}; },
+      },
+    } });
+    const unregister = registerNavigationGuard(() => false);
+    try {
+      renderRail();
+      await act(async () => fromTray());
+      expect(forceReload).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent('修改未保存');
+      unregister();
+      await act(async () => fromTray());
+      expect(forceReload).toHaveBeenCalledOnce();
+    } finally { unregister(); restore(); }
+  });
+
   it('places native Force Reload directly below developer tools and closes the menu on activation', async () => {
     const forceReload = vi.fn(async () => ({ ok: true as const }));
     const restore = installMockOpenDesignHost({ host: {

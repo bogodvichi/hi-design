@@ -733,9 +733,13 @@ function injectSrcdocTransportActivationBridge(doc: string, generation: string):
       return;
     }
     if (!data || data.type !== 'od:srcdoc-transport-activate' || typeof data.html !== 'string' || typeof data.generation !== 'string' || !data.generation) return;
-    document.open();
-    document.write(data.html);
-    document.close();
+    // document.open() clears the DOM but retains global lexical declarations.
+    // Only the empty bootstrap can safely write an artifact into its window.
+    if (data.generation === generation) {
+      announceReady();
+      return;
+    }
+    window.parent.postMessage({ type: 'od:srcdoc-transport-reset', generation: data.generation }, '*');
   });
   announceReady();
 })();</script>`;

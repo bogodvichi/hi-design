@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitBranchPicker } from '../../src/components/GitBranchPicker';
+import { TooltipLayer } from '../../src/components/TooltipLayer';
 import { I18nProvider } from '../../src/i18n';
 
 afterEach(() => {
@@ -11,6 +12,63 @@ afterEach(() => {
 });
 
 describe('GitBranchPicker', () => {
+  it.each([false, true])('shows both full names when either label overflows (readOnly=%s)', async readOnly => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, options: [] })));
+    const value = { repositoryUrl: 'https://example.com/des/hui-assets.git', branch: 'feature/showcase' };
+    render(
+      <I18nProvider initial="zh-CN">
+        <TooltipLayer />
+        <GitBranchPicker teamId={null} value={value} readOnly={readOnly} onChange={vi.fn()} />
+      </I18nProvider>,
+    );
+    const trigger = await screen.findByTestId('git-branch-trigger');
+    for (const label of [screen.getByText('hui-assets'), screen.getByText(value.branch)]) {
+      Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 180 });
+      fireEvent.pointerOver(label);
+      expect(screen.getByRole('tooltip').textContent).toBe('hui-assets / feature/showcase');
+      fireEvent.pointerOut(label);
+      Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 0 });
+    }
+    fireEvent.pointerOver(trigger);
+    expect(trigger.getAttribute('data-tooltip')).toBe(readOnly ? null : '更改仓库分支');
+  });
+
+  it('shortens service names and filters by namespace, repository or branch', async () => {
+    const repositoryUrl = 'git@iris.hikvision.com.cn:des/ui/assets.git';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ok: true,
+      options: [
+        { repositoryUrl, branch: 'main' },
+        { repositoryUrl, branch: 'feature/demo' },
+        { repositoryUrl: 'https://github.com/other/docs.git', branch: 'stable' },
+      ],
+    })));
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker teamId={null} placement="up" value={{ repositoryUrl, branch: 'main' }} onChange={vi.fn()} />
+      </I18nProvider>,
+    );
+    const trigger = screen.getByTestId('git-branch-trigger');
+    expect(trigger.textContent).toContain('assets / main');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('GitHub')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('up');
+    expect(screen.getByText('Iris').closest('[title]')?.getAttribute('title')).toBe(repositoryUrl);
+    const search = screen.getByRole('searchbox');
+    for (const value of ['DES', 'assets']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getAllByTestId('git-branch-item')).toHaveLength(2);
+      expect(screen.queryByText('stable')).toBeNull();
+    }
+    fireEvent.change(search, { target: { value: 'demo' } });
+    expect(screen.getByTestId('git-branch-item').textContent).toBe('feature/demo');
+    fireEvent.change(search, { target: { value: 'missing' } });
+    expect(screen.getByText('未找到匹配的仓库或分支')).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    fireEvent.click(trigger);
+    expect(screen.getAllByTestId('git-branch-item')).toHaveLength(3);
+  });
+
   it('always shows the trigger and exposes shared options for a team project', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -54,13 +112,15 @@ describe('GitBranchPicker', () => {
     ));
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     expect(screen.getByTestId('git-branch-trigger')).toBeTruthy();
-    expect(screen.getByTestId('git-branch-panel')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('down');
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
+    expect(screen.queryByText('不在仓库中工作')).toBeNull();
     expect(await screen.findByText('main')).toBeTruthy();
-    expect(screen.getByTestId('git-branch-configure')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '添加 Git仓库' })).toBeTruthy();
   });
 
-  it('shows the bound branch as a selected option without persisting it', async () => {
+  it.each(['清除默认分支', '不在仓库中工作'])('clears the bound branch via %s without persisting it', async action => {
     const onChange = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -95,9 +155,9 @@ describe('GitBranchPicker', () => {
     expect(selectedOption.getAttribute('aria-current')).toBe('true');
     expect(onChange).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
-    expect(screen.getByRole('menuitem', { name: '清除默认分支' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '清除默认分支' })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole('button', { name: '清除默认分支' }));
+    fireEvent.click(screen.getByRole('button', { name: action }));
     expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
     expect(screen.queryByTestId('git-branch-panel')).toBeNull();
   });
@@ -155,9 +215,9 @@ describe('GitBranchPicker', () => {
     expect(screen.getByText('拉取更新 (pull)')).toBeTruthy();
 
     const hints = [
-      ['git-branch-commit-hint', '提交前检查并整合关联分支更新，再提交任务成果物'],
-      ['git-branch-pull-hint', '仅刷新关联分支引用和共享上下文，不覆盖任务文件'],
-      ['git-branch-push-hint', '先整合关联分支更新，再将当前 HEAD 非强制推送到关联分支'],
+      ['git-branch-commit-hint', '先拉取并解决冲突，再提交；提交不会隐式拉取远程更新'],
+      ['git-branch-pull-hint', '守护进程自动合并任务改动；剩余冲突由当前 Agent 直接解决，任务目录不新增仓库文件、不删除任务文件'],
+      ['git-branch-push-hint', '先拉取并解决冲突，再非强制推送；推送后再次拉取以刷新 runner'],
     ] as const;
     for (const [testId, hint] of hints) {
       const help = screen.getByTestId(testId);

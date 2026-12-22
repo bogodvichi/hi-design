@@ -98,8 +98,11 @@ it.each(['existing cover', 'registered cover', 'task output', 'preview service',
 );
 
 it('registers a user-started build on the originating Run and invalidates changed files', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'development-route-'));
-  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  const fixture = await mkdtemp(path.join(tmpdir(), 'development-route-'));
+  // Run result writes must not change the task's source inventory.
+  const root = path.join(fixture, 'task');
+  await mkdir(root);
+  const db = openDatabase(root, { dataDir: path.join(fixture, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
   insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
   upsertMessage(db, 'conversation', { id: 'a', role: 'assistant', content: 'Normal answer', runId: 'run' });
@@ -175,7 +178,7 @@ it('registers a user-started build on the originating Run and invalidates change
     expect(repair.prompt).toContain(recipe.verifyCommand);
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
-    closeDatabase(); await rm(root, { recursive: true, force: true });
+    closeDatabase(); await rm(fixture, { recursive: true, force: true });
   }
 });
 

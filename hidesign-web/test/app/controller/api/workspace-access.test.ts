@@ -1056,6 +1056,13 @@ test('migrated resource aliases retain permission checks and never match arbitra
 });
 
 
+test('personal workspace members cannot post revisions or batch library writes', async () => {
+  const { call } = fixture({ workspaces: [{ workspace_id: personal }] });
+  const result = await call('workspaceLibrary', 'write', { method: 'POST', params: { workspaceId: personal } });
+  assert.equal(result.invoked, false);
+  assert.equal(result.ctx.status, 403);
+});
+
 test('project library allows guest previews but rejects writes and non-member project access', async () => {
   const { call } = fixture({
     workspaces: [{ workspace_id: 'project-one' }],
