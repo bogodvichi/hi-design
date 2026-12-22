@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,6 +9,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES, isCompiledArtifactReceiptFile } from './artifact-output-dirs.js';
 import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
+import { writebackProtectedRunnerDigest } from './services/git-runner-writeback.js';
 
 const execFileAsync = promisify(execFile);
 const SYNC_DEBOUNCE_MS = 60;
@@ -86,9 +89,66 @@ async function copySyncFile(entry: SyncEntry, relative: string): Promise<void> {
   if (!containsPath(entry.taskRoot, source) || !containsPath(entry.runtimeRoot, target)) return;
   const info = await lstat(source).catch(() => null);
   if (!info?.isFile() || info.isSymbolicLink()) return;
+  if (await holdsNewerWritebackBytes(entry.runtimeRoot, relative, target)) return;
+  if (await runnerAlreadyHoldsBytes(source, info.size, target)) {
+    entry.copied.add(relative);
+    return;
+  }
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
   entry.copied.add(relative);
+}
+
+async function fileDigest(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/**
+ * Whether the runner holds bytes a writeback copied that the task copy no
+ * longer matches.
+ *
+ * A writeback copies agent work from the runner into the task directory. The
+ * agent may edit the runner again before the next reconciliation, so mirroring
+ * the older task copy back would erase that newer work. The path is
+ * deliberately left out of `entry.copied`: a task-side deletion must not
+ * propagate into the runner while the runner is the newer authority.
+ */
+async function holdsNewerWritebackBytes(
+  runtimeRoot: string,
+  relative: string,
+  target: string,
+): Promise<boolean> {
+  const protectedDigest = writebackProtectedRunnerDigest(runtimeRoot, relative);
+  if (!protectedDigest) return false;
+  const targetInfo = await lstat(target).catch(() => null);
+  if (!targetInfo?.isFile() || targetInfo.isSymbolicLink()) return true;
+  const digest = await fileDigest(target).catch(() => null);
+  return digest !== protectedDigest;
+}
+
+/**
+ * Whether the runner already holds exactly these bytes.
+ *
+ * Rewriting an identical destination would only re-stamp the runner file with
+ * the task file's modification time (a Windows copy preserves it), which
+ * erases the branch checkout's own timestamp — the signal that tells an
+ * unmodified task copy apart from a real task change.
+ */
+async function runnerAlreadyHoldsBytes(
+  source: string,
+  sourceSize: number,
+  target: string,
+): Promise<boolean> {
+  const targetInfo = await lstat(target).catch(() => null);
+  if (!targetInfo?.isFile() || targetInfo.isSymbolicLink()) return false;
+  if (targetInfo.size !== sourceSize) return false;
+  const [sourceDigest, targetDigest] = await Promise.all([
+    fileDigest(source),
+    fileDigest(target),
+  ]);
+  return sourceDigest === targetDigest;
 }
 
 async function removeSyncFile(entry: SyncEntry, relative: string): Promise<void> {

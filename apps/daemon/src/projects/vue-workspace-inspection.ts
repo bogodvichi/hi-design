@@ -1,6 +1,5 @@
 import type { SqliteDb } from '../db.js';
 import { getProject } from '../db.js';
-import { ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import { hasGitWorktreeMetadata, resolveProjectDir } from '../projects.js';
 import {
   inspectProjectVueArtifacts,
@@ -29,9 +28,9 @@ function withWorkspaceInspection(
 }
 
 /**
- * Classify a project after a conversation. Git-backed projects are inspected
- * from the task's own runner so the task directory stays unattached; every
- * other project is inspected from its task directory directly.
+ * Classify a project after a conversation. Git-backed projects overlay the
+ * task directory on the read-only object cache, so this background scan never
+ * creates a runner or attaches `.git` to the task directory.
  */
 export async function inspectProjectVueAfterConversation(input: {
   db: SqliteDb;
@@ -56,20 +55,10 @@ export async function inspectProjectVueAfterConversation(input: {
     const branch = selection?.branch?.trim() ?? '';
 
     if (hasGitWorktreeMetadata(project.metadata) && repositoryUrl && branch) {
-      // A pending selection is still Git-backed; classifying it from the
-      // runner must not activate or attach `.git` in the task directory.
-      const contextRoot = await ensureProjectGitRuntimeCheckout({
-        metadata: project.metadata,
-        projectId: input.projectId,
-        projectsRoot: input.projectsRoot,
-        dataDir: input.dataDir,
-      });
-      if (!contextRoot) return null;
       return await inspectProjectVueArtifacts({
         db: input.db,
         projectId: input.projectId,
         projectRoot,
-        contextRoot,
         repositoryUrl,
         branch,
         dataDir: input.dataDir,

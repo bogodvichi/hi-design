@@ -1,4 +1,4 @@
-import { readFile, readdir, realpath } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -6,6 +6,15 @@ import {
   updateProject,
   type SqliteDb,
 } from '../db.js';
+import { resolveGitObjectContext } from '../services/git-object-context.js';
+import {
+  fileSystemSourceTree,
+  gitObjectSourceTree,
+  overlaySourceTree,
+  sourceTreeEntryPath,
+  type SourceTree,
+  type SourceTreeEntry,
+} from '../services/source-tree.js';
 import {
   readVueRepositoryCache,
   writeVueRepositoryCache,
@@ -71,6 +80,8 @@ export interface VueArtifactDetection {
 export interface DetectVueArtifactOutputInput {
   projectRoot: string;
   contextRoot?: string;
+  /** Read-only committed repository tree; never materializes a checkout. */
+  repositoryTree?: SourceTree;
   requireContextRoot?: boolean;
   maxEntries?: number;
   timeoutMs?: number;
@@ -109,6 +120,46 @@ interface ScanBudget {
 interface RootScanResult {
   hasVueEvidence: boolean;
   scanComplete: boolean;
+}
+
+/**
+ * Filesystem adapter for classification. Unlike the general-purpose source
+ * tree it preserves read errors, because an unreadable directory must keep the
+ * classification unresolved instead of silently proving that no Vue evidence
+ * exists.
+ */
+function classificationFileSystemSourceTree(root: string): SourceTree {
+  const resolvedRoot = path.resolve(root);
+  const readableTree = fileSystemSourceTree(resolvedRoot);
+  const absolute = (relativePath: string): string => (
+    relativePath ? path.join(resolvedRoot, ...relativePath.split('/')) : resolvedRoot
+  );
+  return {
+    async list(directory = ''): Promise<SourceTreeEntry[]> {
+      const entries = await readdir(absolute(directory), { withFileTypes: true });
+      return entries.map(entry => ({
+        name: entry.name,
+        kind: entry.isFile() ? 'file' : entry.isDirectory() ? 'directory' : 'other',
+      }));
+    },
+    async stat(relativePath: string): Promise<SourceTreeEntry | null> {
+      try {
+        const entry = await lstat(absolute(relativePath));
+        return {
+          name: path.posix.basename(relativePath),
+          kind: entry.isFile() ? 'file' : entry.isDirectory() ? 'directory' : 'other',
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    },
+    async read(relativePath: string, options = {}) {
+      const content = await readableTree.read(relativePath, options);
+      if (!content) throw new Error(`unreadable source file: ${relativePath}`);
+      return content;
+    },
+  };
 }
 
 function metadataRecord(metadata: unknown): Record<string, unknown> | null {
@@ -224,26 +275,27 @@ async function withinBudget<T>(promise: Promise<T>, budget: ScanBudget): Promise
   }
 }
 
-async function scanRoot(
-  root: string,
+async function scanSourceTree(
+  tree: SourceTree,
   budget: ScanBudget,
 ): Promise<RootScanResult> {
-  const queue = [{ absolute: root, relative: '' }];
+  const queue = [''];
   let hasVueEvidence = false;
 
   while (queue.length > 0 && !budgetExhausted(budget) && !hasVueEvidence) {
     const current = queue.shift();
-    if (!current) break;
+    // The empty string is the repository root, not an exhausted queue item.
+    if (current === undefined) break;
     let entries;
     try {
       entries = await withinBudget(
-        readdir(current.absolute, { withFileTypes: true }),
+        tree.list(current),
         budget,
       );
     } catch (error) {
       if (!budget.timedOut) {
         budget.errors.push(
-          `${current.relative || '.'}: ${
+          `${current || '.'}: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
@@ -253,17 +305,14 @@ async function scanRoot(
 
     for (const entry of entries) {
       if (budgetExhausted(budget)) break;
-      const relative = current.relative
-        ? `${current.relative}/${entry.name}`
-        : entry.name;
-      const absolute = path.join(current.absolute, entry.name);
+      const relative = sourceTreeEntryPath(current, entry.name);
       const lowerName = entry.name.toLowerCase();
 
-      if (entry.isDirectory() && IGNORED_DIRECTORY_NAMES.has(lowerName)) {
+      if (entry.kind === 'directory' && IGNORED_DIRECTORY_NAMES.has(lowerName)) {
         continue;
       }
-      if (entry.isSymbolicLink()) {
-        budget.errors.push(`${relative}: symbolic links are not inspected`);
+      if (entry.kind === 'other') {
+        budget.errors.push(`${relative}: unsupported filesystem entry`);
         continue;
       }
       budget.entries += 1;
@@ -271,11 +320,11 @@ async function scanRoot(
         budget.exhausted = true;
         break;
       }
-      if (entry.isDirectory()) {
-        queue.push({ absolute, relative });
+      if (entry.kind === 'directory') {
+        queue.push(relative);
         continue;
       }
-      if (!entry.isFile()) continue;
+      if (entry.kind !== 'file') continue;
       if (CONFIG_FILE_NAMES.has(lowerName)) {
         hasVueEvidence = true;
         break;
@@ -283,7 +332,10 @@ async function scanRoot(
       if (lowerName !== 'package.json') continue;
 
       try {
-        const text = await withinBudget(readFile(absolute, 'utf8'), budget);
+        const text = await withinBudget(
+          tree.read(relative).then(content => content?.toString('utf8') ?? ''),
+          budget,
+        );
         const packageJson = JSON.parse(text) as unknown;
         if (packageHasVueDependency(packageJson)) {
           hasVueEvidence = true;
@@ -321,12 +373,12 @@ function unavailableDetection(message: string): VueArtifactDetection {
 export async function detectVueArtifactOutput(
   input: DetectVueArtifactOutputInput,
 ): Promise<VueArtifactDetection> {
-  if (input.requireContextRoot && !input.contextRoot) {
+  if (input.requireContextRoot && !input.contextRoot && !input.repositoryTree) {
     return {
       framework: null,
       status: 'pending',
       scanComplete: false,
-      message: 'Git context checkout is not ready for Vue project inspection.',
+      message: 'Git repository context is not ready for Vue project inspection.',
     };
   }
 
@@ -339,25 +391,29 @@ export async function detectVueArtifactOutput(
     errors: [],
   };
 
-  const projectScan = await scanRoot(input.projectRoot, budget);
-  let contextScan: RootScanResult | null = null;
+  let tree = classificationFileSystemSourceTree(input.projectRoot);
   if (input.contextRoot) {
     const projectResolved = await realpath(input.projectRoot).catch(() => null);
     const contextResolved = await realpath(input.contextRoot).catch(() => null);
     if (!projectResolved || !contextResolved || projectResolved !== contextResolved) {
-      contextScan = await scanRoot(input.contextRoot, budget);
+      tree = overlaySourceTree(
+        tree,
+        classificationFileSystemSourceTree(input.contextRoot),
+        { caseInsensitive: process.platform === 'win32' },
+      );
     }
   }
-
-  const hasVueEvidence = projectScan.hasVueEvidence
-    || contextScan?.hasVueEvidence === true;
-  const scanComplete = projectScan.scanComplete
-    && (!input.contextRoot || contextScan === null || contextScan.scanComplete);
-
-  if (hasVueEvidence) {
-    return { framework: 'vue', status: 'confirmed', scanComplete };
+  if (input.repositoryTree) {
+    tree = overlaySourceTree(tree, input.repositoryTree, {
+      caseInsensitive: process.platform === 'win32',
+    });
   }
-  if (scanComplete) {
+  const scan = await scanSourceTree(tree, budget);
+
+  if (scan.hasVueEvidence) {
+    return { framework: 'vue', status: 'confirmed', scanComplete: scan.scanComplete };
+  }
+  if (scan.scanComplete) {
     return { framework: 'other', status: 'not-applicable', scanComplete: true };
   }
   return unavailableDetection(
@@ -420,9 +476,25 @@ export async function inspectProjectVueArtifacts(
     if (detection) source = 'repository-cache';
   }
   if (!detection) {
+    let repositoryTree: SourceTree | undefined;
+    if (!input.contextRoot && repositoryCache) {
+      try {
+        repositoryTree = await gitObjectSourceTree(await resolveGitObjectContext({
+          dataDir: repositoryCache.dataDir,
+          repositoryUrl: repositoryCache.repositoryUrl,
+          branch: repositoryCache.branch,
+        }));
+      } catch (error) {
+        console.warn(
+          '[vue-artifact] repository object context is unavailable:',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
     detection = await detectVueArtifactOutput({
       projectRoot: input.projectRoot,
       ...(input.contextRoot ? { contextRoot: input.contextRoot } : {}),
+      ...(repositoryTree ? { repositoryTree } : {}),
       ...(input.gitBacked ? { requireContextRoot: true } : {}),
       ...(input.maxEntries === undefined ? {} : { maxEntries: input.maxEntries }),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),

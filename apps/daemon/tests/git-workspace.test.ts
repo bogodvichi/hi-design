@@ -323,9 +323,54 @@ describe('prepareProjectGitWorktree', () => {
     const initial = await prepareProjectGitWorktree(input);
     await rename(remote, path.join(dataDir, 'offline'));
     const resumed = await prepareProjectGitWorktree(input);
-    expect(resumed).toMatchObject({ worktreeCreated: false, contextRoot: initial!.contextRoot });
-    expect((await readFile(path.join(resumed!.contextRoot, 'README.md'), 'utf8')).trim()).toBe('main');
+    expect(resumed).toEqual({ ...initial, worktreeCreated: false });
+    // The sparse task worktree intentionally materializes no repository files.
+    // Its selected revision is still readable from the linked object cache.
+    expect((await git(['show', 'HEAD:README.md'], resumed!.worktreeRoot)).trim()).toBe('main');
     await expect(fetchSelectedProjectGitBranch(input)).rejects.toThrow();
+  });
+
+  it('keeps the task worktree usable when runner creation fails', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-runner-failure';
+    const metadata = branchMetadata('main', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!prepared) throw new Error('task worktree was not prepared');
+    const runnerRoot = gitContextRunnerPath(dataDir, remoteDir, 'main', projectId);
+
+    beforeGitCommand = async (args) => {
+      if (args?.[0] === 'worktree' && args[1] === 'add' && args.includes(runnerRoot)) {
+        throw new Error('runner checkout failed');
+      }
+    };
+
+    await expect(ensureProjectGitRuntimeCheckout({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).rejects.toThrow('runner checkout failed');
+
+    expect((await stat(path.join(prepared.worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await git(['rev-parse', 'HEAD'], prepared.worktreeRoot))
+      .toBe(await git(['rev-parse', 'HEAD'], remoteDir));
+    await expect(stat(runnerRoot)).rejects.toThrow();
+
+    beforeGitCommand = undefined;
+    await expect(ensureProjectGitRuntimeCheckout({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).resolves.toBe(runnerRoot);
   });
 
   it('follows a native push from the shared repository even when the files are unchanged', { timeout: 120_000 }, async () => {
@@ -528,13 +573,19 @@ describe('prepareProjectGitWorktree', () => {
     const projectId = 'git-workspace-pull-context';
     const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
 
-    const workspace = await prepareProjectGitWorktree({
+    await prepareProjectGitWorktree({
       metadata: branchMetadata('feature/one', remoteDir),
       projectId,
       projectsRoot,
       dataDir,
     });
-    const contextPath = workspace!.contextRoot;
+    const contextPath = await ensureProjectGitRuntimeCheckout({
+      metadata: branchMetadata('feature/one', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    if (!contextPath) throw new Error('runner checkout was not prepared');
     const readContextReadme = async () =>
       (await readFile(path.join(contextPath, 'README.md'), 'utf8')).replace(/\r\n/gu, '\n');
     expect(await readContextReadme()).toBe('feature/one\n');
@@ -704,18 +755,20 @@ describe('prepareProjectGitWorktree', () => {
       dataDir,
     });
     const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
-    const firstContextPath = first!.contextRoot;
-    expect(firstContextPath)
-      .toBe(gitContextRunnerPath(dataDir, remoteDir, 'feature/one', projectId));
     expect(first).toEqual({
       gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
       targetDir: worktreeRoot,
       branch: 'feature/one',
       selectedBranch: 'feature/one',
-      contextRoot: firstContextPath,
       worktreeCreated: true,
     });
+    await expect(stat(gitContextRunnerPath(
+      dataDir,
+      remoteDir,
+      'feature/one',
+      projectId,
+    ))).rejects.toThrow();
 
     const second = await prepareProjectGitWorktree({
       metadata: branchMetadata('feature/one', remoteDir),
@@ -729,7 +782,6 @@ describe('prepareProjectGitWorktree', () => {
       targetDir: worktreeRoot,
       branch: 'feature/one',
       selectedBranch: 'feature/one',
-      contextRoot: firstContextPath,
       worktreeCreated: false,
     });
 
@@ -853,7 +905,7 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(worktreeRoot)).toBe('HEAD');
   });
 
-  it('prepares the runtime runner before rebuilding a nested worktree', { timeout: 120_000 }, async () => {
+  it('rebuilds a nested worktree without creating a runner', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -866,11 +918,12 @@ describe('prepareProjectGitWorktree', () => {
     await mkdir(outerRoot, { recursive: true });
     await writeFile(path.join(outerRoot, 'hdw-latest.md'), 'pulled\n', 'utf8');
 
-    const readyEvents: Array<{ runnerRoot: string; taskRoot: string }> = [];
-    let runnerWasReadyBeforeWorktreeAdd = false;
+    const runnerRoot = gitContextRunnerPath(dataDir, remoteDir, 'main', projectId);
+    let runnerWasAdded = false;
     beforeGitCommand = async (args) => {
-      if (args?.[0] !== 'worktree' || args[1] !== 'add' || !args.includes(worktreeRoot)) return;
-      runnerWasReadyBeforeWorktreeAdd = readyEvents.length > 0;
+      if (args?.[0] === 'worktree' && args[1] === 'add' && args.includes(runnerRoot)) {
+        runnerWasAdded = true;
+      }
     };
     const result = await prepareProjectGitWorktree({
       metadata: branchMetadata('main', remoteDir),
@@ -878,16 +931,11 @@ describe('prepareProjectGitWorktree', () => {
       projectsRoot,
       dataDir,
       preferLocalReference: true,
-      onRuntimeRunnerReady: async (runnerRoot, taskRoot) => {
-        readyEvents.push({ runnerRoot, taskRoot });
-      },
     });
 
     expect(result?.worktreeRoot).toBe(worktreeRoot);
-    expect(runnerWasReadyBeforeWorktreeAdd).toBe(true);
-    expect(readyEvents.length).toBeGreaterThanOrEqual(2);
-    expect(readyEvents[0]).toMatchObject({ runnerRoot: result?.contextRoot, taskRoot: worktreeRoot });
-    expect(readyEvents.at(-1)).toMatchObject({ runnerRoot: result?.contextRoot, taskRoot: worktreeRoot });
+    expect(runnerWasAdded).toBe(false);
+    await expect(stat(runnerRoot)).rejects.toThrow();
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
     expect(await readFile(path.join(worktreeRoot, 'hdw-latest.md'), 'utf8')).toBe('pulled\n');
   });
@@ -1001,9 +1049,8 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(worktreeRoot, 'pulled.md'))).isFile()).toBe(true);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot))
       .toBe(await git(['rev-parse', 'refs/heads/feature/pulled'], seedDir));
-    const contextPath = result!.contextRoot;
-    expect(contextPath).toBe(gitContextRunnerPath(dataDir, remoteDir, 'feature/pulled', projectId));
-    expect((await stat(path.join(contextPath, 'README.md'))).isFile()).toBe(true);
+    const runnerRoot = gitContextRunnerPath(dataDir, remoteDir, 'feature/pulled', projectId);
+    await expect(stat(runnerRoot)).rejects.toThrow();
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
   });
 
@@ -1845,13 +1892,16 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('Do not pull for conversation-only requests');
     expect(hint).toContain('do not repeat a successful pull within the same task flow');
     expect(hint).toContain('Runner conflict rule (system rule)');
-    expect(hint).toContain('`runnerRefresh.runner.conflictedPaths`');
+    expect(hint).toContain('`error.details.runnerRefresh.runner.conflictedPaths`');
+    expect(hint).toContain('`GIT_RUNNER_CONFLICT`');
     expect(hint).toContain(
       'must resolve every listed path immediately instead of asking the user to choose',
     );
     expect(hint).toContain('Runner refresh failure rule (system rule)');
     expect(hint).toContain('`runnerRefresh.state === "failed"`');
-    expect(hint).toContain('Retry the same managed `od project git pull <projectId> --json` command');
+    expect(hint).toContain('Retry the same managed command');
+    expect(hint).toContain('`GIT_RUNNER_NOT_READY`');
+    expect(hint).toContain('`GIT_RUNNER_WRITEBACK_INCOMPLETE`');
   });
 
   it('describes the task runner and task directory boundary', () => {
@@ -1893,8 +1943,9 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('untouched paths are never written back or deleted');
     expect(hint).toContain('Runner conflict rule (system rule)');
     expect(hint).toContain(
-      'exact unresolved paths in `runnerRefresh.runner.conflictedPaths`',
+      'exact unresolved paths in `error.details.runnerRefresh.runner.conflictedPaths`',
     );
+    expect(hint).toContain('`GIT_RUNNER_CONFLICT`');
     expect(hint).toContain(
       'must resolve every listed path immediately instead of asking the user to choose',
     );

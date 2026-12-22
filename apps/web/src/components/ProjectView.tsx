@@ -174,6 +174,7 @@ import {
   type BrowserElementSnapshot,
 } from './design-browser-tools';
 import { requestDeveloperTools } from '../providers/developer-tools';
+import { requestSourceSyncFlush, requestSourceSyncRelease } from '../providers/source-sync';
 import {
   isProgrammaticBrandExtractionProject,
 } from '../runtime/brand-enrichment';
@@ -223,7 +224,7 @@ import { filterImplicitProducedFiles } from '../produced-files';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
-import { isProjectHtmlFile } from './project-file-html';
+import { isCompiledOutputHtmlPath, isProjectHtmlFile } from './project-file-html';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
   workspaceIdentityCacheKey,
@@ -9600,27 +9601,53 @@ const coalescedCoverRefresh = useCoalescedCallback(
       }
       setWorkspaceFocused(false);
       setCommentInspectorActive(false);
+      // A comment pinned on a compiled deliverable is a statement about the
+      // source. Take the pending hand edit over from the hidden source sync, so
+      // this visible session edits source itself instead of the next compile
+      // silently dropping the edit.
+      const touchesCompiledOutput = commentAttachments.some(
+        attachment => isCompiledOutputHtmlPath(attachment.filePath),
+      );
+      const flushed = touchesCompiledOutput
+        ? await requestSourceSyncFlush(project.id, projectRunWorkspaceContext).catch(() => null)
+        : null;
+      const sourceSyncDirective = flushed?.flushed ? flushed.directive : '';
+      let directiveQueued = false;
+      const releaseUnsentDirective = async () => {
+        // Nobody took the change: hand it back so a hidden run still applies it.
+        if (!sourceSyncDirective || directiveQueued) return;
+        await requestSourceSyncRelease(project.id, projectRunWorkspaceContext).catch(() => {});
+      };
       const queuedCommentIds: string[] = [];
-      for (const commentAttachment of commentAttachments) {
-        const savedImages = chatAttachmentsFromPreviewCommentImages(commentAttachment.imageAttachments);
-        const prompt = commentTaskQuery(commentAttachment);
-        // Comment/board pin → run: tag entry_from='comment' so the dashboard
-        // separates annotation-driven runs from plain composer sends.
-        const queued = await handleSend(
-          prompt,
-          savedImages,
-          [commentTaskContextAttachment(commentAttachment)],
-          { queueOnly: true, entryFrom: 'comment' },
-        );
-        if (!queued) {
-          return { status: 'rejected', commentIds: queuedCommentIds };
+      try {
+        for (const commentAttachment of commentAttachments) {
+          const savedImages = chatAttachmentsFromPreviewCommentImages(commentAttachment.imageAttachments);
+          const prompt = commentTaskQuery(commentAttachment);
+          const carriesDirective = Boolean(sourceSyncDirective)
+            && isCompiledOutputHtmlPath(commentAttachment.filePath);
+          // Comment/board pin → run: tag entry_from='comment' so the dashboard
+          // separates annotation-driven runs from plain composer sends.
+          const queued = await handleSend(
+            carriesDirective ? [prompt, sourceSyncDirective].filter(Boolean).join('\n\n') : prompt,
+            savedImages,
+            [commentTaskContextAttachment(commentAttachment)],
+            { queueOnly: true, entryFrom: 'comment' },
+          );
+          if (carriesDirective && queued) directiveQueued = true;
+          if (!queued) {
+            await releaseUnsentDirective();
+            return { status: 'rejected', commentIds: queuedCommentIds };
+          }
+          queuedCommentIds.push(commentAttachment.id);
         }
-        queuedCommentIds.push(commentAttachment.id);
+      } catch (error) {
+        await releaseUnsentDirective();
+        throw error;
       }
       notifyToast({ message: t('chat.comments.sentToast'), tone: 'success' });
       return { status: 'queued', commentIds: queuedCommentIds };
     },
-    [handleSend, currentConversationQueueDisabled, t],
+    [handleSend, currentConversationQueueDisabled, project.id, projectRunWorkspaceContext, t],
   );
   useEffect(() => {
     if (!activeConversationId || !messagesInitialized || !projectRunWorkspaceContext || projectWorkspaceScopeState.loading) return;

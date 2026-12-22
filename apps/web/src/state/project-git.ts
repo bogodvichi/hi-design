@@ -13,6 +13,7 @@ export class ProjectGitOperationError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    readonly details?: unknown,
   ) {
     super(message);
     this.name = 'ProjectGitOperationError';
@@ -23,9 +24,11 @@ interface ApiErrorBody {
   error?: {
     code?: unknown;
     message?: unknown;
+    details?: unknown;
   } | string;
   code?: unknown;
   message?: unknown;
+  details?: unknown;
 }
 
 function asString(value: unknown): string | null {
@@ -59,7 +62,8 @@ async function requestProjectGit<TResponse>(input: {
     const message = asString(envelope?.message)
       ?? asString(body?.message)
       ?? code;
-    throw new ProjectGitOperationError(message, response.status, code);
+    const details = envelope?.details ?? body?.details;
+    throw new ProjectGitOperationError(message, response.status, code, details);
   }
 
   return await response.json() as TResponse;

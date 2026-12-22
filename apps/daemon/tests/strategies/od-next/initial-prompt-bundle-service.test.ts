@@ -35,7 +35,12 @@ vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
   >();
   return {
     ...actual,
-    ensureProjectGitRuntimeCheckout: vi.fn(async () => '/mock-git-runtime'),
+    ensureProjectGitRuntimeCheckout: vi.fn(async (input: {
+      onReady?: (runnerRoot: string, taskRoot: string) => Promise<void>;
+    }) => {
+      await input.onReady?.('/mock-git-runtime', '/mock-task');
+      return '/mock-git-runtime';
+    }),
     prepareProjectGitWorktree: vi.fn(
       async (): Promise<PrepareProjectGitWorktreeResult> => ({
         gitDir: '/mock-task/.git',
@@ -43,7 +48,6 @@ vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
         targetDir: '/mock-task',
         branch: 'release/1.2',
         selectedBranch: 'release/1.2',
-        contextRoot: '/mock-git-context',
         worktreeCreated: true,
       }),
     ),
@@ -51,10 +55,12 @@ vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
 });
 
 import {
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   type PrepareProjectGitWorktreeResult,
 } from '../../../src/git-workspace.js';
 
+const mockedEnsureProjectGitRuntimeCheckout = vi.mocked(ensureProjectGitRuntimeCheckout);
 const mockedPrepareProjectGitWorktree = vi.mocked(prepareProjectGitWorktree);
 
 describe('OD Next initial prompt bundle service', () => {
@@ -125,6 +131,13 @@ describe('OD Next initial prompt bundle service', () => {
         }),
       }),
     } as never;
+    const releaseGitRuntimeRoot = vi.fn(async () => undefined);
+    const syncGitRuntime = vi.fn(async () => undefined);
+    const gitRuntimeMirror = {
+      syncNow: vi.fn(async () => undefined),
+      suspend: vi.fn(async () => undefined),
+      resume: vi.fn(async () => undefined),
+    };
     const service = createOdNextInitialPromptBundleService({
       db,
       projectsDir: dataRoot,
@@ -139,6 +152,9 @@ describe('OD Next initial prompt bundle service', () => {
         odNextRecipeIdentity: recipeIdentity,
         odNextStableContextPrompt: '',
       }),
+      releaseGitRuntimeRoot,
+      syncGitRuntime,
+      gitRuntimeMirror,
     });
 
     const prepared = await service({
@@ -170,8 +186,20 @@ describe('OD Next initial prompt bundle service', () => {
       projectsRoot: dataRoot,
       preserveExistingFiles: true,
     }));
+    expect(mockedEnsureProjectGitRuntimeCheckout).toHaveBeenCalledWith(expect.objectContaining({
+      projectId,
+      projectsRoot: dataRoot,
+      dataDir: dataRoot,
+      refreshToOrigin: true,
+      mirror: gitRuntimeMirror,
+      onReady: expect.any(Function),
+      onStale: expect.any(Function),
+    }));
+    expect(syncGitRuntime).toHaveBeenCalledWith('/mock-task', '/mock-git-runtime');
+    expect(releaseGitRuntimeRoot).not.toHaveBeenCalled();
 
     mockedPrepareProjectGitWorktree.mockClear();
+    mockedEnsureProjectGitRuntimeCheckout.mockClear();
     const resumedEdit = await service({
       meta: {
         agentId: 'hint-agent',
@@ -190,9 +218,11 @@ describe('OD Next initial prompt bundle service', () => {
     });
 
     expect(mockedPrepareProjectGitWorktree).toHaveBeenCalledOnce();
+    expect(mockedEnsureProjectGitRuntimeCheckout).toHaveBeenCalledOnce();
     expect(resumedEdit.text).toContain('Managed Git workspace rule');
 
     mockedPrepareProjectGitWorktree.mockClear();
+    mockedEnsureProjectGitRuntimeCheckout.mockClear();
     const conversational = await service({
       meta: {
         agentId: 'hint-agent',
@@ -208,8 +238,77 @@ describe('OD Next initial prompt bundle service', () => {
     });
 
     expect(mockedPrepareProjectGitWorktree).not.toHaveBeenCalled();
+    expect(mockedEnsureProjectGitRuntimeCheckout).not.toHaveBeenCalled();
     expect(conversational.text).toContain('Managed Git binding rule');
     expect(conversational.text).toContain('This request is conversation-only');
     expect(conversational.text).not.toContain('Managed Git workspace rule');
+  });
+
+  it('keeps worktree preparation independent from a failed runner checkout', async () => {
+    const dataRoot = os.tmpdir();
+    const projectId = 'project-runner-failure';
+    const metadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl: 'https://gitlab.example.com/team/server.git',
+        branch: 'release/1.2',
+      },
+    } as ProjectMetadata;
+    const db = {
+      transaction: (work: () => unknown) => ({ immediate: work }),
+      prepare: () => ({
+        run: () => ({ changes: 1 }),
+        get: () => ({
+          id: projectId,
+          name: 'Runner failure project',
+          metadataJson: JSON.stringify(metadata),
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+      }),
+    } as never;
+    const service = createOdNextInitialPromptBundleService({
+      db,
+      projectsDir: dataRoot,
+      runtimeDataDir: dataRoot,
+      daemonUrl: 'http://127.0.0.1:1',
+      sandboxEnabled: true,
+      getAgentDef: () => ({
+        id: 'hint-agent',
+        name: 'Hint agent',
+        bin: 'hint-agent',
+        versionArgs: ['--version'],
+        fallbackModels: [],
+        buildArgs: () => [],
+        streamFormat: 'plain',
+      } as RuntimeAgentDef),
+      createAgentRuntimeToolPrompt: () => '',
+      composeDaemonSystemPrompt: async () => ({ prompt: '' }),
+    });
+    mockedPrepareProjectGitWorktree.mockClear();
+    mockedEnsureProjectGitRuntimeCheckout.mockClear();
+    mockedEnsureProjectGitRuntimeCheckout.mockRejectedValueOnce(
+      new Error('runner checkout failed'),
+    );
+
+    await expect(service({
+      meta: {
+        agentId: 'hint-agent',
+        message: '修改登录页源码',
+        sessionMode: 'design',
+        projectId,
+        conversationId: 'conversation-runner-failure',
+        context: null,
+      },
+      frozenSkillPackage: createEmptyFrozenSkillPackage(),
+      taskInputSnapshot: {
+        taskExecutionId: 'runner-failure-task',
+        snapshotDir: '',
+        manifestSha256: '0'.repeat(64),
+      },
+    })).rejects.toThrow('runner checkout failed');
+
+    expect(mockedPrepareProjectGitWorktree).toHaveBeenCalledOnce();
+    expect(mockedEnsureProjectGitRuntimeCheckout).toHaveBeenCalledOnce();
   });
 });

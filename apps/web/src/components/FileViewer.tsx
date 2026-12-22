@@ -80,6 +80,13 @@ import {
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
 import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
+import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
+import {
+  adoptSourceSyncStatus,
+  refreshSourceSyncStatus,
+  useSourceSyncStatus,
+} from '../providers/source-sync-status';
+import { requestSourceSyncRetry } from '../providers/source-sync';
 import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
@@ -268,7 +275,7 @@ import { ManualEditPanel, emptyManualEditDraft, type ManualEditDraft } from './M
 import { formatEditHistory, historyBatch, historyPreviewPatches, historyTargetFile } from '../edit-mode/history';
 import type { EditVariable } from '../edit-mode/variables';
 import { manualEditRuntimeSelector } from '../edit-mode/runtime-target';
-import { isProjectHtmlFile, isSourceProjectHtmlFile } from './project-file-html';
+import { isCompiledOutputHtmlPath, isProjectHtmlFile, isSourceProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
@@ -8097,6 +8104,35 @@ function HtmlViewer({
   });
   const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
     || vueShareCompileState === 'building';
+  // Hand-editing a compiled deliverable is only meaningful on the newest
+  // build: the next compile rewrites preview-dist, so an edit on a stale
+  // output would be dropped. The entry stays visible and hoverable with the
+  // reason, instead of silently doing nothing.
+  const compiledOutputFile = isCompiledOutputHtmlPath(file.path || file.name);
+  const compiledOutputBuildStatus = useDeveloperToolsStatus({
+    projectId,
+    conversationId: previewConversationId ?? '',
+    workspaceContext,
+    active: compiledOutputFile && workspaceActive && !viewerOnly && Boolean(previewConversationId),
+    interval: () => (compiledOutputBuildStatus.status?.build?.status === 'building' ? 2500 : 5000),
+  });
+  const compiledOutputStale = compiledOutputFile
+    && compiledOutputBuildStatus.status?.build?.status === 'stale';
+  const sourceSyncStatus = useSourceSyncStatus({
+    projectId,
+    workspaceContext,
+    active: compiledOutputFile && workspaceActive && !viewerOnly,
+    interval: () => {
+      const state = sourceSyncStatus.status?.state;
+      return state === 'running' || state === 'pending' ? 2000 : 10_000;
+    },
+  });
+  const retrySourceSync = useCallback(() => {
+    const input = { projectId, workspaceContext };
+    void requestSourceSyncRetry(projectId, workspaceContext)
+      .then(result => adoptSourceSyncStatus(input, result.status))
+      .catch(() => refreshSourceSyncStatus(input));
+  }, [projectId, workspaceContext]);
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
@@ -15527,6 +15563,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   function activateManualEditTool() {
     if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
+    // Editing a stale compiled deliverable would be overwritten by the next
+    // compile, so the user has to rebuild before the editor opens.
+    if (!manualEditMode && compiledOutputStale) return;
     fireArtifactToolbarClick('edit');
     void capturePreviewScrollPosition();
     if (!manualEditMode) {
@@ -16602,6 +16641,11 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
+  const manualEditEntryBlocked = viewerOnly || isTeamGuest
+    || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading)));
+  // A stale compiled deliverable keeps the button hoverable: the reason it is
+  // blocked is the only way the user learns they have to compile first.
+  const manualEditEntryStaleBlocked = !manualEditMode && compiledOutputStale && !manualEditEntryBlocked;
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
     : null;
@@ -16622,6 +16666,11 @@ async function openReviewListModal() {
     <ManualEditPanel
       targets={manualEditTargets}
       frame={iframeRef}
+      sourceSync={sourceSyncStatus.status?.supported ? {
+        state: sourceSyncStatus.status.state,
+        lastError: sourceSyncStatus.status.lastError,
+        onRetry: retrySourceSync,
+      } : null}
       fileVariables={editFileVariables}
       pageName={file.name}
       onSaveVariable={async (definition, value) => {
@@ -17171,9 +17220,12 @@ async function openReviewListModal() {
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: viewerOnly || isTeamGuest
-              || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading))),
-            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
+            disabled: manualEditEntryBlocked,
+            hoverDisabled: manualEditEntryStaleBlocked,
+            title: viewerOnly || isTeamGuest
+              ? viewerOnlyDisabledTitle
+              : (manualEditEntryStaleBlocked ? t('fileViewer.compiledOutputStale') : undefined),
+            onClick: activateManualEditTool } : undefined}
           present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
             disabled: !showPresent,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },

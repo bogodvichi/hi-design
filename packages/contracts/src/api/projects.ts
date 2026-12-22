@@ -250,6 +250,15 @@ export function isDeferredProjectGitWorktreeState(
   return state === 'pending' || state === 'switching' || state === 'unmaterialized';
 }
 
+/**
+ * Proof attached to a pull error after the task directory was successfully
+ * activated but a later runner gate still failed.
+ */
+export interface ProjectGitWorktreeActivationDetails {
+  worktreeState: 'active';
+  worktreeReady: true;
+}
+
 export interface ProjectGitPullResponse {
   projectId: string;
   branch: string;
@@ -258,17 +267,23 @@ export interface ProjectGitPullResponse {
   fetchedAt: string;
   /**
    * Legacy runner-change field kept for older clients. New clients should
-   * prefer `runnerRefresh`, which also distinguishes a completed no-op refresh
-   * from a refresh that failed after the branch fetch succeeded.
+   * prefer `runnerRefresh` on a successful response.
    */
   runner?: ProjectGitRunnerChange;
-  /** Outcome of the daemon-owned runner refresh after the branch fetch. */
+  /**
+   * Outcome of the daemon-owned runner refresh after the branch fetch.
+   * Runner failures, incomplete writeback, and unresolved conflicts are not
+   * successful pull responses: the route returns HTTP 409 and carries this
+   * value under `error.details.runnerRefresh`.
+   */
   runnerRefresh?: ProjectGitRunnerRefreshResult;
 }
 
 /**
- * Outcome of bringing one task runner up to the fetched origin tip. The pull
- * itself remains successful when the runner refresh fails.
+ * Outcome of bringing one task runner up to the fetched origin tip.
+ * `fetchSelectedProjectGitBranch` can return a failed result after the fetch,
+ * while the managed pull route settles that result as HTTP 409 so callers
+ * cannot treat an unverified runner as current repository context.
  */
 export interface ProjectGitRunnerRefreshResult {
   state: 'refreshed' | 'failed';
@@ -342,6 +357,12 @@ export interface ProjectFrontendCapabilities {
   repositoryUrl?: string;
   /** Branch the scan described. A different selection invalidates the record. */
   branch?: string;
+  /**
+   * Immutable Git object revision the linked scan described. A missing value
+   * is a legacy record and must be detected again; a changed value likewise
+   * invalidates the record without touching any task runner.
+   */
+  revision?: string;
   detectedAt: number;
 }
 
