@@ -207,7 +207,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
           if (data.type === 'od-edit-mode' && !data.enabled) stopSelection(false);
           modes.set(data.type, data);
           frames.forEach(frame => post(frame, data));
-        } else if (data.type === 'od-edit-hover-reset' || data.type === 'od:comment-focus-cancel') {
+        } else if (data.type === 'od-edit-hover-reset' || data.type === 'od-edit-modifiers' || data.type === 'od:comment-focus-cancel') {
           frames.forEach(frame => post(frame, data));
         } else if (data.type === 'od:comment-focus') {
           const local = localComment(data);

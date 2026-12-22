@@ -4334,6 +4334,7 @@ export const zhCN: Dict = {
   'manualEdit.variableConflict': '变量已发生变化，请重新打开变量表后再试。',
   'manualEdit.emptyHistory': '暂无已保存的修改',
   'manualEdit.nearbyLayers': '附近图层',
+  'manualEdit.interactHint': '按住 {key} 可交互',
   'manualEdit.bindVariable': '绑定变量',
   'manualEdit.detachVariable': '转为固定值',
   'manualEdit.searchVariables': '搜索变量',

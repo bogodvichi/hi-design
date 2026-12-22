@@ -5034,6 +5034,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.variableConflict': string;
   'manualEdit.emptyHistory': string;
   'manualEdit.nearbyLayers': string;
+  'manualEdit.interactHint': string;
   'manualEdit.bindVariable': string;
   'manualEdit.detachVariable': string;
   'manualEdit.searchVariables': string;

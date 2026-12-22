@@ -4214,6 +4214,7 @@ export const en: Dict = {
   'manualEdit.variableConflict': 'The variable changed. Reopen its table and try again.',
   'manualEdit.emptyHistory': 'No saved edits to copy',
   'manualEdit.nearbyLayers': 'Nearby layers',
+  'manualEdit.interactHint': 'Hold {key} to interact',
   'manualEdit.bindVariable': 'Bind variable',
   'manualEdit.detachVariable': 'Use fixed value',
   'manualEdit.searchVariables': 'Search variables',
