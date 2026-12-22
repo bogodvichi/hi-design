@@ -2207,7 +2207,11 @@ function meaningfulDomFallbackTarget(el) {
     var observed = displayOpenings.get(popup);
     if (observed?.control.isConnected || navigatesToPopup(observed?.path[0])) {
       var last = observed.path.at(-1);
-      return observed.path.slice(0, -1).concat(Object.assign({}, last, { container:displayIdentity(popup, observed.control) }));
+      var step = { ...last, container:displayIdentity(popup, observed.control) };
+      if (observed.hoverOwnerHash && !step.view && transparentDialogButton(observed.control)) {
+        step.hoverOwnerHash = observed.hoverOwnerHash;
+      }
+      return observed.path.slice(0, -1).concat(step);
     }
     var control = controlForDisplayPopup(popup);
     var trigger = control && displayIdentity(control);
@@ -2250,6 +2254,21 @@ function meaningfulDomFallbackTarget(el) {
   }
   function renderedDisplayTrigger(control, inline){
     return validDisplayTrigger(control, inline) && commentElementRendered(control);
+  }
+  function transparentDialogButton(control){
+    if (!control.matches('button') || !validDisplayTrigger(control) || control.closest('[hidden],[aria-hidden="true"]')
+      || commentElementHidden(control.parentElement)) return false;
+    var style = getComputedStyle(control);
+    var rect = control.getBoundingClientRect();
+    return style.opacity === '0' && style.visibility === 'visible' && style.contentVisibility !== 'hidden'
+      && rect.width > 0 && rect.height > 0;
+  }
+  function hoverOwnerHash(control){
+    var parent = commentFingerprint(control.parentElement);
+    if (!parent) return;
+    // Identical siblings must remain ambiguous even if their DOM indices differ.
+    delete parent.selector;
+    return digestDisplay([displayNode(control).identity, parent]);
   }
   function compactDisplayTabSteps(steps){
     var result = [], previousGroup = null, previousView = null;
@@ -2623,6 +2642,7 @@ function meaningfulDomFallbackTarget(el) {
       }
       var opening = rememberDisplayOpening(popup, gesture.control, gesture.parentPath.concat(step), gesture.parent);
       if (opening && step.kind === 'dialog') {
+        opening.hoverOwnerHash = gesture.hoverOwnerHash;
         if (gesture.navigation && !gesture.parent) pendingDialogNavigation = {
           popup:popup, opening:opening, deadline:gesture.deadline, view:gesture.view,
         };
@@ -2680,6 +2700,8 @@ function meaningfulDomFallbackTarget(el) {
     var panels = trackInline && !previousPanel && inlineControl(control) ? visibleBranches(control) : null;
     if (pendingDisplay?.element === control && panels) pendingDisplay.visible = panels.visible;
     displayGestures.push({ control:control, trigger:trigger, owner:owner, navigation:navigation, action:action, view:view, viewPath:viewPath, parent:parent,
+      hoverOwnerHash:action === 'click' && event.detail > 0 && control.matches('button:hover') && commentElementRendered(control)
+        ? hoverOwnerHash(control) : undefined,
       panels:panels,
       object:action === 'click' && !parent && namedObjectEntry(control),
       previousPanel:previousPanel,
@@ -3131,7 +3153,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!cell || step.ownerRegion && hui.displayRowRegion(cell) !== step.ownerRegion) return null;
       if (step.trigger.selector === step.owner?.selector) cell = cell.closest('tr, [role="row"]');
     }
-    var control = resolveDisplayTrigger(step.trigger, scope, step.owner, step.ownerRegion, step.container, cell, failure);
+    var control = resolveDisplayTrigger(step.trigger, scope, step.owner, step.ownerRegion, step.container, cell, failure, step);
     if (control && !step.table && step.ownerRegion) {
       // Old row openers only carry the row text. A data set switch can reuse
       // both that text and the same DOM control, without changing the URL.
@@ -3140,7 +3162,9 @@ function meaningfulDomFallbackTarget(el) {
     }
     return control;
   }
-  function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container, cell, failure){
+  function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container, cell, failure, step){
+    var hoverHash = step?.hoverOwnerHash;
+    var click = recordedDialogClicks.get(step);
     var root = cell || scope || document;
     if (!cell && owner && !ownerRegion && owner.tag !== 'tr') {
       var groups = scopeTargets(root, owner, 'scope');
@@ -3168,7 +3192,8 @@ function meaningfulDomFallbackTarget(el) {
     var matches = candidates.filter(function(control){
       if (control?.localName !== identity.tag || key && control.getAttribute(key.attribute) !== key.value) return false;
       if (!matchesAttributes(control, identity) || identity.text && !matchesDisplayTriggerCaption(control, identity, container)) return false;
-      if (!renderedDisplayTrigger(control)) return false;
+      if (!renderedDisplayTrigger(control) && !((hoverHash || click) && transparentDialogButton(control))) return false;
+      if (hoverHash && hoverOwnerHash(control) !== hoverHash) return false;
       var linked = container?.key && linkedDisplayPopup(control);
       if (linked && linked.getAttribute(container.key.attribute) !== container.key.value) return false;
       if (scope) {
@@ -3191,6 +3216,7 @@ function meaningfulDomFallbackTarget(el) {
       return null;
     }
     var match = matches[0];
+    if (click && !renderedDisplayTrigger(match) && !matchesDisplayNode(match, click.control)) return null;
     if (!cell && !key && !owner && !scope && match !== queryCommentElement(identity.selector)
       && !(container?.key && linkedDisplayPopup(match))) return null;
     return match;
@@ -3709,6 +3735,7 @@ function meaningfulDomFallbackTarget(el) {
   }
   async function restoreDisplaySteps(display, signal, sameSource, failure, evidence){
     var scope = null, resolved = [], steps = activeDisplayChain(display), control;
+    if (steps.some(step => step.hoverOwnerHash) && (!sameSource || !restoredDisplays.has(signal))) return false;
     var replayed = [];
     var fromHome = location.protocol === 'about:' && !location.hash && display.view.hash
       && commentHomeView?.landmark && displayViewMatches(commentHomeView);
@@ -3808,9 +3835,17 @@ function meaningfulDomFallbackTarget(el) {
           resolved = [];
           continue;
         }
-        // Once dispatched, the popup can open even if the focus is replaced.
+        if (step.hoverOwnerHash && !displayViewMatches(display.view)) return false;
+        var click = recordedDialogClicks.get(step);
+        var verifyClick = click && !renderedDisplayTrigger(control);
+        if (verifyClick && (!sameSource || !restoredDisplays.has(signal) || !displayViewMatches(display.view)
+          || displayState(click.before) !== click.before)) return false;
+        // Adopt the popup transition along with the navigation only after an exact hit.
+        var input = restoredInput(signal, control, step.action);
         popup = await beginArtifactOpening(step, control, scope, signal);
         if (!popup || popup === 'aborted' || popup === 'error' || signal.aborted) return false;
+        if (verifyClick && displayState(click.effect) !== click.effect) return false;
+        confirmRestoredInput(signal, input);
       }
       scope = popup;
       resolved.push(popup);
@@ -4646,8 +4681,18 @@ function meaningfulDomFallbackTarget(el) {
     draftArtifactAnchor = anchor;
     return draftArtifactAnchor;
   }
-  function rememberSavedArtifactAnchor(anchorId, evidence, selected, reference){
+  // A storage version can omit hoverOwnerHash while preserving both the keyed
+  // dialog entry and its observed click. Keep that association local to this message.
+  var recordedDialogClicks = new WeakMap();
+  function rememberSavedArtifactAnchor(position, selected){
+    var { anchorId, artifactAnchor:evidence, reference, replay } = position || {};
     if (!/^auto_[0-9a-f]{16}$/.test(anchorId || '') || !evidence?.target || !evidence.view) return;
+    var entry = evidence.display?.steps.at(-1);
+    var click = replay?.steps.at(-1);
+    if (entry?.kind === 'dialog' && !entry.view && !entry.hoverOwnerHash && entry.action === 'click'
+      && entry.trigger.tag === 'button' && entry.trigger.key && click?.action === 'click' && click.control.tag === 'button'
+      && artifactSourceRevision && evidence.sourceRevision === artifactSourceRevision && replay.sourceRevision === artifactSourceRevision
+      && click.before && click.effect !== click.before && continuousReplay(replay)) recordedDialogClicks.set(entry, click);
     if (reference?.ancestorChain && !evidence.objectView) legacyObjectReferences.set(evidence, reference.ancestorChain);
     if (savedRuntimeAnchors.has(anchorId) && !selected) return;
     if (evidence.row && !evidence.row.category && evidence.sourceRevision === artifactSourceRevision) {
@@ -5084,7 +5129,9 @@ function meaningfulDomFallbackTarget(el) {
       var localPopup = opener && position.replay.steps.length && matchesDisplayNode(opener, position.replay.steps.at(-1).control);
       var preferEntry = declaredPath || localPopup || entry?.table && displayViewMatches(anchor.display.view)
         || anchor?.row && !navigatesToRow;
-      if (!scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
+      // Only the verified dialog path can check the hover button's owner before activation.
+      var hoverDialog = anchor?.display?.steps.some(step => step.hoverOwnerHash);
+      if (!hoverDialog && !scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
         var candidate = displayTarget(position.replay);
         var direct = candidate && displayHit(data, candidate);
         var routes = direct ? [] : replayCandidates(data, preferEntry);
@@ -5559,7 +5606,7 @@ function meaningfulDomFallbackTarget(el) {
     clearCommentReveal();
     var controller = new AbortController();
     declaredFocus = controller;
-    rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true, data.position?.reference);
+    rememberSavedArtifactAnchor(data.position, true);
     // A retained frame may have rerendered while hidden. Recheck it without
     // opening or dismissing anything. A miss goes back to normal replay.
     if (data.mountedOnly) {
@@ -6547,7 +6594,7 @@ function meaningfulDomFallbackTarget(el) {
         for (var node of declaredNodes('data-comment-anchor', removed)) node.removeAttribute('data-comment-anchor');
       }
       for (var comment of watchedComments) {
-        rememberSavedArtifactAnchor(comment.position?.anchorId, comment.position?.artifactAnchor, false, comment.position?.reference);
+        rememberSavedArtifactAnchor(comment.position, false);
       }
       // Keyed targets can be verified directly, without a mutation to trigger projection.
       if (artifactProjectionDirty && artifactAnchors.size) projectArtifactAnchors();
@@ -6562,7 +6609,7 @@ function meaningfulDomFallbackTarget(el) {
       if (/^auto_[0-9a-f]{16}$/.test(data.anchorId) && data.evidence?.sourceRevision === artifactSourceRevision
         && data.evidence.target && data.evidence.view) {
         if (draftArtifactAnchor?.id === data.anchorId) clearDraftArtifactAnchor();
-        rememberSavedArtifactAnchor(data.anchorId, data.evidence, true);
+        rememberSavedArtifactAnchor({ anchorId:data.anchorId, artifactAnchor:data.evidence }, true);
         projectArtifactAnchors();
         schedulePostTargets();
       }
@@ -6571,7 +6618,7 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
       if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
       if (data.readOnly === true) {
-        rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true, data.position?.reference);
+        rememberSavedArtifactAnchor(data.position, true);
         var found = liveMarkedPayload(data, activeCommentPage());
         window.parent.postMessage(Object.assign({}, found, {
           type:'od:comment-focus-result', requestId:data.requestId, hidden:!found,

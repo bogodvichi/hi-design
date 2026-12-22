@@ -108,23 +108,42 @@ export function addPath(doc: Document, d: string) {
   return new XMLSerializer().serializeToString(copy);
 }
 
+export function drawingUnit(viewBox: string) {
+  const box = viewBox.split(' ').map(Number);
+  return Math.min(box[2]!, box[3]!) / 100;
+}
+
+// The live dimensions and the inserted shape must agree even when one
+// axis snaps back to the starting point. Lines can have a zero dimension.
+export function shapeDimensions(tool: DrawTool, start: Point, end: Point, unit: number) {
+  const width = Math.abs(end.x - start.x), height = Math.abs(end.y - start.y);
+  if (tool === 'line') return { width: width || height ? width : unit * 20, height };
+  return { width: width || unit * 20, height: height || unit * 14 };
+}
+
+// Both the transient overlay and the inserted SVG use these exact attributes.
+export function shapeOutline(tool: Exclude<DrawTool, 'text'>, start: Point, end: Point, unit: number) {
+  const size = shapeDimensions(tool, start, end, unit);
+  const { width, height } = size;
+  const x = Math.min(start.x, end.x), y = Math.min(start.y, end.y);
+  if (tool === 'rect') return { tool, size, attrs: { x, y, width, height } };
+  if (tool === 'ellipse') return { tool, size, attrs: { cx: x + width / 2, cy: y + height / 2, rx: width / 2, ry: height / 2 } };
+  const x2 = start.x === end.x && start.y === end.y ? start.x + width : end.x;
+  return { tool, size, attrs: { x1: start.x, y1: start.y, x2, y2: end.y } };
+}
+
 export function addShape(doc: Document, tool: DrawTool, start: Point, end: Point, label: string) {
   const copy = doc.cloneNode(true) as Document;
-  const box = svgSize(copy.documentElement).viewBox.split(' ').map(Number);
-  const unit = Math.min(box[2]!, box[3]!) / 100;
+  const unit = drawingUnit(svgSize(copy.documentElement).viewBox);
   const node = copy.createElementNS(namespace, tool);
   const shape = SVG(node);
-  const w = Math.abs(end.x - start.x) || unit * 20;
-  const h = Math.abs(end.y - start.y) || unit * 14;
-  const x = Math.min(start.x, end.x);
-  const y = Math.min(start.y, end.y);
-  if (tool === 'rect') shape.attr({ x, y, width: w, height: h, fill: '#5680ef' });
-  if (tool === 'ellipse') shape.attr({ cx: x + w/2, cy: y + h/2, rx: w/2, ry: h/2, fill: '#5680ef' });
-  if (tool === 'line') shape.attr({ x1: start.x, y1: start.y, x2: start.x === end.x && start.y === end.y ? start.x + w : end.x,
-    y2: end.y, stroke: '#222222', 'stroke-width': unit * 0.6 });
   if (tool === 'text') {
     shape.attr({ x: start.x, y: start.y, fill: '#222222', 'font-size': unit * 6 });
     node.textContent = label;
+  } else {
+    const { attrs } = shapeOutline(tool, start, end, unit);
+    shape.attr(attrs);
+    shape.attr(tool === 'line' ? { stroke: '#222222', 'stroke-width': unit * 0.6 } : { fill: '#5680ef' });
   }
   copy.documentElement.append(node);
   return new XMLSerializer().serializeToString(copy);

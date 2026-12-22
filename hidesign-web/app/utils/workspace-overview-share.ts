@@ -1,11 +1,14 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { posix } from 'node:path';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { parse } from '@babel/parser';
 import { load } from 'cheerio';
 import postcss from 'postcss';
+import { createShareAssetResolver, imageReference, rewriteShareMarkup, shareAssetPath as overviewSharePath } from './share-assets.ts';
 import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../packages/contracts/src/api/workspace-overview.ts';
 import { SHARE_REVIEW_LOOPBACK } from '../../packages/contracts/src/api/auth.ts';
 import { isPreviewExecutableScriptType } from '../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { isApprovedFontStylesheetHref } from '../../packages/contracts/src/runtime/preview-fonts.ts';
+
+export { overviewSharePath };
 
 // The opaque artifact srcDoc inherits this policy. Its scoped asset policy
 // further restricts each document, including network access and the base URL.
@@ -16,13 +19,6 @@ export function overviewShareArtifactPolicy(allowRuntime: boolean): string {
   const embeddedRuntime = allowRuntime ? " data: blob: 'unsafe-eval'" : '';
   return `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`;
 }
-
-export const overviewSharePath = (path: string) => path.split('/').map(part =>
-  encodeURIComponent(part).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)).join('/');
-
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[char]!));
 
 type OverviewPreviewSource = Pick<WorkspaceOverviewSource, 'id' | 'preview' | 'name' | 'path' | 'updated'>;
 
@@ -173,66 +169,64 @@ export async function overviewFontImports(html: string, documentPath: string, re
   return fonts;
 }
 
+// A template can obtain its src from a function that assembles the file name at
+// runtime. Only reuse URLs explicitly referenced as images by this same script.
+function rewriteImageInterpolations(source: string, images: Map<string, string>) {
+  if (!images.size || !/<img\b[^<>]*?\ssrc\s*=\s*["']\$\{/i.test(source)) return source;
+  const insertions: { at: number; text: string }[] = [];
+  const name = '__odShareImage_' + createHash('sha256').update(source).digest('hex').slice(0, 16);
+  function visit(node: any) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'TemplateLiteral') {
+      for (let i = 0; i < node.expressions.length; i++) {
+        const before = node.quasis[i];
+        const after = node.quasis[i + 1];
+        const quote = /<img\b[^<>]*?\ssrc\s*=\s*(["'])$/i.exec(before.value.raw)?.[1];
+        if (!quote || !after.value.raw.startsWith(quote)) continue;
+        // Wrap the entire interpolation so the original expression runs exactly once.
+        insertions.push({ at: before.end + 2, text: name + '((' }, { at: after.start - 1, text: '))' });
+      }
+    }
+    Object.values(node).forEach(visit);
+  }
+  try {
+    visit(parse(source, { sourceType: 'unambiguous', plugins: ['jsx', 'importAttributes'] }).program);
+  } catch {
+    return source;
+  }
+  if (!insertions.length) return source;
+  for (const { at, text } of insertions.sort((a, b) => b.at - a.at)) {
+    source = source.slice(0, at) + text + source.slice(at);
+  }
+  // One hoisted lookup per script, including when several classic scripts share a page.
+  const cases = Array.from(images, ([ref, url]) => `case ${JSON.stringify(ref)}:return ${JSON.stringify(url)};`).join('');
+  return `${source}\nfunction ${name}(src){switch(src){${cases}default:return src;}}\n`;
+}
+
 /** Give static imports and assets URLs that authorize just the named file. */
 export function rewriteOverviewShareAssets(
   source: string, owner: string, type: 'html' | 'css' | 'js',
   files: readonly { path: string; digest: string }[], keyFor: (path: string) => string,
   documentPath = owner,
 ) {
-  const manifest = new Set(files.map(file => file.path));
-  const origin = 'https://overview.invalid';
-  function asset(ref: string, from = owner) {
-    if (!ref || ref.startsWith('#')) return ref;
-    try {
-      const url = new URL(ref, `${origin}/${overviewSharePath(from)}`);
-      const blob = /\/hdw\/api\/workspaces\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(url.pathname);
-      let path = blob ? files.find(file => file.digest === blob[1])?.path
-        : url.origin === origin ? decodeURIComponent(url.pathname.slice(1)) : undefined;
-      if (!blob && path && ref.startsWith('/') && url.origin === origin) {
-        // A build can mount its root at any directory containing the entry point.
-        for (let dir = posix.dirname(documentPath); dir !== '.'; dir = posix.dirname(dir)) {
-          const candidate = `${dir}/${path}`;
-          if (!manifest.has(candidate)) continue;
-          path = candidate;
-          break;
-        }
-      }
-      if (!path || !manifest.has(path)) return ref;
-      // Root-level module imports still need an explicit relative prefix.
-      const relativeRoot = '../'.repeat(from.split('/').length - 1) || './';
-      return `${relativeRoot}${overviewSharePath(path)}?asset_key=${keyFor(path)}${url.hash}`;
-    } catch {
-      return ref;
-    }
-  }
-  if (type === 'html') {
-    source = source.replace(/(\s(?:src|href|poster)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
-      (match, prefix, double, single, bare) => {
-        const ref = (double ?? single ?? bare).replace(/&amp;/g, '&');
-        const url = asset(ref);
-        return url === ref ? match : `${prefix}"${escapeHtml(url)}"`;
-      });
-    source = source.replace(/(\s+srcset\s*=\s*)(["'])(.*?)\2/gi, (match, prefix, _quote, list: string) =>
-      /^\s*data:/i.test(list) ? match : `${prefix}"${escapeHtml(list.replace(/(^|,)\s*([^\s,]+)/g, (_part, delimiter, ref) => `${delimiter} ${asset(ref)}`))}"`);
-  }
-  if (type === 'html' || type === 'css') {
-    source = source.replace(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/gi, (match, double, single, bare) => {
-      const ref = double ?? single ?? bare;
-      const url = asset(ref);
-      return ref === url ? match : `url(${double !== undefined ? `"${url}"` : single !== undefined ? `'${url}'` : url})`;
-    }).replace(/(@import\s+)(["'])(.*?)\2/gi, (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
-  }
+  const resolve = createShareAssetResolver(files, keyFor);
+  const asset = (ref: string, from = owner) => resolve(ref, from, documentPath);
+  if (type !== 'js') source = rewriteShareMarkup(source, type, asset);
   if (type === 'html' || type === 'js') {
     source = source.replace(/(\b(?:from\s*|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
       (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
   }
   if (type === 'js') {
     // Preview data assigns these image paths to DOM src, relative to the HTML.
-    source = source.replace(/([,{]\s*(?:"src"|'src'|src)\s*:\s*)(["'])([^"'\\\r\n]+)\2/g,
+    const images = new Map<string, string>();
+    source = source.replace(/([,{]\s*["']?(?:src|image)["']?\s*:\s*|<img\b[^<>]*?\ssrc\s*=\s*)(["'])([^"'\\\r\n]+)\2/gi,
       (match, prefix, quote, ref: string) => {
-        if (!/\.(?:svg|png|jpe?g|webp|gif|ico|avif|bmp)(?:[?#]|$)/i.test(ref)) return match;
-        return `${prefix}${quote}${asset(ref, documentPath)}${quote}`;
+        if (!imageReference.test(ref)) return match;
+        const url = asset(ref, documentPath);
+        if (url !== ref) images.set(ref, url);
+        return `${prefix}${quote}${url}${quote}`;
       });
+    source = rewriteImageInterpolations(source, images);
     source = rewriteViteDependencyMap(source, asset);
   }
   return type === 'html' ? rewriteImportMaps(source, asset) : source;

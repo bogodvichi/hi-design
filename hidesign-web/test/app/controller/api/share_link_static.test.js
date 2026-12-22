@@ -75,6 +75,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const assets = new Map([
         [ 'pages/index.html', '<link rel="stylesheet" href="/assets/style.css">'
           + `<img src="/hdw/api/workspaces/ws/blobs/${imageDigest}">`
+          + '<img src="/assets/receipt%20copy.png?size=2#code">'
           + '<script src="app.js"></script>' ],
         [ runtimePagePath, '<script src="../.od-resources/fixture/app.js"></script>' ],
         [ preparedPath, preparedHtml ],
@@ -82,6 +83,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
         [ 'assets/app.js', 'export const data = "./data.json";' ],
         [ 'assets/data.json', '{"asset":"./image.png"}' ],
         [ 'assets/image.png', png ],
+        [ 'pages/assets/receipt copy.png', Buffer.from('receipt') ],
         [ 'fonts/font.woff2', font ],
       ]);
       for (const content of assets.values()) {
@@ -139,6 +141,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const css = await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8');
       assert.strictEqual(index.includes('../assets/style.css'), true);
       assert.strictEqual(index.includes('../assets/image.png'), true);
+      assert.strictEqual(index.includes('src="assets/receipt%20copy.png?size=2#code"'), true);
       assert.strictEqual(index.includes('src="app.js"'), true);
       assert.strictEqual(css.includes('../fonts/font.woff2'), true);
 

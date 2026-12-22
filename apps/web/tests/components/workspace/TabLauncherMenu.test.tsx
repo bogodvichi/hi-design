@@ -83,3 +83,49 @@ it('keeps search and its no-match message when the task contains files', () => {
   expect(screen.queryByTestId('tab-launcher-result')).toBeNull();
   expect(screen.getByTestId('tab-launcher-empty')).toBeTruthy();
 });
+
+function file(name: string, kind: ProjectFile['kind']): ProjectFile {
+  return { name, path: name, type: 'file', size: 1, mtime: 1, kind, mime: 'application/octet-stream' };
+}
+
+it('uses Design Files categories in order and combines the filter with search', () => {
+  renderMenu([
+    file('intro.vue', 'vue'), file('intro.css', 'text'), file('intro.pdf', 'pdf'),
+    file('notes.md', 'text'), file('logo.svg', 'sketch'), file('intro.html', 'html'),
+  ]);
+  const filters = screen.getAllByRole('button', { pressed: false });
+  expect(filters.map(button => button.textContent)).toEqual(['Pages', 'Images', 'Documents', 'Code']);
+  fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+  expect(screen.getAllByTestId('tab-launcher-result').map(row => row.textContent)).toEqual(['intro.vue', 'intro.css']);
+  fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
+  expect(screen.getAllByTestId('tab-launcher-result')).toHaveLength(2);
+  fireEvent.change(screen.getByTestId('tab-launcher-search'), { target: { value: 'intro' } });
+  expect(screen.getByTestId('tab-launcher-result').textContent).toBe('intro.pdf');
+});
+
+it('keeps All visible, reflects the hidden selection and dismisses More before the launcher', () => {
+  const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, this.tagName === 'BUTTON' ? 60 : 210, 26);
+  });
+  try {
+    const { onClose } = renderMenu([
+      file('page.html', 'html'), file('cover.png', 'image'), file('notes.md', 'text'),
+      file('clip.mp4', 'video'), file('track.mp3', 'audio'),
+    ]);
+    const all = screen.getByRole('button', { name: 'All', pressed: true });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Video' }));
+    expect(screen.getByTestId('tab-launcher-result').textContent).toBe('clip.mp4');
+    const video = screen.getByRole('button', { name: 'Video', pressed: true });
+    fireEvent.click(video);
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Audio' }), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(video);
+    fireEvent.click(all);
+    expect(screen.getAllByTestId('tab-launcher-result')).toHaveLength(5);
+    expect(screen.getByRole('button', { name: 'More' })).toBeTruthy();
+  } finally {
+    geometry.mockRestore();
+  }
+});

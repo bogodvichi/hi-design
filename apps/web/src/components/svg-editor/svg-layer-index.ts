@@ -6,7 +6,9 @@ export const effectAttribute = 'data-hidesign-effects';
 export const effectSelector = 'g[' + effectAttribute + '="preserve"]';
 
 export function svgLayers(doc: Document | Element) {
-  return [...doc.querySelectorAll<SVGGraphicsElement>(shapes)].filter(node => {
+  const root = 'documentElement' in doc ? doc.documentElement : doc;
+  const focus = root.hasAttribute('data-hidesign-session') && root.querySelector<SVGGraphicsElement>('[data-hidesign-focus]');
+  return [...(focus || doc).querySelectorAll<SVGGraphicsElement>(shapes)].filter(node => {
     if (node.closest(definitions) || (node.localName === 'g' && node.matches(effectSelector))) return false;
     // Match the frame's layer order even for SVG nested in a foreign namespace.
     for (let parent: Element | null = node; parent && parent !== doc; parent = parent.parentElement) {

@@ -6,17 +6,18 @@ import type { LayerState } from './svg-layers';
 import type { Point } from './svg-document';
 import { collectGuides, snapDrag, type Guide } from './smart-guides';
 import { intersectsCanvas, pageBounds } from './canvas-layout';
-import type { Axes } from './drawing-aids';
+import { maskInfo, maskOwner, visibleBounds } from './svg-masks';
+import { readoutPosition, type Axes } from './drawing-aids';
 import {
   angleOf, boundsOf, boxFrom, enclosed, geometryDelta, gestureMatrix, layoutOffsets, localTransform,
-  mapBounds, toScreen, type Bounds, type GeometryKey, type Layout, type TransformMode,
+  frameGeometry, mapPoint, toScreen, type Bounds, type GeometryKey, type Layout, type TransformMode,
 } from './selection-geometry';
 
 type Target = { index: number; node: SVGGraphicsElement; parent: Matrix; initial: string };
 type Press = { start: Point; hits: number[]; additive: boolean };
 type Drag = Press & { id: number; capture: HTMLDivElement } & (
   | { mode: 'marquee' }
-  | { mode: TransformMode; targets: Target[]; bounds: Bounds; index?: ReturnType<typeof collectGuides> }
+  | { mode: TransformMode; targets: Target[]; bounds: Bounds; turn?: Matrix; index?: ReturnType<typeof collectGuides> }
 );
 interface Options {
   doc: Document;
@@ -61,11 +62,16 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   const [lockedRatio, setLockedRatio] = useState(false);
   const click = useRef<Press>();
   const lastClick = useRef<{ point: Point; selection: LayerPick; doubleClickTarget: number }>();
-  const [preview, setPreview] = useState<Matrix>();
+  const [gesture, setPreview] = useState<{
+    delta: Matrix;
+    mode: TransformMode;
+    style: ReturnType<typeof readoutPosition>;
+  }>();
+  const preview = gesture?.delta;
   const [marquee, setMarquee] = useState<Bounds>();
-  const rotationOrigin = useRef<{ key: string; angle: number }>();
+  const rotationOrigin = useRef<{ key: string; inverse?: Matrix }>();
   const [items, setItems] = useState<{
-    rects: Bounds[]; targets: Target[]; root: Matrix; reference: Matrix; initialAngle: number;
+    rects: Bounds[]; visual: Bounds[]; targets: Target[]; root: Matrix; turn?: Matrix;
   }>();
   const bounds = useMemo(() => items?.rects.length ? boundsOf(items.rects) : undefined, [items]);
   const editable = !disabled && !!items && items.targets.length === roots.length && roots.length > 0;
@@ -78,32 +84,39 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       setItems(undefined);
       return;
     }
-    const rects: Bounds[] = [], targets: Target[] = [];
+    const root = new Matrix(ctm);
+    const reference = root.inverse().multiply(new Matrix(nodes.current?.[roots[0]!]?.getScreenCTM() ?? ctm));
+    // Preserve the entire starting basis. Subtracting angles drifts when the
+    // first member was already rotated and the selection is resized on one axis.
+    const key = roots.join(',');
+    if (rotationOrigin.current?.key !== key) {
+      const invertible = reference.a * reference.d !== reference.b * reference.c;
+      rotationOrigin.current = { key, inverse: roots.length > 1 && invertible ? reference.inverse() : undefined };
+    }
+    const origin = rotationOrigin.current.inverse;
+    const angle = roots.length === 1 ? angleOf(reference) : origin ? angleOf(reference.multiply(origin)) : 0;
+    const turn = Math.abs(angle) > .00001 ? new Matrix().rotate(angle) : undefined;
+    const axes = turn?.inverse();
+    const rects: Bounds[] = [], visual: Bounds[] = [], targets: Target[] = [];
     for (const index of roots) {
       const node = nodes.current?.[index], state = stateFor(index);
       if (!node || state?.hidden) continue;
-      rects.push(node.getBoundingClientRect());
+      const rect = visibleBounds(node);
+      visual.push(rect);
+      rects.push(axes ? visibleBounds(node, false, axes) : rect);
       const target = readTarget(index, node, state);
       if (target) targets.push(target);
     }
-    const root = new Matrix(ctm);
-    const reference = new Matrix(targets[0]?.node.getScreenCTM() ?? ctm);
-    // A multi-selection has no SVG transform of its own. Its starting orientation
-    // is zero and every member keeps its original relative rotation.
-    const key = roots.join(',');
-    if (rotationOrigin.current?.key !== key) {
-      rotationOrigin.current = { key, angle: roots.length > 1 ? angleOf(root.inverse().multiply(reference)) : 0 };
-    }
-    setItems({ rects, targets, root, reference, initialAngle: rotationOrigin.current.angle });
+    setItems({ rects, visual, targets, root, turn });
   }, [roots, stateFor, page, nodes, frame]);
 
+  const frameMapping = useMemo(() => preview && items?.turn ? preview.multiply(items.turn) : preview ?? items?.turn,
+    [items, preview]);
   const geometry = useMemo(() => {
     if (!bounds || !items) return;
     const inverse = items.root.inverse();
-    const mapping = preview ? inverse.multiply(preview) : inverse;
-    const angle = angleOf(mapping.multiply(items.reference)) - items.initialAngle;
-    return { ...mapBounds(bounds, mapping), rotation: (angle + 540) % 360 - 180 };
-  }, [bounds, items, preview]);
+    return frameGeometry(bounds, frameMapping ? inverse.multiply(frameMapping) : inverse);
+  }, [bounds, items, frameMapping]);
 
   const cancel = useCallback((pointerId?: number) => {
     const active = drag.current;
@@ -148,7 +161,8 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     const hit = hits[0] ?? -1;
     const target = nodes.current?.[hit];
     const base = { id: event.pointerId, capture: event.currentTarget, hits, start, additive };
-    const inside = bounds && enclosed(bounds, { left: start.x, top: start.y, width: 0, height: 0 });
+    const local = items?.turn ? mapPoint(start, items.turn.inverse()) : start;
+    const inside = bounds && enclosed(bounds, { left: local.x, top: local.y, width: 0, height: 0 });
     viewport.current.focus({ preventScroll: true });
     if (!mode && !event.altKey && !editable && previousClick(start)) {
       click.current = base;
@@ -160,10 +174,12 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       hits.some(index => node.contains(nodes.current?.[index] ?? null)));
     if (mode || (selected && editable && !additive && !event.altKey)) {
       if (!editable || !bounds || !items) return;
-      drag.current = { ...base, mode: mode ?? 'move', bounds, targets: items.targets };
+      drag.current = mode
+        ? { ...base, mode, bounds, turn: items.turn, targets: items.targets }
+        : { ...base, mode: 'move', bounds: boundsOf(items.visual), targets: items.targets };
     } else {
       // A full-page background must still allow drawing a marquee.
-      const area = target?.getBoundingClientRect();
+      const area = target && visibleBounds(target);
       const page = pageBounds(frame.current);
       const background = area && area.left <= page.left + 1 && area.top <= page.top + 1 &&
         area.right >= page.left + page.width - 1 && area.bottom >= page.top + page.height - 1;
@@ -215,8 +231,8 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     const canvas = frame.current!.getBoundingClientRect();
     // Measure only on release. Do not scan the SVG on every pointermove.
     nodes.current?.forEach((node, index) => {
-      if (node.localName === 'g' || node.localName === 'tspan') return;
-      const rect = node.getBoundingClientRect();
+      if ((node.localName === 'g' && !maskInfo(node)?.enabled) || node.localName === 'tspan' || maskOwner(node) !== node) return;
+      const rect = visibleBounds(node);
       if ((!rect.width && !rect.height) || !intersectsCanvas(rect, canvas) || !enclosed(area, rect)) return;
       const state = stateFor(index);
       if (!state?.locked && !state?.hidden && !state?.lockedChild) indices.add(index);
@@ -273,31 +289,33 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     if (active.mode !== 'rotate' && !event.altKey && (snapping || axes.x.step || axes.x.guides.length || axes.y.guides.length)) {
       if (snapping && !axes.x.step) active.index ??= collectGuides(frame.current!, nodes.current!, active.targets.map(item => item.node));
       const snapped = snapDrag(active.index, active.bounds, active.mode,
-        { x: end.x - active.start.x, y: end.y - active.start.y }, lockedRatio, axes);
+        { x: end.x - active.start.x, y: end.y - active.start.y }, lockedRatio, axes, active.turn);
       end.x = active.start.x + snapped.delta.x;
       end.y = active.start.y + snapped.delta.y;
       if (!done) setGuides(snapped.guides);
     } else if (guides.length) setGuides([]);
-    const delta = gestureMatrix(active.mode, active.bounds, active.start, end, event.shiftKey, lockedRatio);
+    const delta = gestureMatrix(active.mode, active.bounds, active.start, end, event.shiftKey, lockedRatio, active.turn);
     if (done) commit(active.targets, () => delta);
     else {
+      const style = readoutPosition(event, event.currentTarget.getBoundingClientRect());
       changes(active.targets, () => delta).forEach(({ value }, i) => active.targets[i]!.node.setAttribute('transform', value));
-      setPreview(delta);
+      setPreview({ delta, mode: active.mode, style });
     }
   }
 
-  function apply(action: Layout | 'rotate') {
-    if (!editable || !bounds || !items) return;
-    if (action === 'rotate') {
-      if (geometry) setGeometry('rotation', geometry.rotation + 15);
-    } else {
-      const offsets = layoutOffsets(items.rects, action);
-      commit(items.targets, i => new Matrix().translate(offsets[i]!.x, offsets[i]!.y));
-    }
+  function apply(action: Layout) {
+    if (!editable || !items) return;
+    const offsets = layoutOffsets(items.visual, action);
+    commit(items.targets, i => new Matrix().translate(offsets[i]!.x, offsets[i]!.y));
   }
 
-  return { bounds, rects: items?.rects, geometry, setGeometry, lockedRatio, setLockedRatio, nudge, snapping, setSnapping, guides,
-    editable, preview, marquee, begin, apply, cancel, events: {
+  const readout = gesture && geometry && {
+    style: gesture.style,
+    value: gesture.mode === 'move' ? { x: geometry.left, y: geometry.top }
+      : gesture.mode === 'rotate' ? { rotation: geometry.rotation } : { width: geometry.width, height: geometry.height },
+  };
+  return { bounds, frameMapping, rects: items?.rects, geometry, setGeometry, lockedRatio, setLockedRatio, nudge, snapping, setSnapping, guides,
+    editable, preview, readout, marquee, begin, apply, cancel, events: {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
       if (event.target === event.currentTarget || (event.target as Element).hasAttribute('data-artwork-space')) begin(event, []);
     },

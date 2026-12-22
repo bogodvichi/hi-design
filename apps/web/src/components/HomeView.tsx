@@ -87,6 +87,7 @@ import {
 import { homeHeroChipLabel } from './home-hero/chip-labels';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import { consumePendingHomeChip, HOME_CHIP_INTENT_EVENT } from '../runtime/home-intent';
+import { inferHomeOutput } from './home-hero/infer-output';
 import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { navigate } from '../router';
 import { setPendingDesignSystemCreateEntry } from '../analytics/ds-create-entry';
@@ -141,6 +142,8 @@ import type { OnboardingEntry } from '../onboarding/onboarding-entry';
 import { AnimatePresence } from 'motion/react';
 
 export interface ActivePlugin {
+  /** Only the silent Home default may yield to an inferred output type. */
+  implicitPrototype?: boolean;
   record: InstalledPluginRecord;
   // `result` is `null` during the optimistic window — set on chip
   // click before applyPlugin's roundtrip finishes — and is filled in
@@ -369,6 +372,7 @@ const HOME_COMPOSER_TRANSIENT_KEY = 'open-design:home-composer:transient';
 const HOME_COMPOSER_CHIP_KEY = 'open-design:home-composer:chip';
 
 interface HomeComposerChipDraft {
+  implicitPrototype?: boolean;
   chipId: string | null;
   pluginId: string;
   projectKind: ProjectKind | null;
@@ -552,6 +556,7 @@ function readHomeComposerChipDraft(): HomeComposerChipDraft | null {
         : null;
     return {
       chipId: legacyPrototypeSubtype ? 'prototype' : parsedChipId,
+      implicitPrototype: parsed.implicitPrototype === true,
       pluginId: parsed.pluginId,
       projectKind: typeof parsed.projectKind === 'string' ? (parsed.projectKind as ProjectKind) : null,
       prototypeSubtypeId: parsedPrototypeSubtype?.slug ?? legacyPrototypeSubtype?.slug ?? null,
@@ -929,6 +934,7 @@ export function HomeView({
       active
         ? {
             chipId: active.chipId,
+            ...(active.implicitPrototype ? { implicitPrototype: true } : {}),
             pluginId: active.record.id,
             projectKind: active.projectKind,
             ...(active.prototypeSubtypeId
@@ -1736,6 +1742,7 @@ const handleMcpOpen = useCallback(() => {
       // input extraction must allow an arbitrary prefix instead of anchoring
       // the whole prompt.
       queryTemplateAllowsPrefix?: boolean;
+      implicitPrototype?: boolean;
       // Type chips are a mode switch, not a commitment to run. Keeping
       // their apply deferred makes Prototype <-> Deck <-> Media changes
       // feel instant; submit() still resolves the snapshot before sending.
@@ -1797,6 +1804,7 @@ const handleMcpOpen = useCallback(() => {
       inputsValid,
       queryTemplate,
       queryTemplateAllowsPrefix: options?.queryTemplateAllowsPrefix === true,
+      implicitPrototype: options?.implicitPrototype === true,
       // When prompt updates are suppressed we leave lastRenderedPrompt
       // null so the inline pattern-extraction in handlePromptChange
       // doesn't claim ownership of the user's typed text.
@@ -1970,6 +1978,7 @@ const handleMcpOpen = useCallback(() => {
       // path needs them so a re-resolved pick keeps the provenance it was
       // made with.
       explicitPick?: boolean;
+      implicitPrototype?: boolean;
       examplePick?: boolean;
     },
   ) {
@@ -2212,6 +2221,8 @@ const handleMcpOpen = useCallback(() => {
       // Community pick still pins its plugin. Rebuilding it as a bare type-chip
       // binding would quietly change what the next Send does.
       explicitPick: restore.explicitPick === true,
+      implicitPrototype: restore.implicitPrototype === true && !restore.explicitPick
+        && restoredChip?.id === 'prototype' && !restoredSubtype,
       examplePick: restore.examplePick === true,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2262,6 +2273,7 @@ const handleMcpOpen = useCallback(() => {
     void usePlugin(record, undefined, {
       projectKind: prototypeAction.projectKind,
       chipId: prototypeChip.id,
+      implicitPrototype: true,
       inputs: prototypeAction.inputs,
       projectMetadata: prototypeAction.projectMetadata ?? null,
       suppressPromptUpdate: true,
@@ -3168,13 +3180,21 @@ const handleMcpOpen = useCallback(() => {
       area: 'chat_composer',
       element: 'send_button',
     });
-    let submittedActive = active;
+    // Resolve only this submission. A rejected send must leave the draft free
+    // to take a different route when the user edits the brief and retries.
+    const inferOutput = (active?.implicitPrototype || (!active && !fallbackProjectKind))
+      && !activeSkill && !selectedPluginContexts.length && !communityReference;
+    const inferred = inferOutput ? inferHomeOutput(trimmed) : null;
+    let submittedActive = inferred ? null : active;
     // The OD Next automatic route is owned by the first-level task type, and
     // `chipId` IS that task type: a second-level scene refines the brief it
     // hands the agent — platform targets, lo-fi fidelity, both of which the
     // Prototype task profile already branches on — and carries no chip id of
     // its own, so it has nothing to swap the route its parent chose for.
-    const submittedRouteChipId = submittedActive?.chipId ?? null;
+    const submittedRouteChipId = inferred === 'answer' ? null : inferred ?? submittedActive?.chipId ?? null;
+    const submittedChip = submittedRouteChipId ? findChip(submittedRouteChipId) : null;
+    const inferredAction = inferred && submittedChip?.action.kind === 'apply-scenario'
+      ? submittedChip.action : null;
     const automaticStrategyTaskProfile = !pinsPluginOverAutomaticRoute(submittedActive, submittedRouteChipId)
       ? automaticStrategyTaskProfileForRouteId(submittedRouteChipId)
       : null;
@@ -3220,9 +3240,15 @@ const handleMcpOpen = useCallback(() => {
       // `onSubmit.pluginInputs` was stripped. Stripping only removes non-required
       // fields (`subject`/`style`/`aspect`/`mediaKind` stay), so the
       // od-media-generation apply still validates.
+      // For inferred types the daemon applies the bundled plugin at create time.
+      // Keep the actual brief instead of the sample subject on a media chip.
       const submittedPluginInputs = submittedActive
         ? stripArtifactFooterInputs(submittedApplyInputs ?? {})
-        : null;
+        : inferred === 'document'
+          ? { ...inferredAction?.inputs, topic: trimmed }
+          : inferredAction && !automaticStrategyTaskProfile
+            ? { mediaKind: inferred, subject: trimmed }
+            : null;
       const activeInputsChangedForSubmit = submittedActive
         ? !inputsEqual(submittedActive.result?.appliedPlugin?.inputs ?? submittedActive.inputs, submittedPluginInputs ?? {})
         : false;
@@ -3297,13 +3323,13 @@ const handleMcpOpen = useCallback(() => {
       }
       const contextLinkedDirs = contextLinkedDirCandidates;
       const submittedProjectKind =
-        submittedActive?.projectKind ?? fallbackProjectKind ?? projectKindForSkill(activeSkill) ?? 'other';
+        inferredAction?.projectKind ?? submittedActive?.projectKind ?? fallbackProjectKind ?? projectKindForSkill(activeSkill) ?? 'other';
       const submittedProjectMetadata = submittedActive?.mediaSurface
         ? metadataForHomeMediaComposer(submittedActive.mediaSurface, submittedActive.inputs, promptTemplates)
         : homeCreateProjectMetadata(
             submittedProjectKind,
             submittedActive?.inputs ?? null,
-            submittedActive?.projectMetadata ?? fallbackProjectMetadata ?? null,
+            inferredAction?.projectMetadata ?? submittedActive?.projectMetadata ?? fallbackProjectMetadata ?? null,
           );
       // A mentioned Skill travels with whatever the composer selected, rather
       // than replacing it: the pick decides the route, the Skill is material
@@ -3313,16 +3339,13 @@ const handleMcpOpen = useCallback(() => {
           || mentionTokenPresent(trimmed, skill.name) || mentionTokenPresent(trimmed, skill.id))
         .map((skill) => skill.id);
       const resolvedSkillId = resolvedSkillIds[0] ?? null;
-      const submittedChip = submittedRouteChipId
-        ? findChip(submittedRouteChipId)
-        : null;
       const productAutomaticScenario = submittedChip?.action.kind === 'apply-scenario'
         && submittedChip.action.automaticDefault === true
         && !pinsPluginOverAutomaticRoute(submittedActive, submittedRouteChipId);
       const routedPluginId = automaticStrategyTaskProfile
         ? null
-        : submittedActive?.record.id ?? null;
-      const pluginSelectionProvenance = (!submittedActive || productAutomaticScenario)
+        : inferredAction?.pluginId ?? submittedActive?.record.id ?? null;
+      const pluginSelectionProvenance = (!routedPluginId || productAutomaticScenario)
         ? 'automatic-default' as const
         : null;
       // The example-prompt override is a one-shot marker. Decide whether to

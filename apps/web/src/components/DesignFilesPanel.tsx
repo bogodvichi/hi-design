@@ -2,6 +2,9 @@ import { Button, FilterChip, FilterChipCount } from '@open-design/components';
 import batchStyles from './DesignFilesBatchActions.module.css';
 import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
+import imageStyles from './design-files/ImageCard.module.css';
+import mediaStyles from './design-files/MediaThumbnail.module.css';
+import { SketchPreview, type SketchPreviewSource } from './SketchPreview';
 import gitContextStyles from './design-files/GitContextPage.module.css';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
@@ -13,6 +16,7 @@ import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import {
+  liveArtifactPreviewUrl,
   projectFileUrl,
   projectGitContextDirUrl,
   projectGitContextRawUrl,
@@ -32,6 +36,11 @@ import {
   isFileSystemReadError,
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
+import {
+  CODE_CATEGORIES, fileCategory, fileSection, isCodeCategory, SECTION_ORDER, sectionLabel,
+  type CodeCategory, type FileCategory, type FileSection,
+} from './design-files/fileSection';
+import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
 import {
@@ -39,11 +48,9 @@ import {
   isHiddenArtifactOutputDir,
 } from './design-files/artifactOutputVisibility';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
-import { getPluginFolderCandidates } from './design-files/pluginFolders';
+import { getPluginFolderCandidates, type PluginFolderCandidate } from './design-files/pluginFolders';
 import { FileSyncBadge } from '../collab/FileSyncBadge';
 import { Icon } from './Icon';
-import { LiveArtifactBadges } from './LiveArtifactBadges';
-import { RemixIcon } from './RemixIcon';
 import {
   localProjectCoverUrl,
   useProjectCoverRefresh,
@@ -73,7 +80,7 @@ export interface DesignFilesNavState {
 interface Props {
   projectId: string;
   filesRefreshKey?: number;
-  /** Current daemon preview URL; the service tab is hidden while null. */
+  /** Current daemon preview URL; the service card is hidden while null. */
   previewServiceUrl?: string | null;
   /** Opens the current preview in the workspace browser tab. */
   onOpenPreviewService?: (url: string) => void;
@@ -103,6 +110,7 @@ interface Props {
   // drop/upload hint for the typewriter "tip" line while a run is in flight.
   running?: boolean;
   files: ProjectFile[];
+  sketches?: Readonly<Record<string, SketchPreviewSource>>;
   // Persisted folders from `/api/projects/:id/folders`, including empty ones
   // that no file lives under. Without these, a folder only appears once a file
   // with a matching path prefix exists, so empty (user-created or imported)
@@ -146,32 +154,14 @@ interface ActionNotice {
   url?: string;
 }
 
-// Display-only refinement of ProjectFileKind. The Design Files surface splits
-// stylesheets and Vue components into dedicated sections; the latter gives the
-// df-body preview enough context to open a Vue SFC as source text. Everything
-// else maps 1:1 to its kind.
-type FileCategory = ProjectFileKind | 'stylesheet';
-
-// Section render order. Empty categories are skipped; the FOLDERS section is
-// pinned above all of these from the directory list.
-const SECTION_ORDER: FileCategory[] = [
-  'html',
-  'stylesheet',
-  'code',
-  'vue',
-  'document',
-  'text',
-  'image',
-  'sketch',
-  'pdf',
-  'presentation',
-  'spreadsheet',
-  'video',
-  'audio',
-  'binary',
-];
-
-const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
+const PLUGIN_ACTIONS = [
+  ['install', 'designFiles.pluginInstall'],
+  ['publish', 'designFiles.pluginPublish'],
+  ['contribute', 'designFiles.pluginContribute'],
+  ['publish-hdw', 'designFiles.pluginShare'],
+] as const;
+const IMAGE_FILTERS = ['raster', 'vector'] as const;
+type Subtype = (typeof IMAGE_FILTERS)[number] | CodeCategory;
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -259,13 +249,6 @@ function acquireHtmlThumbnailFetchSlot(
     queuedHtmlThumbnailFetches.push(run);
   }
   return abandon;
-}
-
-function fileCategory(file: ProjectFile): FileCategory {
-  const dot = file.name.lastIndexOf('.');
-  const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
-  if (STYLESHEET_EXTENSIONS.has(ext)) return 'stylesheet';
-  return file.kind;
 }
 
 type FileSystemEntryWithReader = FileSystemEntry & {
@@ -499,6 +482,7 @@ export function DesignFilesPanel({
   reloading,
   running = false,
   files,
+  sketches,
   projectName,
   folders,
   liveArtifacts,
@@ -609,10 +593,12 @@ export function DesignFilesPanel({
 
   // Group files at the current level into semantic sections, ordered by
   // SECTION_ORDER. Files within a section sort most-recently-modified first.
+  const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewServiceUrl ? 1 : 0);
   const sections = useMemo(() => {
-    const grouped = new Map<FileCategory, ProjectFile[]>();
+    const grouped = new Map<FileSection, ProjectFile[]>();
+    if (extraPageCount) grouped.set('html', []);
     for (const f of filesAtCurrentDir) {
-      const category = fileCategory(f);
+      const category = fileSection(f);
       const bucket = grouped.get(category) ?? [];
       bucket.push(f);
       grouped.set(category, bucket);
@@ -623,11 +609,12 @@ export function DesignFilesPanel({
     return SECTION_ORDER.filter((category) => grouped.has(category)).map(
       (category) => [category, grouped.get(category)!] as const,
     );
-  }, [filesAtCurrentDir]);
+  }, [filesAtCurrentDir, extraPageCount]);
 
   // Active category tab (null = default). Declared before the reset effect
   // below that clears it on directory change.
   const [activeTab, setActiveTab] = useState<string | null>(null);
+  const [subFilter, setSubFilter] = useState<Subtype | 'all'>('all');
 
   // Reset selection, renaming, and the picked tab when the user navigates
   // into or out of a directory — each level has its own set of groups.
@@ -635,6 +622,7 @@ export function DesignFilesPanel({
     setSelected(new Set());
     setRenaming(null);
     setActiveTab(null);
+    setSubFilter('all');
   }, [currentDir]);
 
   // Navigate up to the nearest ancestor that still exists when the current
@@ -661,7 +649,10 @@ export function DesignFilesPanel({
     setCurrentDir('');
   }, [visibleFiles, folders, currentDir, visibleOutputDirs]);
 
-  const pluginFolders = useMemo(() => getPluginFolderCandidates(visibleFiles), [visibleFiles]);
+  const pluginFolders = useMemo(() => {
+    const candidates = currentDir ? [] : getPluginFolderCandidates(visibleFiles);
+    return new Map(candidates.map((folder) => [folder.path, folder]));
+  }, [currentDir, visibleFiles]);
 
   // Category tabs: the panel shows one group at a time behind a tab bar
   // instead of stacking every section into one long list. A tab exists only
@@ -669,23 +660,6 @@ export function DesignFilesPanel({
   // simply has no tab.
   const availableTabs = useMemo(() => {
     const tabs: Array<{ id: string; label: string; count: number }> = [];
-    if (previewServiceUrl) {
-      tabs.push({
-        id: 'preview-service',
-        label: t('designFiles.previewServiceTab'),
-        count: 1,
-      });
-    }
-    if (liveArtifacts.length > 0) {
-      tabs.push({
-        id: 'live-artifacts',
-        label: t('designFiles.sectionLiveArtifacts'),
-        count: liveArtifacts.length,
-      });
-    }
-    if (pluginFolders.length > 0) {
-      tabs.push({ id: 'plugin-folders', label: 'Plugin folders', count: pluginFolders.length });
-    }
     if (dirsAtCurrentDir.length > 0) {
       tabs.push({
         id: 'folders',
@@ -697,20 +671,57 @@ export function DesignFilesPanel({
       tabs.push({
         id: `cat:${category}`,
         label: sectionLabel(category, t),
-        count: sectionFiles.length,
+        count: sectionFiles.length + (category === 'html' ? extraPageCount : 0),
       });
     }
     return tabs;
-  }, [previewServiceUrl, liveArtifacts, pluginFolders, dirsAtCurrentDir, sections, t]);
-  // The running preview service is the freshest artifact. Derived (not
-  // synced through an effect) so a picked tab that empties out (last file
-  // deleted, directory change) falls back instantly without a stale frame.
+  }, [extraPageCount, dirsAtCurrentDir, sections, t]);
   const resolvedTab = useMemo(() => {
     if (activeTab && availableTabs.some((tab) => tab.id === activeTab)) return activeTab;
-    if (availableTabs.some((tab) => tab.id === 'preview-service')) return 'preview-service';
     const pages = availableTabs.find((tab) => tab.id === 'cat:html');
     return (pages ?? availableTabs[0])?.id ?? null;
   }, [activeTab, availableTabs]);
+
+  const subtypes = useMemo(() => {
+    const section = resolvedTab === 'cat:image' ? 'image' : resolvedTab === 'cat:code' ? 'code' : null;
+    if (!section) return [];
+    const files = sections.find(([category]) => category === section)?.[1] ?? [];
+    const groups = new Map<Subtype, ProjectFile[]>();
+    for (const file of files) {
+      const type = section === 'image'
+        ? (/\.svg$/i.test(file.name) ? 'vector' : 'raster')
+        : fileCategory(file);
+      if (type !== 'vector' && type !== 'raster' && !isCodeCategory(type)) continue;
+      const group = groups.get(type) ?? [];
+      group.push(file);
+      groups.set(type, group);
+    }
+    const order = section === 'image' ? IMAGE_FILTERS : CODE_CATEGORIES;
+    return order.filter(type => groups.has(type)).map(type => ({ type, files: groups.get(type)! }));
+  }, [resolvedTab, sections]);
+  const selectedSubtype = subtypes.length > 1 ? subtypes.find(group => group.type === subFilter) : undefined;
+  useEffect(() => {
+    if (!selectedSubtype) setSubFilter('all');
+  }, [selectedSubtype, currentDir]);
+
+  function renderSubtypeFilters(category: FileSection, total: number) {
+    if (subtypes.length < 2) return null;
+    return (
+      <div className="df-tabs" role="group" aria-label={sectionLabel(category, t)}>
+        <FilterChip size="compact" aria-pressed={!selectedSubtype} onClick={() => setSubFilter('all')}>
+          {t('designFiles.all')}<FilterChipCount>{total}</FilterChipCount>
+        </FilterChip>
+        {subtypes.map(({ type, files }) => (
+          <FilterChip key={type} size="compact" aria-pressed={selectedSubtype?.type === type}
+            onClick={() => setSubFilter(type)}>
+            {type === 'vector' || type === 'raster' ? t(`designFiles.${type}`)
+              : type === 'code' ? t('designFiles.sectionScripts') : categoryLabel(type, t)}
+            <FilterChipCount>{files.length}</FilterChipCount>
+          </FilterChip>
+        ))}
+      </div>
+    );
+  }
 
   // Incremental grid rendering (see GRID_RENDER_BATCH). Only one card grid is
   // on screen at a time (one active tab), so a single revealed-count state
@@ -719,7 +730,7 @@ export function DesignFilesPanel({
   // the previous behavior.
   const canLazyRenderGrids = typeof IntersectionObserver !== 'undefined';
   const [gridRenderLimit, setGridRenderLimit] = useState(GRID_RENDER_BATCH);
-  const gridScopeKey = `${currentDir}\u0000${resolvedTab ?? ''}`;
+  const gridScopeKey = `${currentDir}\u0000${resolvedTab ?? ''}\u0000${subFilter}`;
   const [gridScope, setGridScope] = useState(gridScopeKey);
   if (gridScope !== gridScopeKey) {
     // Adjust-during-render reset: navigating directories or switching tabs
@@ -958,6 +969,23 @@ export function DesignFilesPanel({
     }
   }
 
+  function renderFileCheckbox(name: string, checked: boolean) {
+    if (viewerOnly) return null;
+    return (
+      <button
+        type="button"
+        className="df-file-check"
+        role="checkbox"
+        aria-label={name}
+        aria-checked={checked}
+        disabled={mutationBlocked}
+        onClick={() => toggleSelect(name)}
+      >
+        {checked && <Icon name="check" size={14} />}
+      </button>
+    );
+  }
+
   function renderFileRow(f: ProjectFile, category: FileCategory) {
     const isSelected = selected.has(f.name);
     const isHovered = hover === f.name;
@@ -968,41 +996,18 @@ export function DesignFilesPanel({
       <div
         key={f.name}
         data-testid={`design-file-row-${f.name}`}
-        className={`df-row df-file-row ${isSelected ? 'selected' : ''}`}
+        className="df-row df-file-row"
         onMouseEnter={() => setHover(f.name)}
         onMouseLeave={() => setHover((c) => (c === f.name ? null : c))}
       >
-        <span
-          className="df-row-check"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (mutationBlocked) return; // fail-closed while mutation authority is pending
-            toggleSelect(f.name);
-          }}
-          role={mutationBlocked ? undefined : 'checkbox'}
-          aria-checked={mutationBlocked ? undefined : isSelected}
-          aria-disabled={mutationBlocked ? 'true' : undefined}
-          tabIndex={mutationBlocked ? -1 : 0}
-          onKeyDown={(e) => {
-            if (mutationBlocked) return;
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              e.stopPropagation();
-              toggleSelect(f.name);
-            }
-          }}
-        >
-          {viewerOnly ? null : (
-            <RemixIcon name={isSelected ? 'checkbox-line' : 'checkbox-blank-line'} size={14} />
-          )}
-        </span>
+        {renderFileCheckbox(f.name, isSelected) ?? <span aria-hidden />}
         <span
           className="df-row-icon df-row-openable"
           data-kind={category}
           aria-hidden
           onClick={() => onOpenFile(f.name)}
         >
-          {categoryGlyph(category)}
+          {isCodeCategory(category) ? <FileSectionIcon section={category} /> : categoryGlyph(category)}
         </span>
         <div className="df-row-name-wrap">
           {renameState ? renderRenameInput(renameState) : (
@@ -1141,7 +1146,7 @@ export function DesignFilesPanel({
     );
   }
 
-  function renderPageCard(f: ProjectFile, category: FileCategory) {
+  function renderPreviewCard(f: ProjectFile, category: 'html' | 'video' | 'sketch') {
     if (isGitContextFile(f)) return renderGitContextPageCard(f, category);
     const isSelected = selected.has(f.name);
     const renameState = renaming?.name === f.name ? renaming : null;
@@ -1156,30 +1161,7 @@ export function DesignFilesPanel({
         data-testid={`design-file-row-${f.name}`}
         className={`df-card ${isSelected ? 'selected' : ''}`}
       >
-        <span
-          className="df-card-check"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (mutationBlocked) return; // fail-closed while mutation authority is pending
-            toggleSelect(f.name);
-          }}
-          role={mutationBlocked ? undefined : 'checkbox'}
-          aria-checked={mutationBlocked ? undefined : isSelected}
-          aria-disabled={mutationBlocked ? 'true' : undefined}
-          tabIndex={mutationBlocked ? -1 : 0}
-          onKeyDown={(e) => {
-            if (mutationBlocked) return;
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              e.stopPropagation();
-              toggleSelect(f.name);
-            }
-          }}
-        >
-          {viewerOnly ? null : (
-            <RemixIcon name={isSelected ? 'checkbox-line' : 'checkbox-blank-line'} size={14} />
-          )}
-        </span>
+        {renderFileCheckbox(f.name, isSelected)}
         <button
           type="button"
           className="df-card-thumb"
@@ -1187,11 +1169,15 @@ export function DesignFilesPanel({
           title={openLabel}
           aria-label={openLabel}
         >
-          <HtmlCardThumbnail
-            projectId={projectId}
-            file={f}
-            filesRefreshKey={filesRefreshKey}
-          />
+          {category === 'html' ? (
+            <HtmlCardThumbnail projectId={projectId} file={f} filesRefreshKey={filesRefreshKey} />
+          ) : (
+            <MediaThumbnail
+              projectId={projectId}
+              file={f}
+              sketch={sketches ? sketches[f.name] ?? null : undefined}
+            />
+          )}
         </button>
         <div className="df-page-card-meta">
           <div className="df-card-title-row">
@@ -1241,6 +1227,30 @@ export function DesignFilesPanel({
     );
   }
 
+  function renderLivePageCard(artifact: LiveArtifactWorkspaceEntry) {
+    const title = t('designFiles.livePageName', { title: artifact.title });
+    const url = liveArtifactPreviewUrl(projectId, artifact.artifactId, 'rendered', workspaceContext);
+    return (
+      <div key={artifact.tabId} className="df-card" data-testid={`design-file-row-${artifact.tabId}`}>
+        <button
+          type="button"
+          className="df-card-thumb"
+          aria-label={title}
+          title={title}
+          onClick={() => onOpenLiveArtifact(artifact.tabId)}
+        >
+          <LivePageThumbnail url={appendResourceQuery(url, `v=${encodeURIComponent(artifact.updatedAt)}`)} />
+        </button>
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
+            <span className="df-card-name" title={title}>{title}</span>
+          </div>
+          <span className="df-card-sub">{relativeTime(Date.parse(artifact.updatedAt), t)}</span>
+        </div>
+      </div>
+    );
+  }
+
   function renderPreviewServiceCard(url: string) {
     const openLabel = `${t('designFiles.previewOpen')} ${url}`;
     const coverUrl = localProjectCoverUrl(projectId);
@@ -1280,12 +1290,10 @@ export function DesignFilesPanel({
     );
   }
 
-  // Images in the masonry waterfall: bare image cards — no name/meta strip,
-  // the picture IS the card. Check chip floats top-left and the row menu
-  // (rename/delete live there) floats top-right, both hover-revealed. A single
-  // click on the picture opens the image in a workspace tab.
-  function renderImageCard(f: ProjectFile, _category: FileCategory) {
+  function renderImageCard(f: ProjectFile) {
     const isSelected = selected.has(f.name);
+    const menuOpen = menuPos?.name === f.name;
+    const { baseName, extension } = designFileNameParts(f.name);
     const renameState = renaming?.name === f.name ? renaming : null;
     const openLabel = `${t('designFiles.previewOpen')} ${f.name}`;
     const src = appendResourceQuery(
@@ -1296,63 +1304,96 @@ export function DesignFilesPanel({
       <div
         key={f.name}
         data-testid={`design-file-row-${f.name}`}
-        className={`df-card df-card--image ${isSelected ? 'selected' : ''}`}
+        className={`df-card df-card--image ${imageStyles.card} ${isSelected ? 'selected' : ''}`}
+        data-menu-open={menuOpen}
+        data-renaming={Boolean(renameState)}
       >
-        <span
-          className="df-card-check"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (mutationBlocked) return; // fail-closed while mutation authority is pending
-            toggleSelect(f.name);
-          }}
-          role={mutationBlocked ? undefined : 'checkbox'}
-          aria-checked={mutationBlocked ? undefined : isSelected}
-          aria-disabled={mutationBlocked ? 'true' : undefined}
-          tabIndex={mutationBlocked ? -1 : 0}
-          onKeyDown={(e) => {
-            if (mutationBlocked) return;
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              e.stopPropagation();
-              toggleSelect(f.name);
-            }
-          }}
-        >
-          {viewerOnly ? null : (
-            <RemixIcon name={isSelected ? 'checkbox-line' : 'checkbox-blank-line'} size={14} />
-          )}
-        </span>
+        {renderFileCheckbox(f.name, isSelected)}
         <DesignFileImageThumb
           src={src}
           title={openLabel}
           onOpen={() => onOpenFile(f.name)}
         />
-        {renameState ? <div className="df-card-meta">{renderRenameInput(renameState)}</div> : null}
-        {/* Positioned overlay — rendered after the thumb so the card's first
-            button stays the primary open target (mirrors list rows, where
-            controls never precede the openable name). */}
-        {viewerOnly ? null : (
-          <span
-            data-testid={`design-file-menu-${f.name}`}
-            className="df-row-menu df-card-menu-overlay"
-            role="button"
-            tabIndex={0}
-            aria-label={t('designFiles.rowMenu')}
-            onClick={(e) => {
-              e.stopPropagation();
-              openMenuFor(f.name, e.target as HTMLElement);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
+        <div className={imageStyles.overlay} data-testid="design-image-overlay">
+          {renameState ? renderRenameInput(renameState) : (
+            <span className={imageStyles.filename} aria-hidden="true">
+              <span className={imageStyles.stem}>{baseName}</span>
+              <span>{extension}</span>
+            </span>
+          )}
+          {!viewerOnly && !renameState && (
+            <button
+              type="button"
+              data-testid={`design-file-menu-${f.name}`}
+              className={`df-row-menu ${imageStyles.menu}`}
+              aria-label={t('designFiles.rowMenu')}
+              aria-expanded={menuOpen}
+              disabled={mutationBlocked}
+              onClick={(e) => {
                 e.stopPropagation();
-                openMenuFor(f.name, e.currentTarget as HTMLElement);
-              }
-            }}
-          >
-            ⋯
+                openMenuFor(f.name, e.currentTarget);
+              }}
+            >
+              <Icon name="more-circle" size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderPluginFolder(folder: PluginFolderCandidate) {
+    const actionBusy = activePluginActionPaths.has(folder.path);
+    return (
+      <div
+        key={folder.path}
+        className="df-row df-row-plugin-folder"
+        data-testid={`design-plugin-folder-${folder.path}`}
+      >
+        <button
+          type="button"
+          className="df-row-folder-main"
+          aria-label={folder.path}
+          onClick={() => setCurrentDir(folder.path)}
+        >
+          <span className="df-row-icon" data-kind="folder" aria-hidden>
+            <Icon name="folder" size={14} />
           </span>
-        )}
+          <span className="df-row-name-wrap">
+            <span className="df-row-name">{folder.path}</span>
+            <span className="df-row-sub">
+              {t('designFiles.folderCount', { n: folder.fileCount })}
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="df-plugin-install"
+          onClick={() => onOpenFile(folder.manifestPath)}
+        >
+          open-design.json
+        </button>
+        {onPluginFolderAgentAction ? (
+          <div className="df-plugin-actions">
+            {PLUGIN_ACTIONS.map(([action, label]) => {
+              const sending = action === 'install'
+                ? installingFolder === folder.path
+                : sharingFolder === `${action}:${folder.path}`;
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  className="df-plugin-install"
+                  data-testid={`design-plugin-folder-${action}-${folder.path}`}
+                  disabled={mutationBlocked || actionBusy || installingFolder !== null || sharingFolder !== null}
+                  onClick={() => void handlePluginFolderAgentAction(folder.path, action)}
+                >
+                  {t(sending ? 'designFiles.pluginSending' : label)}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -1362,7 +1403,7 @@ export function DesignFilesPanel({
     const count = descendantFileCountByDir.get(fullPath) ?? 0;
     return (
       <div key={`dir:${fullPath}`} className="df-row df-dir-row" onClick={() => setCurrentDir(fullPath)}>
-        <span className="df-row-check" aria-hidden />
+        <span aria-hidden />
         <span className="df-row-icon" data-kind="folder" aria-hidden>
           <Icon name="folder" size={14} />
         </span>
@@ -1753,154 +1794,39 @@ export function DesignFilesPanel({
                   ))}
                 </div>
               ) : null}
-              {resolvedTab === 'live-artifacts' ? (
-                <div className="df-section" key="live-artifacts">
-                  {liveArtifacts.map((artifact) => (
-                    <button
-                      key={artifact.artifactId}
-                      type="button"
-                      data-testid={`design-file-row-${artifact.tabId}`}
-                      className="df-row df-row-live-artifact"
-                      onDoubleClick={() => onOpenLiveArtifact(artifact.tabId)}
-                      onClick={() => onOpenLiveArtifact(artifact.tabId)}
-                    >
-                      <span className="df-row-icon" data-kind="live-artifact" aria-hidden>
-                        ◉
-                      </span>
-                      <span className="df-row-name-wrap">
-                        <span className="df-row-name" title={artifact.title}>
-                          {artifact.title}
-                        </span>
-                        <span className="df-row-sub">
-                          <span>{t('designFiles.kindLiveArtifact')}</span>
-                          <LiveArtifactBadges
-                            compact
-                            status={artifact.status}
-                            refreshStatus={artifact.refreshStatus}
-                          />
-                        </span>
-                      </span>
-                      <span className="df-row-time">
-                        {relativeTime(Date.parse(artifact.updatedAt) || Date.now(), t)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              {resolvedTab === 'preview-service' && previewServiceUrl ? (
-                <div className="df-section">
-                  <div className="df-card-grid">
-                    {renderPreviewServiceCard(previewServiceUrl)}
-                  </div>
-                </div>
-              ) : null}
-              {resolvedTab === 'plugin-folders' ? (
-                <div className="df-section" key="plugin-folders">
+              {resolvedTab === 'folders' ? (
+                <div className="df-section" key="folders">
                   {installNotice ? (
                     <div className="df-inline-notice" role="status">
                       <ActionNoticeView notice={installNotice} />
                     </div>
                   ) : null}
-                  {pluginFolders.filter((folder) => !hiddenPluginActionPaths.has(folder.path)).map((folder) => {
-                    const actionBusy = activePluginActionPaths.has(folder.path);
-                    return (
-                    <div
-                      key={folder.path}
-                      className="df-row df-row-plugin-folder"
-                      data-testid={`design-plugin-folder-${folder.path}`}
-                    >
-                      <button
-                        type="button"
-                        className="df-row-folder-main"
-                        onClick={() => onOpenFile(folder.manifestPath)}
-                      >
-                        <span className="df-row-icon" data-kind="folder" aria-hidden>
-                          DIR
-                        </span>
-                        <span className="df-row-name-wrap">
-                          <span className="df-row-name">{folder.path}</span>
-                          <span className="df-row-sub">
-                            {folder.fileCount} files · ready to add to My plugins
-                          </span>
-                        </span>
-                      </button>
-                      <span className="df-row-time">{relativeTime(folder.updatedAt, t)}</span>
-                      {onPluginFolderAgentAction ? (
-                        <div className="df-plugin-actions">
-                          <button
-                            type="button"
-                            className="df-plugin-install"
-                            data-testid={`design-plugin-folder-install-${folder.path}`}
-                            disabled={actionBusy || installingFolder !== null || sharingFolder !== null}
-                            onClick={() =>
-                              void handlePluginFolderAgentAction(folder.path, 'install')
-                            }
-                          >
-                            {installingFolder === folder.path ? 'Sending…' : 'Add to My plugins'}
-                          </button>
-                          <button
-                            type="button"
-                            className="df-plugin-install"
-                            data-testid={`design-plugin-folder-publish-${folder.path}`}
-                            disabled={actionBusy || installingFolder !== null || sharingFolder !== null}
-                            onClick={() =>
-                              void handlePluginFolderAgentAction(folder.path, 'publish')
-                            }
-                          >
-                            {sharingFolder === `publish:${folder.path}` ? 'Sending…' : 'Publish repo'}
-                          </button>
-                          <button
-                            type="button"
-                            className="df-plugin-install"
-                            data-testid={`design-plugin-folder-contribute-${folder.path}`}
-                            disabled={actionBusy || installingFolder !== null || sharingFolder !== null}
-                            onClick={() =>
-                              void handlePluginFolderAgentAction(folder.path, 'contribute')
-                            }
-                          >
-                            {sharingFolder === `contribute:${folder.path}` ? 'Sending…' : 'HiDesign PR'}
-                          </button>
-                          <button
-                            type="button"
-                            className="df-plugin-install"
-                            data-testid={`design-plugin-folder-publish-hdw-${folder.path}`}
-                            disabled={actionBusy || installingFolder !== null || sharingFolder !== null}
-                            onClick={() =>
-                              void handlePluginFolderAgentAction(folder.path, 'publish-hdw')
-                            }
-                          >
-                            {sharingFolder === `publish-hdw:${folder.path}` ? 'Sending…' : '分享到社区'}
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  )})}
-                </div>
-              ) : null}
-              {resolvedTab === 'folders' ? (
-                <div className="df-section" key="folders">
-                  {dirsAtCurrentDir.map((d) => renderDirRow(d))}
+                  {dirsAtCurrentDir.map((dir) => {
+                    const folder = pluginFolders.get(dir);
+                    return folder && !hiddenPluginActionPaths.has(folder.path)
+                      ? renderPluginFolder(folder)
+                      : renderDirRow(dir);
+                  })}
                 </div>
               ) : null}
               {sections.map(([category, sectionFiles]) =>
                 resolvedTab === `cat:${category}` ? (
                   <div className="df-section" key={`cat:${category}`}>
-                    {category === 'html' ? (
-                      // Page cards are self-describing — a straight grid
-                      // under the tab bar.
+                    {renderSubtypeFilters(category, sectionFiles.length)}
+                    {category === 'html' || category === 'sketch' || category === 'video' ? (
                       <div className="df-card-grid">
-                        {limitGridEntries(sectionFiles).map((f) => renderPageCard(f, category))}
+                        {category === 'html' && !currentDir && previewServiceUrl ? renderPreviewServiceCard(previewServiceUrl) : null}
+                        {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
+                        {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
                         {renderGridSentinel(sectionFiles)}
                       </div>
                     ) : category === 'image' ? (
-                      // Images read as their own preview — a masonry waterfall
-                      // of natural-aspect thumbnails instead of list rows.
                       <div className="df-image-masonry" data-testid="design-files-image-masonry">
-                        {limitGridEntries(sectionFiles).map((f) => renderImageCard(f, category))}
-                        {renderGridSentinel(sectionFiles)}
+                        {limitGridEntries(selectedSubtype?.files ?? sectionFiles).map(renderImageCard)}
+                        {renderGridSentinel(selectedSubtype?.files ?? sectionFiles)}
                       </div>
                     ) : (
-                      sectionFiles.map((f) => renderFileRow(f, category))
+                      (selectedSubtype?.files ?? sectionFiles).map((f) => renderFileRow(f, fileCategory(f)))
                     )}
                   </div>
                 ) : null,
@@ -2124,38 +2050,9 @@ function HtmlCardThumbnail({
       ?? getHtmlThumbnailSource(thumbnailIdentity);
     return source === null ? null : buildSrcdoc(source, { baseHref });
   });
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const [scale, setScale] = useState<number | null>(null);
+  const { hostRef, scale } = usePageThumbnailScale();
 
-  // Content fetches wait until the card scrolls near the viewport; the 800px
-  // bottom rootMargin prefetches cards about to be scrolled into view, and a
-  // card that has intersected once stays "near" for good (same pattern as
-  // ExampleCard in ExamplesTab). Environments without IntersectionObserver
-  // (jsdom) fall back to treating every card as immediately visible.
-  const [nearViewport, setNearViewport] = useState(false);
-  useEffect(() => {
-    if (nearViewport) return;
-    const host = hostRef.current;
-    if (!host) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setNearViewport(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setNearViewport(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { rootMargin: '0px 0px 800px 0px' },
-    );
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [nearViewport]);
+  const nearViewport = useThumbnailVisibility(hostRef);
 
   useEffect(() => {
     setSrcDoc(null);
@@ -2225,24 +2122,6 @@ function HtmlCardThumbnail({
     url,
   ]);
 
-  // Track the host width before paint so the iframe's first rendered viewport
-  // is the fixed desktop layout, then only its outer transform follows the
-  // card. This prevents responsive decks from fitting once to the card-sized
-  // iframe and then being scaled a second time after ResizeObserver runs.
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const update = () => {
-      const width = host.clientWidth;
-      if (width > 0) setScale(width / PAGE_THUMB_LAYOUT_WIDTH);
-    };
-    update();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(update);
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       {tooLargeForThumbnail || srcDoc === null ? (
@@ -2265,6 +2144,121 @@ function HtmlCardThumbnail({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function useThumbnailVisibility(hostRef: React.RefObject<HTMLDivElement | null>) {
+  // Content fetches wait until the card scrolls near the viewport; the 800px
+  // bottom rootMargin prefetches cards about to be scrolled into view, and a
+  // card that has intersected once stays "near" for good (same pattern as
+  // ExampleCard in ExamplesTab). Environments without IntersectionObserver
+  // (jsdom) fall back to treating every card as immediately visible.
+  const [nearViewport, setNearViewport] = useState(false);
+  useEffect(() => {
+    if (nearViewport) return;
+    const host = hostRef.current;
+    if (!host) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setNearViewport(true);
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      { rootMargin: '0px 0px 800px 0px' },
+    );
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [hostRef, nearViewport]);
+
+  return nearViewport;
+}
+
+function MediaThumbnail({ projectId, file, sketch }: {
+  projectId: string;
+  file: ProjectFile;
+  sketch?: SketchPreviewSource | null;
+}) {
+  const { workspaceContext } = useProjectCollabContext();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const visible = useThumbnailVisibility(hostRef);
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const videoUrl = file.kind === 'video'
+    ? appendResourceQuery(projectFileUrl(projectId, file.name, workspaceContext), `v=${Math.round(file.mtime)}`)
+    : null;
+  return (
+    <div ref={hostRef} className="df-thumb-scale-host" aria-hidden>
+      {visible && (videoUrl ? (
+        <>
+          {failedUrl !== videoUrl && (
+            <video
+              className={mediaStyles.video}
+              src={`${videoUrl}#t=0.1`}
+              muted
+              playsInline
+              preload="metadata"
+              onError={() => setFailedUrl(videoUrl)}
+            />
+          )}
+          <span className={mediaStyles.play}><Icon name="play" size={18} /></span>
+        </>
+      ) : (
+        <SketchPreview projectId={projectId} file={file} workspaceContext={workspaceContext} source={sketch} />
+      ))}
+    </div>
+  );
+}
+
+function usePageThumbnailScale() {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState<number | null>(null);
+
+  // Track the host width before paint so the iframe's first rendered viewport
+  // is the fixed desktop layout, then only its outer transform follows the
+  // card. This prevents responsive decks from fitting once to the card-sized
+  // iframe and then being scaled a second time after ResizeObserver runs.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const update = () => {
+      const width = host.clientWidth;
+      if (width > 0) setScale(width / PAGE_THUMB_LAYOUT_WIDTH);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
+
+  return { hostRef, scale };
+}
+
+function LivePageThumbnail({ url }: { url: string }) {
+  const { hostRef, scale } = usePageThumbnailScale();
+  return (
+    <div ref={hostRef} className="df-thumb-scale-host" aria-hidden>
+      <iframe
+        src={url}
+        title=""
+        loading="lazy"
+        sandbox="allow-scripts"
+        tabIndex={-1}
+        style={{
+          width: PAGE_THUMB_LAYOUT_WIDTH,
+          height: PAGE_THUMB_LAYOUT_HEIGHT,
+          transform: scale ? `scale(${scale})` : undefined,
+          transformOrigin: '0 0',
+        }}
+      />
     </div>
   );
 }
@@ -2294,39 +2288,14 @@ function fileExtensionLabel(name: string): string {
   return name.slice(dot + 1).toUpperCase();
 }
 
-// Plural section header for a category. Reuses existing plural labels where a
-// dedicated one exists; otherwise falls back to the singular type label so
-// each category gets a distinct, readable header.
-function sectionLabel(category: FileCategory, t: TranslateFn): string {
-  switch (category) {
-    case 'html':
-      return t('designFiles.sectionPages');
-    case 'stylesheet':
-      return t('designFiles.sectionStylesheets');
-    case 'code':
-      return t('designFiles.sectionScripts');
-    case 'vue':
-      return t('designFiles.sectionVue');
-    case 'document':
-      return t('designFiles.sectionDocuments');
-    case 'image':
-      return t('designFiles.sectionImages');
-    case 'sketch':
-      return t('designFiles.sectionSketches');
-    case 'binary':
-      return t('designFiles.sectionOther');
-    default:
-      return categoryLabel(category, t);
-  }
-}
-
 // Singular row subtitle for a category.
 function categoryLabel(category: FileCategory, t: TranslateFn): string {
-  if (category === 'stylesheet') return t('designFiles.kindStylesheet');
+  if (category === 'json' || category === 'stylesheet') return sectionLabel(category, t);
   return kindLabel(category, t);
 }
 
 function categoryGlyph(category: FileCategory): string {
+  if (category === 'json') return '{}';
   if (category === 'stylesheet') return '#';
   return kindGlyph(category);
 }
@@ -2432,6 +2401,7 @@ function kindGlyph(kind: ProjectFileKind): string {
   if (kind === 'html') return '⟨⟩';
   if (kind === 'image') return '▣';
   if (kind === 'sketch') return '✎';
+  if (kind === 'audio') return '♫';
   if (kind === 'text') return '¶';
   if (kind === 'code') return '{}';
   if (kind === 'vue') return 'V';
@@ -2446,6 +2416,8 @@ function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
   if (kind === 'html') return t('designFiles.kindHtml');
   if (kind === 'image') return t('designFiles.kindImage');
   if (kind === 'sketch') return t('designFiles.kindSketch');
+  if (kind === 'audio') return t('designFiles.kindAudio');
+  if (kind === 'video') return t('designFiles.kindVideo');
   if (kind === 'text') return t('designFiles.kindText');
   if (kind === 'code') return t('designFiles.kindCode');
   if (kind === 'vue') return t('designFiles.kindVue');

@@ -10,6 +10,7 @@ const { URL } = require('node:url');
 const { WORKSPACE_OVERVIEW_SHARE_TARGET, workspaceOverviewPreparedHtmlPath } = require('../../../packages/contracts/src/api/workspace-overview.ts');
 const { viewWorkspaceOverviewShare, serveWorkspaceOverviewShareFile } = require('../../utils/workspace-overview.ts');
 
+const { createShareAssetResolver, rewriteShareMarkup, shareAssetPath } = require('../../utils/share-assets.ts');
 const { readPreviewTemplate } = require('../../utils/preview-template.ts');
 
 const Controller = require('egg').Controller;
@@ -186,6 +187,7 @@ class ShareLinkController extends Controller {
 
     try {
       await fs.mkdir(buildRoot, { recursive: true });
+      const resolve = createShareAssetResolver(entries);
       for (const entry of entries) {
         if (!validManifestPath(entry.path) || !SHA256_PATTERN.test(entry.digest)) {
           throw new Error(`Invalid artifact entry: ${entry.path}`);
@@ -204,7 +206,10 @@ class ShareLinkController extends Controller {
           output = await blobStore.readBlob(prepared.digest);
         } else {
           const content = await blobStore.readBlob(entry.digest);
-          output = this._artifactForStatic(entry, content, entryMap);
+          const type = /\.html?$/i.test(entry.path) ? 'html' : /\.css$/i.test(entry.path) ? 'css' : null;
+          output = type
+            ? rewriteShareMarkup(content.toString('utf8'), type, ref => resolve(ref, entry.path))
+            : content;
         }
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, output);
@@ -319,25 +324,10 @@ class ShareLinkController extends Controller {
   }
 
   _staticProjectUrl(projectId, manifestPath) {
-    const encodedPath = manifestPath
-      .split('/')
-      .map(segment => encodeURIComponent(segment))
-      .join('/');
     return '../../public/webresources/projects/'
       + encodeURIComponent(projectId)
       + '/'
-      + encodedPath;
-  }
-
-  _artifactForStatic(entry, content, entryMap) {
-    const text = content.toString('utf8');
-    if (/\.html?$/i.test(entry.path)) {
-      return Buffer.from(this._rewriteHtmlForStatic(text, entry.path, entryMap), 'utf8');
-    }
-    if (/\.css$/i.test(entry.path)) {
-      return Buffer.from(this._rewriteCssForStatic(text, entry.path, entryMap), 'utf8');
-    }
-    return content;
+      + shareAssetPath(manifestPath);
   }
 
   _avatarUrl(digest) {
@@ -800,157 +790,6 @@ class ShareLinkController extends Controller {
       ctx.logger.error('[hdw] share-link revoke error:', err);
       ctx.body = fail(err.message);
     }
-  }
-
-  // ---- Helper: rewrite server-owned blob and root paths for static files ----
-  _staticReferenceResolver(entryPath, entryMap) {
-    const dir = path.posix.dirname(entryPath);
-
-    // Relative paths already resolve correctly after materialization. Only
-    // root-relative or editing-environment blob URLs need to be made relative
-    // to the current artifact's preserved location.
-    const resolveEntryPath = ref => {
-      if (ref.startsWith('/')) {
-        return ref.slice(1);
-      }
-      return path.posix.join(dir, ref);
-    };
-
-    const digestToPath = new Map();
-    for (const entry of entryMap.values()) {
-      if (!digestToPath.has(entry.digest)) {
-        digestToPath.set(entry.digest, entry.path);
-      }
-    }
-
-    const staticUrlForPath = ref => {
-      const targetPath = resolveEntryPath(ref);
-      const entry = entryMap.get(targetPath);
-      if (entry) {
-        return this._encodeRelativePath(
-          path.posix.relative(dir, targetPath) || targetPath
-        );
-      }
-      return null;
-    };
-
-    const suffixOf = val => {
-      const hashIndex = val.indexOf('#');
-      const queryIndex = val.indexOf('?');
-      const splitIndex = hashIndex === -1 ? queryIndex
-        : queryIndex === -1 ? hashIndex : Math.min(hashIndex, queryIndex);
-      return splitIndex === -1 ? '' : val.slice(splitIndex);
-    };
-
-    const relativeForValue = val => {
-      const suffix = suffixOf(val);
-      const pathname = suffix ? val.slice(0, -suffix.length) : val;
-      if (pathname.startsWith('/')) {
-        const result = staticUrlForPath(pathname);
-        return result ? result + suffix : null;
-      }
-      return null;
-    };
-
-    const relativeForBlob = val => {
-      const pattern = /^\/hdw\/api\/workspaces\/[^/]+\/blobs\/([0-9a-f]{64})/i;
-      const match = pattern.exec(val);
-      if (!match) return null;
-      const artifactPath = digestToPath.get(match[1].toLowerCase());
-      if (!artifactPath) return null;
-      const suffix = val.slice(match[0].length);
-      return this._encodeRelativePath(path.posix.relative(dir, artifactPath)
-        || artifactPath) + suffix;
-    };
-
-    return { relativeForBlob, relativeForValue };
-  }
-
-  _rewriteHtmlForStatic(html, htmlPath, entryMap) {
-    const { relativeForBlob, relativeForValue } = this._staticReferenceResolver(
-      htmlPath, entryMap
-    );
-
-    // Rewrite src="..." and href="..." attributes.
-    // Skip absolute URLs, data URIs, protocol-relative URLs, and hash-only refs.
-    const attrPattern = /\b(src|href)\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s>]+)/gi;
-
-    html = html.replace(attrPattern, (match, attr, value) => {
-      let val = value;
-      let quote = '';
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        quote = val.charAt(0);
-        val = val.slice(1, -1);
-      }
-      // Try rewriting absolute blob URLs first.
-      const absBlobUrl = relativeForBlob(val);
-      if (absBlobUrl) {
-        return attr + '=' + quote + absBlobUrl + quote;
-      }
-      // Skip other absolute URLs, data URIs, protocol-relative, and hash-only.
-      if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || /^#/.test(val) || val === '') {
-        return match;
-      }
-      const newUrl = relativeForValue(val);
-      if (newUrl) {
-        return attr + '=' + quote + newUrl + quote;
-      }
-      return match;
-    });
-
-    return this._rewriteCssForStatic(html, htmlPath, entryMap);
-  }
-
-  _rewriteCssForStatic(css, cssPath, entryMap) {
-    const { relativeForBlob, relativeForValue } = this._staticReferenceResolver(
-      cssPath, entryMap
-    );
-
-    const urlPattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)/gi;
-    css = css.replace(urlPattern, (match, dq, sq, bare) => {
-      const val = (dq || sq || bare || '').trim();
-      const absBlobUrl = relativeForBlob(val);
-      if (absBlobUrl) {
-        if (dq !== undefined) return 'url("' + absBlobUrl + '")';
-        if (sq !== undefined) return "url('" + absBlobUrl + "')";
-        return 'url(' + absBlobUrl + ')';
-      }
-      if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || /^#/.test(val) || val === '') {
-        return match;
-      }
-      const newUrl = relativeForValue(val);
-      if (newUrl) {
-        if (dq !== undefined) return 'url("' + newUrl + '")';
-        if (sq !== undefined) return "url('" + newUrl + "')";
-        return 'url(' + newUrl + ')';
-      }
-      return match;
-    });
-
-    const importPattern = /@import\s+(?:"([^"]*)"|'([^']*)')\s*;/gi;
-    css = css.replace(importPattern, (match, dq, sq) => {
-      const val = dq || sq || '';
-      const absBlobUrl = relativeForBlob(val);
-      if (absBlobUrl) {
-        const quote = dq !== undefined ? '"' : "'";
-        return '@import ' + quote + absBlobUrl + quote + ';';
-      }
-      if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || val === '') {
-        return match;
-      }
-      const newUrl = relativeForValue(val);
-      if (newUrl) {
-        const quote = dq !== undefined ? '"' : "'";
-        return '@import ' + quote + newUrl + quote + ';';
-      }
-      return match;
-    });
-
-    return css;
-  }
-
-  _encodeRelativePath(value) {
-    return value.split('/').map(segment => encodeURIComponent(segment)).join('/');
   }
 }
 

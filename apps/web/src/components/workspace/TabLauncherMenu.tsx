@@ -1,15 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FilterChip } from '@open-design/components';
+import { ActionMenu, FilterChip } from '@open-design/components';
 import { useT } from '../../i18n';
-import type { Dict } from '../../i18n/types';
-import { Icon, type IconName } from '../Icon';
-import type { ProjectFile, ProjectFileKind } from '../../types';
+import { fileDisplayType, fileSection, SECTION_ORDER, sectionLabel, type FileSection } from '../design-files/fileSection';
+import { Icon } from '../Icon';
+import { FileSectionIcon } from '../design-files/FileSectionIcon';
+import type { ProjectFile } from '../../types';
 import type { TabLauncherClickProps } from '@open-design/contracts/analytics';
 import type { LauncherAction, LauncherContext } from './tab-launcher';
 import styles from './TabLauncherMenu.module.css';
-
-type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
 // Page/area/project_id are filled by the host (FileWorkspace); the menu only
 // supplies the event-specific fields.
@@ -57,7 +56,7 @@ export function TabLauncherMenu({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<ProjectFileKind | 'all'>('all');
+  const [filter, setFilter] = useState<SectionFilter>('all');
   const [selected, setSelected] = useState(0);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -97,7 +96,7 @@ export function TabLauncherMenu({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !menuRef.current?.querySelector('[role="menu"]')) onClose();
     }
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey);
@@ -110,20 +109,20 @@ export function TabLauncherMenu({
   }, [anchor, onClose]);
 
   // The set of kinds present, in a stable order, for the filter chips.
-  const presentKinds = useMemo(() => {
-    const seen = new Set<ProjectFileKind>();
-    for (const f of files) seen.add(f.kind);
-    return [...seen];
+  const sections = useMemo(() => {
+    const seen = new Set(files.map(fileSection));
+    return SECTION_ORDER.filter(section => seen.has(section));
   }, [files]);
 
+  const activeFilter = filter !== 'all' && sections.includes(filter) ? filter : 'all';
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     return files.filter((f) => {
-      if (kindFilter !== 'all' && f.kind !== kindFilter) return false;
+      if (activeFilter !== 'all' && fileSection(f) !== activeFilter) return false;
       if (!q) return true;
       return f.name.toLowerCase().includes(q);
     });
-  }, [files, query, kindFilter]);
+  }, [files, query, activeFilter]);
 
   const selectableCount = results.length;
 
@@ -208,32 +207,12 @@ export function TabLauncherMenu({
         </div>
       ) : null}
 
-      {presentKinds.length > 0 ? (
-        <div className={styles.chips}>
-          <FilterChip
-            size="compact"
-            aria-pressed={kindFilter === 'all'}
-            onClick={() => {
-              onTrack?.({ element: 'filter', kind_filter: 'all' });
-              setKindFilter('all');
-            }}
-          >
-            {t('workspace.allFiles')}
-          </FilterChip>
-          {presentKinds.map((kind) => (
-            <FilterChip
-              key={kind}
-              size="compact"
-              aria-pressed={kindFilter === kind}
-              onClick={() => {
-                onTrack?.({ element: 'filter', kind_filter: kind });
-                setKindFilter(kind);
-              }}
-            >
-              {kindLabel(kind, t)}
-            </FilterChip>
-          ))}
-        </div>
+      {sections.length > 0 ? (
+        <FileSectionFilters sections={sections} value={activeFilter} onChange={section => {
+          onTrack?.({ element: 'filter', kind_filter: section });
+          setFilter(section);
+          setSelected(0);
+        }} />
       ) : null}
 
       <div className={styles.scrollBody} data-testid="tab-launcher-scroll-body">
@@ -283,7 +262,7 @@ export function TabLauncherMenu({
                       data-testid="tab-launcher-result"
                     >
                       <span className={styles.rowIcon} aria-hidden>
-                        <Icon name={kindIconName(file.kind)} size={16} />
+                        <FileSectionIcon section={fileDisplayType(file)} />
                       </span>
                       {/* Name only — the kind/size/mtime meta line was dropped
                           (dogfood 2026-07-27): the icon and extension already
@@ -312,30 +291,105 @@ export function TabLauncherMenu({
   );
 }
 
-// --- local helpers ---------------------------------------------------------
-// DesignFilesPanel keeps an equivalent `kindLabel` helper but does not export
-// it, so we keep a tiny copy here (same wording contract) rather than widening
-// that component's surface.
+type SectionFilter = FileSection | 'all';
 
-function kindIconName(kind: ProjectFileKind): IconName {
-  if (kind === 'html') return 'file-code';
-  if (kind === 'image') return 'image';
-  if (kind === 'sketch') return 'pencil';
-  if (kind === 'code') return 'file-code';
-  if (kind === 'vue') return 'file-code';
-  return 'file';
-}
+function FileSectionFilters({ sections, value, onChange }: {
+  sections: FileSection[];
+  value: SectionFilter;
+  onChange: (value: SectionFilter) => void;
+}) {
+  const t = useT();
+  const row = useRef<HTMLDivElement>(null);
+  const measure = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [limit, setLimit] = useState(sections.length);
+  const [open, setOpen] = useState(false);
+  const hidden = sections.slice(limit);
+  const active = value !== 'all' && hidden.includes(value);
+  const more = t('workspace.moreFileTypes');
+  const triggerLabel = active ? sectionLabel(value, t) : more;
 
-function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
-  if (kind === 'html') return t('designFiles.kindHtml');
-  if (kind === 'image') return t('designFiles.kindImage');
-  if (kind === 'sketch') return t('designFiles.kindSketch');
-  if (kind === 'text') return t('designFiles.kindText');
-  if (kind === 'code') return t('designFiles.kindCode');
-  if (kind === 'vue') return t('designFiles.kindVue');
-  if (kind === 'pdf') return t('designFiles.kindPdf');
-  if (kind === 'document') return t('designFiles.kindDocument');
-  if (kind === 'presentation') return t('designFiles.kindPresentation');
-  if (kind === 'spreadsheet') return t('designFiles.kindSpreadsheet');
-  return t('designFiles.kindBinary');
+  // Measure the complete row independently of the visible prefix. First fit
+  // "More", then reserve extra space if its selected label is longer.
+  useLayoutEffect(() => {
+    const container = row.current!;
+    const copy = measure.current!;
+    function update() {
+      const width = container.getBoundingClientRect().width;
+      if (!width) return;
+      const gap = parseFloat(getComputedStyle(container).columnGap) || 0;
+      const [all = 0, moreWidth = 0, selectedWidth = 0, ...widths] = Array.from(
+        copy.children, el => el.getBoundingClientRect().width,
+      );
+      const fit = (reserved: number) => {
+        let used = all + reserved;
+        const overflow = widths.findIndex(w => (used += gap + w) > width);
+        return overflow < 0 ? widths.length : overflow;
+      };
+      let count = fit(0);
+      if (count < widths.length) {
+        count = fit(gap + moreWidth);
+        if (value !== 'all' && sections.indexOf(value) >= count && selectedWidth > moreWidth) {
+          count = fit(gap + selectedWidth);
+        }
+      }
+      setLimit(count);
+      if (count === widths.length) setOpen(false);
+    }
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(container);
+    observer?.observe(copy);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [sections, t, value]);
+
+  useEffect(() => {
+    if (open) row.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [open]);
+
+  return (
+    <div className={styles.chips}>
+      <div className={styles.chipRow} ref={row}>
+        <FilterChip size="compact" aria-pressed={value === 'all'} onClick={() => onChange('all')}>
+          {t('workspace.allFiles')}
+        </FilterChip>
+        {sections.slice(0, limit).map(section => (
+          <FilterChip key={section} size="compact" aria-pressed={value === section} onClick={() => onChange(section)}>
+            {sectionLabel(section, t)}
+          </FilterChip>
+        ))}
+        {hidden.length > 0 && (
+          <>
+            <FilterChip ref={trigger} size="compact" aria-haspopup="menu" aria-expanded={open}
+              aria-pressed={active} onClick={() => setOpen(!open)}>
+              {triggerLabel}<Icon name="chevron-down" size={14} />
+            </FilterChip>
+            <ActionMenu anchorRef={trigger} open={open} label={more} className={styles.moreMenu}
+              onClose={() => setOpen(false)} submenuId={null} onSubmenuChange={() => {}}
+              groups={[hidden.map(section => ({
+                id: section, label: sectionLabel(section, t), selected: value === section,
+                onSelect: () => {
+                  onChange(section);
+                  trigger.current?.focus();
+                },
+              }))]} />
+          </>
+        )}
+      </div>
+      <div ref={measure} aria-hidden="true" className={styles.measure}>
+        <FilterChip size="compact" tabIndex={-1}>{t('workspace.allFiles')}</FilterChip>
+        <FilterChip size="compact" tabIndex={-1}>{more}<Icon name="chevron-down" size={14} /></FilterChip>
+        <FilterChip size="compact" tabIndex={-1}>
+          {value === 'all' ? more : sectionLabel(value, t)}<Icon name="chevron-down" size={14} />
+        </FilterChip>
+        {sections.map(section => (
+          <FilterChip key={section} size="compact" tabIndex={-1}>{sectionLabel(section, t)}</FilterChip>
+        ))}
+      </div>
+    </div>
+  );
 }

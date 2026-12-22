@@ -19,12 +19,26 @@ export function angleOf(matrix: Matrix) {
   return Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
 }
 
+export function mapPoint({ x, y }: Point, m: Matrix): Point {
+  return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+}
+
+// A frame is measured along its own axes. Its origin is the rotated canvas
+// origin, so there is no second pivot to update during a resize.
+export function frameGeometry(box: Bounds, mapping: Matrix) {
+  const center = mapPoint({ x: box.left + box.width / 2, y: box.top + box.height / 2 }, mapping);
+  const width = box.width * Math.hypot(mapping.a, mapping.b);
+  const height = box.height * Math.hypot(mapping.c, mapping.d);
+  return { left: center.x - width / 2, top: center.y - height / 2, width, height,
+    rotation: (angleOf(mapping) + 540) % 360 - 180 };
+}
+
 // The property panel uses root SVG user units. Canvas gestures use iframe pixels.
 export function toScreen(delta: Matrix, root: Matrix) {
   return root.multiply(delta).multiply(root.inverse());
 }
 
-export function geometryDelta(box: Bounds, key: GeometryKey, value: number, locked: boolean) {
+export function geometryDelta(box: Bounds & { rotation?: number }, key: GeometryKey, value: number, locked: boolean) {
   const { left, top, width, height } = box;
   if (!Number.isFinite(value)) return new Matrix();
   if (key === 'left') return new Matrix().translate(value - left, 0);
@@ -34,7 +48,8 @@ export function geometryDelta(box: Bounds, key: GeometryKey, value: number, lock
   const factor = value / box[key];
   const sx = locked || key === 'width' ? factor : 1;
   const sy = locked || key === 'height' ? factor : 1;
-  return new Matrix(sx, 0, 0, sy, left * (1 - sx), top * (1 - sy));
+  const delta = new Matrix(sx, 0, 0, sy, left * (1 - sx), top * (1 - sy));
+  return box.rotation ? toScreen(delta, new Matrix().rotate(box.rotation, left + width / 2, top + height / 2)) : delta;
 }
 export type Grip = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 'e' | 's' | 'w';
 export type TransformMode = Grip | 'move' | 'rotate';
@@ -89,15 +104,19 @@ export function layoutOffsets(rects: Bounds[], layout: Layout): Point[] {
   return offsets;
 }
 
-export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, end: Point, snap: boolean, locked = false) {
+export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, end: Point, snap: boolean, locked = false,
+  turn?: Matrix) {
   const { left, top, width, height } = box;
-  const dx = end.x - start.x, dy = end.y - start.y;
-  if (mode === 'move') return new Matrix().translate(dx, dy);
+  const delta = { x: end.x - start.x, y: end.y - start.y };
+  if (mode === 'move') return new Matrix().translate(delta.x, delta.y);
   if (mode === 'rotate') {
-    const cx = left + width / 2, cy = top + height / 2;
+    const center = { x: left + width / 2, y: top + height / 2 };
+    const { x: cx, y: cy } = turn ? mapPoint(center, turn) : center;
     const angle = (Math.atan2(end.y - cy, end.x - cx) - Math.atan2(start.y - cy, start.x - cx)) * 180 / Math.PI;
-    return new Matrix().rotate(snap ? Math.round(angle / 15) * 15 : angle, cx, cy);
+    const current = turn ? angleOf(turn) : 0;
+    return new Matrix().rotate(snap ? Math.round((angle + current) / 15) * 15 - current : angle, cx, cy);
   }
+  const { x: dx, y: dy } = turn ? mapPoint(delta, turn.inverse()) : delta;
   const x = mode.includes('w') ? -width : mode.includes('e') ? width : 0;
   const y = mode.includes('n') ? -height : mode.includes('s') ? height : 0;
   const ax = x < 0 ? left + width : x ? left : left + width / 2;
@@ -105,7 +124,8 @@ export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, en
   // Project corner drags onto the diagonal to preserve the aspect ratio.
   const factor = Math.max(.01, 1 + (dx * x + dy * y) / Math.max(.001, x * x + y * y));
   const sx = locked || x || mode.length === 2 ? factor : 1, sy = locked || y || mode.length === 2 ? factor : 1;
-  return new Matrix(sx, 0, 0, sy, ax * (1 - sx), ay * (1 - sy));
+  const resize = new Matrix(sx, 0, 0, sy, ax * (1 - sx), ay * (1 - sy));
+  return turn ? toScreen(resize, turn) : resize;
 }
 
 // A common canvas-space operation needs a different local transform under each parent.
