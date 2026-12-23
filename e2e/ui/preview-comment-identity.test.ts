@@ -331,6 +331,87 @@ test('[P1] keeps layout gaps as points even when a parent inherits its only chil
   await ui.verify(saved, true);
 });
 
+test('[P1] a blank layout point survives changing readings but not an overlay or another region', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (heading = 'Overview') => ui.render(
+    '<div id="app"><div class="probe"><header><h1>' + heading + '</h1></header>'
+    + '<article><span>41.60 kW</span></article><footer>History</footer></div></div>',
+    '<style>.probe{width:600px;height:300px}h1{margin:0}</style>',
+  );
+  const update = (value: string) => ui.frame.locator('span').evaluate((el, text) => { el.textContent = text; }, value);
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  expect(saved.position.contentPoint?.region?.heading).toBe('Overview');
+  await render();
+  await update('39.20 kW');
+  await ui.verify(saved, true);
+  await update('40.05 kW');
+  expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
+  await ui.frame.locator('.probe').evaluate(el => el.insertAdjacentHTML('beforeend',
+    '<button style="position:fixed;inset:0">Panel</button>'));
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('Other');
+  await update('39.20 kW');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render();
+  await update('Different static content');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a decorative background keeps its point in the same live record after reflow', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (width: number, power: string, record = 'B2-086') => ui.render(
+    '<div id="app"><div><section><h2>' + record + '</h2><span>Power ' + power + ' kW</span>'
+      + '<div class="probe" aria-hidden="true"></div></section><footer><div></div>History</footer></div></div>',
+    `<style>section { position:relative; isolation:isolate; width:${width}px; height:100px }
+      .probe { position:absolute; right:0; bottom:0; z-index:-1 }
+      footer div { width:24px; height:24px }</style>`,
+  );
+  await render(300, '41.60');
+  const saved = await ui.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  expect(saved.position.contentPoint?.region?.heading).toBe('B2-086');
+  await render(400, '38.25');
+  // The click was 80% across the section, which grew by 100px.
+  const point = { x: saved.hoverPoint!.x + 80, y: saved.hoverPoint!.y };
+  expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+
+  await ui.frame.locator('section').evaluate(el => {
+    const button = document.createElement('button');
+    button.style.cssText = 'position:absolute;inset:0';
+    el.append(button);
+  });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render(400, '38.25', 'B2-087');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] an older decorative background hit on the app wrapper verifies the local record', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (power: string, record = 'B2-086') => ui.render(
+    '<div id="app"><div><section><h2>' + record + '</h2><span>Power ' + power + ' kW</span>'
+      + '<div class="probe" aria-hidden="true"></div></section><footer>' + 'History '.repeat(30) + power + '</footer></div></div>',
+    `<style>section { position:relative; isolation:isolate; width:300px; height:100px }
+      .probe { position:absolute; right:0; bottom:0; z-index:-1 }</style>
+      <script>document.querySelector('main').replaceWith(document.getElementById('app'))</script>`,
+  );
+  await render('41.60');
+  // Reproduce an older capture that climbed past the empty hit to the app wrapper.
+  await ui.frame.locator('.probe').evaluate(el => el.removeAttribute('aria-hidden'));
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.key?.value).toBe('app');
+  expect(saved.position.replay?.hit).toBeDefined();
+  await render('39.55');
+  expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
+  expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
+  await ui.frame.locator('.probe').evaluate(el => { el.onclick = () => {}; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('39.55', 'B2-087');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
 test('[P1] a Vue 2 static header retains its blank point across a component update and cold load', async ({ page }) => {
   const ui = await preview(page);
   const vue = await readFile(createRequire(import.meta.url).resolve('vue2/dist/vue.min.js'), 'utf8');
@@ -1068,6 +1149,114 @@ for (const target of ['subtitle', 'row', 'menu'] as const) {
   });
 }
 
+test('[P1] a legacy row click can match the second live refresh without using a candidate path', async ({ page }) => {
+  await page.clock.install();
+  const ui = await preview(page);
+  const render = (time: string) => ui.render(
+    '<table><thead><tr><th>Order ID</th><th>Clock</th><th>Action</th></tr></thead>'
+    + '<tbody><tr><td>ABC123</td><td>' + time + '</td><td><button>Details</button></td></tr></tbody></table>'
+    + '<dialog aria-label="Order"><dl><dt>Order ID</dt><dd>ABC123</dd><dt>Start</dt><dd class="probe">14:00</dd></dl></dialog>',
+    '<script>document.querySelector("button").onclick = () => document.querySelector("dialog").showModal()</script>',
+  );
+  await render('00:00:02');
+  await ui.frame.getByRole('button').click();
+  const saved = await ui.capture();
+  // Older captures kept only the observed click and the visible dialog text.
+  delete saved.position.anchorId;
+  delete saved.position.artifactAnchor;
+  saved.position.reference!.unresolved = { sourceRevision: '100:abcd', reason: 'missingEntry' };
+  await render('00:00:00');
+  await ui.frame.locator('td').nth(1).evaluate(cell => {
+    window.addEventListener('message', event => {
+      if (event.data?.type !== 'od:comment-focus') return;
+      cell.setAttribute('data-replaying', '');
+      let tick = 0;
+      setInterval(() => { cell.textContent = '00:00:0' + ++tick; }, 1000);
+    });
+  });
+  const focus = ui.focus(saved, false, false, true);
+  await expect(ui.frame.locator('[data-replaying]')).toHaveCount(1);
+  await page.clock.runFor(2300);
+  expect(await focus).toMatchObject({ locationKind: 'exact' });
+  await expect(ui.frame.locator('.probe')).toBeVisible();
+  await ui.frame.locator('dd').first().evaluate(el => { el.textContent = 'DEF456'; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a legacy live row replays the recorded button even when readings never repeat', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const ui = await preview(page);
+  const render = (id = 'ABC123', action = 'Details') => ui.render(
+    '<table><thead><tr><th>Order ID</th><th>Duration</th><th>Fee</th><th>Action</th></tr></thead>'
+    + '<tbody><tr><td>' + id + '</td><td>00:42:27</td><td>35.38</td><td><button>' + action + '</button></td></tr></tbody></table>'
+    + '<dialog aria-label="Order"><dl><dt>Order ID</dt><dd>' + id + '</dd><dt>Plate</dt><dd class="probe">XYZ</dd></dl></dialog>',
+    '<script>document.querySelector("button").onclick = () => document.querySelector("dialog").showModal()</script>',
+  );
+  await render();
+  await ui.frame.getByRole('button').click();
+  const saved = await ui.capture();
+  const candidate = saved.position.artifactAnchor!.display!;
+  expect(candidate.steps[0]?.owner?.tag).toBe('tr');
+  delete saved.position.anchorId;
+  delete saved.position.artifactAnchor;
+  saved.position.reference!.unresolved = { sourceRevision: '100:abcd', reason: 'missingEntry', candidate };
+  async function reload(id?: string, action?: string) {
+    await render(id, action);
+    await ui.frame.locator('tbody tr').evaluate((row: HTMLTableRowElement) => {
+      row.cells[1]!.textContent = '00:43:12';
+      row.cells[2]!.textContent = '35.94';
+    });
+  }
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await reload();
+  await ui.frame.locator('body').evaluate(body => {
+    window.addEventListener('message', event => {
+      if (event.data?.type === 'od:comment-focus') body.setAttribute('data-replaying', '');
+    });
+  });
+  const replay = ui.verify(saved, true);
+  await expect(ui.frame.locator('[data-replaying]')).toHaveCount(1);
+  await page.clock.runFor(500);
+  const opened = await ui.frame.locator('dialog').isVisible();
+  await page.clock.resume();
+  await replay;
+  expect(opened).toBe(true);
+  for (const [id, action] of [['DEF456', 'Details'], ['ABC123', 'Cancel']]) {
+    await reload(id, action);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    await expect(ui.frame.locator('dialog')).not.toBeVisible();
+  }
+});
+
+test('[P1] a live row dialog follows the verified record across ticks and reordering', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (ids: string[], time: string, detail?: string) => ui.render(
+    '<table><thead><tr><th>Order ID</th><th>Duration</th><th>Action</th></tr></thead><tbody>'
+    + ids.map(id => '<tr><td>' + id + '</td><td>' + time + '</td><td><button>Details</button></td></tr>').join('')
+    + '</tbody></table><dialog aria-label="Order"><dl><dt>Order ID</dt><dd></dd>'
+    + '<dt>Start</dt><dd class="probe">14:00</dd></dl></dialog>',
+    `<script>document.querySelectorAll('button').forEach(button => button.onclick = () => {
+      document.querySelector('dd').textContent = ${JSON.stringify(detail)} || button.closest('tr').cells[0].textContent;
+      document.querySelector('dialog').showModal();
+    })</script>`,
+  );
+  await render(['ABC123', 'DEF456'], '00:01:03');
+  await ui.frame.getByRole('button').first().click();
+  await ui.frame.locator('td').nth(1).evaluate(el => { el.firstChild!.nodeValue = '00:01:04'; });
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.steps[0]?.table?.row.key?.value).toBe('ABC123');
+  await render(['DEF456', 'ABC123'], '00:02:15');
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('dd').first()).toHaveText('ABC123');
+  await ui.frame.locator('dd').first().evaluate(el => { el.textContent = 'DEF456'; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render(['ABC123', 'ABC123'], '00:02:15');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('dialog')).not.toBeVisible();
+  await render(['ABC123'], '00:02:15', 'DEF456');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
 test('[P1] cold replays a row dialog reached from a shortcut that moved after capture', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(
@@ -1464,6 +1653,43 @@ test('[P1] a decorative gradient preserves the image hit without piercing a cont
   for (const blocker of ['<button>Open</button>', '<dialog open>Confirm</dialog>']) {
     await render(blocker);
     expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] an image pin survives a transparent gap in a sibling row after reflow', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (top: number) => ui.render(
+    '<section>' + media + '<div class="location">Lot <span>A</span></div></section>',
+    `<style>
+      section {position:relative;isolation:isolate;height:100px}
+      img {position:absolute;z-index:-1;left:200px}
+      .location {display:flex;position:relative;top:${top}px;height:24px}
+    </style>`,
+  );
+  await render(60);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.tag).toBe('img');
+  await render(12);
+  const point = saved.hoverPoint!;
+  expect(await ui.frame.locator('section').evaluate((_, p) =>
+    document.elementsFromPoint(p.x, p.y).slice(0, 2).map(el => el.localName), point)).toEqual(['div', 'img']);
+  expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  await render(12);
+  const picked = ui.receive('od:comment-target');
+  await ui.frame.locator('.location').click({ position: { x: 260, y: 12 }, modifiers: ['Alt'] });
+  expect((await picked).position.artifactAnchor?.target.tag).toBe('img');
+
+  for (const blocker of ['text', 'background', 'button', 'dialog', 'click handler', 'pointer handler']) {
+    await render(12);
+    await ui.frame.locator('.location').evaluate((row, kind) => {
+      if (kind === 'text') row.style.paddingLeft = '250px';
+      if (kind === 'background') row.style.background = 'rgba(0,0,0,.2)';
+      if (kind === 'button' || kind === 'dialog') row.setAttribute('role', kind);
+      if (kind === 'click handler') row.onclick = () => {};
+      if (kind === 'pointer handler') row.onpointerup = () => {};
+    }, blocker);
+    expect((await ui.focus(saved, true)).locationKind, blocker).not.toBe('exact');
   }
 });
 

@@ -31,17 +31,23 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
     .replace('/*LIVE_REVIEW*/false', 'true')
     .replace('/*SHARED_COMMENTS*/null', () => json(makeShareCommentDocument()))
     .replace('/*HTML_FILES_DATA*/[]', () => json([{ name: 'index.html', filePath: 'index.html', url: '/artifact' }]));
-  const comments = [{
+  const first = {
     id: 'banner', selector: '[data-comment-anchor="banner"]', label: 'section', text: 'Banner',
     position: { x: 40, y: 80, width: 1020, height: 200, mx: 510, my: 150, anchorId: 'banner' },
     filePath: 'index.html', elementId: 'marker:banner', note: 'Comment on banner',
     memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
-  }, {
-    id: 'free', filePath: 'index.html', elementId: 'pin-free', note: 'Free pin in the scrolling area',
-    memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
-    position: { x: 320, y: 340, width: 0, height: 0, contentPoint: { x: 320, y: 340, containerSelector: '#content' },
-      homePoint: { x: 320, y: 340, view: { hash: '', tabs: [] } } },
-  }];
+  };
+  const comments = [
+    first,
+    { ...first, id: 'coincident', note: 'Second comment on banner' },
+    { ...first, id: 'distant', note: 'Other side of banner', position: { ...first.position, mx: 870 } },
+    {
+      id: 'free', filePath: 'index.html', elementId: 'pin-free', note: 'Free pin in the scrolling area',
+      memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
+      position: { x: 320, y: 340, width: 0, height: 0, contentPoint: { x: 320, y: 340, containerSelector: '#content' },
+        homePoint: { x: 320, y: 340, view: { hash: '', tabs: [] } } },
+    },
+  ];
   await page.route('http://localhost/**', async route => {
     if (route.request().url() === url + '/review') {
       return route.fulfill({ json: { comments, actor: { id: 'reviewer', displayName: 'Reviewer' } } });
@@ -80,6 +86,13 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   };
   await expect(banner).toHaveCSS('height', '200px');
   await expect.poll(() => markerBox('banner')).not.toBeNull();
+  async function checkIndependentPins() {
+    await expect.poll(async () => {
+      const [a, b, c] = await Promise.all(['banner', 'coincident', 'distant'].map(markerBox));
+      return a && b && c && Math.hypot(a.x - b.x, a.y - b.y) >= a.width && c.x > a.x + a.width;
+    }).toBe(true);
+  }
+  await checkIndependentPins();
   await expect.poll(() => markerBox('free')).not.toBeNull();
   await page.setViewportSize({ width: 690, height: 760 });
   await expect(banner).toHaveCSS('height', '120px');
@@ -92,6 +105,7 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
   await expect.poll(async () => Math.round(beforeScroll - ((await markerBox('banner'))?.y ?? beforeScroll))).toBe(70);
   await expect.poll(async () => Math.round(beforePinScroll - ((await markerBox('free'))?.y ?? beforePinScroll))).toBe(70);
+  await checkIndependentPins();
   const popover = surface.locator('#comment-popover');
   await surface.locator('button[data-comment-id="banner"]').click();
   const reply = popover.getByRole('textbox');

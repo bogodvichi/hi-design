@@ -35,7 +35,7 @@ import {
   type CommentSendResult,
 } from './comment-send-result';
 import {
-  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
+  commentCapabilities, commentFocusLabel, createCommentPinLayout, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
   installCommentCardTooltips, pendingCommentPreviewMask, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
@@ -241,7 +241,6 @@ import {
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
   overlayBoundsFromSnapshot,
-  previewCommentAnchorKey,
   taskCommentPinNumbers,
   isHtmlCommentLayoutElement,
   selectionKindLabel,
@@ -5898,6 +5897,7 @@ function CommentPreviewOverlays({
   showActivePin = false,
   activePinHidden,
   pinBridge,
+  viewport,
   contentOrigins,
   scale,
   offsetX,
@@ -5920,6 +5920,7 @@ function CommentPreviewOverlays({
   showActivePin?: boolean;
   activePinHidden: boolean;
   pinBridge: CommentPinBridge | null;
+  viewport?: { width: number; height: number };
   contentOrigins: readonly CommentContentOrigin[];
   scale: number;
   offsetX: number;
@@ -5930,22 +5931,17 @@ function CommentPreviewOverlays({
 }) {
   const overlayOffset = useMemo(() => ({ x: offsetX, y: offsetY }), [offsetX, offsetY]);
   const visibleComments = useMemo(() => {
-    const pins = new Map<string, { comment: PreviewComment; snapshot: PreviewCommentSnapshot; authorName: string; avatarUrl?: string }>();
-    comments.forEach((comment) => {
+    return comments.flatMap((comment) => {
       const snapshot = verifiedCommentTargets.get(comment.id);
-      if (!snapshot || !commentVisibleOnDeckSlide(comment, activeSlideIndex)) return;
-      const key = previewCommentAnchorKey(comment);
-      if (!pins.has(key) || comment.id === activeExistingCommentId) {
-        const author = resolveAuthor(comment.authorMemberId);
-        pins.set(key, {
-          comment, snapshot,
-          authorName: comment.authorDisplayName?.trim() || author?.displayName || '',
-          avatarUrl: comment.authorAvatarUrl || author?.avatarUrl || undefined,
-        });
-      }
+      if (!snapshot || !commentVisibleOnDeckSlide(comment, activeSlideIndex)) return [];
+      const author = resolveAuthor(comment.authorMemberId);
+      return [{
+        comment, snapshot,
+        authorName: comment.authorDisplayName?.trim() || author?.displayName || '',
+        avatarUrl: comment.authorAvatarUrl || author?.avatarUrl || undefined,
+      }];
     });
-    return [...pins.values()];
-  }, [comments, verifiedCommentTargets, activeSlideIndex, activeExistingCommentId, resolveAuthor]);
+  }, [comments, verifiedCommentTargets, activeSlideIndex, resolveAuthor]);
   const avatarSources = JSON.stringify(pinBridge
     ? [...new Set(visibleComments.flatMap(({ avatarUrl }) => avatarUrl ? [avatarUrl] : []))].sort()
     : []);
@@ -6033,13 +6029,17 @@ function CommentPreviewOverlays({
   // Keyed only on the marker inputs (NOT strokePoints), so a steady set of
   // comments reuses the whole subtree and React skips reconciling it.
   const savedMarkers = useMemo(
-    () =>
-      visibleComments.map(({ comment, authorName, avatarUrl, snapshot }) => {
-        if (pinBridge || isNestedPreviewCommentId(snapshot.elementId)) return null;
+    () => {
+      if (pinBridge) return null;
+      const place = createCommentPinLayout(viewport?.width ?? Infinity, viewport?.height ?? Infinity);
+      return visibleComments.map(({ comment, authorName, avatarUrl, snapshot }) => {
+        if (isNestedPreviewCommentId(snapshot.elementId)) return null;
         const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint);
         const point = contentPoint ? projectCommentContentPoint(contentPoint, contentOrigins) : null;
         if (contentPoint && !point) return null;
         const bounds = overlayBoundsFromSnapshot(snapshot, scale, overlayOffset);
+        const anchor = point ?? snapshot.hoverPoint ?? snapshot.position;
+        const pin = place(overlayOffset.x + anchor.x * scale, overlayOffset.y + anchor.y * scale);
         const label = commentTargetDisplayName(comment);
         return (
           <div
@@ -6063,7 +6063,8 @@ function CommentPreviewOverlays({
               aria-expanded={comment.id === activeExistingCommentId}
               data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
               style={{
-                ...savedCommentPinStyle(point ? { ...snapshot, hoverPoint: point } : snapshot, scale),
+                left: pin.x - bounds.left,
+                top: pin.y - bounds.top,
                 backgroundColor: avatarColorForDisplayName(authorName),
               }}
               onClick={(event) => {
@@ -6084,8 +6085,9 @@ function CommentPreviewOverlays({
             </button>
           </div>
         );
-      }),
-     [visibleComments, pinBridge, contentOrigins, scale, overlayOffset, activeExistingCommentId, hoveredCommentId, onCommentHover],
+      });
+    },
+    [visibleComments, pinBridge, viewport, contentOrigins, scale, overlayOffset, activeExistingCommentId, hoveredCommentId, onCommentHover],
   );
   const targetOverlay = activePinHidden ? null : activeTarget ?? hoveredTarget;
   return (
@@ -6133,21 +6135,6 @@ function activeCommentPinStyle(
   return {
     left: Math.round(offset.x + anchor.x * safeScale),
     top: Math.round(offset.y + anchor.y * safeScale),
-  };
-}
-
-function savedCommentPinStyle(
-  snapshot: PreviewCommentSnapshot,
-  scale: number,
-): CSSProperties {
-  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  const anchor = snapshot.hoverPoint ?? {
-    x: snapshot.position.x,
-    y: snapshot.position.y,
-  };
-  return {
-    left: Math.round((anchor.x - snapshot.position.x) * safeScale),
-    top: Math.round((anchor.y - snapshot.position.y) * safeScale),
   };
 }
 
@@ -17108,6 +17095,7 @@ async function openReviewListModal() {
       showActivePin={commentCreateMode && !activeComposerComment}
       activePinHidden={Boolean(activeCommentTarget && !activeCommentTargetVisible)}
       pinBridge={overlayPinBridge}
+      viewport={commentOverlayBounds}
       contentOrigins={commentContentOrigins}
       scale={commentOverlayScale}
       offsetX={commentOverlayOffset.x}
