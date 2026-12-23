@@ -162,20 +162,17 @@ it('serializes preparations so a second prompt cannot overtake the first', async
   menu();
   const start = screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement;
   expect(start.disabled).toBe(true);
-  // The daemon has not answered yet, so it is unknown whether the agent is needed:
-  // the request is in flight but the chat is still free.
-  expect(start.title).not.toContain('Preparing');
+  // The first start of the task always goes through the agent, so the chat
+  // locks from the click until the prompt has been handed over.
+  expect(start.title).toBe('Preparing to start the preview service...');
   const compile = screen.getByRole('menuitem', { name: /^Start compilation/ });
-  expect(compile).toBeEnabled();
-  await settle();
-  // The daemon needs the agent: the chat locks only now, until the prompt is handed over.
-  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
-  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
   expect(compile).toBeDisabled();
-  expect(compile.title).toBe('Preparing to start the preview service...');
   fireEvent.click(compile);
   expect(requestDeveloperTools).not.toHaveBeenCalledWith('task', 'conversation', undefined,
     { action: 'prompt-build' }, expect.any(AbortSignal));
+  await settle();
+  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
+  expect(compile).toBeDisabled();
   await act(async () => { finishHandoff(); });
   await settle();
   expect(compile).toBeEnabled();
@@ -543,13 +540,36 @@ describe('chat lock around a preparation', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('keeps the chat free when the daemon starts the preview itself', async () => {
+  it('locks the chat from the click on the first start of the task', async () => {
     capable();
+    const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
+    const answer = hang();
+    let finishHandoff!: () => void;
+    onPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { finishHandoff = resolve; }));
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'prompt-preview' }, expect.any(AbortSignal));
+    // "Not started" means no launch recipe exists yet, so the agent is always
+    // needed: the chat locks before the request, not after the daemon answers.
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('preview');
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
+    expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { finishHandoff(); });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the chat free when the daemon restarts a preview it already knows', async () => {
+    capable();
+    Object.assign(state.preview, { generation: 1, canRestart: true });
     const release = vi.fn();
     const onPrepare = vi.fn(() => release);
     vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => ({
       status: action
-        ? { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } }
+        ? { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 2 } }
         : structuredClone(state),
     }));
     viewWithLock(onPrepare); await settle(); menu();
@@ -560,8 +580,9 @@ describe('chat lock around a preparation', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it('locks the chat only once the preview start turns out to need the agent', async () => {
+  it('locks a restart only if the daemon turns out to need the agent after all', async () => {
     capable();
+    Object.assign(state.preview, { generation: 1, canRestart: true });
     const release = vi.fn();
     const onPrepare = vi.fn(() => release);
     const answer = hang();
@@ -599,12 +620,11 @@ describe('chat lock around a preparation', () => {
     const answer = hang();
     viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('preview');
     await act(async () => { await vi.advanceTimersByTimeAsync(PREPARATION_TIMEOUT_MS - 1); });
-    expect(onPrepare).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    // The daemon never asked for the agent, so nothing was locked and nothing is left to release.
-    expect(onPrepare).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(release).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith('Preparation has not completed. Check the conversation before trying again.');
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
     expect(onPrompt).not.toHaveBeenCalled();
@@ -616,8 +636,8 @@ describe('chat lock around a preparation', () => {
     const onPrepare = vi.fn(() => release);
     hang();
     const mounted = viewWithLock(onPrepare); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
-    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('build');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('preview');
     mounted.unmount();
     await settle();
     expect(release).toHaveBeenCalledOnce();

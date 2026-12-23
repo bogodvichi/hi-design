@@ -267,10 +267,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     };
     try {
       // A compile prompt is always handed to the agent, so the chat locks from
-      // the click. Starting the preview only needs the agent when the daemon
-      // has no launch configuration yet (the first start); later starts run
-      // directly and keep the chat free, so that lock waits for the prompt.
-      if (prepares && action.action === 'prompt-build') lockChat();
+      // the click. A preview start that has never run before (no launch recipe
+      // the daemon could reuse) also needs the agent, so it locks the same way.
+      // Later starts run directly and keep the chat free; if the daemon still
+      // asks for the agent, the lock begins as soon as that prompt arrives.
+      const firstStart = previewState === 'none';
+      if (prepares && (action.action === 'prompt-build' || firstStart)) lockChat();
       if (prepares) timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
       clearTimeout(timer);
