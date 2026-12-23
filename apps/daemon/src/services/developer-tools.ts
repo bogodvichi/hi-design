@@ -15,6 +15,8 @@ import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
+import { newTaskProcessFiles, snapshotTaskProcessFiles } from '../task-process-files.js';
+import { registerTaskTempFiles } from '../task-temp-files.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
   failCompiledArtifact, resolveCompiledArtifactStatus,
@@ -190,6 +192,22 @@ export function createDeveloperToolsService(
     entry.queue = next;
     return next;
   };
+  /**
+   * Helper files a managed process creates are recorded in the task manifest,
+   * not copied into the task directory. Registration failure must never turn a
+   * completed build or a started preview into a failure.
+   */
+  const registerProcessFiles = async (
+    taskRoot: string, sourceRoot: string, before: ReadonlySet<string> | null,
+  ) => {
+    if (!before) return;
+    try {
+      const created = await newTaskProcessFiles(sourceRoot, before);
+      if (created.length) await registerTaskTempFiles(taskRoot, created);
+    } catch (error) {
+      console.warn('[developer-tools] Could not register generated process files:', error);
+    }
+  };
 
   /**
    * Stop a whole process tree with SIGTERM-then-SIGKILL escalation. It refuses
@@ -302,6 +320,8 @@ export function createDeveloperToolsService(
     if (entry.child || entry.server) await stopOwned(entry);
     delete entry.status.preview.representativePage;
     if (isStaticLaunchConfig(config)) return startStaticOwned(entry, config, cwd);
+    const executionRoot = entry.runtimeRoot ?? entry.root;
+    const processFilesBefore = await snapshotTaskProcessFiles(executionRoot).catch(() => null);
     const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
     const url = new URL(config.path!, origin);
     if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
@@ -375,6 +395,8 @@ export function createDeveloperToolsService(
       await stopOwned(entry);
       Object.assign(entry.status.preview, { state: 'failed', error: message });
       return snapshot(entry);
+    } finally {
+      await registerProcessFiles(entry.root, executionRoot, processFilesBefore);
     }
   }
   return {
@@ -500,6 +522,8 @@ export function createDeveloperToolsService(
       }
       let tracked: TrackedBuildProcess | undefined;
       let result: TaskCommandRunResult;
+      const executionRoot = runtimeRoot ?? input.scope.runtimeRoot ?? root;
+      const processFilesBefore = await snapshotTaskProcessFiles(executionRoot).catch(() => null);
       try {
         result = await runTaskCommandWithLogs({
           command, args, cwd: input.cwd, scope: input.scope,
@@ -528,6 +552,7 @@ export function createDeveloperToolsService(
         });
       } finally {
         if (tracked && buildProcesses.get(key) === tracked) buildProcesses.delete(key);
+        await registerProcessFiles(root, executionRoot, processFilesBefore);
       }
       return { status: snapshot(entryFor(key, root, runtimeRoot)), run: result };
     },
