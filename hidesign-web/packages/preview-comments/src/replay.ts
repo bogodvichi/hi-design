@@ -41,7 +41,7 @@ export const REPLAY_OBSERVER = String.raw`
   function backgroundState(){
     return displayState(null, true, true);
   }
-  function displayState(expected, requirePage, ignoreDropdowns){
+  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark){
     var view = readDisplayView();
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
     var selection = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
@@ -58,7 +58,7 @@ export const REPLAY_OBSERVER = String.raw`
         .map(function(option){ return [displayOptionValue(option), commentTargetContent(option)]; })];
     });
     var state = [view.hash,view.pageId,view.tabs,applicationDocument && view.route,
-      view.pageId ? undefined : view.landmark,selection,layers];
+      view.pageId ? undefined : previousLandmark ?? view.landmark,selection,layers];
     // Older digests can identify intermediate controls and anchored elements,
     // but cannot prove which page a coordinate belonged to.
     if (expected && !requirePage) {
@@ -125,25 +125,74 @@ export const REPLAY_OBSERVER = String.raw`
       liveReadings.add(text.parentElement);
     }
   }
-  function liveLayoutTarget(position){
+  // Keep record keys, local headings and structure separate from the text
+  // inherited by a layout wrapper. Only a digest leaves the preview.
+  function pointLayoutHash(el){
+    var root = el.closest(pinRegionSelector);
+    if (!root || root.childElementCount !== 1 || root.firstElementChild !== el || !passiveLayout(el)) return;
+    var headings = Array.from(el.querySelectorAll('h2,h3,h4,h5,h6,[role="heading"]'))
+      .filter(commentElementRendered).map(commentTargetText);
+    var records = Array.from(el.querySelectorAll(recordAttributes.map(name => '[' + name + ']').join(',')), recordKey);
+    var owners = recordKeys(el);
+    if (!owners.length && !records.length && !headings.some(Boolean)) return;
+    return digestDisplay([scopeIdentity(root)?.key, displayKey(el, commentFingerprint(el)), childTags(el),
+      owners, records, headings]);
+  }
+  function liveLayoutTarget(position, verifiedRoot){
     var plan = position.replay, region = position.contentPoint?.region;
     if (!region || position.anchorId || plan.kind !== 'point' || plan.steps.length || plan.target.region
-      || plan.sourceRevision !== artifactSourceRevision || activeCommentModal()
-      || !position.homePoint?.view || !displayViewMatches(position.homePoint.view)) return;
-    var root = pinRegionElement(region, activeCommentPage());
+      || activeCommentModal() || !verifiedRoot && (plan.sourceRevision !== artifactSourceRevision
+        || !position.homePoint?.view || !displayViewMatches(position.homePoint.view))) return;
+    var root = verifiedRoot || pinRegionElement(region, activeCommentPage());
     var el = root?.childElementCount === 1 && root.firstElementChild;
-    if (!el || el.localName !== plan.target.tag || !passiveLayout(el) || recordKeys(el).length
+    var verifiedLayout = verifiedRoot && plan.layoutHash;
+    if (!el || el.localName !== plan.target.tag || !passiveLayout(el) || !verifiedLayout && recordKeys(el).length
       || Array.from(el.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())
       || el.closest(pinRegionSelector) !== root || displayNode(el).path !== plan.target.path
-      || !Array.from(el.querySelectorAll('dd,span,time,td')).some(node => liveReadings.has(node))) return;
+      || !verifiedLayout && !Array.from(el.querySelectorAll('dd,span,time,td')).some(node => liveReadings.has(node))) return;
     var point = projectCommentElementPoint(root.getBoundingClientRect(), region);
     var local = projectCommentElementPoint(el.getBoundingClientRect(), plan.offset);
     if (point && local && Math.abs(point.x - local.x) <= 1 && Math.abs(point.y - local.y) <= 1) return el;
+  }
+  function isPassivePoint(position){
+    var plan = position.replay;
+    return !!artifactSourceRevision && plan.kind === 'point' && !plan.steps.length && !position.anchorId
+      && !position.reference && !position.presentation && !!position.contentPoint?.region && !!position.homePoint?.view;
+  }
+  // Across edits the old source cannot authorize actions. Verify the current
+  // page, unique region and local target before projecting a passive point.
+  function revisedPointTarget(position, target){
+    var plan = position.replay, home = position.homePoint.view, page = activeCommentPage();
+    if (activeCommentModal() || !commentViewMatches({ view:home }, page)) return;
+    var region = position.contentPoint.region;
+    var landmark = displayLandmark();
+    var renamed = home.landmark !== landmark;
+    var root = pinRegionElement(region, page);
+    if (renamed && region.heading === home.landmark) {
+      if (root || !landmark) return;
+      root = pinRegionElement({ ...region, heading:landmark }, page);
+    }
+    if (!root) return;
+    if (plan.layoutHash && (!root.firstElementChild || pointLayoutHash(root.firstElementChild) !== plan.layoutHash
+      || target && target !== root.firstElementChild)) return;
+    // The saved view digest also covers visible detail headings, tabs,
+    // selections and pagination. Only substitute the page title itself.
+    if (renamed && (!home.landmark || !landmark || currentPageNavigation().length
+      || !plan.layoutHash && !Array.from(document.querySelectorAll('main h2')).some(function(heading){
+        return root.contains(heading) && commentElementRendered(heading) && commentTargetText(heading);
+      }))) return;
+    if (!target) return liveLayoutTarget(position, root);
+    if (target.closest(pinRegionSelector) !== root || owningDisplayPopup(target)
+      || displayNode(target).path !== plan.target.path) return;
+    return target;
   }
   function displayTarget(plan, position){
     var ambiguous = {};
     var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous });
     if (target === ambiguous) return null;
+    if (plan.sourceRevision !== artifactSourceRevision) {
+      return position && isPassivePoint(position) ? revisedPointTarget(position, target) : null;
+    }
     return target || (position && liveLayoutTarget(position));
   }
   function revealedBranch(target, pending){
@@ -294,11 +343,20 @@ export const REPLAY_OBSERVER = String.raw`
     var point = payload.position.contentPoint;
     if (kind === 'point' && point?.region && decorativeBackground(el)) {
       payload.position.replay.target.region = controlRegion(el);
+    } else if (kind === 'point' && point?.region && !steps.length) {
+      var layout = pointLayoutHash(el);
+      if (layout) payload.position.replay.layoutHash = layout;
     }
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    if (plan.sourceRevision !== artifactSourceRevision) {
+      if (!isPassivePoint(data.position)) return false;
+      var landmark = data.position.homePoint.view.landmark;
+      return plan.view === displayState(null, true, false, landmark)
+        || plan.view === displayState(null, true, true, landmark);
+    }
     var focused = focusedCommentDisplay;
     if (focused?.liveKey && focused.id === (data.commentId || data.id)
       && !dialogHasRowKey(owningDisplayPopup(el), focused.liveKey)) return false;
@@ -306,6 +364,8 @@ export const REPLAY_OBSERVER = String.raw`
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
     if (anchor?.row) return declaredCommentTarget(data.position).el === el;
+    if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
+      && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
     if (entry && !navigatesToPopup(entry)) {
       if (declaredCommentTarget(data.position).el === el) return true;
@@ -356,7 +416,6 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function displayHit(data, el){
     var plan = data.position.replay;
-    if (plan.sourceRevision !== artifactSourceRevision) return null;
     el = el || displayTarget(plan, data.position);
     if (!el || !mediaReady(el) || !displayPositionMatches(data, el)) return null;
     if (plan.kind === 'point' && !displayKey(el, commentFingerprint(el)) && displayNode(el).path !== plan.target.path) return null;
@@ -462,7 +521,12 @@ export const REPLAY_OBSERVER = String.raw`
   function replayCandidates(data, preferEntry){
     var saved = data.position.replay;
     var routes = [];
-    if (!data.staged || saved.sourceRevision !== artifactSourceRevision || saved.steps.length > 24) return routes;
+    if (!data.staged || saved.steps.length > 24) return routes;
+    if (saved.sourceRevision !== artifactSourceRevision) {
+      // Allow the first live reading to arrive in a cold frame. Never
+      // execute an old gesture, even when the view happens to match.
+      return isPassivePoint(data.position) ? [{ kind:'full', plan:saved }] : routes;
+    }
     var plan = { ...saved, steps:stepsThroughView(saved.steps, saved.view) };
     if (!continuousReplay(plan)) return routes;
     if (data.replayAttempt !== 'full') {
