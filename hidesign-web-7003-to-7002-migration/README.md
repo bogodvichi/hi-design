@@ -11,9 +11,10 @@
 | 路由层 | 纯新增、**零删除**。0.21.7 使用的所有接口路径都保留 |
 | 行为变更 | 7 个既有接口有语义变化（团队创建、分享生成/查看、项目转移、Skill 命名、评论拉取、社区头像），必须回归 |
 | 硬阻塞 | 5 个，缺任何一个都会启动失败或核心功能不可用（见第 4 节） |
-| 7002 现状 | 已在 2026-12-22 完成 `packages` / `assets` 内置改造并重启验证，**7002 不再引用任何仓库外目录**（见 `15_packages内置改造方案.md`）。另：`share_link.js` 的**分享产物清理补丁已落地但尚未重启生效**（见 `16_分享产物清理与风险控制.md`） |
+| 7002 现状 | 已在 2026-12-22 完成 `packages` / `assets` 内置改造并重启验证，**7002 不再引用任何仓库外目录**（见 `15_packages内置改造方案.md`）。`share_link.js` 的**分享产物清理补丁**与**旧模板分流补丁**都已落到文件（MD5 `cb0bfe90…` / 35,172 字节），但 **7002 未重启**（PID 29752），运行态行为零变化（见 `16_`、`17_`） |
 | 内置资源 | 7003 **不需要重写任何路径**：从 7002 根目录原样镜像 `packages`（22 文件）+ `assets`（3 文件）即可，两侧 `app` 目录层级完全相同 |
 | 建议顺序 | 先执行 SQL（对旧代码无害）→ 依赖与 `packages` → 代码 → 配置 → 重启验证 |
+| **执行状态（2026-12-23）** | **7003 迁移已执行完成并通过冒烟**。备份 → SQL → 依赖 → `packages`/`assets` → 25 文件代码同步 → 配置 → 重启 → 验证全部完成；历史分享链接已用 `HDW_SHARE_KEEP_LEGACY_HTML=1` 做代码级分流，实测逐字输出旧模板。**7002 未重启、行为零变化；分享产物一次性清理未执行**（仍需单独批准） |
 
 ## 2. 事实基线
 
@@ -43,6 +44,8 @@
 | `14_执行步骤与验证清单.md` | 分阶段执行步骤与冒烟验证清单 |
 | `15_packages内置改造方案.md` | 7002 已执行的 `packages` / `assets` 内置改造（做法、校验结果、漂移控制），7003 照此执行 |
 | `16_分享产物清理与风险控制.md` | 7002 分享产物清理补丁（内容 / 行为规则 / 实测对账）、存量孤儿的一次性受控清理流程、0.21.7 分享链路兼容性复核、7003 继承要求 |
+| `17_历史分享旧模板兼容方案.md` | 历史分享链接继续走旧模板的**代码级**方案（`share_link.js` L729 分流 + `_shouldLiveRender` L355 + `HDW_SHARE_KEEP_LEGACY_HTML` 开关）、执行记录与实测验证 |
+| `ops/` | 服务器上直接可跑的脚本：`mirror-7003.ps1`（25 文件 + `packages` / `assets` 三段校验）、`config-7003.ps1`（端口 / 启动脚本 / 密钥）、`patch-share-link-legacy-html.ps1`（旧模板分流补丁）、`check-refs.ps1`（引用解析校验，预期 `ok 34 miss 0 ext 0`）、`diff-app.ps1`（两侧 `app` 差异）、`schema-dump.sql`（只读 schema 指纹） |
 
 ## 4. 五个硬阻塞（必须先解决）
 
@@ -50,7 +53,7 @@
    - **不需要重写任何路径**。7002 的这批代码已是内置改造后的版本；7003 的 `app` 目录层级与 7002 完全相同（`app` 根 1 层、`app/utils` 2 层、`app/controller/api` 3 层），原样复制后相对前缀自动落在 7003 自己的根目录。
    - 镜像源**只能用服务器上的 `D:\platform\hidesign-web\packages`**。不要用 `D:\platform\packages`（7002 已不再引用它），也不要用本地仓库的 `hidesign-web/packages`（19 文件闭包，且 `contracts/src/api/workspace-library.ts` 与服务器版本实质不同）。
 2. **依赖缺失**。7003 的 `node_modules` 顶层没有 `cheerio`、`postcss`、`pdfjs-dist`；`@babel/parser` 是 7.28.6（7002 固定 7.29.3）。`workspace-overview-share.ts`、`workspace-overview-review-archive.ts` 顶层静态 `import cheerio / postcss / @babel/parser`，而它们被 `router.js → workspace-overview.ts` 在启动时加载；`comment.js` 顶层经 `share-review-oa.js` `require('cheerio')`。→ **缺 `cheerio` / `postcss` 会直接启动失败**；`pdfjs-dist` 是懒加载，缺失只会在工作区库文本解析时报错。
-3. **`app/data/preview_template.html` 两边内容不同**（7002 MD5 `2d50a7d89bb9efb9822061d055abf98d`，7003 MD5 `3af74b28d4fa9411193e04a9ddf11de1`）。新代码依赖新模板里的标记做 live review / 分享页渲染，必须同步 7002 版本。
+3. **`app/data/preview_template.html` 两边内容不同**（7002 MD5 `f5c1f828d1ced5796d00ddc3ba1094eb` / 125,334 字节，7003 迁移前 MD5 `3af74b28d4fa9411193e04a9ddf11de1`）。新代码依赖新模板里的标记做 live review / 分享页渲染，必须同步 7002 版本。
 4. **`app/controller/api/comment.js` 硬编码 `LOCAL_REVIEW_ORIGIN = 'http://127.0.0.1:7002'`**。7003 必须改成 `http://127.0.0.1:7003`，否则桌面端 review handoff 与本机密码登录分支全部失效（表现为 503）。
 5. **3 个静态资源必须内置为 `assets`**。`app/utils/preview-template.ts` 与 `app/utils/workspace-overview-review-manuscript.ts` 引用 `assets/upgrade/hero-home-1440.webp`、`assets/axure-prototype/interaction-player.html`、`assets/axure-prototype/data/document.js`（2 处）。7003 根目录目前**没有** `assets`，必须把 **`D:\platform\hidesign-web\assets`（3 个文件）** 镜像到 **`E:\platform\hidesign-web-offical\assets\`**；缺失会导致分享评审页与总览稿件评审页资源 404 / 渲染失败。同样**不需要重写路径**。
 
@@ -59,7 +62,7 @@
 1. **备份**：`hidesign-offical` 全库 `pg_dump` + `E:\platform\hidesign-web-offical` 目录（含 `app/data`、`app/public/webresources`、blob 目录）。
 2. **数据库**：执行 `01_migration.sql`（纯增量、对 0.21.7 无害，可先于代码执行），再跑 `03_verify.sql`。
 3. **依赖与内置资源**：把 `D:\platform\hidesign-web\packages`（22 文件）镜像到 `E:\platform\hidesign-web-offical\packages`、`D:\platform\hidesign-web\assets`（3 文件）镜像到 `E:\platform\hidesign-web-offical\assets`（**原样复制，无需重写路径**），并安装 4 个依赖（命令与校验见 `12_配置与部署调整.md`）。
-4. **代码**：按 `12_配置与部署调整.md` 的文件清单同步（新增 15 个文件、覆盖 9 个文件）。
+4. **代码**：按 `12_配置与部署调整.md` 的文件清单同步 **25 个文件**（新增 15 个、覆盖 10 个；`app/utils/share-assets.ts` 不能漏，否则启动即 `Cannot find module`）。
 5. **配置**：`comment.js` 端口、`start-hidesign-web.cmd` 环境变量、新生成 `config/.hdw-share-review-key`。
 6. **重启 7003** 并按 `14_执行步骤与验证清单.md` 冒烟。
 
