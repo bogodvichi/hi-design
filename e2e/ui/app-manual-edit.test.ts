@@ -1459,12 +1459,13 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(color).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(heading).not.toHaveAttribute('style', /var\(/);
   const actions = page.locator('.manual-edit-footer-actions button');
-  await expect(actions).toHaveCount(4);
+  await expect(actions).toHaveCount(3);
+  await expect(page.locator('.manual-edit-scroll').getByRole('button', { name: 'Delete element' })).toHaveText('Delete element');
   for (const action of await actions.all()) {
-    const box = await action.boundingBox();
-    expect(box?.width).toBe(26);
-    expect(box?.height).toBe(box?.width);
-    await expect(action).toHaveCSS('border-top-left-radius', '6px');
+    await expect(action).toHaveCSS('width', '32px');
+    await expect(action).toHaveCSS('height', '32px');
+    await expect(action).toHaveCSS('border-top-left-radius', '8px');
+    await expect(action.locator('svg')).toHaveCSS('width', '16px');
   }
   const inspector = page.locator('.manual-edit-right');
   const checkColorFields = async () => {

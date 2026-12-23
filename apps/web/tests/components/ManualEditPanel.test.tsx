@@ -129,19 +129,24 @@ describe('ManualEditPanel', () => {
     const deleteButton = host.querySelector('button[aria-label="Delete element"]');
 
     expect(scrollRegion?.textContent).toContain(PARAMETERS);
-    expect(scrollRegion?.contains(deleteButton)).toBe(false);
-    expect(footer?.contains(deleteButton)).toBe(true);
-    expect(deleteButton?.textContent).toBe('');
+    expect(scrollRegion?.lastElementChild?.contains(deleteButton)).toBe(true);
+    expect(footer?.contains(deleteButton)).toBe(false);
+    expect(host.querySelector('.manual-edit-titlebar')?.contains(deleteButton)).toBe(false);
+    expect(deleteButton?.textContent).toBe('Delete element');
+    expect(deleteButton?.querySelector('svg')).toBeTruthy();
     expect(footer?.textContent).toContain('All changes saved');
-    expect(footer?.querySelector('button[aria-label="Undo"]')).not.toBeNull();
+    for (const label of ['Undo', 'Redo']) {
+      const button = footer?.querySelector(`button[aria-label="${label}"]`);
+      expect(button?.classList.contains('viewer-action-icon')).toBe(true);
+      expect(button?.querySelector('svg')?.getAttribute('width')).toBe('16');
+    }
     expect(footer?.textContent).not.toContain('Cancel');
   });
 
-  it('routes delete as a direct icon-only action', () => {
+  it('deletes the selected element from the labeled inspector action', () => {
     const onApplyPatch = vi.fn<OnApplyPatch>();
     renderPanel({ onApplyPatch });
 
-    const footer = host.querySelector('.manual-edit-footer');
     const deleteButton = host.querySelector('button[aria-label="Delete element"]') as HTMLButtonElement | null;
     if (!deleteButton) throw new Error('Delete button not found');
 
@@ -149,9 +154,7 @@ describe('ManualEditPanel', () => {
       deleteButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
 
-    expect(footer?.contains(deleteButton)).toBe(true);
-    expect(deleteButton.textContent).toBe('');
-    expect(deleteButton.className).toContain('manual-edit-delete-btn');
+    expect(onApplyPatch).toHaveBeenCalledOnce();
     expect(onApplyPatch).toHaveBeenCalledWith(
       { id: 'hero-title', kind: 'remove-element' },
       'Delete element',

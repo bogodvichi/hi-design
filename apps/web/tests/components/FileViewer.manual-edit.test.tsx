@@ -985,6 +985,40 @@ describe('FileViewer manual edit regressions', () => {
     expect(payload.content).not.toContain('<main data-od-id="hero">Hero</main>');
   });
 
+  it('allows undo and redo after deleting the selected element without picking another one', async () => {
+    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main><p>Body</p></body></html>';
+    const name = 'preview-dist/index.html';
+    const file = { ...htmlPreviewFile(), name, path: name };
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        writes.push(projectFileWriteContent(init.body, writes.at(-1) ?? source));
+        return Response.json({ file });
+      }
+      if (String(input).includes('/raw/')) return new Response(writes.at(-1) ?? source);
+      return Response.json({ deployments: [], versions: [] });
+    }));
+
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={file} liveHtml={source}
+      onAppendEditPrompt={vi.fn()} />);
+    const visibleHero = () => (screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement)
+      .srcdoc.includes('data-od-id="hero"');
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    fireEvent.click(screen.getByLabelText('Delete element'));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).not.toContain('data-od-id="hero"');
+    await waitFor(() => expect(visibleHero()).toBe(false));
+    await waitFor(() => expect(screen.queryByLabelText('Undo')?.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByLabelText('Undo'));
+    await waitFor(() => expect(writes[1]).toBe(source));
+    await waitFor(() => expect(visibleHero()).toBe(true));
+    await waitFor(() => expect(screen.queryByLabelText('Redo')?.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByLabelText('Redo'));
+    await waitFor(() => expect(writes[2]).toBe(writes[0]));
+    await waitFor(() => expect(visibleHero()).toBe(false));
+  });
+
   it('keeps the preview mounted and does not save when deleting the only rendered root', async () => {
     const source = '<!doctype html><html><body><main data-od-id="app-root">App</main><script>window.bootApp && window.bootApp();</script></body></html>';
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

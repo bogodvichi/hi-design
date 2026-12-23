@@ -1204,34 +1204,6 @@
 .manual-edit-footer-right {
   flex: 0 0 auto;
 }
-.manual-edit-delete-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: var(--stroke-thin) solid transparent;
-  border-radius: var(--radius-medium);
-  padding: 0;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background-color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
-    border-color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
-    color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
-    transform var(--duration-faster, 100ms) var(--curve-easy-ease, ease);
-}
-.manual-edit-delete-btn:hover:not(:disabled) {
-  background: var(--red-bg);
-  color: var(--red);
-}
-.manual-edit-delete-btn:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.manual-edit-delete-confirm-action {
-  color: var(--red);
-}
-.manual-edit-delete-btn:disabled,
 .manual-edit-footer-btn:disabled {
   cursor: not-allowed;
   opacity: 0.55;

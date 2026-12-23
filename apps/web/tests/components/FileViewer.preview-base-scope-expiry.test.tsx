@@ -33,6 +33,7 @@ import {
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { reloadPreview } from '../helpers/preview-toolbar';
+import { installPreviewIframeMessageObserver } from '../../src/observability/iframe-error';
 import { FileViewer } from '../../src/components/FileViewer';
 import type { ProjectFile } from '../../src/types';
 
@@ -219,6 +220,34 @@ function verifySrcDocTransport(frame: HTMLIFrameElement) {
 }
 
 describe('FileViewer srcDoc preview base expiry', () => {
+  it('recovers a rebuilt preview once when its script and stylesheet use a scope lost on daemon restart', async ({ onTestFinished }) => {
+    onTestFinished(installPreviewIframeMessageObserver());
+    const fetchState = stubFetch(() => deckHtml('restored') + '<script src="./assets/app.js"></script>');
+    renderTeamViewer(<FileViewer projectId="project-1" projectKind="prototype" file={deckFile()} isDeck />);
+    const base = 'http://localhost:3000/api/projects/project-1/preview/scope-0001/';
+    await waitFor(() => expect(srcDocBaseHref()).toBe(base));
+    fetchState.failRenewal = true;
+    const reportFailure = (href: string) => {
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      for (const tag of ['link', 'script']) {
+        window.dispatchEvent(new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: { type: 'od:preview-observability', version: 1, event: 'resource_error',
+            resource_tag: tag, resource_url: href + (tag === 'script' ? 'assets/app.js' : 'assets/app.css') },
+        }));
+      }
+    };
+    await act(async () => reportFailure(base));
+    const replacement = 'http://localhost:3000/api/projects/project-1/preview/scope-0002/';
+    expect(srcDocBaseHref()).toBe(replacement);
+    expect(fetchState.renewCount).toBe(1);
+    expect(fetchState.mintCount).toBe(2);
+    expect((screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement).srcdoc).toContain('restored');
+    fetchState.failRenewal = false;
+    await act(async () => reportFailure(replacement));
+    expect(fetchState.mintCount).toBe(2);
+  });
+
   it('renews the active scope without changing the iframe node or srcdoc bytes', async () => {
     let body = deckHtml('version-one');
     const fetchState = stubFetch(() => body);

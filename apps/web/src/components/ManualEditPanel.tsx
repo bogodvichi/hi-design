@@ -7,6 +7,7 @@ import type { ProjectDesignTokenSuggestion, ProjectDesignTokenSuggestionProp } f
 import { useT } from '../i18n';
 import { INTERACTION_STATES, MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type InteractionState, emptyManualEditStyles, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { Icon } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { manualEditInspectorStyleValue, mergeManualEditInspectorStyles } from '../edit-mode/inspector-styles';
 import { interactionRules } from '../edit-mode/interaction-styles';
 import { ManualEditSelect } from './ManualEditSelect';
@@ -366,64 +367,59 @@ export function ManualEditPanel({
               </div>
             </div>
           ) : null}
+          {targetForInspector && (
+            <div className="cc-inspector">
+              <Button
+                aria-label={t('manualEdit.deleteElement')}
+                disabled={busy}
+                onClick={() => onApplyPatch(
+                  { id: targetForInspector.id, kind: 'remove-element' },
+                  t('manualEdit.deleteElement'),
+                )}
+              >
+                <Icon name="trash" size={16} />
+                {t('manualEdit.deleteElement')}
+              </Button>
+            </div>
+          )}
         </div>
 
         </>}
         <div className="manual-edit-footer">
-          <div className="manual-edit-footer-actions" data-chat-action={draftSourceSync || undefined}
-            data-retry={saveState === 'error' || undefined}>
-            <div className="manual-edit-footer-left">
-              {!configuration && targetForInspector ? (
-                <button
-                  type="button"
-                  className="manual-edit-delete-btn"
-                  aria-label={t('manualEdit.deleteElement')}
-                  title={t('manualEdit.deleteElement')}
-                  disabled={busy}
-                  onClick={() => {
-                    onApplyPatch(
-                      { id: targetForInspector.id, kind: 'remove-element' },
-                      t('manualEdit.deleteElement'),
-                    );
-                  }}
-                >
-                  <Icon name="trash" size={14} />
-                </button>
-              ) : null}
-            </div>
-            <div className="manual-edit-footer-right">
-              <span className={panelStyles.saveState} role="status" aria-live="polite">
-                {feedback ?? saveLabel}
-              </span>
+          <div className="manual-edit-footer-actions" data-chat-action={draftSourceSync || undefined}>
+            <span className={panelStyles.saveState} role="status" aria-live="polite">
+              {feedback ?? saveLabel}
+            </span>
+            <div className={`manual-edit-footer-right ${toolbarStyles.toolbar} ${toolbarStyles.inlineActions} ${toolbarStyles.actionGroup}`}>
               {saveState === 'error' && draftSourceSync ? (
-                <Button variant="ghost" size="icon" className={panelStyles.historyButton}
+                <Button variant="ghost" size="icon" className="viewer-action viewer-action-icon"
                   disabled={busy} onClick={onRetrySave}
                   aria-label={t('manualEdit.autosave.retry')} title={t('manualEdit.autosave.retry')}>
-                  <Icon name="refresh" size={14} />
+                  <Icon name="refresh" size={16} />
                 </Button>
               ) : saveState === 'error' ? (
                 <Button variant="subtle" disabled={busy} onClick={onRetrySave}>
                   {t('manualEdit.autosave.retry')}
                 </Button>
               ) : null}
-              <Button variant="ghost" size="icon" className={panelStyles.historyButton}
+              <Button variant="ghost" size="icon" className="viewer-action viewer-action-icon"
                 disabled={(busy && !historyPending) || !canUndo} onClick={onUndo}
                 aria-label={t('manualEdit.undo')} title={t('manualEdit.undo')}>
-                <Icon name="undo" size={14} />
+                <RemixIcon name="arrow-go-back-line" size={16} />
               </Button>
-              <Button variant="ghost" size="icon" className={panelStyles.historyButton}
+              <Button variant="ghost" size="icon" className="viewer-action viewer-action-icon"
                 disabled={(busy && !historyPending) || !canRedo} onClick={onRedo}
                 aria-label={t('manualEdit.redo')} title={t('manualEdit.redo')}>
-                <Icon name="redo" size={14} />
+                <RemixIcon name="arrow-go-forward-line" size={16} />
               </Button>
               {onUseHistory && <Button
                 variant={draftSourceSync ? 'primary' : 'ghost'}
                 size={draftSourceSync ? 'default' : 'icon'}
-                className={draftSourceSync ? `${toolbarStyles.primary} ${panelStyles.sendToChat}` : panelStyles.historyButton}
+                className={draftSourceSync ? toolbarStyles.primary : 'viewer-action viewer-action-icon'}
                 disabled={busy || preparingHistory || (!history.length && saveState === 'saved')}
                 aria-label={t(historyAction)} title={t(history.length || saveState !== 'saved' ? historyAction : 'manualEdit.emptyHistory')}
                 onClick={() => { void handleHistory(); }}>
-                <Icon name={historyFeedback === true ? 'check' : draftSourceSync ? 'chat-ai' : 'copy'} size={draftSourceSync ? 16 : 14} />
+                <Icon name={historyFeedback === true ? 'check' : draftSourceSync ? 'chat-ai' : 'copy'} size={16} />
                 {draftSourceSync && t(historyAction)}
               </Button>}
             </div>

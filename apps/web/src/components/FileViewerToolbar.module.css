@@ -62,7 +62,9 @@
 }
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }
-.toolbar :global(.viewer-toolbar-actions) { min-width: 0; margin-left: auto; gap: 4px; }
+.toolbar :global(.viewer-toolbar-actions) { min-width: 0; margin-left: auto; }
+.toolbar :global(.viewer-toolbar-actions),
+.toolbar.actionGroup { gap: 4px; }
 .toolbar .imageMeta { flex-shrink: 1; }
 .imageMeta :global(.viewer-meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .imageMeta + :global(.viewer-toolbar-actions) { flex-shrink: 0; }

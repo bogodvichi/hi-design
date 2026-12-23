@@ -10873,18 +10873,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       : srcDocPreviewBaseIdentity;
     let cancelled = false;
     let timeout: number | null = null;
+    let refreshing = false;
+    let failedDocument = false;
 
     const schedule = (scope: ProjectPreviewBaseScope, retry = false) => {
       if (cancelled) return;
+      refreshing = false;
       const delay = retry
         ? PREVIEW_SCOPE_RETRY_MS
         : Math.max(0, scope.expiresAt - Date.now() - PREVIEW_SCOPE_RENEW_MARGIN_MS);
       timeout = window.setTimeout(() => void refresh(scope), delay);
     };
     const refresh = async (scope: ProjectPreviewBaseScope) => {
+      if (refreshing || cancelled) return;
+      refreshing = true;
+      if (timeout !== null) window.clearTimeout(timeout);
       const renewedExpiresAt = await renewProjectPreviewBaseScope(projectId, scope.href);
       if (cancelled) return;
       if (renewedExpiresAt !== null) {
+        failedDocument = false;
         const renewed = { href: scope.href, expiresAt: renewedExpiresAt };
         if (useUrlLoadPreview) {
           urlLoadedPreviewBaseRef.current = { identity, scope: renewed };
@@ -10895,8 +10902,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         return;
       }
 
-      // A daemon restart or a suspended browser can invalidate the in-memory
-      // capability. Replace only the live <base>; do not navigate the iframe.
+      // Normally a live base update preserves the running page. After a script
+      // or stylesheet failed, changing <base> alone won't retry that resource.
       const replacement = await fetchProjectPreviewBaseHref(projectId, file.name);
       if (cancelled) return;
       if (!replacement) {
@@ -10908,6 +10915,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       } else {
         activeSrcDocPreviewBaseRef.current = { identity, scope: replacement };
         setAuxiliarySrcDocPreviewBase({ identity, href: replacement.href });
+        if (failedDocument) {
+          setScopedSrcDocPreviewBase({ identity, scope: replacement });
+          return;
+        }
       }
       postPreviewBaseUpdate(replacement.href);
       schedule(replacement);
@@ -10917,8 +10928,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       ? urlLoadedPreviewBaseRef.current
       : activeSrcDocPreviewBaseRef.current;
     schedule(active?.identity === identity ? active.scope : renewableScope);
+    // A daemon restart can invalidate the scope long before scheduled renewal.
+    // Verify the host's own scope, never fetch a URL supplied by the iframe.
+    const unsubscribe = useUrlLoadPreview ? undefined : subscribePreviewIframeMessages(({ source, data }) => {
+      if (source !== srcDocPreviewIframeRef.current?.contentWindow || data.event !== 'resource_error'
+        || (data.resource_tag !== 'script' && data.resource_tag !== 'link')) return;
+      const current = activeSrcDocPreviewBaseRef.current;
+      if (current?.identity !== identity || !data.resource_url?.startsWith(current.scope.href)) return;
+      failedDocument = true;
+      void refresh(current.scope);
+    });
     return () => {
       cancelled = true;
+      unsubscribe?.();
       if (timeout !== null) window.clearTimeout(timeout);
     };
   }, [
