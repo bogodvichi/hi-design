@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
+import { bindTaskDependency } from '../../src/artifacts/task-dependencies.js';
+import { prepareProjectPublicationFiles } from '../../src/projects.js';
 import { createHdwHttpResourceAdapter } from '../../src/collab/hdw-http-resource-adapter.js';
 import { createHdwCloudClient, type HdwCloudClient, type HdwManifest } from '../../src/integrations/hdw-cloud.js';
 import { createCollabRuntime } from '../../src/collab/runtime.js';
@@ -25,6 +28,50 @@ const incompleteGitMetadata = {
 };
 
 describe('HDW resource blob uploads', () => {
+  it('publishes only generated overview HTML with embedded styles, keeping runtime files and private metadata out', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hdw-overview-publish-'));
+    const dir = join(root, 'task');
+    const runtime = '.od-resources/fixture';
+    const page = 'pages/index.html';
+    const preview = workspaceOverviewPreparedHtmlPath(page);
+    const uploaded = new Map<string, Buffer>();
+    const publishResource = vi.fn(async (_workspace: string, _resource: string, { manifest }: { manifest: HdwManifest }) => ({
+      version: 1, missingBlobs: manifest.entries.map(entry => entry.digest).filter(digest => !uploaded.has(digest)),
+    }));
+    try {
+      await mkdir(join(dir, runtime), { recursive: true });
+      await mkdir(join(dir, 'pages'));
+      await writeFile(join(dir, runtime, 'hui.css'), 'body { color: rebeccapurple }');
+      await writeFile(join(dir, page), `<link rel="stylesheet" href="../${runtime}/hui.css">`);
+      const binding = await bindTaskDependency(dir, runtime, ['hui.css']);
+      const metadata = { runtimeDependencies: [{ ...binding, source: {
+        provider: 'static-web', baseUrl: 'https://fixture.invalid/', revision: binding.digest, manifest: binding.files,
+      } }] };
+      const adapter = createHdwHttpResourceAdapter({
+        resolveProjectDir: () => dir, hasTeamIdentity: () => true, resourceIdFor: () => 'resource',
+        prepareProjectFiles: async id => {
+          const prepared = await prepareProjectPublicationFiles(root, id, metadata, join(root, 'publication'), {
+            dependencyAccess: { identity: () => 'fixture', authorize: async () => true },
+          });
+          if (!prepared) throw new Error('Expected a prepared HTML preview');
+          await writeFile(join(prepared.dir, '.open-design/project.json'), 'private');
+          await writeFile(join(prepared.dir, workspaceOverviewPreparedHtmlPath('unrelated.html')), 'unrelated');
+          return prepared;
+        },
+        client: { publishResource, uploadBlob: async (_: string, digest: string, bytes: Buffer) => {
+          uploaded.set(digest, bytes);
+        } } as unknown as HdwCloudClient,
+      });
+      await adapter.publish({ projectId: 'task', reason: 'share',
+        principal: { teamId: 'team', memberId: 'member', role: 'owner', lifecycleState: 'active' } });
+      const entries = publishResource.mock.calls[0]![2].manifest.entries;
+      expect(entries.map(entry => entry.path).sort()).toEqual([preview, page]);
+      expect(uploaded.get(entries.find(entry => entry.path === preview)!.digest)?.toString()).toContain('rebeccapurple');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('publishes an unclassified non-Git task directory without a Vue gate', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hdw-non-git-publish-'));
     const publishResource = vi.fn(

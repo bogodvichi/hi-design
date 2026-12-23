@@ -37,8 +37,8 @@ import {
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
 import {
-  CODE_CATEGORIES, fileCategory, fileSection, isCodeCategory, SECTION_ORDER, sectionLabel,
-  type CodeCategory, type FileCategory, type FileSection,
+  categoryLabel, fileCategory, fileSection, fileSubtypeGroups, isCodeCategory, SECTION_ORDER, sectionLabel, subtypeLabel,
+  type FileCategory, type FileSection, type FileSubtype,
 } from './design-files/fileSection';
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
@@ -170,8 +170,6 @@ const PLUGIN_ACTIONS = [
   ['contribute', 'designFiles.pluginContribute'],
   ['publish-hdw', 'designFiles.pluginShare'],
 ] as const;
-const IMAGE_FILTERS = ['raster', 'vector'] as const;
-type Subtype = (typeof IMAGE_FILTERS)[number] | CodeCategory;
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -625,7 +623,7 @@ export function DesignFilesPanel({
   // Active category tab (null = default). Declared before the reset effect
   // below that clears it on directory change.
   const [activeTab, setActiveTab] = useState<string | null>(null);
-  const [subFilter, setSubFilter] = useState<Subtype | 'all'>('all');
+  const [subFilter, setSubFilter] = useState<FileSubtype | 'all'>('all');
 
   // Reset selection, renaming, and the picked tab when the user navigates
   // into or out of a directory — each level has its own set of groups.
@@ -697,18 +695,7 @@ export function DesignFilesPanel({
     const section = resolvedTab === 'cat:image' ? 'image' : resolvedTab === 'cat:code' ? 'code' : null;
     if (!section) return [];
     const files = sections.find(([category]) => category === section)?.[1] ?? [];
-    const groups = new Map<Subtype, ProjectFile[]>();
-    for (const file of files) {
-      const type = section === 'image'
-        ? (/\.svg$/i.test(file.name) ? 'vector' : 'raster')
-        : fileCategory(file);
-      if (type !== 'vector' && type !== 'raster' && !isCodeCategory(type)) continue;
-      const group = groups.get(type) ?? [];
-      group.push(file);
-      groups.set(type, group);
-    }
-    const order = section === 'image' ? IMAGE_FILTERS : CODE_CATEGORIES;
-    return order.filter(type => groups.has(type)).map(type => ({ type, files: groups.get(type)! }));
+    return fileSubtypeGroups(section, files);
   }, [resolvedTab, sections]);
   const selectedSubtype = subtypes.length > 1 ? subtypes.find(group => group.type === subFilter) : undefined;
   useEffect(() => {
@@ -725,8 +712,7 @@ export function DesignFilesPanel({
         {subtypes.map(({ type, files }) => (
           <FilterChip key={type} size="compact" aria-pressed={selectedSubtype?.type === type}
             onClick={() => setSubFilter(type)}>
-            {type === 'vector' || type === 'raster' ? t(`designFiles.${type}`)
-              : type === 'code' ? t('designFiles.sectionScripts') : categoryLabel(type, t)}
+            {subtypeLabel(type, t)}
             <FilterChipCount>{files.length}</FilterChipCount>
           </FilterChip>
         ))}
@@ -2358,12 +2344,6 @@ function fileExtensionLabel(name: string): string {
   return name.slice(dot + 1).toUpperCase();
 }
 
-// Singular row subtitle for a category.
-function categoryLabel(category: FileCategory, t: TranslateFn): string {
-  if (category === 'json' || category === 'stylesheet') return sectionLabel(category, t);
-  return kindLabel(category, t);
-}
-
 function categoryGlyph(category: FileCategory): string {
   if (category === 'json') return '{}';
   if (category === 'stylesheet') return '#';
@@ -2480,22 +2460,6 @@ function kindGlyph(kind: ProjectFileKind): string {
   if (kind === 'presentation') return 'PPT';
   if (kind === 'spreadsheet') return 'XLS';
   return '·';
-}
-
-function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
-  if (kind === 'html') return t('designFiles.kindHtml');
-  if (kind === 'image') return t('designFiles.kindImage');
-  if (kind === 'sketch') return t('designFiles.kindSketch');
-  if (kind === 'audio') return t('designFiles.kindAudio');
-  if (kind === 'video') return t('designFiles.kindVideo');
-  if (kind === 'text') return t('designFiles.kindText');
-  if (kind === 'code') return t('designFiles.kindCode');
-  if (kind === 'vue') return t('designFiles.kindVue');
-  if (kind === 'pdf') return t('designFiles.kindPdf');
-  if (kind === 'document') return t('designFiles.kindDocument');
-  if (kind === 'presentation') return t('designFiles.kindPresentation');
-  if (kind === 'spreadsheet') return t('designFiles.kindSpreadsheet');
-  return t('designFiles.kindBinary');
 }
 
 function relativeTime(ts: number, t: TranslateFn): string {

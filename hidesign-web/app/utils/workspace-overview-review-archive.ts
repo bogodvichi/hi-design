@@ -18,6 +18,7 @@ export interface ReviewArchiveTask {
 }
 export interface ReviewArchiveReference { itemId: string; taskId: string; path: string }
 export class ReviewArchiveError extends Error {}
+class MissingArchiveEntry extends ReviewArchiveError {}
 
 const ORIGIN = 'https://overview-review.invalid';
 const MAX_BYTES = 500 * 1024 * 1024;
@@ -55,6 +56,7 @@ export async function buildOverviewReviewArchive(input: {
   const externalContent = new Map<string, Awaited<ReturnType<typeof readExternal>>>();
   const deadline = AbortSignal.timeout(120000);
   const scripts = new Map<string, string>();
+  const fontsByTask = new Map<string, ReviewFonts>();
   const playerNames = new Set(['index', 'start']);
   const pageTargets = new Map<string, string>();
   function archivePath(taskId: string, path: string) {
@@ -81,7 +83,7 @@ export async function buildOverviewReviewArchive(input: {
   }
   function enqueue(taskId: string, path: string, document?: DocumentBase) {
     const file = byTask.get(taskId)?.byPath.get(path);
-    if (!file) return missing(taskId, path);
+    if (!file) throw new MissingArchiveEntry(`缺少评审文件：${taskId}/${path}`);
     const target = JSON.stringify([taskId, path, scriptFile.test(path) ? document?.taskId : null,
       scriptFile.test(path) ? document?.path : null]);
     if (!visited.has(target)) {
@@ -170,10 +172,13 @@ export async function buildOverviewReviewArchive(input: {
     }
 
     let output: Buffer | string = content;
+    const fonts = fontsByTask.get(taskId) ?? new ReviewFonts();
+    fontsByTask.set(taskId, fonts);
     const source = () => content.toString('utf8');
     const mime = remote?.contentType.split(';')[0];
     if (htmlFile.test(file.path) || /\.svg$/i.test(file.path) || mime === 'text/html' || mime === 'image/svg+xml') {
       const svg = /\.svg$/i.test(file.path) || mime === 'image/svg+xml';
+      fonts.documents.push(outputPath);
       const $ = load(source(), svg ? { xml: true } : {});
       const baseHref = $('base[href]').first().attr('href');
       const base = baseHref ? new URL(baseHref, fileBase) : fileBase;
@@ -206,7 +211,7 @@ export async function buildOverviewReviewArchive(input: {
       });
       $('style').each((_i, element) => {
         const node = $(element);
-        node.text(rewriteCss(node.html() ?? '', (ref, extension) => resolve(ref, base, false, context, false, false, extension)));
+        node.text(rewriteCss(node.html() ?? '', fonts, (ref, extension) => resolve(ref, base, false, context, false, false, extension)));
       });
       $('script:not([src])').each((_i, element) => {
         const node = $(element);
@@ -226,7 +231,7 @@ export async function buildOverviewReviewArchive(input: {
       });
       output = $.html();
     } else if (/\.css$/i.test(file.path) || mime === 'text/css') {
-      output = parseFile(file.path, () => rewriteCss(source(), (ref, extension) => resolve(ref, fileBase, false, document, false, false, extension)));
+      output = parseFile(file.path, () => rewriteCss(source(), fonts, (ref, extension) => resolve(ref, fileBase, false, document, false, false, extension)));
     } else if (scriptFile.test(file.path) || /(?:java|ecma)script/i.test(mime ?? '')) {
       output = parseFile(file.path, () => rewriteScript(source(), (ref, fromDocument, worker, extension) =>
         resolve(ref, fromDocument ? document?.url ?? fileBase : fileBase, false, document, fromDocument, worker, extension)));
@@ -246,6 +251,7 @@ export async function buildOverviewReviewArchive(input: {
     zip.file(outputPath, output);
   }
 
+  for (const fonts of fontsByTask.values()) await fonts.check(zip);
   const navigation = await loadOverviewReviewNavigation(items, pages.map(page => ({
     ...page, archivePath: archivePath(page.taskId, page.path),
   })), interaction?.player);
@@ -273,9 +279,78 @@ function rewriteCssUrls(value: string, rewrite: (ref: string) => string) {
     (_match, double, single, bare) => `url(${JSON.stringify(rewrite(double ?? single ?? bare))})`);
 }
 
-function rewriteCss(source: string, rewrite: (ref: string, extension?: string) => string) {
+// A shared stylesheet may declare several equivalent formats and entire unused icon sets.
+// Defer checking unavailable families until every page and @import has been visited.
+class ReviewFonts {
+  documents: string[] = [];
+  private missing = new Map<string, MissingArchiveEntry>();
+  private rules: Array<{ selector: string; value: string }> = [];
+
+  rewrite(css: postcss.Root, rewrite: (ref: string) => string) {
+    css.walkAtRules(/^font-face$/i, face => {
+      let family = '';
+      let missing: MissingArchiveEntry | undefined;
+      let available = false;
+      face.walkDecls(/^font-family$/i, decl => { family = decl.value.trim().replace(/^['"]|['"]$/g, '').toLowerCase(); });
+      face.walkDecls(/^src$/i, decl => {
+        if (!family) {
+          decl.value = rewriteCssUrls(decl.value, rewrite);
+          return;
+        }
+        const sources = postcss.list.comma(decl.value).flatMap(source => {
+          try {
+            const rewritten = rewriteCssUrls(source, rewrite);
+            if (/url\(/i.test(source)) available = true;
+            return [rewritten];
+          } catch (error) {
+            if (!(error instanceof MissingArchiveEntry)) throw error;
+            missing ??= error;
+            return [];
+          }
+        });
+        if (sources.length) decl.value = sources.join(', ');
+        else decl.remove();
+      });
+      if (missing && !available) {
+        this.missing.set(family, missing);
+        face.remove();
+      }
+    });
+    css.walkDecls(/^(font|font-family|--.+)$/i, decl => {
+      if (decl.parent?.type === 'rule') this.rules.push({ selector: decl.parent.selector, value: decl.value.toLowerCase() });
+    });
+  }
+
+  async check(zip: JSZip) {
+    if (!this.missing.size) return;
+    for (const path of this.documents) {
+      const $ = load(await zip.file(path)!.async('string'));
+      const inline = $('[style],[face],[font-family]').toArray().map(node =>
+        [node.attribs.style, node.attribs.face, node.attribs['font-family']].join(' ').toLowerCase());
+      for (const [family, error] of this.missing) {
+        const name = family.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const matches = new RegExp(`(?:^|[\\s"':,(])${name}(?=$|[\\s"';,)!])`);
+        if (inline.some(value => matches.test(value))) throw error;
+        for (const { selector, value } of this.rules) {
+          if (!matches.test(value)) continue;
+          // Interactive states may be inactive in the static document. Only rule out simple selectors.
+          const elements = selector.replace(/::?(?:before|after|hover|active|focus(?:-visible|-within)?)\b/gi, '');
+          if (!elements.trim() || elements.includes(':')) throw error;
+          try { if (!$.root().find(elements).length) continue; } catch { /* Cannot prove the font is unused. */ }
+          throw error;
+        }
+      }
+    }
+  }
+}
+
+function rewriteCss(source: string, fonts: ReviewFonts, rewrite: (ref: string, extension?: string) => string) {
   const css = postcss.parse(source);
-  css.walkDecls(node => { node.value = rewriteCssUrls(node.value, rewrite); });
+  fonts.rewrite(css, rewrite);
+  css.walkDecls(node => {
+    if (node.parent?.type === 'atrule' && /^font-face$/i.test(node.parent.name) && /^src$/i.test(node.prop)) return;
+    node.value = rewriteCssUrls(node.value, rewrite);
+  });
   css.walkAtRules(node => {
     const isImport = node.name.toLowerCase() === 'import';
     if (isImport && /^["']/.test(node.params)) {

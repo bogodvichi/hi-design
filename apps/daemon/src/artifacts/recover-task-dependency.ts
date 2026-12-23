@@ -28,7 +28,9 @@ export async function withTaskDependencyRecovery<T>(input: {
     };
     unchanged();
     await acquireTaskDependency({
-      cwd: input.cwd, source: binding.source, files: binding.files.map(file => file.path),
+      cwd: input.cwd, source: binding.source,
+      // The original selection determines the directory. Acquisition verifies the full pinned CSS closure.
+      files: binding.requestedFiles ?? binding.files.map(file => file.path),
       access: input.access, ...(input.git ? { git: input.git } : {}),
       ...(input.web ? { web: input.web } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
