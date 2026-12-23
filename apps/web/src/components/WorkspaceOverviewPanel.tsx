@@ -468,7 +468,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
 
 function OverviewPreviewLoading() {
   const t = useT();
-  return <div className={styles.previewLoading} role="status" aria-busy="true" aria-label={t('fileViewer.loading')}><CenteredLoader label={t('fileViewer.loading')} /></div>;
+  return <div className={styles.previewLoading}><CenteredLoader label={t('fileViewer.loading')} /></div>;
 }
 
 function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, allowScripts, onLoad }: {
