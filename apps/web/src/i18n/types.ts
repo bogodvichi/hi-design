@@ -6159,6 +6159,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.unavailable': string;
   'workspaceOverview.sourceUnavailableHint': string;
   'workspaceOverview.previewUnavailable': string;
+  'workspaceOverview.preparingPreview': string;
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
   'workspaceOverview.reviewPreparing': string;

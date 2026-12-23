@@ -6393,6 +6393,7 @@ export const zhCN: Dict = {
   "workspaceOverview.unavailable": "不可用",
   "workspaceOverview.sourceUnavailableHint": "源文件可能已删除或移至其他项目",
   "workspaceOverview.previewUnavailable": "此文件暂不支持预览",
+  "workspaceOverview.preparingPreview": "正在准备预览",
   "workspaceOverview.runtimePreviewUnavailable": "暂时无法加载此页面的运行依赖",
   "workspaceOverview.reviewArchive": "自动从成果总览生成评审稿",
   "workspaceOverview.reviewPreparing": "正在生成并提交评审稿…",

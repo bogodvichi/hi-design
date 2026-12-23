@@ -2,13 +2,13 @@ import { Modal } from './Modal';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
-import { WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type CollabSyncStatusResponse, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutableScriptType, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
-import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
+import { workspaceIdentityCacheKey, workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
 import { useProjectFileEvents } from '../providers/project-events';
-import { fetchProjectPreviewDocument } from '../providers/registry';
+import { requestProjectPreviewDocument } from '../providers/registry';
 import { inferProjectFileKind } from '../utils/project-file-kind';
 import { randomUUID } from '../utils/uuid';
 import {
@@ -466,9 +466,61 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
   </div>;
 }
 
-function OverviewPreviewLoading() {
+function OverviewPreviewLoading({ preparing = false }: { preparing?: boolean }) {
   const t = useT();
-  return <div className={styles.previewLoading}><CenteredLoader label={t('fileViewer.loading')} /></div>;
+  return <div className={styles.previewLoading}><CenteredLoader label={t(preparing ? 'workspaceOverview.preparingPreview' : 'fileViewer.loading')} /></div>;
+}
+
+const PREVIEW_SYNC_STALL_MS = 60_000;
+
+// A team reference can be readable before the local task exists. The scoped
+// status read starts first-open synchronization and reports ongoing transfers.
+function OverviewSyncWait({ taskId, context, onReady }: {
+  taskId: string; context: WorkspaceCollabContext; onReady: () => void;
+}) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const stop = () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      window.clearTimeout(deadline);
+    };
+    const fail = () => {
+      if (controller.signal.aborted) return;
+      stop();
+      setFailed(true);
+    };
+    let deadline = window.setTimeout(fail, PREVIEW_SYNC_STALL_MS);
+    async function check() {
+      const response = await fetch(`/api/projects/${encodeURIComponent(taskId)}/collab/status`, {
+        cache: 'no-store', headers: workspaceProjectHeaders(context), signal: controller.signal,
+      });
+      if (!response.ok) return fail();
+      const status: CollabSyncStatusResponse = await response.json();
+      if (controller.signal.aborted) return;
+      const downloading = status.contentTransferState?.status === 'downloading';
+      // Bound an unanswered request or empty placeholder, not a live transfer.
+      if (downloading) {
+        window.clearTimeout(deadline);
+        deadline = window.setTimeout(fail, PREVIEW_SYNC_STALL_MS);
+      }
+      if (status.awaitingFirstMaterialization || downloading) {
+        timer = window.setTimeout(() => { void check().catch(fail); }, 1000);
+        return;
+      }
+      // Sync may already have completed between the failed preview and this read.
+      stop();
+      onReady();
+    }
+    void check().catch(fail);
+    return stop;
+  }, [taskId, context, onReady]);
+
+  return failed ? <p className={styles.noResults}>{t('workspaceOverview.runtimePreviewUnavailable')}</p>
+    : <OverviewPreviewLoading preparing />;
 }
 
 function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, allowScripts, onLoad }: {
@@ -523,12 +575,18 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
 }) {
   const t = useT();
   const { preview, taskId, path, name, fileKind } = source;
-  const published = usePublishedReadonlyPreview({ taskId, file: path, context, version: source.publishedVersion, refresh: generation,
+  const [retried, setRetried] = useState(false);
+  const published = usePublishedReadonlyPreview({ taskId, file: path, context, version: source.publishedVersion,
+    refresh: retried ? `${generation}:synced` : generation,
     enabled: active && preview === 'html' });
   const parkedPublishedSource = !active && preview === 'html' && Boolean(context && source.publishedVersion);
   const hasPublishedPreview = Boolean(published.preview);
-  const [content, setContent] = useState<{ text: string; runtime?: { url: string; expiresAt: number } | null } | null>(null);
+  const [content, setContent] = useState<{ text: string; runtime?: { url: string; expiresAt: number } | null; missing?: boolean } | null>(null);
   const [error, setError] = useState(false);
+  const retryAfterSync = useCallback(() => {
+    setContent(null);
+    setRetried(true);
+  }, []);
   useEffect(() => {
     if (parkedPublishedSource || hasPublishedPreview || published.pending || (preview !== 'text' && preview !== 'html')) return;
     const controller = new AbortController();
@@ -540,13 +598,13 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
       .then(async text => {
         if (controller.signal.aborted) return;
         if (preview === 'html' && taskId && path && previewHtmlNeedsDocumentUrl(text)) {
-          const scope = await fetchProjectPreviewDocument(taskId, path, controller.signal, context);
-          if (!controller.signal.aborted) setContent({ text, runtime: scope && { url: scope.documentUrl, expiresAt: scope.expiresAt } });
+          const { scope, missing } = await requestProjectPreviewDocument(taskId, path, controller.signal, context);
+          if (!controller.signal.aborted) setContent({ text, missing, runtime: scope && { url: scope.documentUrl, expiresAt: scope.expiresAt } });
         } else setContent({ text });
       })
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [url, preview, taskId, path, context, parkedPublishedSource, hasPublishedPreview, published.pending]);
+  }, [url, preview, taskId, path, context, parkedPublishedSource, hasPublishedPreview, published.pending, retried]);
 
   if (parkedPublishedSource) return null;
   if (published.preview) {
@@ -559,7 +617,13 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
   if (error || preview === 'unsupported') return <p className={styles.noResults}>{t('workspaceOverview.previewUnavailable')}</p>;
   if (preview === 'html') {
     if (!content) return <OverviewPreviewLoading />;
-    if (content.runtime === null) return <p className={styles.noResults}>{t('workspaceOverview.runtimePreviewUnavailable')}</p>;
+    if (content.runtime === null) {
+      if (content.missing && !retried && active && taskId && context?.workspaceType === 'team' && context.memberStatus === 'active'
+        && context.lifecycleState === 'active' && context.role !== 'guest') {
+        return <OverviewSyncWait taskId={taskId} context={context} onReady={retryAfterSync} />;
+      }
+      return <p className={styles.noResults}>{t('workspaceOverview.runtimePreviewUnavailable')}</p>;
+    }
     if (content.runtime) {
       const { url: runtimeUrl, expiresAt } = content.runtime;
       return <OverviewHtmlFrame name={name} src={runtimeUrl} onLoad={() => onRuntimeLoaded(expiresAt)} />;
