@@ -7,7 +7,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (key?.attribute === 'id' && (hui.generatedId(key.value) || hui.generatedFieldId(el.localName, key.value))) return;
     return key;
   }
-  function displayNode(el){
+  function displayNode(el, rowText){
     var fingerprint = commentFingerprint(el);
     var row = el.closest('tr, [role="row"]');
     var header = el.closest('th, [role="columnheader"]');
@@ -34,7 +34,7 @@ export const REPLAY_OBSERVER = String.raw`
     return { tag:el.localName, path:digestDisplay(domSelectorFor(el) || el.localName),
       identity:digestDisplay([el.localName, key, fingerprint?.attributes, fingerprint?.label,
         fingerprint?.resourceHash, fieldHint, field && commentTargetContent(field), text,
-        ownerKeys, tableKey, header ? commentTargetContent(header) : row && !ownerKeys.length && commentTargetContent(row),
+        ownerKeys, tableKey, header ? commentTargetContent(header) : row && !ownerKeys.length && (rowText ?? commentTargetContent(row)),
         popup && [displayPopupKind(popup), popupLabel(popup), childTags(el)]]) };
   }
   var dropdownSelector = '[role="listbox"], [role="menu"], ' + hui.selectors.selectMenus + ', ' + hui.selectors.menus;
@@ -111,8 +111,40 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return nested ? pathMatch : found;
   }
-  function displayTarget(plan){
-    return displayCandidate(plan.target, { target:true });
+  // A page wrapper inherits its descendants' changing readings. Only accept
+  // the sole passive surface of a verified region, with the same local point.
+  var liveReadings = new WeakSet();
+  function observeReading(record){
+    var text = record.type === 'characterData' ? record.target : record.addedNodes[0];
+    var previous = record.type === 'characterData' ? record.oldValue : record.removedNodes[0]?.nodeValue;
+    if (text?.nodeType !== 3 || !previous || previous === text.nodeValue
+      || !text.parentElement?.matches('dd,span,time,td')) return;
+    var shape = readingShape(previous);
+    if (shape !== previous && shape === readingShape(text.nodeValue)
+      || text.parentElement.localName === 'td' && /^\d+\.\d+$/.test(previous) && /^\d+\.\d+$/.test(text.nodeValue)) {
+      liveReadings.add(text.parentElement);
+    }
+  }
+  function liveLayoutTarget(position){
+    var plan = position.replay, region = position.contentPoint?.region;
+    if (!region || position.anchorId || plan.kind !== 'point' || plan.steps.length || plan.target.region
+      || plan.sourceRevision !== artifactSourceRevision || activeCommentModal()
+      || !position.homePoint?.view || !displayViewMatches(position.homePoint.view)) return;
+    var root = pinRegionElement(region, activeCommentPage());
+    var el = root?.childElementCount === 1 && root.firstElementChild;
+    if (!el || el.localName !== plan.target.tag || !passiveLayout(el) || recordKeys(el).length
+      || Array.from(el.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())
+      || el.closest(pinRegionSelector) !== root || displayNode(el).path !== plan.target.path
+      || !Array.from(el.querySelectorAll('dd,span,time,td')).some(node => liveReadings.has(node))) return;
+    var point = projectCommentElementPoint(root.getBoundingClientRect(), region);
+    var local = projectCommentElementPoint(el.getBoundingClientRect(), plan.offset);
+    if (point && local && Math.abs(point.x - local.x) <= 1 && Math.abs(point.y - local.y) <= 1) return el;
+  }
+  function displayTarget(plan, position){
+    var ambiguous = {};
+    var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous });
+    if (target === ambiguous) return null;
+    return target || (position && liveLayoutTarget(position));
   }
   function revealedBranch(target, pending){
     var visible = pending.visible;
@@ -260,10 +292,16 @@ export const REPLAY_OBSERVER = String.raw`
       hit:kind === 'element' && hit && hit !== el && el.contains(hit) ? displayNode(hit).identity : undefined,
       view:view, steps:steps.slice() };
     var point = payload.position.contentPoint;
+    if (kind === 'point' && point?.region && decorativeBackground(el)) {
+      payload.position.replay.target.region = controlRegion(el);
+    }
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    var focused = focusedCommentDisplay;
+    if (focused?.liveKey && focused.id === (data.commentId || data.id)
+      && !dialogHasRowKey(owningDisplayPopup(el), focused.liveKey)) return false;
     var anchor = data.position.artifactAnchor;
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
@@ -291,18 +329,48 @@ export const REPLAY_OBSERVER = String.raw`
     return plan.view === displayState(plan.view, !data.position.anchorId)
       || !el.closest(dropdownSelector) && plan.view === backgroundState();
   }
+  function displayHitNode(point){
+    // The marker host covers its own point while the pins are visible.
+    var hits = document.elementsFromPoint?.(point.x,point.y) || [document.elementFromPoint?.(point.x,point.y)];
+    return hits.find(function(node){ return node && !pinLayer.ownsHost(node); });
+  }
+  // Earlier captures stored the wrapper and a separate digest of the actual
+  // hit. Verify the complete local caption when the wrapper's readings change.
+  function inheritedLayoutPoint(data){
+    var position = data.position, plan = position.replay, anchor = position.artifactAnchor;
+    if (!plan?.hit || plan.steps.length || !anchor?.target?.key || !anchor.target.text || !anchor.target.textHash
+      || anchor.sourceRevision !== artifactSourceRevision || anchor.display || anchor.scope || anchor.row
+      || anchor.objectView || anchor.view.choices || savedCommentOwner(position) || activeCommentModal()) return;
+    var wrapper = scopeElement(anchor.target);
+    if (!wrapper || wrapper.childElementCount !== 1 || !matchesAttributes(wrapper, anchor.target)
+      || domSelectorFor(wrapper) !== anchor.target.selector || displayNode(wrapper).path !== plan.target.path) return;
+    var payload = displayHit(data, wrapper);
+    if (!payload) return;
+    var section = backgroundRegion(wrapper, displayHitNode(payload.hoverPoint));
+    if (!section || !capturePinRegion(section, payload.hoverPoint, activeCommentPage())) return;
+    var caption = readingShape(commentTargetContent(section));
+    var text = readingShape(commentTargetContent(wrapper));
+    var start = text.indexOf(caption);
+    if (caption && start >= 0 && start === text.lastIndexOf(caption)
+      && readingShape(anchor.target.text).startsWith(text.slice(0, start + caption.length))) return payload;
+  }
   function displayHit(data, el){
     var plan = data.position.replay;
     if (plan.sourceRevision !== artifactSourceRevision) return null;
-    el = el || displayTarget(plan);
+    el = el || displayTarget(plan, data.position);
     if (!el || !mediaReady(el) || !displayPositionMatches(data, el)) return null;
     if (plan.kind === 'point' && !displayKey(el, commentFingerprint(el)) && displayNode(el).path !== plan.target.path) return null;
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
-    // The marker is rendered directly over its own target. Counting its
-    // shadow host as an obstruction toggles the marker on every refresh.
-    var hits = document.elementsFromPoint?.(point.x,point.y) || [document.elementFromPoint?.(point.x,point.y)];
-    var hit = hits.find(function(node){ return node && !pinLayer.ownsHost(node); });
+    // A transformed background may extend well beyond the section that clips it.
+    if (plan.kind === 'point' && plan.target.region) {
+      var region = data.position.contentPoint?.region;
+      var section = pinRegionElement(region, activeCommentPage());
+      if (!section || el.closest(pinRegionSelector) !== section || !decorativeBackground(el)) return null;
+      point = projectCommentElementPoint(section.getBoundingClientRect(), region);
+      if (!point) return null;
+    }
+    var hit = displayHitNode(point);
     if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
     if (!hit || (plan.kind === 'point' ? hit !== el : !el.contains(hit))
       || plan.hit && displayNode(hit).identity !== plan.hit) return null;
@@ -422,6 +490,43 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.steps.length || !routes.length) routes.push({ kind:'full', plan:plan });
     return routes;
   }
+  // Legacy clicks hashed the whole row. Check the already rendered cells
+  // against the old text, never using a candidate path or action for replay.
+  function matchesLiveRow(row, owner){
+    if (owner?.tag !== 'tr' || !owner.text || owner.textHash) return false;
+    var current = '';
+    for (var cell of row.cells) {
+      var value = commentTargetContent(cell);
+      var saved = owner.text.slice(current.length, current.length + value.length);
+      if (value !== saved && !(liveReadings.has(cell) && /^(?:\d\d:\d\d:\d\d|\d+\.\d+)$/.test(value)
+        && value.replace(/\d/g, '#') === saved.replace(/\d/g, '#'))) return false;
+      current += value;
+    }
+    return current.length === owner.text.length && current === commentTargetContent(row);
+  }
+  function liveReplayButton(position, step){
+    var saved = position.reference;
+    if (position.anchorId || saved?.unresolved?.reason !== 'missingEntry'
+      || saved.unresolved.sourceRevision !== artifactSourceRevision || position.replay.steps.length !== 1
+      || step.action !== 'click' || step.control.tag !== 'button') return;
+    var detail = saved.ancestorChain.find(item => item.identity.tag === 'dl')?.identity.text;
+    if (!detail) return;
+    var owner = saved.unresolved.candidate?.steps[0]?.owner;
+    var found;
+    for (var button of document.querySelectorAll('tbody tr button')) {
+      var row = button.closest('tr');
+      if (!Array.from(row.cells).some(td => liveReadings.has(td)) || !commentElementRendered(button)) continue;
+      var key = labelledRowKey(row);
+      if (!key || uniqueLabelledRow(row.closest('table'), key) !== row
+        || !nativeHeaders(row).some(label => 'header-' + digestDisplay(label) === key.property
+        && detail.includes(label + key.value))) continue;
+      var verified = matchesLiveRow(row, owner) && matchesDisplayNode(button, step.control, displayNode(button, owner.text));
+      if (!verified && displayNode(button).path !== step.control.path) continue;
+      if (found) return;
+      found = { button:button, key:key, verified:verified };
+    }
+    if (found && displayNode(found.button).path === step.control.path) return found;
+  }
   async function replayDisplayPosition(data, request, signal, plan){
     // Navigation can reveal identical controls in separate groups. Recheck
     // the saved scope before taking another action or waiting for a global match.
@@ -432,7 +537,7 @@ export const REPLAY_OBSERVER = String.raw`
         var scoped = declaredCommentTarget(data.position).el;
         if (scoped?.localName === plan.target.tag && matchesDisplayNode(scoped, plan.target)) return scoped;
       }
-      return displayTarget(plan);
+      return displayTarget(plan, data.position);
     }
     async function until(read){
       var end = performance.now() + commentRenderWait;
@@ -490,9 +595,27 @@ export const REPLAY_OBSERVER = String.raw`
       // Duplicate controls (including fixed table columns) need the scoped
       // row/header adapter. Waiting for a missing control cannot resolve them.
       var ambiguous = {};
-      var control = await until(function(){
-        if (!step.before || replayState(step.before) === step.before) return displayCandidate(step.control, { ambiguous });
-      });
+      var live = null;
+      var findControl = function(){
+        if (step.before && replayState(step.before) !== step.before) return;
+        var exact = displayCandidate(step.control, { ambiguous });
+        if (exact || !step.before) return exact;
+        var candidate = liveReplayButton(data.position, step);
+        if (candidate?.verified) {
+          live = candidate;
+          return live.button;
+        }
+      };
+      var control = await until(findControl);
+      // Without the original row text, allow another tick for an exact match.
+      if (!control && !signal.aborted) {
+        live = liveReplayButton(data.position, step);
+        if (live) {
+          var expectedButton = live.button;
+          control = await until(findControl);
+          if (control !== expectedButton) return null;
+        }
+      }
       if (control === ambiguous || !replayableControl(control) || signal.aborted) return null;
       control.scrollIntoView({ block:'nearest', behavior:'instant' });
       var before = new Set(visibleDisplayPopups());
@@ -519,6 +642,7 @@ export const REPLAY_OBSERVER = String.raw`
     return until(async function(){
       var el = replayTarget();
       if (!el) return;
+      if (live && !dialogHasRowKey(owningDisplayPopup(el), live.key)) return;
       var payload = displayHit(data, el);
       if (!payload && el !== scrolled && mediaReady(el)) {
         scrolled = el;
@@ -538,6 +662,7 @@ export const REPLAY_OBSERVER = String.raw`
           el.setAttribute('data-comment-anchor', data.position.anchorId);
         }
         followObservedTarget(data, el);
+        if (live) focusedCommentDisplay.liveKey = live.key;
         return payload;
       }
       previous = key;

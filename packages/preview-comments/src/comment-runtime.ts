@@ -1,4 +1,32 @@
 // These functions also run inside the standalone document. Keep them closure-free.
+// Place the 36px avatar independently of its verified target. Leave enough
+// space for one hovered (44px) avatar next to a resting one.
+export function createCommentPinLayout(width: number, height: number, spacing = 40) {
+  const placed: { x: number; y: number }[] = [];
+  return (x: number, y: number) => {
+    const available = (a: number, b: number) =>
+      placed.every(p => (a - p.x) ** 2 + (b - p.y) ** 2 >= spacing ** 2);
+    let point = { x, y };
+    if (!available(x, y)) {
+      const margin = spacing / 2;
+      // Try the adjacent slots first, expanding around the original point.
+      search: for (let ring = 1; ring <= placed.length; ring++) {
+        const steps = 8 * ring;
+        for (let i = 0; i < steps; i++) {
+          const angle = i * 2 * Math.PI / steps;
+          const a = x + Math.round(Math.cos(angle) * ring) * spacing;
+          const b = y + Math.round(Math.sin(angle) * ring) * spacing;
+          if (a < margin || a > width - margin || b < margin || b > height - margin || !available(a, b)) continue;
+          point = { x: a, y: b };
+          break search;
+        }
+      }
+    }
+    placed.push(point);
+    return point;
+  };
+}
+
 type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } | undefined };

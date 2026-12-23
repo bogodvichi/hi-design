@@ -1132,7 +1132,7 @@ describe('new-tab comments wrapper', () => {
       wrapper.indexOf('function renderPins()'),
       wrapper.indexOf('function renderLabels()'),
     );
-    expect(pinRenderer).toContain('var visible = visiblePinComments();');
+    expect(pinRenderer).toContain('var visible = visibleComments();');
     expect(pinRenderer).not.toContain('pinSeq');
     expect(pinRenderer).not.toContain('markerNumber');
   });
