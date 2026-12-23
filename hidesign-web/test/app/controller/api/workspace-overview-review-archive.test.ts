@@ -205,6 +205,43 @@ test('packages only referenced visual assets and uses original file formats for 
   await assert.rejects(buildOverviewReviewManuscript(snapshot, '4', 'notes.docx'), /没有可用于本次评审/);
 });
 
+test('HTML and interaction archives omit unused icon fonts and keep available formats of used fonts', async () => {
+  const { input, content } = fixture();
+  content['a/pages/main.html'] = '<link rel="stylesheet" href="/styles/theme.css"><i class="icon-add"></i>';
+  content['a/styles/fonts.css'] = `
+    @font-face { font-family: "Animation"; src: url(motion.eot); src: url(motion.ttf), url(motion.svg#icons) }
+    [class^=anim-], [class*=" anim-"] * { font-family: "Animation", sans-serif }
+    @font-face { font-family: Icons; src: url(legacy.eot);
+      src: url(legacy.eot?#iefix) format("embedded-opentype"), url(../fonts/font.woff2) format("woff2"), url(icons.svg#icons) }
+    .icon-add::before { font-family: Icons }`;
+  for (const type of ['12', '1'] as const) {
+    const manuscript = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, type);
+    const zip = await JSZip.loadAsync(manuscript.bytes);
+    const css = await zip.file('tasks/a/styles/fonts.css')!.async('string');
+    assert.doesNotMatch(css, /motion\.|legacy\.eot|icons\.svg/);
+    assert.match(css, /url\("\.\.\/fonts\/font\.woff2"\) format\("woff2"\)/);
+    assert.equal(await zip.file('tasks/a/fonts/font.woff2')!.async('string'), 'font');
+  }
+});
+
+test('a matched icon rule still requires a packaged font, including hover and pseudo-elements', async () => {
+  const { input, content } = fixture();
+  content['a/pages/main.html'] = '<style>@font-face { font-family: Menu; src: url(missing.woff2) }</style>'
+    + '<link rel="stylesheet" href="/styles/theme.css"><button class="menu">Menu</button>';
+  content['a/styles/theme.css'] = '.menu:hover::before { font: 16px "Menu" }';
+  await assert.rejects(buildOverviewReviewArchive({ ...input, items: [...input.items] }),
+    /缺少评审文件：a\/pages\/missing\.woff2/);
+});
+
+test('an unused font name inside another family is not a match, but an inline use still blocks', async () => {
+  const { input, content } = fixture();
+  content['a/styles/fonts.css'] = '@font-face { font-family: Icons; src: url(missing.woff) } body { font-family: OtherIcons }';
+  const snapshot = { ...input, items: [...input.items] };
+  await buildOverviewReviewArchive(snapshot);
+  content['a/pages/main.html'] += '<span style="font-family: ICONS, sans-serif"></span>';
+  await assert.rejects(buildOverviewReviewArchive(snapshot), /缺少评审文件：a\/styles\/missing\.woff/);
+});
+
 test('shows the exact path for a missing manifest entry or blob behind a transitive CSS import', async () => {
   const { input, content } = fixture();
   delete content['a/fonts/font.woff2'];

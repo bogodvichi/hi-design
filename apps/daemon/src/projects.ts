@@ -1052,7 +1052,10 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
       authority.assertIdentity();
     }
     await authority.recheck();
-    return { dir, check: authority.recheck, dispose: () => rm(dir, { recursive: true, force: true }) };
+    return {
+      dir, overviewPreviewPaths: previews.map(preview => preview.relPath),
+      check: authority.recheck, dispose: () => rm(dir, { recursive: true, force: true }),
+    };
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;
