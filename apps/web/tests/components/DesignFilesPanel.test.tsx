@@ -1002,6 +1002,14 @@ describe("DesignFilesPanel page thumbnails", () => {
       expect(iframe?.style.width).toBe("1200px");
       expect(iframe?.style.height).toBe("675px");
       expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+
+      // The cover position shimmers until the iframe reports its first load.
+      const cover = container.querySelector(".df-card-thumb .df-thumb-scale-host");
+      expect(cover?.querySelector(".df-image-skeleton")).toBeTruthy();
+      expect(iframe?.getAttribute("data-ready")).toBeNull();
+      fireEvent.load(iframe!);
+      expect(cover?.querySelector(".df-image-skeleton")).toBeNull();
+      expect(iframe?.getAttribute("data-ready")).toBe("true");
     },
   );
 

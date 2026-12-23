@@ -180,6 +180,9 @@ function truncatePageCardName(name: string): string {
 // HTML files in one section — rendering them all at once froze the client.
 const GRID_RENDER_BATCH = 48;
 const HTML_PREVIEW_STATUS_TIMEOUT_MS = 8000;
+// An iframe that never reports (blocked or unreachable) must not keep its
+// cover skeleton shimmering forever; give up and show whatever is there.
+const HTML_COVER_SKELETON_TIMEOUT_MS = 8000;
 
 type FileSystemEntryWithReader = FileSystemEntry & {
   createReader?: () => FileSystemDirectoryReader;
@@ -2082,14 +2085,26 @@ function HtmlCardThumbnail({
         `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
       )
     : undefined;
+  // The cover shimmers like an image thumbnail until the iframe has loaded;
+  // the answer is keyed by src so a rebuilt page (new mtime) waits again.
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const waiting = Boolean(src) && loadedSrc !== src;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setLoadedSrc(src ?? null), HTML_COVER_SKELETON_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, src]);
 
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       <iframe
+        className="df-html-card-frame"
+        data-ready={waiting ? undefined : 'true'}
         title={file.name}
         src={src}
         sandbox="allow-scripts allow-downloads"
         loading="lazy"
+        onLoad={() => setLoadedSrc(src ?? null)}
         style={{
           width: PAGE_THUMB_LAYOUT_WIDTH,
           height: PAGE_THUMB_LAYOUT_HEIGHT,
@@ -2101,6 +2116,7 @@ function HtmlCardThumbnail({
             : {}),
         }}
       />
+      {waiting ? <span className="df-image-skeleton" aria-hidden /> : null}
     </div>
   );
 }
