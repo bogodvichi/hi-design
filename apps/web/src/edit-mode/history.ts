@@ -10,17 +10,63 @@ function code(raw: string) {
   return '`' + (text.length > 300 ? text.slice(0, 299) + '…' : text) + '`';
 }
 
-export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[], variables: EditVariable[], locale: string) {
+type CopiedField = { key: string; old?: string; value: string };
+type CopiedRow = Pick<ManualEditHistoryEntry, 'patch' | 'targetLabel'> & { fields: CopiedField[] };
+
+// Keep the first occurrence in place and update only its copied value. The
+// original patches and their inverse edits still represent individual steps.
+function copiedRows(entries: ManualEditHistoryEntry[]) {
+  const rows: CopiedRow[] = [];
+  const seen = new Map<string, CopiedField>();
+  for (const { patch, before, targetLabel } of [...entries].reverse()) {
+    if (patch.kind === 'set-token' || patch.kind === 'set-full-source' || patch.kind === 'set-outer-html'
+      || patch.kind === 'move-element' || patch.kind === 'remove-element') {
+      // Structural edits can change which element a path identifies.
+      if (patch.kind !== 'set-token') seen.clear();
+      rows.push({ patch, targetLabel, fields: [] });
+      continue;
+    }
+    const changes = patch.kind === 'set-style' ? patch.styles
+      : patch.kind === 'set-attributes' ? patch.attributes
+      : patch.kind === 'set-image' ? { src: patch.src, alt: patch.alt }
+      : patch.kind === 'set-link' ? { text: patch.text, href: patch.href } : { text: patch.value };
+    const fields: CopiedField[] = [];
+    const interaction = patch.kind === 'set-style' ? patch.interaction : undefined;
+    for (const [key, value] of Object.entries(changes)) {
+      const kind = patch.kind === 'set-style' ? 'style' : key === 'text' && patch.kind !== 'set-attributes' ? 'text' : 'attribute';
+      const id = JSON.stringify([patch.id, kind, interaction?.state ?? 'normal', interaction?.scope, key]);
+      const previous = seen.get(id);
+      if (previous) {
+        previous.value = value;
+      } else {
+        const field = { key, old: before?.[key], value };
+        fields.push(field);
+        seen.set(id, field);
+      }
+    }
+    if (fields.length) rows.push({ patch, targetLabel, fields });
+  }
+  return rows.filter(row => {
+    if (!row.fields.length) return true; // Structural edits and variable definitions.
+    row.fields = row.fields.filter(field => field.old !== field.value);
+    return row.fields.length > 0;
+  });
+}
+
+export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[], variables: EditVariable[], locale: string,
+  options?: { omitEmpty?: boolean }) {
   const zh = locale.startsWith('zh');
   const graph = variableGraph(variables);
   const chains = new Set<string>();
-  const lines = ['## ' + (zh ? '已保存的修改' : 'Saved edits') + ' · ' + code(page) + ' (' + entries.length + ')', ''];
+  const rows = copiedRows(entries);
+  if (!rows.length && options?.omitEmpty) return '';
+  const lines = ['## ' + (zh ? '已保存的修改' : 'Saved edits') + ' · ' + code(page) + ' (' + rows.length + ')', ''];
   function chain(item: EditVariable) {
     const { path, cycle, resolved } = graph.trace(item);
     if (cycle || !resolved) return;
     chains.add(code(tableName(item)) + ' · ' + [...path.map(row => row.name), resolved].map(code).join(' → '));
   }
-  for (const [index, { patch, before, targetLabel }] of [...entries].reverse().entries()) {
+  for (const [index, { patch, fields, targetLabel }] of rows.entries()) {
     const marker = (index + 1) + '. ';
     if (patch.kind === 'set-token') {
       const item = patch.definition;
@@ -45,11 +91,7 @@ export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[
       lines.push(label + (patch.kind === 'remove-element' ? (zh ? '删除元素' : 'Removed element') : (zh ? '替换元素 HTML' : 'Replaced element HTML')));
       continue;
     }
-    const changes = patch.kind === 'set-style' ? patch.styles
-      : patch.kind === 'set-attributes' ? patch.attributes
-      : patch.kind === 'set-image' ? { src: patch.src, alt: patch.alt }
-      : patch.kind === 'set-link' ? { text: patch.text, href: patch.href } : { text: patch.value };
-    const values = Object.entries(changes).map(([key, value]) => {
+    const values = fields.map(({ key, old, value }) => {
       const prop = patch.kind === 'set-style' ? key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()) : key;
       if (patch.kind === 'set-style' && value.includes('var(')) {
         const names = new Set(Array.from(value.matchAll(/var\(\s*(--[\w\u0080-\uFFFF-]+)/gu), match => match[1]));
@@ -57,7 +99,6 @@ export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[
           if (names.has(item.name) && item.scope && !item.ambiguous) chain(item);
         }
       }
-      const old = before?.[key];
       return code(prop) + ' ' + (old === undefined ? '' : (old ? code(old) : '∅') + ' → ') + (value ? code(value) : '∅');
     });
     lines.push(label + values.join(' · '));

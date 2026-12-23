@@ -251,7 +251,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
-  onSvgSelectionPrompt?: (prompt: string) => void;
+  onAppendEditPrompt?: (prompt: string) => void;
   onDevelopmentPrompt?: (
     prompt: string,
     action: DevelopmentAction,
@@ -734,7 +734,7 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
-  onSvgSelectionPrompt,
+  onAppendEditPrompt,
   onDevelopmentPrompt,
   onDevelopmentError,
   developmentPreviewEditing,
@@ -2976,7 +2976,7 @@ export function FileWorkspace({
       }
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
-      onSvgSelectionPrompt={onSvgSelectionPrompt}
+      onAppendEditPrompt={onAppendEditPrompt}
       onDevelopmentPrompt={onDevelopmentPrompt}
       onDevelopmentError={onDevelopmentError}
       filesRefreshKey={filesRefreshKey}

@@ -7,6 +7,37 @@ function record(patch: ManualEditPatch, before = {}): ManualEditHistoryEntry {
   return { id: 'internal', label: 'save', patch, before, forward: delta, inverse: delta, createdAt: 1 };
 }
 
+it('copies only the first and last values of a field without changing individual undo steps', () => {
+  const entries = [
+    record({ kind: 'set-style', id: 'hero', styles: { fontSize: '24px' } }, { fontSize: '20px' }),
+    record({ kind: 'set-style', id: 'subtitle', styles: { fontSize: '15px' } }, { fontSize: '14px' }),
+    record({ kind: 'set-style', id: 'hero', styles: { fontSize: '20px', color: 'red' } },
+      { fontSize: '16px', color: 'blue' }),
+  ];
+  const original = structuredClone(entries);
+  expect(formatEditHistory('index.html', entries, [], 'zh-CN')).toBe([
+    '## 已保存的修改 · `index.html` (2)', '',
+    '1. `hero` · `font-size` `16px` → `24px` · `color` `blue` → `red`',
+    '2. `subtitle` · `font-size` `14px` → `15px`',
+  ].join('\n'));
+  expect(entries).toEqual(original);
+  expect(formatEditHistory('index.html', entries.slice(1), [], 'zh-CN')).toContain('`16px` → `20px`');
+});
+
+it('omits reverted fields while keeping distinct interaction states and numbering the remaining edits', () => {
+  const reverted = [
+    record({ kind: 'set-style', id: 'hero', styles: { color: 'blue' } }, { color: 'var(--brand)' }),
+    record({ kind: 'set-style', id: 'hero', styles: { color: 'var(--brand)' } }, { color: 'blue' }),
+  ];
+  expect(formatEditHistory('index.html', reverted, [], 'zh-CN').trim()).toBe('## 已保存的修改 · `index.html` (0)');
+  const hover = record({ kind: 'set-style', id: 'hero', styles: { color: 'green' },
+    interaction: { state: 'hover', scope: '.hero', exclusions: {} } }, { color: 'red' });
+  expect(formatEditHistory('index.html', [reverted[0]!, hover, reverted[1]!], [], 'en')).toBe([
+    '## Saved edits · `index.html` (1)', '',
+    '1. `hero` · `hover` · `color` `red` → `green`',
+  ].join('\n'));
+});
+
 it('copies chronological Markdown with original CSS values and the final alias chain', () => {
   const base = { name: '--blue', value: '#3555cc', source: 'globals.css', scope: ':root' };
   const brand = { ...base, name: '--brand', value: 'var(--blue)' };

@@ -227,6 +227,55 @@ describe('FileViewer manual edit regressions', () => {
     }
   });
 
+  it('drafts merged compiled edits only on click, including the last pending edit, without sending', async () => {
+    const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
+    const name = 'preview-dist/index.html';
+    const file = { ...htmlPreviewFile(), name, path: name };
+    const append = vi.fn();
+    let saved = initial;
+    const sends: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        saved = projectFileWriteContent(init.body, saved);
+        return Response.json({ file });
+      }
+      if (String(input).includes('/raw/')) return new Response(saved);
+      if (/\/(chat|source-sync)\b/.test(String(input))) sends.push(String(input));
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    render(<FileViewer projectId="draft-sync" projectKind="prototype" file={file} liveHtml={initial}
+      onAppendEditPrompt={append} />);
+    const edit = screen.getByTestId('manual-edit-mode-toggle');
+    expect(edit.getAttribute('data-tooltip')).toBe('Edit this page. Changes won’t sync to the source code automatically.');
+    await enterManualEditMode();
+    expect(edit.getAttribute('data-tooltip')).toBe('Exit editing');
+    await selectManualEditTarget();
+    const footer = document.querySelector('.manual-edit-footer')!;
+    const button = footer.querySelector<HTMLButtonElement>('button[aria-label="Add to chat"]')!;
+    expect(button.disabled).toBe(true);
+    const textarea = document.querySelector<HTMLTextAreaElement>('.manual-edit-right textarea')!;
+    vi.useFakeTimers();
+    fireEvent.change(textarea, { target: { value: 'Intermediate' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(520); });
+    expect(saved).toContain('Intermediate');
+    const notice = screen.getByTestId('manual-edit-source-sync-notice');
+    expect(notice.textContent).toContain('Rebuilding may overwrite');
+    expect(footer.textContent).toContain('Saved to this page');
+    expect(append).not.toHaveBeenCalled();
+    fireEvent.change(textarea, { target: { value: 'Final title' } });
+    vi.useRealTimers();
+    fireEvent.click(button);
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(saved).toContain('Final title');
+    const prompt = append.mock.calls[0]![0];
+    expect(prompt).toContain('source code');
+    expect(prompt).toContain('preview-dist/index.html');
+    expect(prompt).toContain('`Hero` → `Final title`');
+    expect(prompt).not.toContain('Intermediate');
+    expect(sends).toEqual([]);
+    expect(notice.textContent).toBe('Edits added to the chat draft. Review and send it.');
+  });
+
   it('retains both element drafts and newer input while an earlier save is in flight', async () => {
     const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1><p data-od-id="other">Other</p></body></html>';
     let persisted = initial;

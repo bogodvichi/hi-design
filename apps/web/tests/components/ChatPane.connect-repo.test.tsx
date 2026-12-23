@@ -102,6 +102,17 @@ describe('ChatPane design-files control', () => {
   });
 });
 
+it('never appends an edit request to a different conversation while the chat is opening', () => {
+  const onSend = vi.fn();
+  const signal = { text: 'Sync these edits', nonce: 10, append: true, conversationId: 'conv-1' };
+  renderPane({ activeConversationId: 'conv-2', composerDraftSignal: signal, onSend });
+  expect(composerMocks.setDraft).not.toHaveBeenCalled();
+  cleanup();
+  renderPane({ activeConversationId: 'conv-1', composerDraftSignal: signal, onSend });
+  expect(composerMocks.setDraft).toHaveBeenCalledWith(signal.text, { append: true });
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 describe('ChatPane connect-repo CTA', () => {
   it('fires onConnectRepo with the Connect GitHub label when the repo evidence is incomplete', () => {
     const onConnectRepo = vi.fn();

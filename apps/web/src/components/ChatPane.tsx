@@ -336,6 +336,7 @@ function pickStarters(
 export interface ComposerDraftSignal {
   text: string;
   nonce: number;
+  conversationId?: string;
   append?: boolean;
   onApplied?: () => void;
 }
@@ -1599,12 +1600,13 @@ export function ChatPane({
   const lastDraftSignalNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!composerDraftSignal || !composerRef.current || (composerDraftSignal.append && !composerVisible)) return;
+    if (composerDraftSignal.conversationId && composerDraftSignal.conversationId !== activeConversationId) return;
     if (lastDraftSignalNonceRef.current === composerDraftSignal.nonce) return;
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
     if (composerDraftSignal.append) composerRef.current.setDraft(composerDraftSignal.text, { append: true });
     else composerRef.current.setDraft(composerDraftSignal.text);
     composerDraftSignal.onApplied?.();
-  }, [composerDraftSignal, composerVisible]);
+  }, [activeConversationId, composerDraftSignal, composerVisible]);
 
   useEffect(() => {
     if (!editingQueuedSendId) return;

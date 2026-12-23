@@ -203,6 +203,8 @@ export function TooltipLayer() {
     const observer = new MutationObserver(() => {
       if (!isTooltipTarget(target)) {
         hideTooltip({ restoreTitle: false });
+      } else {
+        updatePosition();
       }
     });
     observer.observe(target, {
@@ -210,7 +212,7 @@ export function TooltipLayer() {
       attributeFilter: ['aria-expanded', 'class', 'data-tooltip', 'data-tooltip-when-expanded', 'disabled'],
     });
     return () => observer.disconnect();
-  }, [hideTooltip, state?.target]);
+  }, [hideTooltip, state?.target, updatePosition]);
 
   useEffect(() => {
     const shouldShowForFocus = (target: HTMLElement) => {

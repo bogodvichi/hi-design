@@ -1,7 +1,7 @@
 import { Button } from '@open-design/components';
-import type { SourceSyncState } from '@open-design/contracts';
 import type { ManualEditSaveState } from '../edit-mode/use-manual-edit-autosave';
 import panelStyles from './ManualEditPanel.module.css';
+import toolbarStyles from './FileViewerToolbar.module.css';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProjectDesignTokenSuggestion, ProjectDesignTokenSuggestionProp } from '../providers/registry';
 import { useT } from '../i18n';
@@ -43,7 +43,7 @@ export function ManualEditPanel({
   pageName = '',
   history,
   onSaveVariable,
-  onCopyHistory,
+  onUseHistory,
   draft,
   error,
   canUndo,
@@ -68,28 +68,17 @@ export function ManualEditPanel({
   onApplyTokenSuggestion,
   onInspectValueSelect,
   pageStylesEnabled = true,
-  sourceSync = null,
+  draftSourceSync = false,
+  draftedEditId,
 }: {
   targets: ManualEditTarget[];
   frame?: React.RefObject<HTMLIFrameElement | null>;
-  /**
-   * Source sync of a Git-backed task: editing a compiled deliverable has to
-   * reach the runner source, which takes a visible amount of time.
-   */
-  sourceSync?: {
-    state: SourceSyncState;
-    lastError: string | null;
-    /**
-     * Source already moved ahead of this deliverable. It is a hint only:
-     * compiling stays the user's decision.
-     */
-    updateAvailable?: boolean;
-    onRetry: () => void;
-  } | null;
+  draftSourceSync?: boolean;
+  draftedEditId?: string | null;
   fileVariables?: EditVariable[];
   pageName?: string;
   onSaveVariable?: SaveVariable;
-  onCopyHistory?: () => Promise<boolean>;
+  onUseHistory?: () => Promise<boolean | 'empty'>;
   selectedTarget: ManualEditTarget | null;
   draft: ManualEditDraft;
   history: ManualEditHistoryEntry[];
@@ -120,12 +109,35 @@ export function ManualEditPanel({
   onRedo: () => void;
 }) {
   const t = useT();
-  const [copied, setCopied] = useState<boolean | null>(null);
+  const [historyFeedback, setHistoryFeedback] = useState<boolean | 'empty' | null>(null);
+  const [preparingHistory, setPreparingHistory] = useState(false);
+  const historyAction = draftSourceSync ? 'manualEdit.sourceSync.draft' : 'manualEdit.copyHistory';
+  async function handleHistory() {
+    if (!onUseHistory || preparingHistory) return;
+    setPreparingHistory(true);
+    try {
+      setHistoryFeedback(await onUseHistory());
+    } catch {
+      setHistoryFeedback(false);
+    } finally {
+      setPreparingHistory(false);
+    }
+  }
   useEffect(() => {
-    if (copied === null) return;
-    const timer = setTimeout(() => setCopied(null), 2200);
+    if (historyFeedback === null) return;
+    const timer = setTimeout(() => setHistoryFeedback(null), 2200);
     return () => clearTimeout(timer);
-  }, [copied]);
+  }, [historyFeedback]);
+  const feedback = historyFeedback === null ? null
+    : historyFeedback === 'empty' ? t('manualEdit.sourceSync.empty')
+    : draftSourceSync ? (historyFeedback ? null : t('manualEdit.sourceSync.failed'))
+    : t(historyFeedback ? 'manualEdit.historyCopied' : 'manualEdit.historyCopyFailed');
+  const saveStatus = error || saveState === 'error' ? 'error' : busy ? 'saving' : saveState;
+  const saveLabel = draftSourceSync && saveStatus === 'saved'
+    ? (history.length ? t('manualEdit.sourceSync.saved') : '')
+    : t(`manualEdit.autosave.${saveStatus}`);
+  const notice = !history.length || saveStatus === 'error' ? 'notice'
+    : saveStatus === 'saved' && history[0]?.id === draftedEditId ? 'drafted' : 'edited';
   const [uploadingImage, setUploadingImage] = useState(false);
   const selectedTargetRef = useRef<ManualEditTarget | null>(selectedTarget);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -253,39 +265,13 @@ export function ManualEditPanel({
           saveStyles(selectedTarget.id, patch, 'Style: ' + selectedTarget.label);
         }}>
         {(layers, configuration) => <section className={`manual-edit-modal cc-panel ${panelStyles.surface}`}>
-        {sourceSync ? (
-          <div
-            className={panelStyles.sourceSyncNotice}
-            data-testid="manual-edit-source-sync-notice"
-            role="status"
-            aria-live="polite"
-          >
-            {sourceSync.state === 'pending' || sourceSync.state === 'running' ? (
-              <span className={panelStyles.sourceSyncState} data-state={sourceSync.state}>
-                {t(`manualEdit.sourceSync.${sourceSync.state}`)}
-              </span>
-            ) : sourceSync.state === 'failed' ? (
-              <span className={panelStyles.sourceSyncState} data-state="failed">
-                {t('manualEdit.sourceSync.failed')}
-                <button
-                  type="button"
-                  className={panelStyles.sourceSyncRetry}
-                  onClick={sourceSync.onRetry}
-                >
-                  {t('manualEdit.sourceSync.retry')}
-                </button>
-              </span>
-            ) : sourceSync.updateAvailable ? (
-              <span className={panelStyles.sourceSyncState} data-state="updated">
-                {t('manualEdit.sourceSync.updated')}
-              </span>
-            ) : (
-              // The standing explanation and the live state share one slot: a
-              // state that is showing already says what is happening.
-              <span className={panelStyles.sourceSyncNoticeText}>{t('manualEdit.sourceSync.notice')}</span>
-            )}
+        {draftSourceSync && (
+          <div className={panelStyles.sourceSyncNotice} data-testid="manual-edit-source-sync-notice"
+            data-state={notice} role="status">
+            <Icon name={notice === 'edited' ? 'alert-triangle' : 'info'} size={14} />
+            <span>{t(`manualEdit.sourceSync.${notice}`)}</span>
           </div>
-        ) : null}
+        )}
         {configuration ?? <>
         <div className="manual-edit-titlebar">
           <span title={panelTitle}>{panelTitle}</span>
@@ -384,7 +370,8 @@ export function ManualEditPanel({
 
         </>}
         <div className="manual-edit-footer">
-          <div className="manual-edit-footer-actions">
+          <div className="manual-edit-footer-actions" data-chat-action={draftSourceSync || undefined}
+            data-retry={saveState === 'error' || undefined}>
             <div className="manual-edit-footer-left">
               {!configuration && targetForInspector ? (
                 <button
@@ -406,9 +393,15 @@ export function ManualEditPanel({
             </div>
             <div className="manual-edit-footer-right">
               <span className={panelStyles.saveState} role="status" aria-live="polite">
-                {copied !== null ? t(copied ? 'manualEdit.historyCopied' : 'manualEdit.historyCopyFailed') : t(`manualEdit.autosave.${error || saveState === 'error' ? 'error' : busy ? 'saving' : saveState}`)}
+                {feedback ?? saveLabel}
               </span>
-              {saveState === 'error' ? (
+              {saveState === 'error' && draftSourceSync ? (
+                <Button variant="ghost" size="icon" className={panelStyles.historyButton}
+                  disabled={busy} onClick={onRetrySave}
+                  aria-label={t('manualEdit.autosave.retry')} title={t('manualEdit.autosave.retry')}>
+                  <Icon name="refresh" size={14} />
+                </Button>
+              ) : saveState === 'error' ? (
                 <Button variant="subtle" disabled={busy} onClick={onRetrySave}>
                   {t('manualEdit.autosave.retry')}
                 </Button>
@@ -423,11 +416,15 @@ export function ManualEditPanel({
                 aria-label={t('manualEdit.redo')} title={t('manualEdit.redo')}>
                 <Icon name="redo" size={14} />
               </Button>
-              {onCopyHistory && <Button variant="ghost" size="icon" className={panelStyles.historyButton}
-                disabled={busy || (!history.length && saveState === 'saved')}
-                aria-label={t('manualEdit.copyHistory')} title={t(history.length ? 'manualEdit.copyHistory' : 'manualEdit.emptyHistory')}
-                onClick={() => { void onCopyHistory().then(setCopied, () => setCopied(false)); }}>
-                <Icon name={copied ? 'check' : 'copy'} size={14} />
+              {onUseHistory && <Button
+                variant={draftSourceSync ? 'primary' : 'ghost'}
+                size={draftSourceSync ? 'default' : 'icon'}
+                className={draftSourceSync ? `${toolbarStyles.primary} ${panelStyles.sendToChat}` : panelStyles.historyButton}
+                disabled={busy || preparingHistory || (!history.length && saveState === 'saved')}
+                aria-label={t(historyAction)} title={t(history.length || saveState !== 'saved' ? historyAction : 'manualEdit.emptyHistory')}
+                onClick={() => { void handleHistory(); }}>
+                <Icon name={historyFeedback === true ? 'check' : draftSourceSync ? 'chat-ai' : 'copy'} size={draftSourceSync ? 16 : 14} />
+                {draftSourceSync && t(historyAction)}
               </Button>}
             </div>
           </div>

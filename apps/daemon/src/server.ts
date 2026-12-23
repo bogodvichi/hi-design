@@ -10267,7 +10267,6 @@ const projectRouteResult = registerProjectRoutes(app, {
   });
   const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
-    sourceSync,
     // A direct task-file save is task-owned work: it must reach the runner
     // immediately instead of depending on a watcher event.
     syncGitRuntimeMirrorPath: (taskRoot, runtimeRoot, relativePath) =>

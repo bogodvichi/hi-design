@@ -296,6 +296,13 @@ describe('FileViewer source HTML sharing', () => {
       </I18nProvider>,
     );
 
+    const edit = screen.getByTestId('manual-edit-mode-toggle');
+    await waitFor(() => expect(edit).toHaveAttribute(
+      'data-tooltip', 'The source code has changed. We recommend rebuilding before editing.',
+    ));
+    expect(edit).toBeEnabled();
+    expect(edit).not.toHaveAttribute('aria-disabled');
+
     fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(

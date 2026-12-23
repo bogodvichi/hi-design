@@ -281,12 +281,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.autosave.error': string;
   'manualEdit.autosave.retry': string;
   'manualEdit.sourceSync.notice': string;
-  'manualEdit.sourceSync.pending': string;
-  'manualEdit.sourceSync.running': string;
+  'manualEdit.sourceSync.edited': string;
+  'manualEdit.sourceSync.saved': string;
+  'manualEdit.sourceSync.draft': string;
+  'manualEdit.sourceSync.drafted': string;
   'manualEdit.sourceSync.failed': string;
-  'manualEdit.sourceSync.retry': string;
-  /** Source already carries the edit; the deliverable catches up on the next compile. */
-  'manualEdit.sourceSync.updated': string;
+  'manualEdit.sourceSync.empty': string;
+  'manualEdit.sourceSync.prompt': string;
 
   'personalScope.folderMoveSummary': string;
   'personalScope.folderMoveFailed': string;
@@ -4995,6 +4996,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.openComments': string;
   'fileViewer.closeComments': string;
   'fileViewer.edit': string;
+  'fileViewer.editReadOnly': string;
+  'fileViewer.editLoading': string;
+  'fileViewer.editOtherPage': string;
+  'fileViewer.editCompiledPage': string;
   /** Source moved ahead of the deliverable; compiling is the user's call. */
   'fileViewer.compiledOutputUpdated': string;
   'fileViewer.draw': string;

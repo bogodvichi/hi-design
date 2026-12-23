@@ -1464,6 +1464,8 @@ describe('FileViewer toolbar layout', () => {
     const actions = Array.from(toolbar.querySelectorAll('.viewer-toolbar-actions button'));
     expect(actions[0]).toHaveAccessibleName('Fullscreen preview');
     expect(actions[1]).toHaveAccessibleName('Edit');
+    expect(actions[1]).toHaveAttribute('data-tooltip', viewerOnly ? 'This page is read-only and cannot be edited.' : 'Edit');
+    if (viewerOnly) expect(actions[1]).toHaveAttribute('aria-disabled', 'true');
     expect(actions[2]).toHaveAccessibleName('Comments');
     expect(actions[3]).toHaveAccessibleName('More');
     expect(within(toolbar as HTMLElement).queryByRole('button', { name: 'In-place editing' })).toBeNull();
@@ -1515,12 +1517,18 @@ describe('FileViewer toolbar layout', () => {
     const share = screen.getByRole('button', { name: 'Share' });
     const buttons = [present, edit, comments, more, share];
     expect(actions()).toEqual(buttons);
-    for (const button of [present, edit, share]) expect(button).toBeDisabled();
+    for (const button of [present, share]) expect(button).toBeDisabled();
+    expect(edit).toHaveAttribute('aria-disabled', 'true');
+    expect(edit).toHaveAttribute('data-tooltip', 'This page is loading. Editing is temporarily unavailable.');
+    fireEvent.click(edit);
+    expect(edit).toHaveAttribute('aria-pressed', 'false');
     expect(comments).toBeEnabled();
     expect(comments).toHaveAccessibleName('Comments');
 
     await act(async () => resolveSource(new Response('<!doctype html><html><body><main id="hero">Preview</main></body></html>')));
     for (const button of buttons) expect(button).toBeEnabled();
+    expect(edit).not.toHaveAttribute('aria-disabled');
+    expect(edit).toHaveAttribute('data-tooltip', 'Edit');
     expect(actions()).toEqual(buttons);
 
     const commentButtonClass = comments.className;
@@ -3959,7 +3967,8 @@ describe('FileViewer SVG artifacts', () => {
     );
 
     const toggle = screen.getByTestId('manual-edit-mode-toggle');
-    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    expect(toggle).toHaveAttribute('data-tooltip', 'Exit editing on the other page first.');
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
   });

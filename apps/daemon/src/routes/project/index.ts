@@ -8491,11 +8491,6 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
   /** Injectable for route tests and for keeping Vue classification in one place. */
   inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
   /**
-   * Records a hand edit of a compiled deliverable so the linked Git branch's
-   * source can follow it. Absent in fixtures that never edit `preview-dist`.
-   */
-  sourceSync?: SourceSyncRouteHost;
-  /**
    * Push one freshly written task-directory path into this task's Git runner.
    * The task directory is the authority for the paths it owns, so a direct
    * edit must reach the runner without waiting for a watcher event.
@@ -11333,18 +11328,11 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           encoding === 'base64'
             ? Buffer.from(content, 'base64')
             : Buffer.from(content, 'utf8');
-        // A hand edit of a compiled deliverable is a statement of intent, not a
-        // deliverable: the next compile would silently drop it, so the linked
-        // Git branch's source has to follow. Agent writes never count — they
-        // own the runner and register their own build.
-        const fileAuthorization = req.get('authorization');
-        const usesToolToken = Boolean(fileAuthorization)
-          && !ctx.isApiTokenAuthorization?.(fileAuthorization);
-        const recordsSourceSyncEdit = requestedSource === 'manual'
-          && !usesToolToken
-          && artifact !== true
-          && isCompiledOutputFile(desiredName)
-          && ctx.sourceSync?.supported(req.params.id) === true;
+        // Manual edits stay local until the user sends a source-sync draft.
+        // Keep these writes serialized with build-complete, without capturing
+        // a diff or scheduling an agent.
+        const manualCompiledEdit = requestedSource === 'manual'
+          && artifact !== true && isCompiledOutputFile(desiredName);
         const writeAndCapture = async (versionLock?: HtmlVersionLock) => {
           if (textPatch) {
             const current = await readProjectFile(PROJECTS_DIR, req.params.id, desiredName, uploadProject.metadata);
@@ -11413,14 +11401,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             : null;
           return { meta, versionCapture };
         };
-        const readCompiledOutput = async (file: string): Promise<string> => {
-          try {
-            const saved = await readProjectFile(PROJECTS_DIR, req.params.id, file, uploadProject?.metadata);
-            return saved.buffer.toString('utf8');
-          } catch {
-            return '';
-          }
-        };
         const runFileWrite = async () => (uploadProject && (requestedSource || textPatch)
           ? await withProjectFileVersionLock(
             PROJECTS_DIR,
@@ -11430,24 +11410,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             (versionLock) => writeAndCapture(versionLock),
           )
           : await writeAndCapture());
-        // A `build-complete` mirrors the runner output tree over the same
-        // bytes, so the manual write and that mirror queue instead of racing.
-        const { meta, versionCapture } = recordsSourceSyncEdit
+        const { meta, versionCapture } = manualCompiledEdit
           ? await withCompiledOutputLock(
             resolveProjectDir(PROJECTS_DIR, req.params.id, uploadProject?.metadata),
-            async () => {
-              const before = await readCompiledOutput(desiredName);
-              const result = await runFileWrite();
-              const written = await readCompiledOutput(result.meta.name);
-              // Recording only queues the net change; the agent run that
-              // edits source starts later, off this request's path.
-              ctx.sourceSync!.recordEdit(req.params.id, {
-                file: result.meta.name.replaceAll('\\', '/'),
-                baseContent: before,
-                nextContent: written,
-              });
-              return result;
-            },
+            runFileWrite,
           )
           : await runFileWrite();
         /** @type {import('@open-design/contracts').ProjectFileResponse} */

@@ -82,12 +82,6 @@ import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInte
 import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import {
-  adoptSourceSyncStatus,
-  refreshSourceSyncStatus,
-  useSourceSyncStatus,
-} from '../providers/source-sync-status';
-import { requestSourceSyncRetry } from '../providers/source-sync';
-import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
@@ -1600,7 +1594,7 @@ interface Props {
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
-  onSvgSelectionPrompt?: (prompt: string) => void;
+  onAppendEditPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
@@ -1691,7 +1685,7 @@ function FileViewerContent({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
-  onSvgSelectionPrompt,
+  onAppendEditPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
@@ -1799,6 +1793,7 @@ function FileViewerContent({
         onReorderPreviewComment={onReorderPreviewComment}
         onSendBoardCommentAttachments={onSendBoardCommentAttachments}
         onFileSaved={onFileSaved}
+        onAppendEditPrompt={onAppendEditPrompt}
         onBrandExtractionStopRequest={onBrandExtractionStopRequest}
         onOpenFile={onOpenFile}
         onOpenFileReplacing={onOpenFileReplacing}
@@ -1861,7 +1856,7 @@ function FileViewerContent({
   }
   if (rendererMatch?.renderer.id === 'svg') {
     return <SvgViewer projectId={projectId} file={file} onFileSaved={onFileSaved}
-      onSvgSelectionPrompt={onSvgSelectionPrompt}
+      onSvgSelectionPrompt={onAppendEditPrompt}
       viewerOnly={viewerOnly || mutationBlocked || !manualEditEntryAllowed || file.artifactManifest?.status === 'streaming'}
       onRetainActivityChange={onRetainActivityChange} onManualEditExitHandlerChange={onManualEditExitHandlerChange} />;
   }
@@ -7519,6 +7514,7 @@ function HtmlViewer({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  onAppendEditPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
@@ -7571,6 +7567,7 @@ function HtmlViewer({
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  onAppendEditPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
@@ -8095,11 +8092,8 @@ function HtmlViewer({
   });
   const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
     || vueShareCompileState === 'building';
-  // Hand-editing a compiled deliverable is always allowed: the edit itself
-  // reaches source through source sync, so nothing about the build state may
-  // block it. A deliverable that no longer matches its source only earns a
-  // hint, never a gate and never a compile.
   const compiledOutputFile = isCompiledOutputHtmlPath(file.path || file.name);
+  const appendSourceSyncDraft = compiledOutputFile ? onAppendEditPrompt : undefined;
   const compiledOutputBuildStatus = useDeveloperToolsStatus({
     projectId,
     conversationId: previewConversationId ?? '',
@@ -8107,27 +8101,7 @@ function HtmlViewer({
     active: compiledOutputFile && workspaceActive && !viewerOnly && Boolean(previewConversationId),
     interval: () => (compiledOutputBuildStatus.status?.build?.status === 'building' ? 2500 : 5000),
   });
-  const sourceSyncStatus = useSourceSyncStatus({
-    projectId,
-    workspaceContext,
-    active: compiledOutputFile && workspaceActive && !viewerOnly,
-    interval: () => {
-      const state = sourceSyncStatus.status?.state;
-      return state === 'running' || state === 'pending' ? 2000 : 10_000;
-    },
-  });
-  // The deliverable no longer matches the source behind it: a source-sync run
-  // already edited source, or the registered build was superseded. That is a
-  // hint only — the user decides when to compile.
-  const compiledOutputUpdateAvailable = compiledOutputFile
-    && (sourceSyncStatus.status?.awaitingCompile === true
-      || compiledOutputBuildStatus.status?.build?.status === 'stale');
-  const retrySourceSync = useCallback(() => {
-    const input = { projectId, workspaceContext };
-    void requestSourceSyncRetry(projectId, workspaceContext)
-      .then(result => adoptSourceSyncStatus(input, result.status))
-      .catch(() => refreshSourceSyncStatus(input));
-  }, [projectId, workspaceContext]);
+  const compiledOutputUpdateAvailable = compiledOutputFile && compiledOutputBuildStatus.status?.build?.status === 'stale';
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
@@ -9168,6 +9142,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [manualEditDraft, setManualEditDraft] = useState<ManualEditDraft>(() => emptyManualEditDraft());
   const [manualEditHistory, setManualEditHistory] = useState<ManualEditHistoryEntry[]>([]);
   const manualEditHistoryRef = useRef<ManualEditHistoryEntry[]>([]);
+  const [draftedEditId, setDraftedEditId] = useState<string | null>(null);
   const [manualEditUndone, setManualEditUndone] = useState<ManualEditHistoryEntry[]>([]);
   const manualEditUndoneRef = useRef<ManualEditHistoryEntry[]>([]);
   const [manualEditError, setManualEditError] = useState<string | null>(null);
@@ -14165,15 +14140,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return { ok: false, message: t('designFiles.gitContext.saveFailed') };
   }
 
-  async function copyManualEditHistory() {
+  async function prepareManualEditRecords(): Promise<boolean | 'empty'> {
     if (!(await historyControls.flush())) return false;
     if (!(await settlePendingManualEditCommit()) || !(await flushManualEditStyleSave())) return false;
     await manualEditWriteQueueRef.current;
     const { fileVariables } = await import('../edit-mode/variable-source');
     if (manualEditIdentityRef.current !== currentSourceIdentity || !manualEditHistoryRef.current.length) return false;
-    return copyTextToClipboard(formatEditHistory(file.name, manualEditHistoryRef.current, [
+    const records = formatEditHistory(file.path || file.name, manualEditHistoryRef.current, [
       ...fileVariables(file.name, sourceRef.current ?? ''), ...editFileVariables,
-    ], locale));
+    ], locale, { omitEmpty: Boolean(appendSourceSyncDraft) });
+    if (!appendSourceSyncDraft) return copyTextToClipboard(records);
+    if (!records) return 'empty';
+    appendSourceSyncDraft([t('manualEdit.sourceSync.prompt'), records].join('\n\n'));
+    setDraftedEditId(manualEditHistoryRef.current[0]!.id);
+    return true;
   }
 
   async function performManualEdit(patch: ManualEditPatch, label: string, identity: string): Promise<boolean> {
@@ -16632,8 +16612,13 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  const manualEditEntryBlocked = viewerOnly || isTeamGuest
-    || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading)));
+  const editBlockedReason = viewerOnly || isTeamGuest ? t('fileViewer.editReadOnly')
+    : manualEditMode ? undefined
+    : !manualEditEntryAllowed ? t('fileViewer.editOtherPage')
+    : workspaceHtmlToolbar && initialPreviewLoading ? t('fileViewer.editLoading')
+    : undefined;
+  const editHint = compiledOutputUpdateAvailable ? t('fileViewer.compiledOutputUpdated')
+    : compiledOutputFile ? t('fileViewer.editCompiledPage') : undefined;
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
     : null;
@@ -16654,16 +16639,8 @@ async function openReviewListModal() {
     <ManualEditPanel
       targets={manualEditTargets}
       frame={iframeRef}
-      // Only a compiled deliverable edits source: every other page, the
-      // repository pages included, is an ordinary file edit and carries no
-      // sync notice. The status store keeps its last snapshot per project, so
-      // the current file decides whether the notice belongs here at all.
-      sourceSync={compiledOutputFile && sourceSyncStatus.status?.supported ? {
-        state: sourceSyncStatus.status.state,
-        lastError: sourceSyncStatus.status.lastError,
-        updateAvailable: compiledOutputUpdateAvailable,
-        onRetry: retrySourceSync,
-      } : null}
+      draftSourceSync={Boolean(appendSourceSyncDraft)}
+      draftedEditId={draftedEditId}
       fileVariables={editFileVariables}
       pageName={file.name}
       onSaveVariable={async (definition, value) => {
@@ -16671,7 +16648,7 @@ async function openReviewListModal() {
         return applyManualEdit({ kind: 'set-token', token: definition.name, definition, value },
           t('manualEdit.configureVariables') + ' · ' + definition.name);
       }}
-      onCopyHistory={copyManualEditHistory}
+      onUseHistory={prepareManualEditRecords}
       selectedTarget={selectedManualEditTarget}
       draft={manualEditDraft}
       history={manualEditHistory}
@@ -17214,10 +17191,8 @@ async function openReviewListModal() {
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: manualEditEntryBlocked,
-            title: viewerOnly || isTeamGuest
-              ? viewerOnlyDisabledTitle
-              : (compiledOutputUpdateAvailable ? t('fileViewer.compiledOutputUpdated') : undefined),
+            hoverDisabled: Boolean(editBlockedReason),
+            title: editBlockedReason ?? editHint,
             onClick: activateManualEditTool } : undefined}
           present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
             disabled: !showPresent,

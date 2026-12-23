@@ -75,7 +75,9 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)}
       disabled={edit.hoverDisabled ? undefined : edit.disabled}
       aria-disabled={edit.hoverDisabled ? true : undefined}
-      data-tooltip={edit.active ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
+      aria-description={edit.hoverDisabled ? edit.title : undefined}
+      data-tooltip={edit.active && !edit.hoverDisabled ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')}
+      data-tooltip-placement="bottom"
       onClick={event => {
         if (edit.hoverDisabled) return;
         close();

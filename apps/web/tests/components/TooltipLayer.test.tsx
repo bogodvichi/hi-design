@@ -44,6 +44,18 @@ describe('TooltipLayer', () => {
     );
   });
 
+  it('refreshes the visible hint when editing becomes available without moving the pointer', async () => {
+    const view = (text: string) => <>
+      <button className="od-tooltip" data-tooltip={text}>Edit</button>
+      <TooltipLayer />
+    </>;
+    const { rerender } = render(view('Loading'));
+    fireEvent.pointerOver(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('tooltip').textContent).toBe('Loading');
+    rerender(view('Edit'));
+    await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('Edit'));
+  });
+
   it('dismisses a hovered icon tooltip when the icon is activated', () => {
     render(
       <>

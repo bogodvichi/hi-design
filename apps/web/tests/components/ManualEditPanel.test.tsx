@@ -3,10 +3,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { JSDOM } from 'jsdom';
-import type { SourceSyncState } from '@open-design/contracts';
 import { ManualEditPanel, emptyManualEditDraft, manualEditPatchSummary, normalizeManualEditStyles, type ManualEditDraft } from '../../src/components/ManualEditPanel';
 import type { ProjectDesignTokenSuggestion, ProjectDesignTokenSuggestionProp } from '../../src/providers/registry';
-import { emptyManualEditStyles, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../../src/edit-mode/types';
+import { emptyManualEditStyles, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../../src/edit-mode/types';
 
 // The rewritten panel renders ONE localized "Parameters" list instead of the
 // old hardcoded CONTENT / TYPOGRAPHY / SIZE / LAYOUT / BOX group headers, so
@@ -815,51 +814,41 @@ describe('ManualEditPanel', () => {
     expect(manualEditPatchSummary({ kind: 'set-full-source', source })).not.toContain('x'.repeat(100));
   });
 
-  it('shows the source sync explanation only while there is no state to report', () => {
-    renderPanel({ sourceSync: { state: 'idle', lastError: null, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.textContent).toContain('Editing here also updates the source code');
-    expect(notice.querySelector('[data-state]')).toBeNull();
-    expect(notice.querySelector('button')).toBeNull();
-  });
-
-  it('replaces the source sync explanation with the running state', () => {
-    renderPanel({ sourceSync: { state: 'running', lastError: null, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="running"]')?.textContent).toContain('Syncing the source code now');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-  });
-
-  it('replaces the source sync explanation with the failure and its retry', () => {
-    const onRetry = vi.fn();
-    renderPanel({ sourceSync: { state: 'failed', lastError: 'Source sync run failed', onRetry } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="failed"]')?.textContent).toContain('Source sync failed.');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-
-    act(() => {
-      Simulate.click(notice.querySelector('button') as HTMLButtonElement);
-    });
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it('replaces the source sync explanation with the compile hint', () => {
-    renderPanel({ sourceSync: { state: 'idle', lastError: null, updateAvailable: true, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="updated"]')?.textContent).toContain('compile to apply it');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-    expect(notice.querySelector('button')).toBeNull();
-  });
-
-  function sourceSyncNotice(): HTMLElement {
+  it('explains manual sync and leaves the request disabled until there is an edit', () => {
+    renderPanel({ draftSourceSync: true });
     const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]');
-    if (!notice) throw new Error('source sync notice not found');
-    return notice as HTMLElement;
-  }
+    expect(notice?.textContent).toBe('Edits here won’t change the source code directly.');
+    expect(notice?.querySelector('svg')).toBeTruthy();
+    expect(host.querySelector('.manual-edit-footer [role="status"]')?.textContent).toBe('');
+    const button = host.querySelector<HTMLButtonElement>('.manual-edit-footer button.primary');
+    expect(button?.textContent).toBe('Add to chat');
+    expect(button?.querySelector('svg')).toBeTruthy();
+    expect(button?.disabled).toBe(true);
+    expect(host.querySelector('button[aria-label="Copy edit history"]')).toBeNull();
+  });
+
+  it('only shows the draft reminder for the matching saved edits and resets after undoing all edits', () => {
+    const patch = { kind: 'set-text', id: target.id, value: 'New title' } as const;
+    const delta = { baseDigest: 'base', edits: [] };
+    const entry = { id: 'first', label: 'Title', patch, forward: delta, inverse: delta, createdAt: 1 };
+    const props = { draftSourceSync: true, history: [entry], draftedEditId: entry.id };
+    renderPanel(props);
+    const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]')!;
+    expect(notice.textContent).toContain('Review and send');
+    renderPanel({ ...props, saveState: 'pending' });
+    expect(notice.textContent).not.toContain('Review and send');
+    renderPanel({ ...props, history: [{ ...entry, id: 'second' }, entry] });
+    expect(notice.textContent).toContain('Rebuilding may overwrite');
+    renderPanel({ ...props, history: [] });
+    expect(notice.textContent).toBe('Edits here won’t change the source code directly.');
+    expect(host.querySelector('.manual-edit-footer [role="status"]')?.textContent).toBe('');
+  });
+
+  it('keeps the copy action on ordinary files', () => {
+    renderPanel();
+    expect(host.querySelector('[data-testid="manual-edit-source-sync-notice"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Copy edit history"]')).not.toBeNull();
+  });
 
   function tokenSuggestion(
     overrides: Partial<ProjectDesignTokenSuggestion> & Pick<ProjectDesignTokenSuggestion, 'prop' | 'token' | 'value'>,
@@ -950,7 +939,9 @@ describe('ManualEditPanel', () => {
     tokenSuggestionsLoading,
     onApplyTokenSuggestion,
     onInspectValueSelect,
-    sourceSync = null,
+    draftSourceSync = false,
+    history = [],
+    draftedEditId,
   }: {
     onDraftChange?: OnDraftChange;
     onApplyPatch?: OnApplyPatch;
@@ -972,12 +963,9 @@ describe('ManualEditPanel', () => {
     tokenSuggestionsLoading?: boolean;
     onApplyTokenSuggestion?: (prop: keyof ManualEditStyles, value: string) => void;
     onInspectValueSelect?: (prop: ProjectDesignTokenSuggestionProp, value: string) => void;
-    sourceSync?: {
-      state: SourceSyncState;
-      lastError: string | null;
-      updateAvailable?: boolean;
-      onRetry: () => void;
-    } | null;
+    draftSourceSync?: boolean;
+    history?: ManualEditHistoryEntry[];
+    draftedEditId?: string;
   } = {}) {
     const draft = {
       ...emptyManualEditDraft('<html></html>'),
@@ -992,7 +980,8 @@ describe('ManualEditPanel', () => {
           targets={[target]}
           selectedTarget={selectedTarget}
           draft={draft}
-          history={[]}
+          history={history}
+          draftedEditId={draftedEditId}
           error={null}
           canUndo={canUndo}
           canRedo={canRedo}
@@ -1012,7 +1001,8 @@ describe('ManualEditPanel', () => {
           tokenSuggestionsLoading={tokenSuggestionsLoading}
           onApplyTokenSuggestion={onApplyTokenSuggestion}
           onInspectValueSelect={onInspectValueSelect}
-          sourceSync={sourceSync}
+          draftSourceSync={draftSourceSync}
+          onUseHistory={async () => true}
         />,
       );
     });
