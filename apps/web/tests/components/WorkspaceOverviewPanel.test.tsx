@@ -285,10 +285,13 @@ describe('project overview frontend', () => {
     expect(dialog.getByRole('button', { name: 'All types 10' }).getAttribute('aria-pressed')).toBe('true');
     expect(dialog.queryByRole('checkbox', { name: /project-details|design-guidelines/ })).toBeNull();
     expect(dialog.queryByRole('button', { name: /Pixso/ })).toBeNull();
-    for (const name of ['Pages 2', 'Stylesheets 2', 'Scripts 2', 'Text 1', 'Images 2', 'Sketches 1']) expect(dialog.getByRole('button', { name })).toBeTruthy();
-    fireEvent.click(dialog.getByRole('button', { name: 'Stylesheets 2' }));
-    expect(fileChoices().getAllByRole('checkbox')).toHaveLength(2);
-    fireEvent.click(dialog.getByRole('checkbox', { name: /styles.css Stylesheets/ }));
+    const filters = within(dialog.getByRole('group', { name: 'Design file categories' }));
+    expect(filters.getAllByRole('button').map(button => button.textContent)).toEqual([
+      'All types 10', 'Pages 2', 'Images 2', 'Documents 1', 'Code 4', 'Other 1',
+    ]);
+    fireEvent.click(filters.getByRole('button', { name: 'Code 4' }));
+    expect(fileChoices().getAllByRole('checkbox')).toHaveLength(4);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /styles.css Stylesheet/ }));
     expect(dialog.queryByRole('textbox', { name: 'Name' })).toBeNull();
     fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'unknown' } });
     expect(dialog.getByText(/No results/)).toBeTruthy();
@@ -339,7 +342,7 @@ describe('project overview frontend', () => {
     fireEvent.click(dialog.getByRole('checkbox', { name: /README.md Text/ }));
     expect((dialog.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
     chooseSourceLocation('Adapt project details for mobile');
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-details.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-details.html HTML page/ }));
     save();
     expect(screen.getByRole('treeitem', { name: 'project-details.html' })).toBeTruthy();
     fireEvent.doubleClick(row('project-details.html'));
@@ -359,7 +362,7 @@ describe('project overview frontend', () => {
     const task = within(dialog.getByRole('tree')).getByRole('treeitem', { name: 'Redesign workspace home and project list' });
     expect(task.getAttribute('aria-selected')).toBe('true');
     expect(dialog.getByRole('button', { name: 'Pages 2' }).getAttribute('aria-pressed')).toBe('true');
-    expect((dialog.getByRole('radio', { name: /index.html Pages/ }) as HTMLInputElement).checked).toBe(true);
+    expect((dialog.getByRole('radio', { name: /index.html HTML page/ }) as HTMLInputElement).checked).toBe(true);
     chooseSourceLocation('Product workspace');
     expect(dialog.queryByRole('radiogroup')).toBeNull();
     expect(dialog.queryByRole('group', { name: 'Design file categories' })).toBeNull();
@@ -375,6 +378,45 @@ describe('project overview frontend', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('links a missing source using design file subtypes and reopens its section on replacement', () => {
+    const demo = createOverviewDemo(key => en[key]);
+    const original = demo.sources.find(source => source.id === 'dashboard')!;
+    demo.sources = demo.sources.filter(source => source !== original);
+    for (const name of ['card.vue', 'tokens.json', 'draft.sketch.json', 'photo.png', 'brief.pdf']) {
+      const fileKind = name === 'photo.png' ? 'image' : name === 'brief.pdf' ? 'pdf' : 'code';
+      demo.sources.push({ ...original, id: name, name, path: `assets/${name}`, fileKind, html: undefined });
+    }
+    sessions.set(JSON.stringify([identity.account, workspaceId]), demo);
+    render(view());
+    fireEvent.click(screen.getByRole('button', { name: 'Link deliverable' }));
+    chooseDesktopTask();
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Sketches 1' }));
+    expect(dialog.getByRole('radio', { name: /draft.sketch.json Sketch/ })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Documents 2' }));
+    expect(dialog.getByRole('radio', { name: /brief.pdf PDF/ })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Images 3' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Raster 1' }));
+    expect(dialog.getAllByRole('radio')).toHaveLength(1);
+    expect(dialog.getByRole('radio', { name: /photo.png Image/ })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Code 6' }));
+    const code = within(dialog.getByRole('group', { name: 'Code' }));
+    expect(code.getAllByRole('button').map(button => button.textContent)).toEqual([
+      'All 6', 'Scripts 2', 'Vue 1', 'Stylesheet 2', 'JSON 1',
+    ]);
+    fireEvent.click(code.getByRole('button', { name: 'JSON 1' }));
+    expect(dialog.getAllByRole('radio')).toHaveLength(1);
+    fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'assets/' } });
+    expect(dialog.getByRole('button', { name: 'Code 2', pressed: true })).toBeTruthy();
+    expect(code.getByRole('button', { name: 'Scripts 0' })).toBeTruthy();
+    expect(code.getByRole('button', { name: 'JSON 1', pressed: true })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('radio', { name: /tokens.json JSON · assets\/tokens.json/ }));
+    save();
+    menu('Project workspace', 'Replace deliverable');
+    expect(screen.getByRole('button', { name: 'Code 6', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /tokens.json JSON/, checked: true })).toBeTruthy();
+  });
+
   it('selects files individually across tasks and categories and creates one reference per file', () => {
     render(view());
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
@@ -382,27 +424,28 @@ describe('project overview frontend', () => {
     expect(dialog.getByText('(Selected: 0)')).toBeTruthy();
     expect(dialog.getByRole('group', { name: 'Select deliverable (Selected: 0)' })).toBeTruthy();
     chooseDesktopTask();
-    fireEvent.click(dialog.getByRole('button', { name: 'Stylesheets 2' }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /styles.css Stylesheets/ }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /tokens.css Stylesheets/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Code 4' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Stylesheet 2' }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /styles.css Stylesheet/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /tokens.css Stylesheet/ }));
     expect(fileChoices().getAllByRole('checkbox').filter(input => (input as HTMLInputElement).checked)).toHaveLength(2);
     expect(dialog.getByText('(Selected: 2)')).toBeTruthy();
     expect(dialog.queryByRole('textbox', { name: 'Name' })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Pages 2' }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html HTML page/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html HTML page/ }));
     expect(dialog.getByText('(Selected: 4)')).toBeTruthy();
     expect(fileChoices().getAllByRole('checkbox').filter(input => (input as HTMLInputElement).checked)).toHaveLength(2);
     fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'project-list' } });
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html Pages/ }));
-    expect((dialog.getByRole('checkbox', { name: /project-list.html Pages/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html HTML page/ }));
+    expect((dialog.getByRole('checkbox', { name: /project-list.html HTML page/ }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(dialog.getByRole('button', { name: 'Clear search' }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html HTML page/ }));
     expect(dialog.getByText('(Selected: 2)')).toBeTruthy();
     chooseSourceLocation('Adapt project details for mobile');
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-details.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-details.html HTML page/ }));
     expect(dialog.getByText('(Selected: 3)')).toBeTruthy();
-    expect((dialog.getByRole('checkbox', { name: /project-details.html Pages/ }) as HTMLInputElement).checked).toBe(true);
+    expect((dialog.getByRole('checkbox', { name: /project-details.html HTML page/ }) as HTMLInputElement).checked).toBe(true);
     expect(dialog.queryByRole('group', { name: 'Selected files' })).toBeNull();
     save();
     for (const name of ['styles.css', 'tokens.css', 'project-details.html']) expect(screen.getByRole('treeitem', { name }).getAttribute('aria-level')).toBe('3');
@@ -415,8 +458,8 @@ describe('project overview frontend', () => {
     select('Module 2 · Design delivery');
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     chooseDesktopTask();
-    fireEvent.click(screen.getByRole('checkbox', { name: /index.html Pages/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /project-list.html Pages/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /index.html HTML page/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /project-list.html HTML page/ }));
     save();
     expect(screen.getByTitle('index.html')).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: 'project-list.html' }).getAttribute('aria-level')).toBe('2');
@@ -429,15 +472,15 @@ describe('project overview frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     const dialog = within(screen.getByRole('dialog'));
     chooseDesktopTask();
-    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html HTML page/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html HTML page/ }));
     expect(fileChoices().getAllByRole('checkbox').filter(input => (input as HTMLInputElement).checked)).toHaveLength(2);
-    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
-    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html HTML page/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html HTML page/ }));
     expect(fileChoices().getAllByRole('checkbox').some(input => (input as HTMLInputElement).checked)).toBe(false);
     expect(dialog.queryByRole('group', { name: 'Selected files' })).toBeNull();
     expect((dialog.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /index.html HTML page/ }));
     fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
     expect(screen.getByText('4 deliverable references')).toBeTruthy();
     expect(screen.queryByRole('treeitem', { name: 'index.html' })).toBeNull();

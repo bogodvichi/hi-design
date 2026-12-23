@@ -1,5 +1,5 @@
 import { Modal } from './Modal';
-import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
 import { WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
@@ -7,10 +7,14 @@ import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutable
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { useT } from '../i18n';
-import type { Dict } from '../i18n/types';
 import { useProjectFileEvents } from '../providers/project-events';
 import { fetchProjectPreviewDocument } from '../providers/registry';
+import { inferProjectFileKind } from '../utils/project-file-kind';
 import { randomUUID } from '../utils/uuid';
+import {
+  categoryLabel, fileCategory, fileSection, fileSubtypeGroups, SECTION_ORDER, sectionLabel, subtypeLabel,
+  type FileSection, type FileSubtype,
+} from './design-files/fileSection';
 import { Icon, type IconName } from './Icon';
 import { OD_PREVIEW_KEEP_ALIVE, PooledIframe } from './IframeKeepAlivePool';
 import { CenteredLoader } from './Loading';
@@ -19,28 +23,16 @@ import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { loadOverview, loadOverviewFiles, loadOverviewSourceNodes, overviewContentUrl, overviewSourceToView, saveOverview } from './workspace-overview-api';
 import { notifyToast } from './toast-context';
 import { invalidatePublishedReadonlyPreview, publishedPreviewLink, usePublishedReadonlyPreview } from './published-readonly-preview';
-import { addOverviewReferences, filterOverviewItems, moveOverviewItem, overviewDescendants, overviewNameIssue, overviewPath, overviewSourcePath, overviewSourcesAt, overviewTasksAt, ungroupOverviewFolder, type OverviewFileKind, type OverviewItem, type OverviewPlacement, type OverviewSession, type OverviewSource, type OverviewSourceKind, type OverviewSourceNode } from './workspace-overview-model';
+import { addOverviewReferences, filterOverviewItems, moveOverviewItem, overviewDescendants, overviewNameIssue, overviewPath, overviewSourcePath, overviewSourcesAt, overviewTasksAt, ungroupOverviewFolder, type OverviewItem, type OverviewPlacement, type OverviewSession, type OverviewSource, type OverviewSourceKind, type OverviewSourceNode } from './workspace-overview-model';
 import styles from './WorkspaceOverviewPanel.module.css';
 import pickerStyles from './PublishDialog.module.css';
 
 type Action = { kind: 'reference'; parentId: string | null } | { kind: 'remove' | 'associate'; item: OverviewItem };
 type DropTarget = { parentId: string | null; placement?: OverviewPlacement };
 const SOURCE_ICONS: Record<OverviewSourceKind, IconName> = { hidesign: 'layout', pixso: 'layers-filled', ai: 'file' };
-const FILE_TYPES: Record<OverviewFileKind, { label: keyof Dict; icon: IconName }> = {
-  html: { label: 'designFiles.sectionPages', icon: 'layout' },
-  stylesheet: { label: 'designFiles.sectionStylesheets', icon: 'file-code' },
-  code: { label: 'designFiles.sectionScripts', icon: 'file-code' },
-  vue: { label: 'designFiles.sectionVue', icon: 'file-code' },
-  text: { label: 'designFiles.kindText', icon: 'file-text' },
-  image: { label: 'designFiles.sectionImages', icon: 'image' },
-  sketch: { label: 'designFiles.sectionSketches', icon: 'draw' },
-  document: { label: 'designFiles.sectionDocuments', icon: 'file-text' },
-  pdf: { label: 'designFiles.kindPdf', icon: 'file' },
-  presentation: { label: 'designFiles.kindPresentation', icon: 'file' },
-  spreadsheet: { label: 'designFiles.kindSpreadsheet', icon: 'file' },
-  video: { label: 'project.typeVideo', icon: 'file' },
-  audio: { label: 'project.typeAudio', icon: 'file' },
-  binary: { label: 'designFiles.sectionOther', icon: 'file' },
+const SECTION_ICONS: Record<FileSection, IconName> = {
+  html: 'layout', sketch: 'draw', image: 'image', document: 'file-text', presentation: 'file',
+  spreadsheet: 'file', video: 'file', audio: 'file', code: 'file-code', binary: 'file',
 };
 
 interface OverviewPanelProps {
@@ -701,6 +693,16 @@ function OverviewSourceIcon({ node }: { node: OverviewSourceNode }) {
     : <Icon name="image" size={16} />;
 }
 
+// Published file kinds drive preview handling. Classify the original path separately for display.
+function pickerFile(source: OverviewSource) {
+  const name = source.path ?? source.name;
+  const file = { name, kind: inferProjectFileKind(name) };
+  const section = fileSection(file);
+  const rowType = section === 'image' ? section : fileCategory(file);
+  const searchText = `${source.name} ${name}`.toLocaleLowerCase();
+  return { source, ...file, section, rowType, searchText };
+}
+
 function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKind, sourceIds, multiple, onChange, loadCatalog, onFiles }: { session: OverviewSession; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void; loadCatalog?: boolean; onFiles: (files: OverviewSource[]) => void }) {
   const t = useT();
   const id = useId();
@@ -710,7 +712,8 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
   const initialTaskId = first?.conversationId ?? null;
   const [query, setQuery] = useState('');
   const [locationId, setLocationId] = useState<string | null>(initialTaskId);
-  const [category, setCategory] = useState<OverviewFileKind | 'all'>(first?.fileKind ?? 'all');
+  const [category, setCategory] = useState<FileSection | 'all'>(() => first ? pickerFile(first).section : 'all');
+  const [subFilter, setSubFilter] = useState<FileSubtype | 'all'>('all');
   const [expanded, setExpanded] = useState(() => {
     const ids = new Set([rootId]);
     let node = sourceNodes.find(node => node.id === initialTaskId);
@@ -740,17 +743,32 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
   }, [loadCatalog, workspaceId, taskId]);
   const currentFiles = loadedFiles?.taskId === taskId ? loadedFiles : null;
   const scoped = loadCatalog ? currentFiles?.files ?? [] : overviewSourcesAt(session, locationId);
-  const matching = scoped.filter(source => `${source.name} ${source.path ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const visible = matching.filter(source => category === 'all' || source.fileKind === category);
-  const categories = (Object.keys(FILE_TYPES) as OverviewFileKind[]).filter(kind => scoped.some(source => source.fileKind === kind));
-  const tasks = overviewTasksAt(session, locationId).filter(node => overviewSourcePath(sourceNodes, node.id).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const files = useMemo(() => scoped.map(pickerFile), [scoped]);
+  const searchTerm = query.trim().toLocaleLowerCase();
+  // Keep the task's filters available during search, including those with zero matches.
+  const matches = (file: ReturnType<typeof pickerFile>) => file.searchText.includes(searchTerm);
+  const matching = searchTerm ? files.filter(matches) : files;
+  const counts = new Map<FileSection, number>();
+  for (const file of files) counts.set(file.section, 0);
+  for (const file of matching) counts.set(file.section, (counts.get(file.section) ?? 0) + 1);
+  const categories = SECTION_ORDER.filter(section => counts.has(section));
+  const sectionFiles = category === 'all' ? files : files.filter(file => file.section === category);
+  const filters = category === 'all' ? [] : fileSubtypeGroups(category, sectionFiles);
+  const selectedSubtype = filters.length > 1 ? filters.find(group => group.type === subFilter) : undefined;
+  const visible = category === 'all' ? matching : (selectedSubtype?.files ?? sectionFiles).filter(matches);
+  const tasks = overviewTasksAt(session, locationId).filter(node => overviewSourcePath(sourceNodes, node.id).toLocaleLowerCase().includes(searchTerm));
   const projectName = workspaceName || t('workspaceOverview.currentProject');
 
-  useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [locationId, category, query]);
+  useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [locationId, category, subFilter, query]);
+
+  function selectCategory(section: FileSection | 'all') {
+    setCategory(section);
+    setSubFilter('all');
+  }
 
   function selectLocation(value: string) {
     setLocationId(value === rootId ? null : value);
-    setQuery(''); setCategory('all');
+    setQuery(''); selectCategory('all');
     setExpanded(current => {
       const next = new Set([...current, rootId, value]);
       let node = sourceNodes.find(node => node.id === value);
@@ -783,13 +801,29 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
           {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={14} /></button>}
         </div>
         {task ? <><div className={styles.sourceFilters} role="group" aria-label={t('workspaceOverview.fileCategories')}>
-          <FilterChip size="compact" selected={category === 'all'} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t('workspaceOverview.allTypes')}{' '}<FilterChipCount>{matching.length}</FilterChipCount></FilterChip>
-          {categories.map(kind => <FilterChip key={kind} size="compact" selected={category === kind} aria-pressed={category === kind} onClick={() => setCategory(kind)}>{t(FILE_TYPES[kind].label)}{' '}<FilterChipCount>{matching.filter(source => source.fileKind === kind).length}</FilterChipCount></FilterChip>)}
+          <FilterChip size="compact" selected={category === 'all'} aria-pressed={category === 'all'} onClick={() => selectCategory('all')}>{t('workspaceOverview.allTypes')}{' '}<FilterChipCount>{matching.length}</FilterChipCount></FilterChip>
+          {categories.map(section => (
+            <FilterChip key={section} size="compact" selected={category === section} aria-pressed={category === section} onClick={() => selectCategory(section)}>
+              {sectionLabel(section, t)}{' '}<FilterChipCount>{counts.get(section)}</FilterChipCount>
+            </FilterChip>
+          ))}
         </div>
+        {category !== 'all' && filters.length > 1 && (
+          <div className={styles.sourceFilters} role="group" aria-label={sectionLabel(category, t)}>
+            <FilterChip size="compact" selected={!selectedSubtype} aria-pressed={!selectedSubtype} onClick={() => setSubFilter('all')}>
+              {t('designFiles.all')}{' '}<FilterChipCount>{counts.get(category)}</FilterChipCount>
+            </FilterChip>
+            {filters.map(({ type, files }) => (
+              <FilterChip key={type} size="compact" selected={subFilter === type} aria-pressed={subFilter === type} onClick={() => setSubFilter(type)}>
+                {subtypeLabel(type, t)}{' '}<FilterChipCount>{files.filter(matches).length}</FilterChipCount>
+              </FilterChip>
+            ))}
+          </div>
+        )}
         <div ref={list} className={`${pickerStyles.projectOptions} ${styles.sourceList}`} role={multiple ? 'group' : 'radiogroup'} aria-label={t('workspaceOverview.selectSource')}>
-            {visible.map(source => <label key={source.id} className={`${pickerStyles.projectOption} ${sourceIds.includes(source.id) ? pickerStyles.projectOptionActive : ''} ${styles.sourceOption}`}>
-              <span className={pickerStyles.projectOptionCover}><Icon name={FILE_TYPES[source.fileKind].icon} size={20} /></span>
-              <span className={styles.sourceDetails}><strong>{source.name}</strong>{' '}<small>{t(FILE_TYPES[source.fileKind].label)} · {source.path ?? source.name}</small></span>
+            {visible.map(({ source, name, section, rowType }) => <label key={source.id} className={`${pickerStyles.projectOption} ${sourceIds.includes(source.id) ? pickerStyles.projectOptionActive : ''} ${styles.sourceOption}`}>
+              <span className={pickerStyles.projectOptionCover}><Icon name={SECTION_ICONS[section]} size={20} /></span>
+              <span className={styles.sourceDetails}><strong>{source.name}</strong>{' '}<small>{categoryLabel(rowType, t)} · {name}</small></span>
               <input type={multiple ? 'checkbox' : 'radio'} name={`${id}-source`} value={source.id} checked={sourceIds.includes(source.id)} onChange={() => onChange(multiple ? sourceIds.includes(source.id) ? sourceIds.filter(id => id !== source.id) : [...sourceIds, source.id] : [source.id])} />
             </label>)}
           {!visible.length && <p className={styles.noResults}>{t(loadCatalog && !currentFiles ? 'common.loading' : currentFiles?.error ? 'workspaceOverview.loadFailed' : scoped.length ? 'workspaceOverview.noResults' : 'workspaceOverview.noFiles')}</p>}
