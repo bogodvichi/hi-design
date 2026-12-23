@@ -213,6 +213,7 @@ import type {
 import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import { SvgViewerPanel, type SvgViewerProps } from './svg-editor/SvgViewerPanel';
+import { ImagePreview } from './ImagePreview';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
@@ -18575,8 +18576,8 @@ function ImageViewer({
           ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={16} />,
             onSelect: () => openUrlPreviewInNewTab(fileUrl, file.name) }]]} />
       </div>
-      <div className="viewer-body image-body">
-        <img alt={file.name} src={url} />
+      <div className="viewer-body">
+        <ImagePreview name={file.name} src={url}/>
       </div>
       {exportToast && typeof document !== 'undefined' ? createPortal(
         <Toast

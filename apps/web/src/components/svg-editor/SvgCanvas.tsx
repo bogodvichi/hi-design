@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, Input } from '@open-design/components';
-import { Blend, Check, Circle, Crop, Lightbulb, Magnet, Maximize, Minus, MousePointer2, PenTool, PictureInPicture2, Plus, RotateCw, Scaling, Slash, Sparkles, Spline, Square, Trash2, Type } from 'lucide-react';
+import { Blend, Check, Circle, Crop, Lightbulb, Magnet, MousePointer2, PenTool, PictureInPicture2, RotateCw, Scaling, Slash, Sparkles, Spline, Square, Trash2, Type } from 'lucide-react';
 import { useT } from '../../i18n';
 import { NumberBox } from '../ManualEditColorPicker';
 import { addPath, addShape, displaySvg, drawingUnit, editSvg, shapeOutline, svgLayers, svgSize, type DrawTool, type Point } from './svg-document';
@@ -19,11 +19,12 @@ import { drawingSheet, importedCanvas, usesFullCanvas, viewBounds, workspaceBoun
 import { OutputPreview } from './OutputPreview';
 import { defaultAids, drawingAxes, readoutPosition, shapeEndpoint, snapPoint, type DrawingAids } from './drawing-aids';
 import { DrawingAidsMenu } from './DrawingAidsMenu';
-import { CanvasGrid, DrawingAidsOverlay, type AidDisplay } from './DrawingAidsOverlay';
+import { CanvasGrid, DrawingAidsOverlay, PixelGrid, type AidDisplay } from './DrawingAidsOverlay';
 import type { Bounds } from './selection-geometry';
 import { useCanvasSelection } from './useCanvasSelection';
 import { useCanvasPan } from './useCanvasPan';
 import { useCanvasZoom } from './useCanvasZoom';
+import { CanvasZoomToolbar } from '../CanvasZoomToolbar';
 import { OverlayZoom } from './overlay-zoom';
 import { PathOverlay } from './PathOverlay';
 import { PathActions } from './PathActions';
@@ -128,7 +129,8 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   const crop = useCanvasCrop({ doc, frame, nodes, roots, canvasRatio: size.width / size.height, onChange });
   const cropping = !!crop.box;
   const { page: drawingPage, sheet, area } = useMemo(() => workspaceBounds(doc.documentElement, original, crop.extent), [doc, original, crop.extent]);
-  const { viewport, paper, overlayZoom, percentage, preview, zoom, scale, zoomTo } = useCanvasZoom(area, aids.rulers);
+  const canvasZoom = useCanvasZoom(area, aids.rulers);
+  const { viewport, paper, overlayZoom, preview, scale, zoomTo } = canvasZoom;
   useCanvasPan(viewport);
   useLayoutEffect(() => {
     if (!cropping) return;
@@ -453,11 +455,15 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
   // Keep the paint picker anchor in place when opening a gradient from the fill row.
   const transformFields = (selecting || tool === 'gradient') && canvasSelection.editable && canvasSelection.geometry &&
     <TransformFields geometry={canvasSelection.geometry} multiple={multiple} change={canvasSelection.setGeometry}
+      advanced={canvasSelection} convert={() => {
+        const convert = canvasSelection.bake?.convert;
+        if (convert && selected >= 0) commit(convert(doc, selected));
+      }}
       scale={canvasSelection.scale} baseSize={canvasSelection.baseSize} applyScale={canvasSelection.applyScale}
       locked={canvasSelection.lockedRatio} toggle={() => canvasSelection.setLockedRatio(!canvasSelection.lockedRatio)}/>;
   return <div ref={editor} data-svg-editor="" tabIndex={-1} className={styles.editor} style={sizing} onKeyUp={refreshModifiers} onKeyDown={event => {
     if (disabled || event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node) ||
-        (event.target as Element).closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="separator"]')) return;
+        (event.target as Element).closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="separator"], [role="combobox"]')) return;
     if (cropping) {
       if (event.key === 'Escape' || (event.key === 'Enter' && !(event.target as Element).closest('button'))) {
         event.preventDefault();
@@ -550,13 +556,14 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
             <iframe ref={frame} tabIndex={-1} title={t('svgEditor.canvas')} sandbox="allow-same-origin"
               data-cropping={cropping}
               srcDoc={frameSource} onLoad={() => setLoaded(true)} />
-            {aids.grid && <CanvasGrid axes={axes} page={page} spacing={aids.spacing}/>}
             <OverlayZoom.Provider value={overlayZoom}>
+              {aids.grid && <CanvasGrid axes={axes} page={page} spacing={aids.spacing}/>}
+              {aids.pixelGrid && <PixelGrid root={doc.documentElement} page={page} draft={crop.box}/>}
               <div ref={overlayZoom.plane} className={styles.artworkPlane}>
                 {crop.box && matrix && <CropOverlay box={crop.box} matrix={matrix} ratio={crop.ratio} change={crop.setBox}/>}
                 {!cropping && (node || multiple) && selecting && canvasSelection.bounds && canvasSelection.rects && <SelectionFrame
                   bounds={canvasSelection.bounds} rects={canvasSelection.rects}
-                  mapping={canvasSelection.frameMapping} editable={canvasSelection.editable}/>}
+                  mapping={canvasSelection.frameMapping} pivot={canvasSelection.pivot} editable={canvasSelection.editable}/>}
                 {!!canvasSelection.guides.length && <SmartGuides guides={canvasSelection.guides}/>}
                 {canvasSelection.marquee && <div data-marquee="" className={styles.outline} style={canvasSelection.marquee}/>}
                 {drawing && <svg className={styles.selectionFrame} data-svg-drawing="" width="100%" height="100%" aria-hidden="true">
@@ -602,18 +609,10 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
       </div>
       {outputOpen && <OutputPreview doc={doc} patch={patch} box={crop.box} preview={canvasSelection.previewPatch}
         close={() => onOutputOpen(false)}/>}
-      <div className={styles.footer} role="group" aria-label={t('svgEditor.canvasZoom')} title={t('svgEditor.zoomHint')}>
-        <Button size="icon" variant="ghost" aria-label={t('svgEditor.zoomOut')} disabled={zoom <= 0.25}
-          onClick={() => zoomTo(Math.max(0.25, zoom/1.25))}><Minus size={14}/></Button>
-        <span ref={percentage} title={t('svgEditor.zoomHint')}>{Math.round(scale*100) + '%'}</span>
-        <Button size="icon" variant="ghost" aria-label={t('svgEditor.zoomIn')} disabled={zoom >= 8}
-          onClick={() => zoomTo(Math.min(8, zoom*1.25))}><Plus size={14}/></Button>
-        <Button size="icon" variant="ghost" title={t('svgEditor.fit')} aria-label={t('svgEditor.fit')}
-          onClick={() => zoomTo(1)}><Maximize size={14}/></Button>
-        {!session && <><div className={styles.outputDivider}/>
-          <Button size="icon" variant="ghost" aria-label={t('svgEditor.outputPreview')} title={t('svgEditor.outputPreview')}
-            aria-pressed={!!outputOpen} onClick={() => onOutputOpen(!outputOpen)}><PictureInPicture2 size={15}/></Button></>}
-      </div>
+      <CanvasZoomToolbar {...canvasZoom} title={t('svgEditor.zoomHint')}>
+        {!session && <Button size="icon" variant="ghost" aria-label={t('svgEditor.outputPreview')} title={t('svgEditor.outputPreview')}
+          aria-pressed={!!outputOpen} onClick={() => onOutputOpen(!outputOpen)}><PictureInPicture2 size={15}/></Button>}
+      </CanvasZoomToolbar>
     </div>
     <aside className={styles.sidebar}>
       <div className={styles.section} role="region" aria-label={t('svgEditor.properties')}>
@@ -633,7 +632,7 @@ export default function SvgCanvas({ doc, patch, onPatch, dirty, askAI, sheet: or
           <ViewBoxFields box={crop.box} ratio={crop.ratio} change={crop.setBox}/>
           <FitControls crop={crop} selected={!!roots.length}/>
           <div className={styles.fitActions}>
-            <MatchCanvasButton root={doc.documentElement} box={crop.box} change={box => { crop.reframe(box); zoomTo(1); }}/>
+            <MatchCanvasButton root={doc.documentElement} box={crop.box} change={box => { crop.reframe(box); zoomTo('fit'); }}/>
             <Button variant="ghost" onClick={crop.reset}><RotateCw size={14}/>{t('svgEditor.resetCrop')}</Button>
           </div>
         </> : !session && tool === 'select' && !picked.indices.length ? <CanvasFields doc={doc} disabled={disabled}

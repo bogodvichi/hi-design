@@ -108,7 +108,7 @@ export function pathRequest(doc: Document, roots: number[], rendered: SVGGraphic
 }
 
 
-function asPath(source: SVGGraphicsElement, d: string, rendered?: SVGGraphicsElement) {
+export function asPath(source: SVGGraphicsElement, d: string, rendered?: SVGGraphicsElement) {
   const path = source.ownerDocument.createElementNS(namespace, 'path');
   for (const attr of source.attributes) {
     if (!attr.namespaceURI && geometry.has(attr.localName)) continue;

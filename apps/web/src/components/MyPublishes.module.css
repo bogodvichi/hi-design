@@ -189,13 +189,6 @@
   overflow-wrap: anywhere;
 }
 
-.communityPreviewImage {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 0 auto;
-}
-
 @media (hover: none) {
   .projectQuickActions {
     opacity: 1;

@@ -48,6 +48,12 @@
   background-image: linear-gradient(to right, #4373ad38 1px, transparent 1px),
     linear-gradient(to bottom, #4373ad38 1px, transparent 1px);
 }
+.pixelGrid {
+  position: absolute;
+  pointer-events: none;
+  background-image: linear-gradient(to right, #68717d42 1px, transparent 1px),
+    linear-gradient(to bottom, #68717d42 1px, transparent 1px);
+}
 .sticky {
   position: sticky;
   top: 0;

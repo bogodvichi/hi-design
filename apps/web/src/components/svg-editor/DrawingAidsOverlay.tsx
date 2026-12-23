@@ -4,6 +4,8 @@ import { gridPosition, readoutPosition, rulerTicks, type Axes, type Axis, type M
 import type { Bounds } from './selection-geometry';
 import type { AidProps } from './DrawingAidsMenu';
 import type { ZoomPreview } from './useCanvasZoom';
+import { useOverlayFits } from './overlay-zoom';
+import { outputPixelGrid } from './canvas-layout';
 import css from './DrawingAids.module.css';
 
 type Props = AidProps & {
@@ -13,8 +15,22 @@ type Props = AidProps & {
 };
 type Projection = { axes: Axes; page: Bounds };
 export type AidDisplay = { project: (projection: Projection) => void };
+const minRulerLength = 96;
+const minDetailSize = 48;
+
+export function PixelGrid({ root, page, draft }: { root: Element; page: Bounds; draft?: Bounds }) {
+  const { dx, dy, offsetX, offsetY, ...bounds } = outputPixelGrid(root, page, draft);
+  const separated = useOverlayFits(Math.min(dx, dy), 8);
+  const room = useOverlayFits(Math.max(bounds.width, bounds.height), minDetailSize);
+  if (!separated || !room) return null;
+  return <div data-svg-pixel-grid="" aria-hidden="true" className={css.pixelGrid} style={{
+    ...bounds, backgroundSize: dx + 'px ' + dy + 'px',
+    backgroundPosition: offsetX % dx + 'px ' + offsetY % dy + 'px',
+  }}/>;
+}
 
 export function CanvasGrid({ axes, page, spacing }: Projection & { spacing: number }) {
+  if (!useOverlayFits(Math.max(page.width, page.height), minDetailSize)) return null;
   // At low zoom draw a subset of lines rather than a solid wash of colour.
   function pitch(scale: number) {
     const step = spacing * scale;
@@ -27,7 +43,7 @@ export function CanvasGrid({ axes, page, spacing }: Projection & { spacing: numb
   }}/>;
 }
 
-// The page is bounded by fit × 8. Keep a strip in page coordinates so a pan
+// Keep a strip in page coordinates so a pan
 // only translates its clipped window. Ticks share a path and only major ticks
 // need individual text nodes.
 const RulerTicks = memo(function RulerTicks({ axis, origin, scale, length }: { axis: Axis; origin: number; scale: number; length: number }) {
@@ -107,11 +123,14 @@ function Overlay({ aids, change, frame, viewport, page, axes, interactive, previ
       startY = y + 27;
       const w = Math.min(left + page.width * ratio, width - 5) - startX;
       const h = Math.min(top + page.height * ratio, height - 5) - startY;
-      const hidden = w <= 0 || h <= 0;
-      if (horizontal.current.hidden !== hidden) horizontal.current.hidden = vertical.current.hidden = hidden;
-      if (hidden) return;
-      placeRuler(horizontal.current, true, startX, y, w, left - startX, ratio / tickScale);
-      placeRuler(vertical.current, false, x, startY, h, top - startY, ratio / tickScale);
+      // Use projected pixels, including the in-flight wheel transform. Keep
+      // the useful axis of narrow banners and never change the user's settings.
+      const hideX = w < minRulerLength || h <= 0;
+      const hideY = h < minRulerLength || w <= 0;
+      if (horizontal.current.hidden !== hideX) horizontal.current.hidden = hideX;
+      if (vertical.current.hidden !== hideY) vertical.current.hidden = hideY;
+      if (!hideX) placeRuler(horizontal.current, true, startX, y, w, left - startX, ratio / tickScale);
+      if (!hideY) placeRuler(vertical.current, false, x, startY, h, top - startY, ratio / tickScale);
     };
     const measure = () => {
       const rect = host.getBoundingClientRect(), canvas = plane.getBoundingClientRect();
@@ -138,6 +157,7 @@ function Overlay({ aids, change, frame, viewport, page, axes, interactive, previ
     host.addEventListener('pointermove', event => {
       if (host.dataset.pan || (!aids.rulers && !aids.coordinates) || surface.current?.hasPointerCapture(event.pointerId)) return hide();
       const { page, axes } = projection.current;
+      if (Math.max(page.width, page.height) * motion.current.ratio < minDetailSize) return hide();
       const rect = host.getBoundingClientRect();
       const px = event.clientX - rect.left, py = event.clientY - rect.top;
       const { x: dx, y: dy, ratio } = motion.current;
@@ -145,7 +165,7 @@ function Overlay({ aids, change, frame, viewport, page, axes, interactive, previ
       const y = page.top + (py + host.scrollTop - baseY - page.top - dy) / ratio;
       if (x < page.left || x > page.left + page.width || y < page.top || y > page.top + page.height) return hide();
       for (const [marker, distance, axis] of [[markerX.current, px - startX, 'X'], [markerY.current, py - startY, 'Y']] as const) {
-        if (!marker) continue;
+        if (!marker || marker.parentElement?.hidden) continue;
         marker.hidden = false;
         marker.style.transform = 'translate' + axis + '(' + distance + 'px)';
       }

@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { parseSvg } from '../../src/components/svg-editor/parse-svg';
-import { alignmentOnAxis, canvasBounds, cropDrag, drawingSheet, editViewBox, importedCanvas, matchingViewBox, measuredViewBox, outputMapping, paddedBounds, viewAlignmentAxis, viewBoxPatch, workspaceBounds } from '../../src/components/svg-editor/canvas-layout';
+import { alignmentOnAxis, canvasBounds, cropDrag, drawingSheet, editViewBox, importedCanvas, matchingViewBox, measuredViewBox, outputMapping, outputPixelGrid, paddedBounds, viewAlignmentAxis, viewBoxPatch, workspaceBounds } from '../../src/components/svg-editor/canvas-layout';
+import { rasterSize } from '../../src/components/svg-editor/icon-preview';
 import { updateCanvas, viewAlignments, viewAspect } from '../../src/components/svg-editor/svg-document';
 import { guideIndex, snapDrag } from '../../src/components/svg-editor/smart-guides';
 import { defaultAids, drawingAxes, rulerTicks, shapeEndpoint, snapPoint } from '../../src/components/svg-editor/drawing-aids';
-import { zoomAt } from '../../src/components/svg-editor/useCanvasZoom';
+import { zoomAt, zoomLimits } from '../../src/components/svg-editor/useCanvasZoom';
 
 describe('SVG layout', () => {
   const box = { left: -20, top: 10, width: 100, height: 60 };
   it('snaps to an invisible one-unit grid by default without hiding nearby alignment guides', () => {
     const matrix = { a: 2, d: 2, e: 0, f: 0 };
     const axes = drawingAxes(matrix, defaultAids);
-    expect(defaultAids).toMatchObject({ rulers: true, grid: false, coordinates: false, spacing: 1, gridSnap: true });
+    expect(defaultAids).toMatchObject({ rulers: true, grid: false, pixelGrid: false, coordinates: false, spacing: 1, gridSnap: true });
     expect(snapPoint(axes, { x: 7.2, y: 10.4 })).toEqual({ x: 8, y: 10 });
     const index = guideIndex([{ left: 93, top: 200, width: 50, height: 40 }]);
     const move = snapDrag(index, box, 'move', { x: 11.2, y: 10.4 }, false, axes);
@@ -54,8 +55,9 @@ describe('SVG layout', () => {
 
   it('preserves successive cursor anchors when batching wheel samples and reversing direction', () => {
     const start = { zoom: 1, left: 300.25, top: 245.5 };
-    const first = zoomAt(start, -120, -85, 36, 800, 500);
-    const next = zoomAt(first, 120, 73, 40, 800, 500);
+    const limits = zoomLimits(800, 500, 1);
+    const first = zoomAt(start, -120, -85, 36, 800, 500, limits);
+    const next = zoomAt(first, 120, 73, 40, 800, 500, limits);
     expect((first.left - 85) / first.zoom).toBeCloseTo(start.left - 85, 8);
     expect((first.top + 36) / first.zoom).toBeCloseTo(start.top + 36, 8);
     expect(next.zoom).toBeCloseTo(start.zoom, 8);
@@ -65,11 +67,28 @@ describe('SVG layout', () => {
   });
 
   it('clamps each sample at the zoom and scroll limits without discarding a later reversal', () => {
-    const max = zoomAt({ zoom: 1, left: 380, top: 15 }, -5000, 100, -100, 400, 240);
+    const limits = { min: .1, max: 8 };
+    const max = zoomAt({ zoom: 1, left: 380, top: 15 }, -5000, 100, -100, 400, 240, limits);
     expect(max).toEqual({ zoom: 8, left: 3200, top: 0 });
-    expect(zoomAt(max, -500, 0, 0, 400, 240)).toBe(max);
-    expect(zoomAt(max, 5000, 200, -150, 400, 240)).toEqual({ zoom: .25, left: 0, top: 60 });
+    expect(zoomAt(max, -500, 0, 0, 400, 240, limits)).toBe(max);
+    expect(zoomAt(max, 5000, 200, -150, 400, 240, limits)).toEqual({ zoom: .1, left: 0, top: 24 });
   });
+
+  it('stops at actual size for icons and preserves the cursor anchor at the limit', () => {
+    const fit = 707 / 16;
+    const limits = zoomLimits(16, 16, fit);
+    expect(limits.max).toBeGreaterThanOrEqual(fit * 8);
+    const actual = zoomAt({ zoom: fit, left: 353.5, top: 353.5 }, Math.log(fit) / .002, 0, 0, 16, 16, limits);
+    expect(actual.zoom).toBeCloseTo(1);
+    expect(actual.left).toBeCloseTo(8);
+    expect(zoomAt(actual, 5000, 0, 0, 16, 16, limits).zoom).toBe(1);
+  });
+
+  it.each([[2, 1], [1.999, .5], [1.001, .5], [1, .1], [.8, .1], [.04, .04]])(
+    'sets a minimum for both viewport axes at fit %s', (fit, expected) => {
+      expect(zoomLimits(800, 400, fit).min).toBe(expected);
+    },
+  );
 
   it('projects the same SVG origin through a stretched and offset viewport for drawing and rulers', () => {
     const axes = drawingAxes({ a: 2, d: 3, e: 56, f: 20 },
@@ -124,6 +143,27 @@ describe('SVG layout', () => {
     const root = parseSvg('<svg xmlns="http://www.w3.org/2000/svg" width="512px" height="512px" viewBox="0 0 24 24"/>')!.documentElement;
     const rendered = { getBBox: () => new DOMRect(1, 1, 22, 22) };
     expect(importedCanvas(root, rendered)).toBeUndefined();
+  });
+
+  it('maps the output pixel origin to the editing surface for letterboxing, cropping, stretch and draft bounds', () => {
+    const root = parseSvg('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="-8 4 24 24"/>')!.documentElement;
+    const page = { left: 28, top: 42, width: 480, height: 480 };
+    expect(outputPixelGrid(root, page)).toEqual({ left: 0, top: 0, width: 480, height: 480,
+      dx: 30, dy: 30, offsetX: -240, offsetY: 0 });
+    root.setAttribute('preserveAspectRatio', 'xMidYMax slice');
+    expect(outputPixelGrid(root, page)).toMatchObject({ top: 240, height: 240, dx: 15, dy: 15 });
+    root.setAttribute('preserveAspectRatio', 'none');
+    expect(outputPixelGrid(root, page)).toMatchObject({ width: 480, height: 480, dx: 15, dy: 30 });
+    expect(outputPixelGrid(root, page, { left: -4, top: 8, width: 16, height: 8 }))
+      .toMatchObject({ left: 80, top: 80, width: 320, height: 160, dx: 10, dy: 10 });
+  });
+
+  it('retains half-pixel alignment for an odd margin and rounds icon samples without empty axes', () => {
+    const root = parseSvg('<svg xmlns="http://www.w3.org/2000/svg" width="17" height="16" viewBox="0 0 16 16"/>')!.documentElement;
+    expect(outputPixelGrid(root, { left: 0, top: 0, width: 160, height: 160 })).toMatchObject({ offsetX: -5, dx: 10 });
+    expect(rasterSize({ width: 17, height: 10 }, 24)).toEqual({ width: 24, height: 14 });
+    expect(rasterSize({ width: 1, height: 400 }, 16)).toEqual({ width: 1, height: 16 });
+    expect(rasterSize({ width: 15.8, height: 16.1 })).toEqual({ width: 16, height: 16 });
   });
 
   it('keeps the editing area when a cropped viewBox also supplies the intrinsic dimensions', () => {
