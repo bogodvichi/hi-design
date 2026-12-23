@@ -30,6 +30,7 @@ function renderPopover({
   draft = 'Tighten this heading',
   existingImages = [],
   bounds,
+  otherPins,
 }: {
   onSaveComment?: () => void;
   onSendBatch?: () => void;
@@ -39,6 +40,7 @@ function renderPopover({
   draft?: string;
   existingImages?: { url: string; name: string }[];
   bounds?: { width: number; height: number; scrollLeft?: number; scrollTop?: number };
+  otherPins?: { x: number; y: number }[];
 } = {}) {
   return render(
     <BoardComposerPopover
@@ -57,6 +59,7 @@ function renderPopover({
       sending={sending}
       t={((key: string) => String(key)) as never}
       bounds={bounds}
+      otherPins={otherPins}
     />,
   );
 }
@@ -168,6 +171,28 @@ describe('BoardComposerPopover keyboard submit', () => {
 
     expect(top).toBe(250);
     expect(left).toBeGreaterThan(400);
+  });
+
+  it('keeps nearby pins clickable when the composer only fits on one side', () => {
+    renderPopover({
+      targetOverride: { hoverPoint: { x: 780, y: 340 } },
+      bounds: { width: 800, height: 760 },
+      otherPins: [{ x: 670, y: 170 }, { x: 720, y: 540 }],
+    });
+    const top = Number.parseFloat(screen.getByTestId('comment-popover').style.top);
+    expect(top).toBeGreaterThanOrEqual(170 + 18);
+    expect(top + 320).toBeLessThanOrEqual(540 - 18);
+  });
+
+  it('keeps the pin centers clear even when the gap barely fits the thread', () => {
+    renderPopover({
+      targetOverride: { hoverPoint: { x: 780, y: 340 } },
+      bounds: { width: 800, height: 760 },
+      otherPins: [{ x: 670, y: 200 }, { x: 720, y: 526 }],
+    });
+    const top = Number.parseFloat(screen.getByTestId('comment-popover').style.top);
+    expect(top).toBeGreaterThan(200);
+    expect(top + 320).toBeLessThan(526);
   });
 
   it('drags the composer and clamps it inside the preview bounds', () => {

@@ -8519,7 +8519,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     visible: null, pending: null, focus: null,
   });
   const commentFocus = previewFrames.focus;
-  const commentReplay = previewFrames.pending ?? previewFrames.visible;
+  const commentReplay = previewFrames.pendingOriginal ? null : previewFrames.pending ?? previewFrames.visible;
   const [commentReplayFrame, setCommentReplayFrame] = useState<HTMLIFrameElement | null>(null);
   const readyCommentReplay = useRef(new WeakMap<HTMLIFrameElement, string>());
   const showCommentReplay = Boolean(previewFrames.visible);
@@ -13263,7 +13263,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (data.type === 'od:comment-visibility' || data.type === 'od:comment-targets') {
         // A pending frame is still reconstructing the view. Its intermediate
         // visibility must not clear the pins on the currently visible frame.
-        if (fromReplay && commentPreview.focus) return;
+        if ((fromReplay || previewFrames.pendingOriginal) && commentPreview.focus) return;
         if (data.type === 'od:comment-visibility' && data.closedDisplayCommentId
           && data.closedDisplayCommentId === activePreviewCommentIdRef.current && !commentPreview.focus) {
           activePreviewCommentIdRef.current = null;
@@ -13487,7 +13487,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, previewStateKey, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, previewFrames.pendingOriginal, previewStateKey, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -16880,6 +16880,30 @@ async function openReviewListModal() {
   const visibleTarget = dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
   // Keep the thread mounted while its pin is offscreen so unsent replies survive scrolling.
   const composerTarget = commentFocus ? null : visibleTarget ?? activeComposerComment;
+  const canvasComments = commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
+      Boolean(comment.position.anchorId || comment.position.reference || comment.position.homePoint)
+      && (comment.status === 'open' || comment.id === activePreviewCommentId)
+      && !hiddenCommentIds?.has(comment.id)
+      && (isNestedPreviewCommentId(comment.elementId) || !comment.position.pageId || comment.position.pageId === activeCommentPageId
+        || comment.id === activePreviewCommentId && verifiedCommentTargets.get(comment.id)?.locationKind === 'reference')
+    ) : [];
+  const composerOffset = commentComposerPortalMetrics?.offset ?? commentOverlayOffset;
+  const otherPins = [];
+  if (boardMode && visibleTarget && !dockedComment) {
+    const place = createCommentPinLayout(commentOverlayBounds?.width ?? Infinity, commentOverlayBounds?.height ?? Infinity);
+    for (const comment of canvasComments) {
+      const snapshot = verifiedCommentTargets.get(comment.id);
+      if (!snapshot || !commentVisibleOnDeckSlide(comment, effectiveDeck ? slideState?.active ?? null : null)) continue;
+      const content = snapshot.position.contentPoint;
+      const point = content ? projectCommentContentPoint(content, commentContentOrigins) : snapshot.hoverPoint ?? snapshot.position;
+      if (!point) continue;
+      const pin = place(commentOverlayOffset.x + point.x * commentOverlayScale, commentOverlayOffset.y + point.y * commentOverlayScale);
+      if (comment.id !== activePreviewCommentId) otherPins.push({
+        x: pin.x + composerOffset.x - commentOverlayOffset.x,
+        y: pin.y + composerOffset.y - commentOverlayOffset.y,
+      });
+    }
+  }
   const commentComposerNode = boardMode && composerTarget ? (
     <BoardComposerPopover
       target={composerTarget}
@@ -16952,12 +16976,8 @@ async function openReviewListModal() {
       allowSendToChat={allowCommentSend}
       t={t}
       scale={commentOverlayScale}
-      offset={
-        commentComposerPortalMetrics?.offset ?? {
-          x: commentOverlayOffset.x,
-          y: commentOverlayOffset.y,
-        }
-      }
+      offset={composerOffset}
+      otherPins={otherPins}
       bounds={commentComposerPortalMetrics?.bounds ?? commentOverlayBounds}
       docked={Boolean(dockedComment)}
       hidden={!visibleTarget}
@@ -17051,7 +17071,7 @@ async function openReviewListModal() {
   ) : null;
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
-  const coveredPreviewStyle = showCommentReplay ? { opacity: 0, pointerEvents: 'none' } as const : undefined;
+  const coveredPreviewStyle = showCommentReplay ? { maskImage: pendingCommentPreviewMask, pointerEvents: 'none' } as const : undefined;
   const commentReplayPreview = previewFrames.frames?.map(id => (
     <iframe
       key={id}
@@ -17075,13 +17095,7 @@ async function openReviewListModal() {
   const overlayPinBridge = commentPinBridge?.frame === commentOverlayFrame && !effectiveDeck ? commentPinBridge : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays
-      comments={commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
-        Boolean(comment.position.anchorId || comment.position.reference || comment.position.homePoint)
-        && (comment.status === 'open' || comment.id === activePreviewCommentId)
-        && !hiddenCommentIds?.has(comment.id)
-        && (isNestedPreviewCommentId(comment.elementId) || !comment.position.pageId || comment.position.pageId === activeCommentPageId
-          || comment.id === activePreviewCommentId && verifiedCommentTargets.get(comment.id)?.locationKind === 'reference')
-      ) : []}
+      comments={canvasComments}
       referenceLabel={t('chat.comments.anchorReferenceArea')}
       hoveredCommentId={hoveredCommentId}
       onCommentHover={handleCommentHover}

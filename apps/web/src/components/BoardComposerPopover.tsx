@@ -1,6 +1,7 @@
 import { DeleteCommentButton } from './DeleteCommentButton';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Textarea } from '@open-design/components';
+import { placeCommentPopover } from '@open-design/preview-comments';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 
 import type { PreviewCommentSnapshot } from '../comments';
@@ -194,6 +195,7 @@ function popoverAnchorStyle(
   target: PreviewCommentSnapshot,
   scale: number,
   measured: PopoverSize,
+  otherPins: readonly PopoverOffset[],
   bounds?: PopoverBounds,
   offset: PopoverOffset = { x: 0, y: 0 },
 ): CSSProperties {
@@ -204,75 +206,12 @@ function popoverAnchorStyle(
   };
   const anchorX = offset.x + anchor.x * safeScale;
   const anchorY = offset.y + anchor.y * safeScale;
-  const preferredLeft = clampPopoverCoordinate(anchorX + 6, POPOVER_PAD);
-  const preferredTop = clampPopoverCoordinate(anchorY, POPOVER_PAD);
   if (bounds?.width && bounds.width > 0) {
-    const viewportLeft = Math.max(0, bounds.scrollLeft ?? 0);
-    const viewportTop = Math.max(0, bounds.scrollTop ?? 0);
-    const viewportRight = viewportLeft + bounds.width;
-    const viewportBottom = bounds.height ? viewportTop + bounds.height : Number.POSITIVE_INFINITY;
-    // The popover should visually attach to the comment marker itself, not to
-    // the bounds of the annotated element. Align the card edge with the marker
-    // point and only add a small gap so the relationship remains obvious.
-    const gap = 6;
-    const candidates = [
-      {
-        corner: 'bottom-right' as const,
-        left: anchorX + gap,
-        top: anchorY,
-        availableWidth: viewportRight - anchorX - gap - POPOVER_PAD,
-        availableHeight: viewportBottom - anchorY - POPOVER_PAD,
-      },
-      {
-        corner: 'bottom-left' as const,
-        left: anchorX - measured.width - gap,
-        top: anchorY,
-        availableWidth: anchorX - viewportLeft - gap - POPOVER_PAD,
-        availableHeight: viewportBottom - anchorY - POPOVER_PAD,
-      },
-      {
-        corner: 'top-right' as const,
-        left: anchorX + gap,
-        top: anchorY - measured.height,
-        availableWidth: viewportRight - anchorX - gap - POPOVER_PAD,
-        availableHeight: anchorY - viewportTop - POPOVER_PAD,
-      },
-      {
-        corner: 'top-left' as const,
-        left: anchorX - measured.width - gap,
-        top: anchorY - measured.height,
-        availableWidth: anchorX - viewportLeft - gap - POPOVER_PAD,
-        availableHeight: anchorY - viewportTop - POPOVER_PAD,
-      },
-    ].filter((item) => Number.isFinite(item.availableWidth) && !Number.isNaN(item.availableHeight));
-    const ranked = candidates
-      .map((item) => ({
-        ...item,
-        fits: item.availableWidth >= measured.width && item.availableHeight >= measured.height,
-        visibleArea: Math.max(0, Math.min(measured.width, item.availableWidth))
-          * Math.max(0, Math.min(measured.height, item.availableHeight)),
-        // Keep the default lower-right placement when multiple corners fit equally well.
-        preference: item.corner === 'bottom-right' ? 4
-          : item.corner === 'bottom-left' ? 3
-            : item.corner === 'top-right' ? 2 : 1,
-      }))
-      .sort((a, b) =>
-        Number(b.fits) - Number(a.fits)
-        || b.visibleArea - a.visibleArea
-        || b.preference - a.preference,
-      );
-    const best = ranked[0];
-    if (best) {
-      return clampPopoverPositionStyle(best.left, best.top, bounds, measured);
-    }
-    const fallbackLeft = anchorX + POPOVER_PAD + measured.width <= viewportRight - POPOVER_PAD
-      ? anchorX + POPOVER_PAD
-      : anchorX - measured.width - POPOVER_PAD;
-    return clampPopoverPositionStyle(fallbackLeft, anchorY + POPOVER_PAD, bounds, measured);
+    return placeCommentPopover({ x: anchorX, y: anchorY }, measured, bounds, otherPins);
   }
   return {
-    left: preferredLeft,
-    top: preferredTop,
+    left: clampPopoverCoordinate(anchorX + 6, POPOVER_PAD),
+    top: clampPopoverCoordinate(anchorY, POPOVER_PAD),
   };
 }
 
@@ -472,6 +411,7 @@ export function BoardComposerPopover({
   scale = 1,
   bounds,
   offset,
+  otherPins = [],
   docked = false,
   hidden = false,
   commenting = true,
@@ -551,6 +491,7 @@ export function BoardComposerPopover({
   scale?: number;
   bounds?: PopoverBounds;
   offset?: PopoverOffset;
+  otherPins?: readonly PopoverOffset[];
   docked?: boolean;
   hidden?: boolean;
   commenting?: boolean;
@@ -636,7 +577,7 @@ export function BoardComposerPopover({
   if (maxWidth !== undefined) measuredPopover.width = Math.min(measuredPopover.width, maxWidth);
   const autoStyle = docked
     ? undefined
-    : popoverAnchorStyle(target, scale, measuredPopover, bounds, offset);
+    : popoverAnchorStyle(target, scale, measuredPopover, otherPins, bounds, offset);
   const popoverStyle = docked
     ? undefined
     : manualPosition

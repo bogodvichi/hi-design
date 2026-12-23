@@ -1834,7 +1834,9 @@ function injectSelectionBridge(
     initialCommentMode: options?.initialCommentMode,
     initialInspectMode: options?.initialInspectMode,
     applicationDocument: options?.applicationDocument,
-    artifactSourceRevision: options?.commentArtifactSource === undefined ? undefined : previewCommentSourceRevision(source),
+    artifactSourceRevision: options?.commentArtifactSource === undefined ? undefined : previewCommentSourceRevision(source, true),
+    editedSourceRevision: options?.commentArtifactSource !== undefined && source.includes('od-manual-edit-runtime-overrides')
+      ? previewCommentSourceRevision(source) : undefined,
     artifactAnchors: anchors,
   });
   return injectBeforeBodyEnd(injectBeforeHeadEnd(doc, selection.style), selection.script);
