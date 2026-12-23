@@ -31,23 +31,32 @@ async function preview(page: Page) {
       el.srcdoc = source;
     }), html);
   }
-  const receive = (type: string) => page.evaluate(type => new Promise<Message>(resolve => {
+  const receive = (type: string, count?: number) => page.evaluate(({ type, count }) => new Promise<Message>(resolve => {
     function listener(event: MessageEvent) {
       if (event.source !== frames[0] || event.data?.type !== type) return;
+      if (count !== undefined) {
+        // Ignore an in-flight report for the previously watched threads and any unsaved draft.
+        const visible = event.data.targets.filter((target: { commentId?: string }) => target.commentId);
+        if (event.data.hiddenCommentIds?.length + visible.length !== count) return;
+      }
       window.removeEventListener('message', listener);
       resolve(event.data);
     }
     window.addEventListener('message', listener);
-  }), type);
-  async function capture() {
+  }), { type, count });
+  async function capture(selector = '.probe', position?: { x: number; y: number }) {
     const response = receive('od:comment-target');
-    await frame.locator('.probe').click({ modifiers: ['Alt'] });
+    await frame.locator(selector).click({ modifiers: ['Alt'], ...(position && { position }) });
     const saved = JSON.parse(JSON.stringify(await response)) as Message;
     const { x, y, width, height, pageId, pagePoint, contentPoint } = saved.position;
     const point = normalizePreviewCommentContentPoint(contentPoint);
     const notice = normalizePreviewCommentNoticePresentation(saved.position.noticePresentation);
     saved.position = { x, y, width, height, ...(pageId ? { pageId } : {}), ...(pagePoint ? { pagePoint } : {}),
       ...normalizePreviewCommentMarker(saved.position), ...(notice ? { noticePresentation: notice } : {}), ...(point ? { contentPoint: point } : {}) };
+    if (position && saved.hoverPoint) {
+      saved.position.mx = saved.hoverPoint.x - x;
+      saved.position.my = saved.hoverPoint.y - y;
+    }
     return saved;
   }
   let id = 0;
@@ -67,7 +76,14 @@ async function preview(page: Page) {
     }, result.hoverPoint);
     expect(hit).toBe(true);
   }
-  return { frame, render, capture, focus, verify, iframe, receive };
+  async function watch(comments: (Message & { id: string })[]) {
+    const targets = receive('od:comment-targets', comments.length);
+    await iframe.evaluate((el: HTMLIFrameElement, comments) => el.contentWindow!.postMessage({
+      type: 'od:comment-watch-anchors', targetScope: 'watched', comments,
+    }, '*'), comments);
+    return targets;
+  }
+  return { frame, render, capture, focus, verify, iframe, receive, watch };
 }
 
 const image = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2248%22%3E%3Crect width=%22120%22 height=%2248%22 fill=%22blue%22/%3E%3C/svg%3E';
@@ -559,6 +575,187 @@ for (const layer of ['menu', 'dialog']) {
     }
   });
 }
+
+test('[P1] keeps a form pin when locating an option moves its menu to the document body', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h1>Equipment</h1><p>' + 'Equipment details. '.repeat(10) + '</p>'
+    + '<section data-od-id="area" style="height:320px">'
+    + '<div class="el-select" role="combobox" aria-label="Department" aria-controls="departments">Department'
+    + '<ul role="listbox" id="departments" hidden><li class="probe" role="option">IT</li></ul></div>'
+    + '<footer>Save</footer></section>',
+    `<script>
+      const menu = document.querySelector('ul');
+      document.querySelector('.el-select').onclick = () => {
+        document.body.append(menu);
+        menu.hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  const area = await ui.capture('section');
+  expect(area.position.artifactAnchor?.target.tag).toBe('section');
+  await ui.frame.getByRole('combobox').click();
+  const option = await ui.capture();
+  await render();
+  const watch = () => ui.watch([{ ...area, id: 'area' }, { ...option, id: 'one' }]);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  await ui.verify(option, true);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await expect(ui.frame.locator('section')).toHaveAttribute('data-comment-anchor', area.position.anchorId!);
+  const footer = ui.frame.locator('footer');
+  await footer.evaluate(el => { el.textContent = 'Delete'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['area'] });
+  await footer.evaluate(el => { el.textContent = 'Save'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByRole('listbox').evaluate(el => { el.style.cssText = 'position:fixed;inset:0'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['area'] });
+});
+
+test('[P1] keeps pins captured with different sets of inline menus across a cold replay', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<header>Dashboard</header><article data-od-id="report" style="height:320px">Report'
+    + '<div role="combobox" aria-controls="regions" aria-label="Region" aria-errormessage="error">Region<span id="error"></span>'
+    + '<ul id="regions" role="listbox" hidden><li class="probe" role="option"> West </li></ul></div>'
+    + '<div role="combobox" aria-controls="teams" aria-label="Team">Team<ul id="teams" role="listbox" hidden><li role="option">IT</li></ul></div>'
+    + '<div role="combobox" aria-controls="years" aria-label="Year">Year<ul id="years" role="listbox" hidden><li role="option">2026</li></ul></div>'
+    + '</article>', `<script>
+      for (const field of document.querySelectorAll('[role=combobox]')) {
+        const menu = field.querySelector('ul');
+        field.onclick = () => { document.body.append(menu); menu.hidden = !menu.hidden; };
+      }
+    </script>`,
+  );
+  await render();
+  const first = await ui.capture('article', { x: 60, y: 200 });
+  const region = ui.frame.getByRole('combobox', { name: 'Region' });
+  const team = ui.frame.getByRole('combobox', { name: 'Team' });
+  await team.click();
+  await team.click();
+  await region.click();
+  const option = await ui.capture();
+  await region.click();
+  const second = await ui.capture('article', { x: 360, y: 200 });
+  expect(second.position.artifactAnchor?.target.text).toBe('ReportRegionTeamYear');
+  expect(first.position.artifactAnchor?.target).toEqual(second.position.artifactAnchor?.target);
+
+  // Older comments included only the options still inside the report at capture.
+  function legacy(saved: Message, caption: string) {
+    const copy = structuredClone(saved);
+    copy.position.artifactAnchor!.target.text = caption;
+    copy.position.reference!.fingerprint!.text = caption;
+    copy.position.reference!.ancestorChain[0]!.identity.text = 'Dashboard' + caption;
+    return copy;
+  }
+  const comments = [
+    { ...legacy(first, 'ReportRegion West TeamITYear2026'), id: 'left' },
+    { ...legacy(second, 'ReportRegionTeamYear2026'), id: 'right' },
+    { ...await ui.capture('article', { x: 200, y: 200 }), id: 'new' },
+  ];
+  await render();
+  // A staged preview receives the other threads only after it restores the selected one.
+  await ui.watch([{ ...option, id: 'one' }]);
+  await ui.verify(option, true);
+  await ui.frame.locator('#error').evaluate(el => { el.textContent = 'Choose region'; });
+  await expect(ui.watch(comments)).resolves.toMatchObject({
+    hiddenCommentIds: [],
+    targets: expect.arrayContaining(comments.map(({ id, hoverPoint }) => expect.objectContaining({ commentId: id, hoverPoint }))),
+  });
+  await ui.frame.locator('article').evaluate(el => { el.firstChild!.textContent = 'Invoices'; });
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['left', 'right', 'new'] });
+});
+
+test('[P1] a sidebar pin ignores temporary panel text but still verifies the page and heading', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string) => ui.render(
+    `<section data-od-page-id="${id}" data-od-page-active><aside data-od-id="sidebar" style="height:300px">`
+    + '<h2>Accounts</h2><button>Help</button></aside></section>',
+    `<script>document.querySelector('button').onclick = () => {
+      document.querySelector('aside').insertAdjacentHTML('beforeend', '<div role="tooltip">Account settings</div>');
+    }</script>`,
+  );
+  await render('billing');
+  const sidebar = await ui.capture('aside');
+  const watch = () => ui.watch([{ ...sidebar, id: 'sidebar' }]);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByRole('button').click();
+  await expect(ui.frame.getByRole('tooltip', { name: 'Account settings' })).toBeVisible();
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByRole('heading').evaluate(el => { el.textContent = 'Orders'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['sidebar'] });
+  await render('inventory');
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['sidebar'] });
+});
+
+test('[P1] form pins survive submission, validation updates and reset without masking a changed field', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<h2>Profile</h2><section data-od-id="profile" style="height:360px"><form>'
+    + '<label>Name<input aria-errormessage="name-error"></label><span id="name-error"></span>'
+    + '<label>Team<input></label><button type="button">Submit</button><button type="reset">Reset</button></form></section>',
+    `<script>
+      const form = document.querySelector('form');
+      form.querySelector('button').onclick = () => {
+        document.querySelector('#name-error').textContent = 'Enter name';
+        form.insertAdjacentHTML('beforeend', '<div class="el-form-item__error">Choose team</div><p role="alert">Review fields</p>');
+      };
+      form.onreset = () => {
+        document.querySelector('#name-error').textContent = '';
+        form.querySelectorAll('.el-form-item__error,[role=alert]').forEach(el => el.remove());
+      };
+    </script>`,
+  );
+  await render();
+  const first = await ui.capture('section', { x: 40, y: 260 });
+  const comments = [{ ...first, id: 'before' }];
+  expect(first.position.artifactAnchor?.target.tag).toBe('section');
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByRole('button', { name: 'Submit' }).click();
+  await expect(ui.frame.getByRole('alert')).toBeVisible();
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  const second = await ui.capture('section', { x: 440, y: 260 });
+  expect(second.position.artifactAnchor?.target).toEqual(first.position.artifactAnchor?.target);
+  comments.push({ ...second, id: 'after' });
+  const onError = { ...await ui.capture('.el-form-item__error'), id: 'error' };
+  await ui.frame.locator('#name-error').evaluate(el => { el.textContent = 'Name too short'; });
+  await expect(ui.watch([...comments, onError])).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByRole('button', { name: 'Reset' }).click();
+  await expect(ui.frame.getByRole('alert')).toHaveCount(0);
+  await expect(ui.watch([...comments, onError])).resolves.toMatchObject({ hiddenCommentIds: ['error'] });
+  await render();
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.locator('label').last().evaluate(el => { el.firstChild!.textContent = 'Office'; });
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['before', 'after'] });
+});
+
+test('[P1] a dialog hides only pins under its panel or an opaque backdrop', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button aria-controls="review">Review</button><section data-od-id="work" style="height:400px">Work</section>'
+    + '<div id="review" role="dialog" aria-modal="true" aria-label="Review" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.3)">'
+    + '<article style="position:absolute;left:300px;top:80px;width:300px;height:250px;background:white">Loading</article></div>',
+    `<script>document.querySelector('button').onclick = () => {
+      const dialog = document.querySelector('#review');
+      document.body.append(dialog);
+      dialog.querySelector('article').innerHTML = '<p class="probe">Review details</p>';
+      dialog.hidden = false;
+    }</script>`,
+  );
+  await render();
+  const edge = await ui.capture('section', { x: 40, y: 150 });
+  const center = await ui.capture('section', { x: 440, y: 150 });
+  edge.position.reference!.ancestorChain[0]!.identity.text = 'ReviewWorkLoading';
+  await ui.frame.getByRole('button').click();
+  const details = await ui.capture();
+  await render();
+  const watch = () => ui.watch([{ ...edge, id: 'edge' }, { ...center, id: 'center' }, { ...details, id: 'one' }]);
+  await ui.watch([{ ...details, id: 'one' }]);
+  await ui.verify(details, true);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['center'] });
+  await ui.frame.getByRole('dialog').evaluate(el => { el.style.background = 'white'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['edge', 'center'] });
+});
 
 test('[P1] a revealed element skips a menu and a page round trip before its own entry', async ({ page }) => {
   const ui = await preview(page);
