@@ -41,10 +41,12 @@ export const REPLAY_OBSERVER = String.raw`
   function backgroundState(){
     return displayState(null, true, true);
   }
-  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point){
+  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm){
     var view = readDisplayView();
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
     var selected = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
+      if (gapForm && el.form === gapForm && gapForm.contains(el)
+        && el.matches('select,input[type="checkbox"]') && !el.matches('[aria-controls],[aria-owns],[aria-expanded],[aria-current],[role]')) return false;
       if (!ignoreDropdowns) return true;
       if (el.closest(dropdownSelector)) return false;
       return el.matches(choices) || !dropdownTrigger(el);
@@ -386,8 +388,51 @@ export const REPLAY_OBSERVER = String.raw`
     }
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
   }
+  // Older captures bound a form's outer margin to all of the form text.
+  // Remember only exact, direct hits in this document. Keep page, tab, pager
+  // and overlay evidence when comparing the layout after a form remount.
+  var verifiedFormGaps = new Map();
+  function marginForm(el){
+    if (!el?.matches('section,article') || el.childElementCount !== 1
+      || el.matches('[role],[aria-label],[title],[tabindex],[data-screen-label],[data-od-id]:not([data-od-id^="path-"])') || el.onclick
+      || el.closest('form,table,[role="tabpanel"],[role="grid"],[data-comment-container],' + displayPopupSelector)
+      || Array.from(el.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())) return;
+    var form = el.firstElementChild;
+    if (form.matches('form[id]') && !hui.generatedId(form.id) && declaredNodes('id', form.id).length === 1
+      && !recordKeys(form).length) return form;
+  }
+  function formGapSignature(position, el){
+    var plan = position.replay, anchor = position.artifactAnchor;
+    if (!el?.matches('section,article') || plan.sourceRevision !== artifactSourceRevision
+      || plan.hit || position.presentation || position.containerId || position.semantics
+      || plan.kind === 'point' && (position.anchorId || position.reference)) return;
+    var form = marginForm(el);
+    if (plan.kind === 'element') {
+      if (!form || plan.steps.length || !anchor?.target.text || anchor.sourceMarked || anchor.sourceRevision !== artifactSourceRevision
+        || anchor.owner || anchor.scope || anchor.row || anchor.display || anchor.objectView || anchor.view.choices
+        || anchor.target.selector !== domSelectorFor(el) || declaredNodes('data-comment-anchor', position.anchorId).some(node => node !== el)) return;
+    } else if (!form) {
+      var forms = el.parentElement.querySelectorAll(':scope > :is(section,article) > form[id]:only-child');
+      if (forms.length !== 1 || forms[0].parentElement === el) return;
+      form = marginForm(forms[0].parentElement);
+      if (!form || el.closest('form,table,[role="tabpanel"],[role="grid"],[data-comment-container]')
+        || recordKeys(el).length || owningDisplayPopup(el)
+        || pinRegionElement(position.contentPoint?.region, activeCommentPage()) !== el) return;
+    }
+    if (activeCommentModal() || !position.homePoint?.view || !displayViewMatches(position.homePoint.view)) return;
+    if (plan.steps.some(step => step.action !== 'click' || step.control.tag !== 'button'
+      || !form.contains(displayCandidate(step.control)))) return;
+    var node = displayNode(el);
+    if (node.path !== plan.target.path || node.identity !== plan.target.identity) return;
+    var point = projectCommentElementPoint(el.getBoundingClientRect(), plan.offset);
+    if (!point || displayHitNode(point) !== el) return;
+    var view = displayState(null, true, false, undefined, undefined, form);
+    return view && digestDisplay([plan, displayNode(form), view, form.parentElement === el ? null : commentTargetContent(el)]);
+  }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    var gap = verifiedFormGaps.get(data.commentId || data.id);
+    if (gap && plan.kind === 'element') return formGapSignature(data.position, el) === gap;
     var point = plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
       && { el:el, position:data.position };
     if (plan.sourceRevision !== artifactSourceRevision) {
@@ -426,7 +471,8 @@ export const REPLAY_OBSERVER = String.raw`
       return displayViewMatches(view) && !activeCommentModal();
     }
     return plan.view === displayState(plan.view, !data.position.anchorId)
-      || !el.closest(dropdownSelector) && plan.view === displayState(plan.view, true, true, undefined, point);
+      || !el.closest(dropdownSelector) && plan.view === displayState(plan.view, true, true, undefined, point)
+      || !!gap && formGapSignature(data.position, el) === gap;
   }
   function displayHitNode(point){
     // The marker host covers its own point while the pins are visible.

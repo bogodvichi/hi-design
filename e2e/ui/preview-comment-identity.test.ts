@@ -481,6 +481,62 @@ test('[P1] locating a thread in another panel keeps independent points and hides
   await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['0', '1', '2', '3'] });
 });
 
+test('[P1] form margins and independent gaps survive switching forms without keeping form content', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<div id="layout"></div>', `
+    <style>#layout{display:flex}section{width:360px;height:320px}form{margin-top:70px}</style>
+    <script>
+      function show(register) {
+        document.querySelector('#layout').innerHTML =
+          '<section class="story"><h2>Portal</h2><p>Welcome</p></section>' +
+          '<section class="account"><form id="account"><button type="button" onclick="show(false)">Login</button>' +
+          '<button type="button" onclick="show(true)">Register</button>' +
+          (register ? '<h3>Create account</h3><select id="org"><option>Choose</option><option>Team</option></select>'
+                    : '<h3>Sign in</h3><input type="checkbox" checked>Remember') + '</form></section>';
+      }
+      show(true);
+    </script>`);
+  await render();
+  const margin = await ui.capture('.account', { x: 150, y: 30 });
+  const story = await ui.capture('.story', { x: 150, y: 260 });
+  const heading = await ui.capture('h3');
+  expect([margin, story].map(c => c.position.replay?.kind)).toEqual(['point', 'point']);
+  // Before margin detection the same click saved the whole section's text.
+  const legacy = structuredClone(margin);
+  Object.assign(legacy.position, { x: 372, y: 12, width: 360, height: 320, mx: 150, my: 30 });
+  legacy.position.replay!.kind = 'element';
+  delete legacy.position.contentPoint!.region;
+  legacy.position.anchorId = 'auto_d53cebae45274abf';
+  legacy.selector = '[data-comment-anchor="' + legacy.position.anchorId + '"]';
+  legacy.position.artifactAnchor = {
+    sourceRevision: '100:abcd', view: { hash: '', tabs: [] },
+    target: { tag: 'section', selector: 'body > main:nth-of-type(1) > div:nth-of-type(1) > section:nth-of-type(2)',
+      text: 'LoginRegisterCreate accountChooseTeam' },
+  };
+  legacy.elementId = 'dom:' + legacy.position.artifactAnchor.target.selector;
+  const comments = [margin, story, legacy, heading].map((item, i) => ({ ...item, id: String(i) }));
+  await render();
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.getByText('Login', { exact: true }).click();
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['3'] });
+  for (const gap of comments.slice(0, 3)) {
+    await expect(ui.focus(gap, false, true, false, gap.id)).resolves.toMatchObject({ locationKind: 'exact', hoverPoint: gap.hoverPoint });
+  }
+  const loginMargin = await ui.capture('.account', { x: 180, y: 20 });
+  comments.push({ ...loginMargin, id: 'login' });
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['3'] });
+  await ui.frame.locator('form').evaluate(form => { form.style.marginTop = '0'; });
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['0', '2', '3', 'login'] });
+  await ui.frame.getByText('Register', { exact: true }).click();
+  await ui.frame.locator('#org').selectOption('Team');
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.frame.locator('form').evaluate(form => { form.id = 'other'; });
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: expect.arrayContaining(['0', '1', 'login']) });
+  // The original view still identifies the story without a matching sibling form.
+  await ui.frame.locator('#org').selectOption('Choose');
+  await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: expect.not.arrayContaining(['1']) });
+});
+
 test('[P1] a blank layout point survives changing readings but not an overlay or another region', async ({ page }) => {
   const ui = await preview(page);
   const render = (heading = 'Overview') => ui.render(
