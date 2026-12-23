@@ -6416,7 +6416,7 @@ function meaningfulDomFallbackTarget(el) {
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
       var plan = comment.position.replay;
-      if (!observed.isConnected) return null;
+      if (!observed.isConnected) return verifiedFormGaps.has(focusedCommentDisplay.id) ? displayHit(comment) : null;
       var verified = plan.sourceRevision !== artifactSourceRevision
         ? displayTarget(plan, comment.position) === observed
         : displayNode(observed).identity === plan.target.identity || liveLayoutTarget(comment.position) === observed;
@@ -6440,6 +6440,7 @@ function meaningfulDomFallbackTarget(el) {
       el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector, commentId)
     };
     if (!marker.el && !marker.reason && comment.position.anchorId) {
+      if (comment.position.replay && verifiedFormGaps.has(commentId)) return displayHit(comment);
       var background = inheritedLayoutPoint(comment);
       if (background) return background;
     }
@@ -6662,7 +6663,15 @@ function meaningfulDomFallbackTarget(el) {
     for (var comment of watchedComments) {
       var payload = liveMarkedPayload(comment, page);
       if (!payload) hidden.push(comment.id);
-      else if (targets) targets.push(Object.assign(payload, { commentId:comment.id }));
+      else {
+        var plan = comment.position.replay;
+        if (payload.locationKind === 'exact' && payload.hoverPoint && !verifiedFormGaps.has(comment.id)
+          && (plan?.target.tag === 'section' || plan?.target.tag === 'article')) {
+          var gap = formGapSignature(comment.position, displayHitNode(payload.hoverPoint));
+          if (gap && plan.view === displayState(null, true)) verifiedFormGaps.set(comment.id, gap);
+        }
+        if (targets) targets.push(Object.assign(payload, { commentId:comment.id }));
+      }
     }
     var visibility = JSON.stringify([pageId, hidden]);
     if (focusedCommentDisplay && (!commentViewMatches(focusedCommentDisplay, page)
@@ -7013,6 +7022,7 @@ function meaningfulDomFallbackTarget(el) {
         var updated = watchedCommentsById.get(previous.id);
         if (!updated) pinRegions.delete(previous.elementId);
         if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
+        verifiedFormGaps.delete(previous.id);
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id
           || focusedCommentDisplay?.id === previous.id || focusedTicker?.id === previous.id) clearCommentReveal();
         var removed = previous.position?.anchorId;
@@ -7323,6 +7333,11 @@ function meaningfulDomFallbackTarget(el) {
       && !meaningfulDomFallbackTarget(result.target)
       && (/^path-/.test(result.target.getAttribute('data-od-id') || '')
         || (page && !result.target.hasAttribute('data-od-id')));
+    // A direct hit outside the form belongs to its margin, even when an
+    // older comment projected its automatic marker onto the wrapper.
+    if (commentPickerClick && !buttonOrControl && result?.target === ev.target
+      && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))
+      && marginForm(ev.target)) blankArea = true;
     // A projected ancestor must not take ownership of a layout gap.
     if (commentPickerClick && !buttonOrControl && result && result.target !== ev.target
       && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))) {
