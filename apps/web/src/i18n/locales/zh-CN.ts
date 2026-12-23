@@ -3772,7 +3772,6 @@ export const zhCN: Dict = {
   "designFiles.newDocumentTitle": "新建一份 Markdown 文档",
   "designFiles.empty": "生成的设计会出现在这里",
   "designFiles.syncing": "正在同步文件…",
-  "designFiles.previewChecking": "正在静态检测…",
   "designFiles.refresh": "刷新",
   "designFiles.delete": "删除",
   "designFiles.searchPlaceholder": "搜索文件…",

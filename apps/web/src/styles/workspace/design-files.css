@@ -1149,6 +1149,38 @@ button.df-card-thumb:focus:not(:disabled) {
   max-width: 100%;
   min-width: 0;
 }
+/* Placeholder for a page still waiting on the offline-preview check. It
+   mirrors the real card's box (16:9 thumb + meta) so cards settle into place
+   without shifting the grid when the answers arrive. */
+.df-card--pending {
+  pointer-events: none;
+  box-shadow: none;
+}
+.df-card--pending:hover {
+  box-shadow: none;
+}
+.df-card--pending .df-card-thumb {
+  border-bottom-color: transparent;
+  background: var(--bg-subtle);
+}
+.df-card--pending .df-page-card-meta {
+  justify-content: center;
+}
+.df-card-skeleton-line {
+  display: block;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+}
+.df-card-skeleton-line--name {
+  height: 14px;
+  width: 58%;
+  margin: 2px 0;
+}
+.df-card-skeleton-line--sub {
+  height: 12px;
+  width: 36%;
+  margin: 2px 0;
+}
 .df-card .df-row-menu {
   flex-shrink: 0;
   cursor: pointer;

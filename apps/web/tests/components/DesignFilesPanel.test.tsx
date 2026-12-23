@@ -157,7 +157,7 @@ describe("DesignFilesPanel sections", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the Pages tab mounted with a checking notice while the offline-preview answer is pending", async () => {
+  it("shows a skeleton card per pending page and hides the Pages count until every answer arrives", async () => {
     let answerPreviewStatus!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
       answerPreviewStatus = resolve;
@@ -165,15 +165,17 @@ describe("DesignFilesPanel sections", () => {
     try {
       await renderPanel([file({ name: "page.html" })]);
 
-      expect(screen.getByTestId("design-files-tab-cat:html")).toBeTruthy();
-      expect(screen.getByTestId("design-files-preview-checking")).toBeTruthy();
+      const pagesTab = screen.getByTestId("design-files-tab-cat:html");
+      expect(pagesTab.querySelector("[data-filter-count]")).toBeNull();
+      expect(screen.getByTestId("design-file-skeleton-page.html")).toBeTruthy();
       expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
 
       answerPreviewStatus(Response.json({ status: { "page.html": true } }));
       await flushHtmlPreviewStatus();
 
-      expect(screen.queryByTestId("design-files-preview-checking")).toBeNull();
+      expect(screen.queryByTestId("design-file-skeleton-page.html")).toBeNull();
       expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+      expect(pagesTab.querySelector("[data-filter-count]")?.textContent).toBe("1");
     } finally {
       vi.unstubAllGlobals();
     }

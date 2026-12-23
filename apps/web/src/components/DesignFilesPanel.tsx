@@ -545,8 +545,8 @@ export function DesignFilesPanel({
   const [copiedLocalPath, setCopiedLocalPath] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>(() => navState?.currentDir ?? '');
   // Pages still waiting for the daemon's offline-preview answer. They keep the
-  // Pages tab mounted (with a checking notice) instead of hiding the tab until
-  // the first page passes.
+  // Pages tab mounted and render as skeleton cards in the grid until their
+  // answer arrives, instead of hiding the tab until the first page passes.
   const pendingHtmlPages = useMemo(() => {
     const prefix = currentDir === '' ? '' : `${currentDir}/`;
     return files.filter((file) => file.type !== 'dir'
@@ -616,6 +616,15 @@ export function DesignFilesPanel({
     };
   }, [visibleFiles, folders, currentDir, visibleOutputDirs]);
 
+  // Pages shown in the grid while some answers are still pending: passed
+  // pages plus one skeleton slot per pending page, newest first, so cards
+  // settle into place as the answers arrive.
+  const htmlGridEntries = useMemo(() => {
+    if (pendingHtmlPages.length === 0) return null;
+    const shown = filesAtCurrentDir.filter((file) => fileSection(file) === 'html');
+    return [...shown, ...pendingHtmlPages].sort((a, b) => b.mtime - a.mtime);
+  }, [filesAtCurrentDir, pendingHtmlPages]);
+
   // Group files at the current level into semantic sections, ordered by
   // SECTION_ORDER. Files within a section sort most-recently-modified first.
   const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewService ? 1 : 0);
@@ -684,7 +693,9 @@ export function DesignFilesPanel({
   // when its group has content at the current level, so an empty category
   // simply has no tab.
   const availableTabs = useMemo(() => {
-    const tabs: Array<{ id: string; label: string; count: number }> = [];
+    // The count stays hidden while pages are still being checked: the final
+    // total is only known once every pending page has an answer.
+    const tabs: Array<{ id: string; label: string; count?: number }> = [];
     if (dirsAtCurrentDir.length > 0) {
       tabs.push({
         id: 'folders',
@@ -696,11 +707,13 @@ export function DesignFilesPanel({
       tabs.push({
         id: `cat:${category}`,
         label: sectionLabel(category, t),
-        count: sectionFiles.length + (category === 'html' ? extraPageCount : 0),
+        count: category === 'html' && pendingHtmlPages.length > 0
+          ? undefined
+          : sectionFiles.length + (category === 'html' ? extraPageCount : 0),
       });
     }
     return tabs;
-  }, [extraPageCount, dirsAtCurrentDir, sections, t]);
+  }, [extraPageCount, dirsAtCurrentDir, sections, pendingHtmlPages.length, t]);
   const resolvedTab = useMemo(() => {
     if (activeTab && availableTabs.some((tab) => tab.id === activeTab)) return activeTab;
     const pages = availableTabs.find((tab) => tab.id === 'cat:html');
@@ -1258,6 +1271,27 @@ export function DesignFilesPanel({
             <span className="df-card-name" title={title}>{title}</span>
           </div>
           <span className="df-card-sub">{relativeTime(Date.parse(artifact.updatedAt), t)}</span>
+        </div>
+      </div>
+    );
+  }
+
+  function renderPendingPageCard(f: ProjectFile) {
+    return (
+      <div
+        key={f.name}
+        className="df-card df-card--pending"
+        data-testid={`design-file-skeleton-${f.name}`}
+        aria-hidden="true"
+      >
+        <div className="df-card-thumb">
+          <span className="df-image-skeleton" />
+        </div>
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
+            <span className="df-card-skeleton-line df-card-skeleton-line--name" />
+          </div>
+          <span className="df-card-skeleton-line df-card-skeleton-line--sub" />
         </div>
       </div>
     );
@@ -1821,7 +1855,7 @@ export function DesignFilesPanel({
                       onClick={() => setActiveTab(tab.id)}
                     >
                       {tab.label}
-                      <FilterChipCount>{tab.count}</FilterChipCount>
+                      {tab.count !== undefined ? <FilterChipCount>{tab.count}</FilterChipCount> : null}
                     </FilterChip>
                   ))}
                 </div>
@@ -1846,19 +1880,16 @@ export function DesignFilesPanel({
                   <div className="df-section" key={`cat:${category}`}>
                     {renderSubtypeFilters(category, sectionFiles.length)}
                     {category === 'html' || category === 'sketch' || category === 'video' ? (
-                      <>
-                        {category === 'html' && pendingHtmlPages.length > 0 ? (
-                          <div className="df-inline-notice" role="status" data-testid="design-files-preview-checking">
-                            {t('designFiles.previewChecking')}
-                          </div>
-                        ) : null}
-                        <div className="df-card-grid">
-                          {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
-                          {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
-                          {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
-                          {renderGridSentinel(sectionFiles)}
-                        </div>
-                      </>
+                      <div className="df-card-grid">
+                        {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
+                        {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
+                        {limitGridEntries(htmlGridEntries ?? sectionFiles).map((f) =>
+                          category === 'html' && htmlPreviewStatus[f.name] === null
+                            ? renderPendingPageCard(f)
+                            : renderPreviewCard(f, category),
+                        )}
+                        {renderGridSentinel(htmlGridEntries ?? sectionFiles)}
+                      </div>
                     ) : category === 'image' ? (
                       <div className="df-image-masonry" data-testid="design-files-image-masonry">
                         {limitGridEntries(selectedSubtype?.files ?? sectionFiles).map(renderImageCard)}
