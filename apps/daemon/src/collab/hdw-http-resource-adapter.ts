@@ -1,4 +1,4 @@
-import type { ProjectMetadata } from '@open-design/contracts';
+import { validOverviewPath, workspaceOverviewPreparedHtmlPath, type ProjectMetadata } from '@open-design/contracts';
 // hdw HTTP transport for the publish/pull machinery. Instead of shelling out
 // to `vela resource push/pull/head/remove`, this adapter talks directly to
 // the hdw REST API through the HdwCloudClient. It implements the same
@@ -34,6 +34,13 @@ import { ConcurrencyGate } from './concurrency-gate.js';
 const PUBLISHED_REF = 'published';
 const PROJECT_KIND = 'project';
 
+async function manifestEntry(full: string, path: string): Promise<HdwManifestEntry> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(full)) hash.update(chunk);
+  const st = await stat(full);
+  return { path, digest: hash.digest('hex'), size: st.size, mode: st.mode & 0o777 };
+}
+
 async function collectManifestEntries(
   dir: string,
   relDir = '',
@@ -57,11 +64,7 @@ async function collectManifestEntries(
     }
     if (!entry.isFile()) continue;
     try {
-      const hash = createHash('sha256');
-      for await (const chunk of createReadStream(full)) hash.update(chunk);
-      const digest = hash.digest('hex');
-      const st = await stat(full);
-      out.push({ path: rel, digest, size: st.size, mode: st.mode & 0o777 });
+      out.push(await manifestEntry(full, rel));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw err;
@@ -184,6 +187,18 @@ export function createHdwHttpResourceAdapter(
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
        const entries = await collectManifestEntries(dir);
+       // Keep the private directory excluded from ordinary scans and pulls. Only the
+       // generated companion of an included source page belongs in the HDW manifest.
+       if (prepared?.overviewPreviewPaths?.length) {
+         const generated = new Set(prepared.overviewPreviewPaths);
+         const pages = entries.filter(entry => validOverviewPath(entry.path) && /\.html?$/i.test(entry.path));
+         for (const page of pages) {
+           const preview = workspaceOverviewPreparedHtmlPath(page.path);
+           if (!generated.has(preview)) continue;
+           assertRegularOwnerDestination(dir, preview);
+           entries.push(await manifestEntry(join(dir, preview), preview));
+         }
+       }
        const ownerKey = kind === PROJECT_KIND && !prepared && ownerVersions
          ? ownerContentKey(projectId, resourceId, principal!)
          : null;

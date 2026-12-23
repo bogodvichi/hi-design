@@ -19,12 +19,14 @@ export type FileSection = (typeof SECTION_ORDER)[number];
 
 export type FileDisplayType = FileSection | CodeCategory;
 
-export function fileSection(file: ProjectFile): FileSection {
+type SectionFile = Pick<ProjectFile, 'name' | 'kind'>;
+
+export function fileSection(file: SectionFile): FileSection {
   const type = fileDisplayType(file);
   return isCodeCategory(type) ? 'code' : type;
 }
 
-export function fileDisplayType(file: ProjectFile): FileDisplayType {
+export function fileDisplayType(file: SectionFile): FileDisplayType {
   const category = fileCategory(file);
   switch (category) {
     case 'text':
@@ -39,7 +41,7 @@ export function fileDisplayType(file: ProjectFile): FileDisplayType {
 }
 
 const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
-export function fileCategory(file: ProjectFile): FileCategory {
+export function fileCategory(file: SectionFile): FileCategory {
   const dot = file.name.lastIndexOf('.');
   const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
   if (STYLESHEET_EXTENSIONS.has(ext)) return 'stylesheet';
@@ -63,6 +65,48 @@ const labels = {
   binary: 'designFiles.sectionOther',
 } satisfies Record<FileDisplayType, keyof Dict>;
 
-export function sectionLabel(section: FileDisplayType, t: (key: keyof Dict) => string) {
+type Translate = (key: keyof Dict) => string;
+
+export function sectionLabel(section: FileDisplayType, t: Translate) {
   return t(labels[section]);
+}
+
+const categoryLabels = {
+  ...labels,
+  html: 'designFiles.kindHtml',
+  image: 'designFiles.kindImage',
+  sketch: 'designFiles.kindSketch',
+  text: 'designFiles.kindText',
+  code: 'designFiles.kindCode',
+  pdf: 'designFiles.kindPdf',
+  document: 'designFiles.kindDocument',
+  binary: 'designFiles.kindBinary',
+} satisfies Record<FileCategory, keyof Dict>;
+
+export function categoryLabel(category: FileCategory, t: Translate) {
+  return t(categoryLabels[category]);
+}
+
+const IMAGE_FILTERS = ['raster', 'vector'] as const;
+export type FileSubtype = (typeof IMAGE_FILTERS)[number] | CodeCategory;
+
+export function fileSubtypeGroups<T extends SectionFile>(section: FileSection, files: T[]) {
+  if (section !== 'image' && section !== 'code') return [];
+  const groups = new Map<FileSubtype, T[]>();
+  for (const file of files) {
+    const type = section === 'image'
+      ? (/\.svg$/i.test(file.name) ? 'vector' : 'raster')
+      : fileCategory(file);
+    if (type !== 'vector' && type !== 'raster' && !isCodeCategory(type)) continue;
+    const group = groups.get(type) ?? [];
+    group.push(file);
+    groups.set(type, group);
+  }
+  const order = section === 'image' ? IMAGE_FILTERS : CODE_CATEGORIES;
+  return order.filter(type => groups.has(type)).map(type => ({ type, files: groups.get(type)! }));
+}
+
+export function subtypeLabel(type: FileSubtype, t: Translate) {
+  if (type === 'vector' || type === 'raster') return t(`designFiles.${type}`);
+  return type === 'code' ? t('designFiles.sectionScripts') : categoryLabel(type, t);
 }

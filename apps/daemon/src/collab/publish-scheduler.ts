@@ -17,6 +17,8 @@ import type { ResourceHubPrincipal } from './resource-principal.js';
 /** A platform-prepared, temporary file closure; no source workspace is rewritten. */
 export interface ProjectPublicationFiles {
   dir: string;
+  /** Standalone HTML generated for this publication only, never taken from the working tree. */
+  overviewPreviewPaths?: readonly string[];
   check: () => Promise<void>;
   dispose: () => Promise<void>;
 }

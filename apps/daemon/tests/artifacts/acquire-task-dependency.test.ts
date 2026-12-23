@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { TaskDependencyBinding, TaskDependencySource } from '@open-design/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireTaskDependency } from '../../src/artifacts/acquire-task-dependency.js';
+import { withTaskDependencyRecovery } from '../../src/artifacts/recover-task-dependency.js';
 import type { runVelaResourceCommand } from '../../src/collab/vela-cli-resource-adapter.js';
 import { readProjectFile, resolveProjectFilePath, writeProjectFile } from '../../src/projects.js';
 import { restoreTaskRuntimeArchive, taskRuntimeArchiveManifest, validateTaskRuntimeArchiveDeclaration } from '../../src/artifacts/task-dependency-archive.js';
@@ -126,6 +127,28 @@ it.each(['vela', 'enterprise-git'] as const)('pins the %s stylesheet closure and
   expect(f.bindings[0]).toBe(recovered);
   expect(recovered.digest).toBe(binding.digest);
   expect(() => validateTaskRuntimeArchiveDeclaration(taskRuntimeArchiveManifest({ runtimeDependencies: [recovered] }))).not.toThrow();
+});
+
+it('restores a CSS dependency and its fonts at the original HTML URL after a cold pull', async () => {
+  const f = await fixture();
+  const css = '@font-face { src: url(icons.woff) }';
+  const git = {
+    async materialize(_source: TaskDependencySource, dir: string, files: readonly string[]) {
+      for (const file of files) await writeFile(path.join(dir, file), file === 'hui.css' ? css : 'icons');
+    },
+  };
+  const binding = await acquireTaskDependency({
+    ...f.input, files: ['hui.css'], git,
+    source: { provider: 'enterprise-git', origin: 'https://iris.hikvision.com.cn', repository: 'team/runtime', revision: 'a'.repeat(40) },
+  });
+  await rm(path.join(f.cwd, binding.root), { recursive: true });
+  const name = `${binding.root}/hui.css`;
+  const restored = await withTaskDependencyRecovery({
+    cwd: f.cwd, name, dependencies: f.bindings, currentBindings: f.input.readBindings, access: f.input.access, git,
+  }, () => readFile(path.join(f.cwd, name), 'utf8'));
+  expect(restored).toBe(css);
+  expect(await readFile(path.join(f.cwd, binding.root, 'icons.woff'), 'utf8')).toBe('icons');
+  expect(await f.staged()).toEqual([path.basename(binding.root)]);
 });
 
 it('waits for fresh permission before returning a cached binding and rejects revocation or an authority outage', async () => {
