@@ -6019,6 +6019,7 @@ export const en: Dict = {
   "workspaceOverview.unavailable": "Unavailable",
   "workspaceOverview.sourceUnavailableHint": "The source may have been deleted or moved to another project.",
   "workspaceOverview.previewUnavailable": "Preview unavailable for this file.",
+  "workspaceOverview.preparingPreview": "Preparing preview",
   "workspaceOverview.runtimePreviewUnavailable": "Could not load the dependencies for this page.",
   "workspaceOverview.reviewArchive": "Generate manuscript from the overview",
   'workspaceOverview.reviewPreparing': 'Preparing and submitting the review…',

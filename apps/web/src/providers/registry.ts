@@ -2432,6 +2432,16 @@ export async function fetchProjectPreviewDocument(
   signal?: AbortSignal,
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<(ProjectPreviewBaseScope & { documentUrl: string }) | null> {
+  return (await requestProjectPreviewDocument(projectId, name, signal, workspaceContext)).scope;
+}
+
+/** Only a missing task or file can indicate that a shared preview is still syncing. */
+export async function requestProjectPreviewDocument(
+  projectId: string,
+  name: string,
+  signal?: AbortSignal,
+  workspaceContext?: WorkspaceCollabContext | null,
+) {
   const params = new URLSearchParams({ file: name });
   const requestUrl =
     `/api/projects/${encodeURIComponent(projectId)}/preview-url?${params.toString()}`;
@@ -2441,11 +2451,11 @@ export async function fetchProjectPreviewDocument(
       ...(signal ? { signal } : {}),
       ...(workspaceContext ? { headers: workspaceProjectHeaders(workspaceContext) } : {}),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return { scope: null, missing: response.status === 404 };
     const body = (await response.json()) as ProjectPreviewUrlResponse;
-    return projectPreviewDocumentFromResponse(projectId, body);
+    return { scope: projectPreviewDocumentFromResponse(projectId, body), missing: false };
   } catch {
-    return null;
+    return { scope: null, missing: false };
   }
 }
 
