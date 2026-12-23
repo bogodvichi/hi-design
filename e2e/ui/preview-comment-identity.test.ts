@@ -1467,6 +1467,43 @@ test('[P1] a decorative gradient preserves the image hit without piercing a cont
   }
 });
 
+test('[P1] an image pin survives a transparent gap in a sibling row after reflow', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (top: number) => ui.render(
+    '<section>' + media + '<div class="location">Lot <span>A</span></div></section>',
+    `<style>
+      section {position:relative;isolation:isolate;height:100px}
+      img {position:absolute;z-index:-1;left:200px}
+      .location {display:flex;position:relative;top:${top}px;height:24px}
+    </style>`,
+  );
+  await render(60);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.tag).toBe('img');
+  await render(12);
+  const point = saved.hoverPoint!;
+  expect(await ui.frame.locator('section').evaluate((_, p) =>
+    document.elementsFromPoint(p.x, p.y).slice(0, 2).map(el => el.localName), point)).toEqual(['div', 'img']);
+  expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  await render(12);
+  const picked = ui.receive('od:comment-target');
+  await ui.frame.locator('.location').click({ position: { x: 260, y: 12 }, modifiers: ['Alt'] });
+  expect((await picked).position.artifactAnchor?.target.tag).toBe('img');
+
+  for (const blocker of ['text', 'background', 'button', 'dialog', 'click handler', 'pointer handler']) {
+    await render(12);
+    await ui.frame.locator('.location').evaluate((row, kind) => {
+      if (kind === 'text') row.style.paddingLeft = '250px';
+      if (kind === 'background') row.style.background = 'rgba(0,0,0,.2)';
+      if (kind === 'button' || kind === 'dialog') row.setAttribute('role', kind);
+      if (kind === 'click handler') row.onclick = () => {};
+      if (kind === 'pointer handler') row.onpointerup = () => {};
+    }, blocker);
+    expect((await ui.focus(saved, true)).locationKind, blocker).not.toBe('exact');
+  }
+});
+
 test('[P1] a decorative ticker freezes only the verified repeating text while its comment is open', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(

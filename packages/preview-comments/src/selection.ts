@@ -2491,6 +2491,28 @@ function meaningfulDomFallbackTarget(el) {
         && evidence.target.selector.startsWith(item.identity.selector + ' > ');
     })?.identity;
   }
+  // Keep record numbers, field names and units. Only the clock and measured
+  // values may vary within an otherwise identical local caption.
+  function readingShape(text){
+    return text.replace(/\\d{2}:\\d{2}:\\d{2}/g, 'HH:MM:SS')
+      .replace(/(?<![\\d.-])\\d+(?:\\.\\d+)?(?=[%°])|(?<![\\d.-])\\d+\\.\\d+(?=\\s+\\p{L})/gu, '#');
+  }
+  function liveDefinitionValue(evidence){
+    var target = evidence.target;
+    if (target.tag !== 'dd' || !target.text || target.textHash || evidence.objectView
+      || evidence.sourceRevision !== artifactSourceRevision || !unscopedContext(evidence)) return null;
+    var value = queryCommentElement(target.selector);
+    var term = value?.previousElementSibling;
+    if (term?.localName !== 'dt' || !value.closest('dl') || !commentElementRendered(value)) return null;
+    var text = commentTargetContent(value);
+    if (readingShape(text) !== readingShape(target.text)
+      || resolveCommentFingerprint({ ...target, text:text }) !== value) return null;
+    // The value is volatile. Require a unique term and the original term/value pair.
+    var label = commentTargetContent(term);
+    var pair = legacyObjectReferences.get(evidence)[0].identity;
+    return label && pair.selector === domSelectorFor(value.parentElement) && pair.text === label + target.text
+      && uniqueScopeTarget(document, { tag:'dt', text:label }) === term ? value : null;
+  }
   function matchesObjectView(evidence, subject){
     var entry = currentObjectEntry();
     if (!evidence) return !entry;
@@ -2502,12 +2524,25 @@ function meaningfulDomFallbackTarget(el) {
       if (!outer) return true;
       var context = resolveCommentFingerprint(outer);
       if (context?.contains(subject)) return true;
-      // Dynamic lists can change their ancestor text while a stable input
-      // remains in the same view. The target fingerprint is the stronger
-      // identity for these unowned form controls on the same source revision.
-      return evidence.sourceRevision === artifactSourceRevision
-        && ['input', 'textarea', 'select'].includes(evidence.target?.tag)
-        && resolveCommentFingerprint(evidence.target) === subject;
+      if (!subject || evidence.sourceRevision !== artifactSourceRevision) return false;
+      // Dynamic lists can change around a stable form control.
+      if (['input', 'textarea', 'select'].includes(evidence.target.tag)) {
+        return resolveCommentFingerprint(evidence.target) === subject;
+      }
+      // A live update outside the target's section changes the page fingerprint.
+      // Verify the entire local section, including its record caption.
+      var scope = scopeElement(outer);
+      if (!scope?.contains(subject) || !matchesAttributes(scope, outer)) return false;
+      var region = subject.parentElement?.closest('section,article,[role="region"]');
+      var selector = region && domSelectorFor(region);
+      var local = region ? legacyObjectReferences.get(evidence).find(function(item){
+        return item.identity.selector === selector;
+      })?.identity : outer;
+      if (!local?.text || local.text === evidence.target.text) return false;
+      var node = region || scope;
+      var text = commentTargetText(node);
+      return readingShape(local.text) === readingShape(text)
+        && resolveCommentFingerprint({ ...local, text:text }) === node;
     }
     var caption = entry ? objectCaption(entry) : resolveCommentFingerprint(saved.caption);
     if (!caption || !commentElementRendered(caption)) return false;
@@ -4522,6 +4557,7 @@ function meaningfulDomFallbackTarget(el) {
       return group && uniqueScopeTarget(group, evidence.target);
     }
     var el = resolveCommentFingerprint(evidence.target);
+    if (!el) return liveDefinitionValue(evidence);
     if (!commentElementRendered(el)) return null;
     if (!evidence.target.key && uniqueScopeTarget(document, evidence.target) !== el) return null;
     return el;
@@ -4952,19 +4988,39 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { el:element };
   }
-  // A gradient pseudo-element reports its parent as the hit. Only accept the
-  // image directly beneath it when the picker still selects that same image.
+  // A block can span an image even when its text ends well before the hit.
+  // Check the rendered fragments, not the bounding box of the whole row.
+  function imageThroughLayoutGap(image, hit, point){
+    if (image?.localName !== 'img' || hit?.parentElement !== image.parentElement
+      || !hit.matches('div, span, p') || hit.closest(displayTriggerSelector + ', ' + displayPopupSelector
+      + ', [tabindex], [draggable="true"]') || hit.hasAttribute('role') || commentPointer.controlAt(hit)
+      || hit.onclick || hit.ondblclick || hit.onpointerdown || hit.onpointerup
+      || hit.onmousedown || hit.onmouseup || hit.ontouchstart || hit.ontouchend) return false;
+    var style = getComputedStyle(hit);
+    if (style.position === 'fixed' || style.position === 'sticky'
+      || style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none'
+      || style.boxShadow !== 'none' || style.textShadow !== 'none' || style.filter !== 'none'
+      || style.backdropFilter !== 'none' || style.borderWidth !== '0px'
+      || getComputedStyle(hit, '::before').content !== 'none' || getComputedStyle(hit, '::after').content !== 'none') return false;
+    var contents = document.createRange();
+    contents.selectNodeContents(hit);
+    return !Array.from(contents.getClientRects()).some(function(rect){
+      return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
+    });
+  }
   function imageUnderDecoration(element, hit, point){
-    if (element.localName !== 'img' || hit !== element.parentElement || !hit || hit.onclick
-      || hit.closest(${JSON.stringify(COMMENT_ACTION_SELECTOR)} + ', [tabindex], dialog, [role="dialog"], [aria-modal="true"]')) return false;
+    if (element.localName !== 'img' || !hit || hit === element || !document.elementsFromPoint) return false;
+    var stack = document.elementsFromPoint(point.x, point.y).filter(node => !pinLayer.ownsHost(node));
+    if (stack[0] !== hit || stack[1] !== element) return false;
+    if (hit !== element.parentElement) return imageThroughLayoutGap(element, hit, point);
+    // A gradient pseudo-element reports its parent as the hit.
+    if (hit.onclick || hit.closest(${JSON.stringify(COMMENT_ACTION_SELECTOR)} + ', [tabindex], dialog, [role="dialog"], [aria-modal="true"]')) return false;
     var overlay = ['::before', '::after'].some(function(pseudo){
       var style = getComputedStyle(hit, pseudo);
       return style.content === '""' && style.position === 'absolute' && style.pointerEvents !== 'none'
         && style.backgroundImage.includes('gradient(');
     });
-    if (!overlay) return false;
-    var stack = document.elementsFromPoint(point.x, point.y).filter(node => !pinLayer.ownsHost(node));
-    return stack[1] === element && closestTarget({ target:hit, clientX:point.x, clientY:point.y })?.target === element;
+    return overlay && closestTarget({ target:hit, clientX:point.x, clientY:point.y })?.target === element;
   }
   function declaredViewportPoint(element, preferred, onClipped){
     var bounds = element?.getBoundingClientRect();
@@ -6485,6 +6541,8 @@ function meaningfulDomFallbackTarget(el) {
         document.elementsFromPoint
       ) {
         var stack = document.elementsFromPoint(event.clientX, event.clientY);
+        if (commentPickerActive() && stack[0] === event.target
+          && imageThroughLayoutGap(stack[1], stack[0], { x:event.clientX, y:event.clientY })) return [stack[1]];
         for (var s = 0; s < stack.length; s++) push(stack[s]);
       } else if (
         event &&

@@ -220,6 +220,8 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       '<button id="action">' + 'x'.repeat(160) + 'Cancel</button>'],
     ['parent of a linked detail', order('a', details('line')), order('b', details('line'))],
     ['parent of a table', order('a', table), order('b', table)],
+    ['enclosing editor', '<div id="north"><section><h2>Details</h2>' + pay + '</section></div>',
+      '<div id="south"><section><h2>Details</h2>' + pay + '</section></div>'],
     ['linked table', details('a', table), details('b', table)],
     ['unverified row', '<button id="action">Pay</button>', '<div role="row"><button id="action">Pay</button></div>'],
     ['cell label', '<table><tr data-row-key="fee"><td aria-label="Paid" id="action">7</td></tr></table>',
@@ -550,6 +552,74 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       } }));
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: true });
     } finally { original.win.close(); replay.win.close(); }
+  });
+
+  it('keeps a saved label pinned while another section updates, but rejects a different record', async () => {
+    const html = '<div id="app"><section><time>00:42:27</time></section>'
+      + '<section><h2>B2-086</h2><dl><dt>Parking lot</dt><dd>Central</dd></dl>'
+      + '<p>' + 'Details '.repeat(24) + '</p></section></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['#app', 'section:last-child', 'dl', 'dt'], html);
+    try {
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      win.document.querySelector('dt')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.anchorId).toBeDefined();
+      const comment = { id: 'lot', position };
+      send({ type: 'od:comment-watch-anchors', targetScope: 'watched', comments: [comment] });
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+      parentPostMessage.mockClear();
+      win.document.querySelector('time')!.textContent = '00:42:28';
+      const updates = await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+      expect(updates.at(-1)?.targets).toContainEqual(expect.objectContaining({
+        commentId: 'lot', locationKind: 'exact', text: 'Parking lot',
+      }));
+      win.document.querySelector('p')!.append('Changed');
+      send({ type: 'od:comment-focus', requestId: 'truncated', position, readOnly: true });
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1)).toMatchObject({ hidden: true });
+      win.document.querySelector('p')!.lastChild!.remove();
+      win.document.querySelector('h2')!.textContent = 'B2-087';
+      send({ type: 'od:comment-focus', requestId: 'other', position, readOnly: true });
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1)).toMatchObject({ hidden: true });
+    } finally { win.close(); }
+  });
+
+  it.each(['img', 'dd'])('keeps a saved %s pinned across live readings in the same section', target => {
+    const html = '<section><img alt="Charger"><h2>B2-086</h2><time>00:42:27</time>'
+      + '<dl><div><dt>Power</dt><dd id="reading">40.45 kW</dd></div></dl></section>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['section', 'img', 'dl', 'div', 'dt', 'dd'], html);
+    try {
+      win.document.querySelector(target)!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.anchorId).toBeDefined();
+      const locate = (requestId: string) => {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId, position, readOnly: true,
+        } }));
+        return postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1);
+      };
+      win.document.querySelector('time')!.textContent = '00:42:28';
+      win.document.querySelector('dd')!.textContent = '41.04 kW';
+      expect(locate('updated')).toMatchObject({ locationKind: 'exact' });
+      if (target === 'dd') {
+        const duplicate = win.document.createElement('dd');
+        duplicate.id = 'reading';
+        win.document.body.append(duplicate);
+        expect(locate('duplicate')).toMatchObject({ hidden: true });
+        duplicate.remove();
+      }
+      win.document.querySelector('dd')!.textContent = '41.04 kWh';
+      expect(locate('unit')).toMatchObject({ hidden: true });
+      win.document.querySelector('dd')!.textContent = '41.04 kW';
+      win.document.querySelector('dt')!.textContent = 'Capacity';
+      expect(locate('renamed')).toMatchObject({ hidden: true });
+      win.document.querySelector('dt')!.textContent = 'Power';
+      win.document.querySelector('h2')!.textContent = 'B2-087';
+      expect(locate('other')).toMatchObject({ hidden: true });
+    } finally { win.close(); }
   });
 
   it('keeps an input comment exact when dynamic list text changes in its ancestor', async () => {
