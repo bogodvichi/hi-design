@@ -9,6 +9,7 @@ import gitContextStyles from './design-files/GitContextPage.module.css';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
@@ -1306,27 +1307,29 @@ export function DesignFilesPanel({
     const openLabel = url ? `${t('designFiles.previewOpen')} ${url}` : title;
     const coverUrl = localProjectCoverUrl(projectId);
     const fallback = projectFallbackVisual(projectId, projectName || title);
-    const thumb = (
-      <>
-        <ImageProjectCover
-          key={coverUrl}
-          src={coverUrl}
-          imgClassName="df-preview-service-cover"
-          glyphClassName="df-preview-service-fallback"
-          glyphStyle={fallback.style}
-          initial={fallback.initial}
-          diagnostic={title}
-        />
-        {/* A start or restart remounts the frame, so the card reloads itself. */}
-        {url ? (
-          <PreviewServiceFrame
-            key={`${service.instanceKey}|${url}`}
-            url={url}
-            onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
-          />
-        ) : null}
-      </>
+    const cover = (
+      <ImageProjectCover
+        key={coverUrl}
+        src={coverUrl}
+        imgClassName="df-preview-service-cover"
+        glyphClassName="df-preview-service-fallback"
+        glyphStyle={fallback.style}
+        initial={fallback.initial}
+        diagnostic={title}
+      />
     );
+    // While the service runs, the cover position shimmers until the live
+    // frame has loaded; the project cover only stands in for a stopped
+    // service or a frame that failed to load. A start or restart remounts
+    // the frame, so the card reloads itself.
+    const thumb = url ? (
+      <PreviewServiceFrame
+        key={`${service.instanceKey}|${url}`}
+        url={url}
+        onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
+        fallback={cover}
+      />
+    ) : cover;
     return (
       <div className="df-card df-card--preview-service" data-testid="design-files-preview-service-card">
         {url ? (
@@ -2241,11 +2244,20 @@ function LivePageThumbnail({ url }: { url: string }) {
  * visible until the frame reports its first load, and a frame that cannot
  * load is dropped so the cover keeps standing in for it.
  */
-function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => void }) {
+function PreviewServiceFrame({
+  url,
+  onReady,
+  fallback,
+}: {
+  url: string;
+  onReady?: () => void;
+  /** Shown in the cover position when the frame fails to load. */
+  fallback?: ReactNode;
+}) {
   const { hostRef, scale } = usePageThumbnailScale();
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (failed) return null;
+  if (failed) return <>{fallback ?? null}</>;
   return (
     <div ref={hostRef} className="df-thumb-scale-host" aria-hidden>
       <iframe
@@ -2269,8 +2281,12 @@ function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => vo
           // worth capturing for this service instance.
           onReady?.();
         }}
-        onError={() => setFailed(true)}
+        // React only attaches a direct `error` listener to img/link, and a
+        // non-bubbling iframe `error` never reaches the bubble-phase handler,
+        // so the capture-phase handler is the one that actually fires.
+        onErrorCapture={() => setFailed(true)}
       />
+      {ready ? null : <span className="df-image-skeleton" aria-hidden />}
     </div>
   );
 }
