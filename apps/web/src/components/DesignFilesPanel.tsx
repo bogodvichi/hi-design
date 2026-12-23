@@ -42,7 +42,7 @@ import {
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
-import { isProjectHtmlFile } from './project-file-html';
+import { isHiddenSourceHtmlPath, isProjectHtmlFile } from './project-file-html';
 import {
   buildArtifactOutputVisibility,
   isHiddenArtifactOutputDir,
@@ -544,6 +544,17 @@ export function DesignFilesPanel({
   const [renaming, setRenaming] = useState<{ name: string; draft: string; saving: boolean } | null>(null);
   const [copiedLocalPath, setCopiedLocalPath] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>(() => navState?.currentDir ?? '');
+  // Pages still waiting for the daemon's offline-preview answer. They keep the
+  // Pages tab mounted (with a checking notice) instead of hiding the tab until
+  // the first page passes.
+  const pendingHtmlPages = useMemo(() => {
+    const prefix = currentDir === '' ? '' : `${currentDir}/`;
+    return files.filter((file) => file.type !== 'dir'
+      && isProjectHtmlFile(file)
+      && !isHiddenSourceHtmlPath(file.name)
+      && file.name.startsWith(prefix)
+      && htmlPreviewStatus[file.name] === null);
+  }, [files, currentDir, htmlPreviewStatus]);
 
   // Output directories only ever surface deliverable pages: non-HTML files
   // under them stay hidden, and a directory without any HTML beneath it is
@@ -610,7 +621,7 @@ export function DesignFilesPanel({
   const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewService ? 1 : 0);
   const sections = useMemo(() => {
     const grouped = new Map<FileSection, ProjectFile[]>();
-    if (extraPageCount) grouped.set('html', []);
+    if (extraPageCount || pendingHtmlPages.length > 0) grouped.set('html', []);
     for (const f of filesAtCurrentDir) {
       const category = fileSection(f);
       const bucket = grouped.get(category) ?? [];
@@ -623,7 +634,7 @@ export function DesignFilesPanel({
     return SECTION_ORDER.filter((category) => grouped.has(category)).map(
       (category) => [category, grouped.get(category)!] as const,
     );
-  }, [filesAtCurrentDir, extraPageCount]);
+  }, [filesAtCurrentDir, extraPageCount, pendingHtmlPages.length]);
 
   // Active category tab (null = default). Declared before the reset effect
   // below that clears it on directory change.
@@ -1835,12 +1846,19 @@ export function DesignFilesPanel({
                   <div className="df-section" key={`cat:${category}`}>
                     {renderSubtypeFilters(category, sectionFiles.length)}
                     {category === 'html' || category === 'sketch' || category === 'video' ? (
-                      <div className="df-card-grid">
-                        {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
-                        {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
-                        {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
-                        {renderGridSentinel(sectionFiles)}
-                      </div>
+                      <>
+                        {category === 'html' && pendingHtmlPages.length > 0 ? (
+                          <div className="df-inline-notice" role="status" data-testid="design-files-preview-checking">
+                            {t('designFiles.previewChecking')}
+                          </div>
+                        ) : null}
+                        <div className="df-card-grid">
+                          {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
+                          {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
+                          {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
+                          {renderGridSentinel(sectionFiles)}
+                        </div>
+                      </>
                     ) : category === 'image' ? (
                       <div className="df-image-masonry" data-testid="design-files-image-masonry">
                         {limitGridEntries(selectedSubtype?.files ?? sectionFiles).map(renderImageCard)}

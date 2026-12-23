@@ -3630,6 +3630,7 @@ export const en: Dict = {
   'designFiles.newDocumentTitle': 'Create a new Markdown document',
   'designFiles.empty': 'Creations will appear here',
   'designFiles.syncing': 'Syncing files…',
+  'designFiles.previewChecking': 'Checking offline preview…',
   'designFiles.refresh': 'Refresh',
   'designFiles.delete': 'Delete',
   'designFiles.searchPlaceholder': 'Search files…',

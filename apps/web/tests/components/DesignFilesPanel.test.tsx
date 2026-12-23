@@ -157,6 +157,28 @@ describe("DesignFilesPanel sections", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the Pages tab mounted with a checking notice while the offline-preview answer is pending", async () => {
+    let answerPreviewStatus!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      answerPreviewStatus = resolve;
+    })));
+    try {
+      await renderPanel([file({ name: "page.html" })]);
+
+      expect(screen.getByTestId("design-files-tab-cat:html")).toBeTruthy();
+      expect(screen.getByTestId("design-files-preview-checking")).toBeTruthy();
+      expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
+
+      answerPreviewStatus(Response.json({ status: { "page.html": true } }));
+      await flushHtmlPreviewStatus();
+
+      expect(screen.queryByTestId("design-files-preview-checking")).toBeNull();
+      expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows business files through the existing categories without resource-management controls", async () => {
     await renderPanel([
       file({ name: 'app/index.html' }),

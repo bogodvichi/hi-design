@@ -4448,6 +4448,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.newDocumentTitle': string;
   'designFiles.empty': string;
   'designFiles.syncing': string;
+  'designFiles.previewChecking': string;
   'designFiles.refresh': string;
   'designFiles.delete': string;
   'designFiles.searchPlaceholder': string;
