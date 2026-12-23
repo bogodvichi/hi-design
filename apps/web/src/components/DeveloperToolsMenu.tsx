@@ -236,8 +236,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const prepares = action.action === 'prompt-preview' || action.action === 'prompt-build';
     if (!controller || controller.signal.aborted || busy[kind] || props.disabled) return;
     // One preparation at a time: chat stays locked until the prompt has been
-    // handed to the agent, so a second preparation must not overtake it.
-    if (releasePreparation.current) return;
+    // handed to the agent, so a second preparation must not overtake it. A
+    // preview start the daemon can serve without the agent never locks the
+    // chat, but its request still counts as busy so nothing else starts.
+    if (releasePreparation.current || busy.preview || busy.build) return;
     agentPreview.current = null;
     setBusy(value => kind === 'build' ? { ...value, build: true } : { ...value, preview: action.action });
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
@@ -251,19 +253,25 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     let unlock: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    const lockChat = () => {
+      if (releasePreparation.current) return;
+      const release = props.onPrepare?.(kind);
+      unlock = () => {
+        if (releasePreparation.current !== unlock) return;
+        releasePreparation.current = null;
+        release?.();
+        setPreparingKind(null);
+      };
+      releasePreparation.current = unlock;
+      setPreparingKind(kind);
+    };
     try {
-      if (prepares) {
-        const release = props.onPrepare?.(kind);
-        unlock = () => {
-          if (releasePreparation.current !== unlock) return;
-          releasePreparation.current = null;
-          release?.();
-          setPreparingKind(null);
-        };
-        releasePreparation.current = unlock;
-        setPreparingKind(kind);
-        timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
-      }
+      // A compile prompt is always handed to the agent, so the chat locks from
+      // the click. Starting the preview only needs the agent when the daemon
+      // has no launch configuration yet (the first start); later starts run
+      // directly and keep the chat free, so that lock waits for the prompt.
+      if (prepares && action.action === 'prompt-build') lockChat();
+      if (prepares) timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
       clearTimeout(timer);
       if (controller.signal.aborted) return;
@@ -276,6 +284,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           return;
         }
         pending.current.set(kind, { since: Date.now(), generation: result.status.preview.generation, buildId: result.status.build?.id });
+        if (kind === 'preview') lockChat();
         if (kind === 'preview') setPreparingPreview(true);
         const outcome = await props.onPrompt(result.prompt, kind);
         if (!controller.signal.aborted && outcome === 'restore-draft') {

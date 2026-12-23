@@ -151,6 +151,8 @@ it('closes an open menu when detection starts', async () => {
 
 it('serializes preparations so a second prompt cannot overtake the first', async () => {
   state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  let finishHandoff!: () => void;
+  onPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { finishHandoff = resolve; }));
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
   const trigger = screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement;
@@ -160,14 +162,22 @@ it('serializes preparations so a second prompt cannot overtake the first', async
   menu();
   const start = screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement;
   expect(start.disabled).toBe(true);
-  expect(start.title).toBe('Preparing to start the preview service...');
+  // The daemon has not answered yet, so it is unknown whether the agent is needed:
+  // the request is in flight but the chat is still free.
+  expect(start.title).not.toContain('Preparing');
   const compile = screen.getByRole('menuitem', { name: /^Start compilation/ });
+  expect(compile).toBeEnabled();
+  await settle();
+  // The daemon needs the agent: the chat locks only now, until the prompt is handed over.
+  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
   expect(compile).toBeDisabled();
+  expect(compile.title).toBe('Preparing to start the preview service...');
   fireEvent.click(compile);
   expect(requestDeveloperTools).not.toHaveBeenCalledWith('task', 'conversation', undefined,
     { action: 'prompt-build' }, expect.any(AbortSignal));
+  await act(async () => { finishHandoff(); });
   await settle();
-  expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview');
   expect(compile).toBeEnabled();
   fireEvent.click(compile);
   await settle();
@@ -513,59 +523,88 @@ describe('chat lock around a preparation', () => {
     return (value: DeveloperToolsResponse) => settle(value);
   };
 
-  it('locks before the request and releases only once the prompt reaches the agent', async () => {
+  it('locks the chat before a compile request and releases only once the prompt reaches the agent', async () => {
     capable();
     const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
     const answer = hang();
     let finishHandoff!: () => void;
     onPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { finishHandoff = resolve; }));
-    viewWithLock(() => release); await settle(); menu();
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'prompt-build' }, expect.any(AbortSignal));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('build');
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-build' }); });
+    expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { finishHandoff(); });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the chat free when the daemon starts the preview itself', async () => {
+    capable();
+    const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => ({
+      status: action
+        ? { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } }
+        : structuredClone(state),
+    }));
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+    expect(onPrompt).not.toHaveBeenCalled();
+    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
+    expect(onPrepare).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('locks the chat only once the preview start turns out to need the agent', async () => {
+    capable();
+    const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
+    const answer = hang();
+    let finishHandoff!: () => void;
+    onPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { finishHandoff = resolve; }));
+    viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
       { action: 'prompt-preview' }, expect.any(AbortSignal));
-    expect(release).not.toHaveBeenCalled();
+    expect(onPrepare).not.toHaveBeenCalled();
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('preview');
     expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
     expect(release).not.toHaveBeenCalled();
     await act(async () => { finishHandoff(); });
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('releases the lock when preparation ends without a prompt', async () => {
-    capable();
-    const release = vi.fn();
-    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => ({
-      status: action
-        ? { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } }
-        : structuredClone(state),
-    }));
-    viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
-    expect(onPrompt).not.toHaveBeenCalled();
-    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
-    expect(release).toHaveBeenCalledOnce();
-  });
-
   it('releases the lock when the agent restores the draft', async () => {
     capable();
     const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
     onPrompt.mockResolvedValueOnce('restore-draft');
-    viewWithLock(() => release); await settle(); menu();
+    viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
     expect(onPrompt).toHaveBeenCalledOnce();
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('preview');
     expect(release).toHaveBeenCalledOnce();
   });
 
   it('aborts a preparation that never answers so no late prompt reaches the agent', async () => {
     capable();
     const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
     const answer = hang();
-    viewWithLock(() => release); await settle(); menu();
+    viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(PREPARATION_TIMEOUT_MS - 1); });
-    expect(release).not.toHaveBeenCalled();
+    expect(onPrepare).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(release).toHaveBeenCalledOnce();
+    // The daemon never asked for the agent, so nothing was locked and nothing is left to release.
+    expect(onPrepare).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith('Preparation has not completed. Check the conversation before trying again.');
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
     expect(onPrompt).not.toHaveBeenCalled();
@@ -574,9 +613,11 @@ describe('chat lock around a preparation', () => {
   it('releases the lock when the conversation changes mid-preparation', async () => {
     capable();
     const release = vi.fn();
+    const onPrepare = vi.fn(() => release);
     hang();
-    const mounted = viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    const mounted = viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith('build');
     mounted.unmount();
     await settle();
     expect(release).toHaveBeenCalledOnce();
