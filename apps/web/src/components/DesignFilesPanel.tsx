@@ -9,6 +9,7 @@ import gitContextStyles from './design-files/GitContextPage.module.css';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
@@ -180,6 +181,9 @@ function truncatePageCardName(name: string): string {
 // HTML files in one section — rendering them all at once froze the client.
 const GRID_RENDER_BATCH = 48;
 const HTML_PREVIEW_STATUS_TIMEOUT_MS = 8000;
+// An iframe that never reports (blocked or unreachable) must not keep its
+// cover skeleton shimmering forever; give up and show whatever is there.
+const HTML_COVER_SKELETON_TIMEOUT_MS = 8000;
 
 type FileSystemEntryWithReader = FileSystemEntry & {
   createReader?: () => FileSystemDirectoryReader;
@@ -545,8 +549,8 @@ export function DesignFilesPanel({
   const [copiedLocalPath, setCopiedLocalPath] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>(() => navState?.currentDir ?? '');
   // Pages still waiting for the daemon's offline-preview answer. They keep the
-  // Pages tab mounted (with a checking notice) instead of hiding the tab until
-  // the first page passes.
+  // Pages tab mounted and render as skeleton cards in the grid until their
+  // answer arrives, instead of hiding the tab until the first page passes.
   const pendingHtmlPages = useMemo(() => {
     const prefix = currentDir === '' ? '' : `${currentDir}/`;
     return files.filter((file) => file.type !== 'dir'
@@ -616,6 +620,15 @@ export function DesignFilesPanel({
     };
   }, [visibleFiles, folders, currentDir, visibleOutputDirs]);
 
+  // Pages shown in the grid while some answers are still pending: passed
+  // pages plus one skeleton slot per pending page, newest first, so cards
+  // settle into place as the answers arrive.
+  const htmlGridEntries = useMemo(() => {
+    if (pendingHtmlPages.length === 0) return null;
+    const shown = filesAtCurrentDir.filter((file) => fileSection(file) === 'html');
+    return [...shown, ...pendingHtmlPages].sort((a, b) => b.mtime - a.mtime);
+  }, [filesAtCurrentDir, pendingHtmlPages]);
+
   // Group files at the current level into semantic sections, ordered by
   // SECTION_ORDER. Files within a section sort most-recently-modified first.
   const extraPageCount = currentDir ? 0 : liveArtifacts.length + (previewService ? 1 : 0);
@@ -684,7 +697,9 @@ export function DesignFilesPanel({
   // when its group has content at the current level, so an empty category
   // simply has no tab.
   const availableTabs = useMemo(() => {
-    const tabs: Array<{ id: string; label: string; count: number }> = [];
+    // The count stays hidden while pages are still being checked: the final
+    // total is only known once every pending page has an answer.
+    const tabs: Array<{ id: string; label: string; count?: number }> = [];
     if (dirsAtCurrentDir.length > 0) {
       tabs.push({
         id: 'folders',
@@ -696,11 +711,13 @@ export function DesignFilesPanel({
       tabs.push({
         id: `cat:${category}`,
         label: sectionLabel(category, t),
-        count: sectionFiles.length + (category === 'html' ? extraPageCount : 0),
+        count: category === 'html' && pendingHtmlPages.length > 0
+          ? undefined
+          : sectionFiles.length + (category === 'html' ? extraPageCount : 0),
       });
     }
     return tabs;
-  }, [extraPageCount, dirsAtCurrentDir, sections, t]);
+  }, [extraPageCount, dirsAtCurrentDir, sections, pendingHtmlPages.length, t]);
   const resolvedTab = useMemo(() => {
     if (activeTab && availableTabs.some((tab) => tab.id === activeTab)) return activeTab;
     const pages = availableTabs.find((tab) => tab.id === 'cat:html');
@@ -1263,33 +1280,56 @@ export function DesignFilesPanel({
     );
   }
 
+  function renderPendingPageCard(f: ProjectFile) {
+    return (
+      <div
+        key={f.name}
+        className="df-card df-card--pending"
+        data-testid={`design-file-skeleton-${f.name}`}
+        aria-hidden="true"
+      >
+        <div className="df-card-thumb">
+          <span className="df-image-skeleton" />
+        </div>
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
+            <span className="df-card-skeleton-line df-card-skeleton-line--name" />
+          </div>
+          <span className="df-card-skeleton-line df-card-skeleton-line--sub" />
+        </div>
+      </div>
+    );
+  }
+
   function renderPreviewServiceCard(service: PreviewServiceCardState) {
     const url = service.url;
     const title = t('designFiles.previewServiceTitle');
     const openLabel = url ? `${t('designFiles.previewOpen')} ${url}` : title;
     const coverUrl = localProjectCoverUrl(projectId);
     const fallback = projectFallbackVisual(projectId, projectName || title);
-    const thumb = (
-      <>
-        <ImageProjectCover
-          key={coverUrl}
-          src={coverUrl}
-          imgClassName="df-preview-service-cover"
-          glyphClassName="df-preview-service-fallback"
-          glyphStyle={fallback.style}
-          initial={fallback.initial}
-          diagnostic={title}
-        />
-        {/* A start or restart remounts the frame, so the card reloads itself. */}
-        {url ? (
-          <PreviewServiceFrame
-            key={`${service.instanceKey}|${url}`}
-            url={url}
-            onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
-          />
-        ) : null}
-      </>
+    const cover = (
+      <ImageProjectCover
+        key={coverUrl}
+        src={coverUrl}
+        imgClassName="df-preview-service-cover"
+        glyphClassName="df-preview-service-fallback"
+        glyphStyle={fallback.style}
+        initial={fallback.initial}
+        diagnostic={title}
+      />
     );
+    // While the service runs, the cover position shimmers until the live
+    // frame has loaded; the project cover only stands in for a stopped
+    // service or a frame that failed to load. A start or restart remounts
+    // the frame, so the card reloads itself.
+    const thumb = url ? (
+      <PreviewServiceFrame
+        key={`${service.instanceKey}|${url}`}
+        url={url}
+        onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
+        fallback={cover}
+      />
+    ) : cover;
     return (
       <div className="df-card df-card--preview-service" data-testid="design-files-preview-service-card">
         {url ? (
@@ -1821,7 +1861,7 @@ export function DesignFilesPanel({
                       onClick={() => setActiveTab(tab.id)}
                     >
                       {tab.label}
-                      <FilterChipCount>{tab.count}</FilterChipCount>
+                      {tab.count !== undefined ? <FilterChipCount>{tab.count}</FilterChipCount> : null}
                     </FilterChip>
                   ))}
                 </div>
@@ -1846,19 +1886,16 @@ export function DesignFilesPanel({
                   <div className="df-section" key={`cat:${category}`}>
                     {renderSubtypeFilters(category, sectionFiles.length)}
                     {category === 'html' || category === 'sketch' || category === 'video' ? (
-                      <>
-                        {category === 'html' && pendingHtmlPages.length > 0 ? (
-                          <div className="df-inline-notice" role="status" data-testid="design-files-preview-checking">
-                            {t('designFiles.previewChecking')}
-                          </div>
-                        ) : null}
-                        <div className="df-card-grid">
-                          {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
-                          {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
-                          {limitGridEntries(sectionFiles).map((f) => renderPreviewCard(f, category))}
-                          {renderGridSentinel(sectionFiles)}
-                        </div>
-                      </>
+                      <div className="df-card-grid">
+                        {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
+                        {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
+                        {limitGridEntries(htmlGridEntries ?? sectionFiles).map((f) =>
+                          category === 'html' && htmlPreviewStatus[f.name] === null
+                            ? renderPendingPageCard(f)
+                            : renderPreviewCard(f, category),
+                        )}
+                        {renderGridSentinel(htmlGridEntries ?? sectionFiles)}
+                      </div>
                     ) : category === 'image' ? (
                       <div className="df-image-masonry" data-testid="design-files-image-masonry">
                         {limitGridEntries(selectedSubtype?.files ?? sectionFiles).map(renderImageCard)}
@@ -2051,14 +2088,26 @@ function HtmlCardThumbnail({
         `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
       )
     : undefined;
+  // The cover shimmers like an image thumbnail until the iframe has loaded;
+  // the answer is keyed by src so a rebuilt page (new mtime) waits again.
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const waiting = Boolean(src) && loadedSrc !== src;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setLoadedSrc(src ?? null), HTML_COVER_SKELETON_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, src]);
 
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       <iframe
+        className="df-html-card-frame"
+        data-ready={waiting ? undefined : 'true'}
         title={file.name}
         src={src}
         sandbox="allow-scripts allow-downloads"
         loading="lazy"
+        onLoad={() => setLoadedSrc(src ?? null)}
         style={{
           width: PAGE_THUMB_LAYOUT_WIDTH,
           height: PAGE_THUMB_LAYOUT_HEIGHT,
@@ -2070,6 +2119,7 @@ function HtmlCardThumbnail({
             : {}),
         }}
       />
+      {waiting ? <span className="df-image-skeleton" aria-hidden /> : null}
     </div>
   );
 }
@@ -2194,11 +2244,20 @@ function LivePageThumbnail({ url }: { url: string }) {
  * visible until the frame reports its first load, and a frame that cannot
  * load is dropped so the cover keeps standing in for it.
  */
-function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => void }) {
+function PreviewServiceFrame({
+  url,
+  onReady,
+  fallback,
+}: {
+  url: string;
+  onReady?: () => void;
+  /** Shown in the cover position when the frame fails to load. */
+  fallback?: ReactNode;
+}) {
   const { hostRef, scale } = usePageThumbnailScale();
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (failed) return null;
+  if (failed) return <>{fallback ?? null}</>;
   return (
     <div ref={hostRef} className="df-thumb-scale-host" aria-hidden>
       <iframe
@@ -2222,8 +2281,12 @@ function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => vo
           // worth capturing for this service instance.
           onReady?.();
         }}
-        onError={() => setFailed(true)}
+        // React only attaches a direct `error` listener to img/link, and a
+        // non-bubbling iframe `error` never reaches the bubble-phase handler,
+        // so the capture-phase handler is the one that actually fires.
+        onErrorCapture={() => setFailed(true)}
       />
+      {ready ? null : <span className="df-image-skeleton" aria-hidden />}
     </div>
   );
 }

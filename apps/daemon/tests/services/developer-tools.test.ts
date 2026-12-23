@@ -671,7 +671,7 @@ describe('managed development tools', () => {
       })).build!.id;
       await writeFile(path.join(root, file), '<html><body><img src="/assets/image.png"></body></html>');
       await expect(service.completeBuild('absolute-assets', root, file, absoluteBuildId))
-        .rejects.toThrow('file-relative asset paths');
+        .rejects.toThrow('file-relative or http(s) asset paths');
       await writeFile(path.join(root, file), [
         '<html><head><link rel="stylesheet" href="./assets/style.css">',
         '<style>@import url("./assets/fonts.css");body{background:url("./assets/background.png")}</style></head>',

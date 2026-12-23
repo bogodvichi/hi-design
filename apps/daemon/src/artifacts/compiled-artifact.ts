@@ -740,6 +740,7 @@ export async function beginCompiledArtifact(
       outputFile: input?.file ?? COMPILED_OUTPUT_FILE,
       sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
+      ...(input?.runId ? { runId: input.runId } : {}),
       ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
     if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;

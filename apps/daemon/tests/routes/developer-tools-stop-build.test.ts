@@ -262,3 +262,82 @@ it('cancels the active compile Run when stopping a daemon-owned build command', 
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
+
+it('cancels only the Run bound to the build receipt, even after the user has moved on', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-build' }, { id: 'run-chat' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const prompt = await post({ action: 'prompt-build' });
+    const begun = await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+      buildId: prompt.status.build!.id, runId: 'run-build',
+    });
+    expect(begun.build).toMatchObject({ id: prompt.status.build!.id, runId: 'run-build', status: 'building' });
+    // The latest user turn is no longer a compile request; the receipt still names its Run.
+    upsertMessage(db, 'conversation', {
+      id: 'user-question', role: 'user', content: '继续回答另一个问题',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    const result = await post({ action: 'stop-build' });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-build' }, 'user_stop');
+    expect(result.status.build).toMatchObject({ id: prompt.status.build!.id, status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('treats a build whose Run already ended as stale and leaves other active Runs alone', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-chat' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const prompt = await post({ action: 'prompt-build' });
+    await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+      buildId: prompt.status.build!.id, runId: 'run-build',
+    });
+    // The owning Run finished without reporting; an unrelated turn is now active.
+    upsertMessage(db, 'conversation', {
+      id: 'user-question', role: 'user', content: '继续回答另一个问题',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    const result = await post({ action: 'stop-build' });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(result.status.build).toMatchObject({ status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});

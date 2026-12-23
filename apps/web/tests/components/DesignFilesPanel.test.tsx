@@ -157,7 +157,7 @@ describe("DesignFilesPanel sections", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the Pages tab mounted with a checking notice while the offline-preview answer is pending", async () => {
+  it("shows a skeleton card per pending page and hides the Pages count until every answer arrives", async () => {
     let answerPreviewStatus!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
       answerPreviewStatus = resolve;
@@ -165,15 +165,17 @@ describe("DesignFilesPanel sections", () => {
     try {
       await renderPanel([file({ name: "page.html" })]);
 
-      expect(screen.getByTestId("design-files-tab-cat:html")).toBeTruthy();
-      expect(screen.getByTestId("design-files-preview-checking")).toBeTruthy();
+      const pagesTab = screen.getByTestId("design-files-tab-cat:html");
+      expect(pagesTab.querySelector("[data-filter-count]")).toBeNull();
+      expect(screen.getByTestId("design-file-skeleton-page.html")).toBeTruthy();
       expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
 
       answerPreviewStatus(Response.json({ status: { "page.html": true } }));
       await flushHtmlPreviewStatus();
 
-      expect(screen.queryByTestId("design-files-preview-checking")).toBeNull();
+      expect(screen.queryByTestId("design-file-skeleton-page.html")).toBeNull();
       expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+      expect(pagesTab.querySelector("[data-filter-count]")?.textContent).toBe("1");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -229,13 +231,19 @@ describe("DesignFilesPanel sections", () => {
       "aria-selected",
       "true",
     );
-    const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
-    expect(cover?.getAttribute("src")).toBe("/api/projects/test-project/cover");
+    const serviceThumb = (): HTMLElement => (
+      screen.getByTestId("design-files-preview-service-card").querySelector<HTMLElement>(".df-card-thumb")!
+    );
+    // The cover position shimmers until the live frame has loaded; the
+    // project cover no longer stands in underneath.
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeTruthy();
+    expect(serviceThumb().querySelector(".df-preview-service-cover")).toBeNull();
     const frame = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
     expect(frame?.getAttribute("src")).toBe("http://127.0.0.1:4173/");
     expect(frame?.getAttribute("data-ready")).toBeNull();
     fireEvent.load(frame!);
     expect(frame?.getAttribute("data-ready")).toBe("true");
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeNull();
     // A rendered frame is the moment a fresh cover is worth capturing.
     expect(onPreviewServiceFrameReady).toHaveBeenCalledWith("1:instance-a");
     expect(screen.getByText("Local preview service")).toBeTruthy();
@@ -272,6 +280,7 @@ describe("DesignFilesPanel sections", () => {
     expect(restarted?.getAttribute("src")).toBe("http://127.0.0.1:4174/");
     expect(restarted).not.toBe(frame);
     expect(restarted?.getAttribute("data-ready")).toBeNull();
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeTruthy();
     fireEvent.load(restarted!);
     expect(onPreviewServiceFrameReady).toHaveBeenLastCalledWith("2:instance-b");
   });
@@ -298,15 +307,19 @@ describe("DesignFilesPanel sections", () => {
     expect(onOpenLiveArtifact).toHaveBeenCalledWith("live:sales");
   });
 
-  it("falls back to the project initial when the service cover fails to load", async () => {
+  it("falls back to the project cover when the live frame fails, then to its initial", async () => {
     await renderPanel([], {
       previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       projectName: "design studio",
       onOpenPreviewService: vi.fn(),
     });
 
+    const frame = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
+    fireEvent.error(frame!);
+
     const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
     expect(cover).toBeTruthy();
+    expect(document.querySelector(".df-image-skeleton")).toBeNull();
     fireEvent.error(cover!);
 
     const fallback = document.querySelector<HTMLElement>(".df-preview-service-fallback");
@@ -1000,6 +1013,14 @@ describe("DesignFilesPanel page thumbnails", () => {
       expect(iframe?.style.width).toBe("1200px");
       expect(iframe?.style.height).toBe("675px");
       expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+
+      // The cover position shimmers until the iframe reports its first load.
+      const cover = container.querySelector(".df-card-thumb .df-thumb-scale-host");
+      expect(cover?.querySelector(".df-image-skeleton")).toBeTruthy();
+      expect(iframe?.getAttribute("data-ready")).toBeNull();
+      fireEvent.load(iframe!);
+      expect(cover?.querySelector(".df-image-skeleton")).toBeNull();
+      expect(iframe?.getAttribute("data-ready")).toBe("true");
     },
   );
 
