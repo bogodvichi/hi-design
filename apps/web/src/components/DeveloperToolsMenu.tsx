@@ -347,6 +347,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     : buildState === 'building' ? null : localizeDeveloperToolsError(build?.error, t);
   const buildActionLabel = artifactFile || buildState === 'missing' ? t('developerTools.build.recompile')
     : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build.start');
+  const previewInProgress = previewState === 'starting' || previewState === 'restarting' || previewState === 'stopping';
+  const checking = detecting || previewState === 'checking' || buildState === 'checking';
+  const statusDotState = checking ? 'checking' : previewInProgress ? previewState : buildState;
+  const showStatusDot = canBuild || Boolean(build) || previewInProgress || checking;
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
   const showBuild = canBuild || building || Boolean(artifactFile);
   const { readProjectText } = props;
@@ -455,7 +459,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{triggerLabel}</span>
-      {canBuild || build ? <span className={styles.buildDot} data-status={buildState} aria-hidden /> : null}
+      {showStatusDot ? <span className={styles.buildDot} data-status={statusDotState} aria-hidden /> : null}
       <Icon name="chevron-down" size={12} />
     </Button>
     {createPortal(<ActionMenu label={t('developerTools.label')} className={styles.panel} anchorRef={anchor}

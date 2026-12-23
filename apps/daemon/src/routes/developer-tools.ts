@@ -445,10 +445,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         at: Date.now(),
       });
     };
-    watcher.on('all', (_event, changed) => {
+    watcher.on('all', (event, changed) => {
       // `ignored` already drops compiled outputs; this keeps a late event for a
       // directory that was watched before it became one harmless.
       if (isCompiledOutput(changed)) return;
+      if (event === 'add' || event === 'change') {
+        void ctx.developerTools.registerPreviewFile(
+          key, projectDir, runtimeRoot, path.relative(watchRoot, changed),
+        ).catch(() => {});
+      }
       if (entry.timer) clearTimeout(entry.timer);
       entry.timer = setTimeout(() => {
         delete entry.timer;
@@ -674,9 +679,13 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               });
             }
           }
-          // Entering a conversation is cheap: keep a healthy existing cover.
+          // Re-entering a conversation must reattach an already-running preview
+          // to its runner mirror and file watcher without creating a checkout.
           if (status.preview.state === 'running' && status.preview.url) {
+            const linkedRuntimeRoot = gitContext?.runtimeRoot ?? null;
+            mirrorTaskRootIntoRuntime(root, linkedRuntimeRoot);
             schedulePreviewCover(project.id, key, root, project.metadata);
+            watchPreviewFiles(project.id, key, root, project.metadata, linkedRuntimeRoot ?? undefined);
           } else {
             void closePreviewWatcher(key);
           }

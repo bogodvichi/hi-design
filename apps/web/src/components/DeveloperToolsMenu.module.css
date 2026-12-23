@@ -163,3 +163,17 @@
 .buildDot[data-status='ready'] { background: var(--green, #00aa54); }
 .buildDot[data-status='stale'] { background: var(--blue, #1a74ff); }
 .buildDot:is([data-status='failed'], [data-status='missing']) { background: var(--danger, #d44545); }
+.buildDot:is([data-status='checking'], [data-status='starting'], [data-status='restarting'],
+  [data-status='stopping'], [data-status='building']) {
+  background: var(--blue, #1a74ff);
+  animation: build-dot-blink 1s ease-in-out infinite;
+}
+
+@keyframes build-dot-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .buildDot { animation: none !important; }
+}

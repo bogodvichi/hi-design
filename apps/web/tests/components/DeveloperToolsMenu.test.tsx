@@ -121,6 +121,7 @@ it('shows tool detection while the checkout is pending', async () => {
   const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
   expect(trigger.textContent).toContain('Detecting available tools...');
   expect(trigger.disabled).toBe(true);
+  expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe('checking');
 });
 
 it('disables the trigger while detection is pending even when actions are already known', async () => {
@@ -262,7 +263,7 @@ it('stops an active build directly without sending an AI message', async () => {
 });
 
 it.each([
-  ['ready', 'ready'], ['stale', 'stale'], ['failed', 'failed'], [null, 'none'],
+  ['ready', 'ready'], ['stale', 'stale'], ['failed', 'failed'], ['building', 'building'], [null, 'none'],
 ] as const)('mirrors build state %s in the trigger and read-only section status', async (status, expected) => {
   state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   if (status) state.build = { id: 'build', status, sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
@@ -272,6 +273,49 @@ it.each([
   expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
   menu();
   expect(screen.getByRole('status')).toHaveAttribute('data-status', expected);
+});
+
+it('shows a checking dot before discovery responds for an assumed project', () => {
+  vi.mocked(requestDeveloperTools).mockImplementation(() => new Promise<DeveloperToolsResponse>(() => {}));
+  render(<DeveloperToolsMenu taskId="checking-task" conversationId="checking-conversation" streaming={false} assumedCapabilities
+    onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe('checking');
+});
+
+it.each([
+  ['Start', { state: 'stopped', canRestart: false }, 'starting'],
+  ['Stop', { state: 'running', url: 'http://127.0.0.1:5173/' }, 'stopping'],
+  ['Restart', { state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true }, 'restarting'],
+] as const)('shows the in-progress dot while preview action %s is pending', async (label, preview, expected) => {
+  state.capabilities = { preview: true, build: false, service: false, checkoutPending: false };
+  Object.assign(state.preview, preview);
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+    if (!action) return { status: structuredClone(state) };
+    return await new Promise<DeveloperToolsResponse>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: label }));
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
+});
+
+it('keeps the build dot in progress while stopping compilation', async () => {
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
+  state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+    if (!action) return { status: structuredClone(state) };
+    return await new Promise<DeveloperToolsResponse>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe('building');
 });
 
 it('omits the build dot when the project cannot compile', async () => {

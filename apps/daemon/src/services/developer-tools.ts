@@ -15,7 +15,14 @@ import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
-import { newTaskProcessFiles, snapshotTaskProcessFiles } from '../task-process-files.js';
+import {
+  isGeneratedTaskProcessFile,
+  newTaskProcessFiles,
+  normalizeTaskProcessFileCandidate,
+  readTaskProcessFileState,
+  snapshotTaskProcessFiles,
+  type TaskProcessFileState,
+} from '../task-process-files.js';
 import { registerTaskTempFiles } from '../task-temp-files.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
@@ -27,6 +34,7 @@ type Entry = {
   child?: ChildProcess; server?: Server; controller?: AbortController;
   childClosed?: Promise<void>;
   representativeRun?: string;
+  previewConfigRegistered?: boolean;
   /** A task being deleted must not start a new preview behind the force-stop. */
   abandoned?: boolean;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
@@ -178,8 +186,16 @@ export function createDeveloperToolsService(
       }
       entries.set(key, entry);
     }
-    if (entry.root !== root) entry.root = root;
-    if (runtimeRoot && entry.runtimeRoot !== runtimeRoot) entry.runtimeRoot = runtimeRoot;
+    let filesContextChanged = false;
+    if (entry.root !== root) {
+      entry.root = root;
+      filesContextChanged = true;
+    }
+    if (runtimeRoot && entry.runtimeRoot !== runtimeRoot) {
+      entry.runtimeRoot = runtimeRoot;
+      filesContextChanged = true;
+    }
+    if (filesContextChanged) delete entry.previewConfigRegistered;
     return entry;
   };
   const snapshot = (entry?: Entry): DeveloperToolsStatus => {
@@ -192,13 +208,34 @@ export function createDeveloperToolsService(
     entry.queue = next;
     return next;
   };
+  const registerPreviewConfig = async (root: string, runtimeRoot?: string): Promise<boolean> => {
+    try {
+      const executionRoot = runtimeRoot ?? root;
+      const file = await developerToolsFile(executionRoot, 'preview.config.json');
+      if (!(await stat(file)).isFile()) return false;
+      await registerTaskTempFiles(root, ['preview.config.json']);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        console.warn('[developer-tools] Could not register preview.config.json:', error);
+      }
+      return false;
+    }
+  };
+  const ensurePreviewConfigRegistered = async (entry: Entry): Promise<void> => {
+    if (entry.previewConfigRegistered) return;
+    if (await registerPreviewConfig(entry.root, entry.runtimeRoot)) entry.previewConfigRegistered = true;
+  };
   /**
    * Helper files a managed process creates are recorded in the task manifest,
    * not copied into the task directory. Registration failure must never turn a
    * completed build or a started preview into a failure.
    */
   const registerProcessFiles = async (
-    taskRoot: string, sourceRoot: string, before: ReadonlySet<string> | null,
+    taskRoot: string,
+    sourceRoot: string,
+    before: ReadonlyMap<string, TaskProcessFileState> | null,
   ) => {
     if (!before) return;
     try {
@@ -315,6 +352,7 @@ export function createDeveloperToolsService(
   async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
     if (closed) throw new Error('Daemon is shutting down');
     if (entry.abandoned) throw new Error('Task is being deleted');
+    await ensurePreviewConfigRegistered(entry);
     const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
     if (entry.child || entry.server) await stopOwned(entry);
@@ -436,6 +474,7 @@ export function createDeveloperToolsService(
         if (state === 'stopped' || (state === 'failed' && !entry.lastLaunch && entry.status.preview.ownership !== 'external')) {
           try {
             attemptedProjectConfig = !entry.lastLaunch;
+            await ensurePreviewConfigRegistered(entry);
             const config = entry.lastLaunch ?? await projectPreview(root, runtimeRoot);
             if (config) await startOwned(entry, config);
             else attemptedProjectConfig = false;
@@ -466,8 +505,33 @@ export function createDeveloperToolsService(
     previewStatus(key: string, root: string) {
       return { ...entryFor(key, root).status.preview };
     },
+    async registerPreviewFile(
+      key: string,
+      root: string,
+      runtimeRoot: string | undefined,
+      relativePath: string,
+    ) {
+      const normalized = normalizeTaskProcessFileCandidate(relativePath);
+      if (!normalized) return;
+      try {
+        const file = await developerToolsFile(runtimeRoot ?? root, normalized);
+        if (!(await readTaskProcessFileState(file))) return;
+        const isPreviewConfig = path.posix.basename(normalized) === 'preview.config.json';
+        if (!isPreviewConfig && !(await isGeneratedTaskProcessFile(file))) return;
+        await registerTaskTempFiles(root, [normalized]);
+        if (isPreviewConfig && normalized === 'preview.config.json') {
+          entryFor(key, root, runtimeRoot).previewConfigRegistered = true;
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          console.warn('[developer-tools] Could not register preview file:', relativePath, error);
+        }
+      }
+    },
     async status(key: string, root: string, runtimeRoot?: string) {
       const entry = entryFor(key, root, runtimeRoot);
+      await ensurePreviewConfigRegistered(entry);
       const artifact = await readCompiledArtifactStatus(root, key, runtimeRoot);
       entry.status.build = artifact.build;
       entry.status.artifactPresent = artifact.artifactPresent;
