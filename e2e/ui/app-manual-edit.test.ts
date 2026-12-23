@@ -331,6 +331,8 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
 test('[P1] numbered comments keep their marked drawer for the same record and reopen it for another record', async ({ page }) => {
   // Three real saves, a cold reload and cross-record drawer transitions.
   test.setTimeout(T.xlong + T.long);
+  const guide = page.getByRole('dialog', { name: 'Explore Vue design' });
+  await page.addLocatorHandler(guide, () => guide.getByRole('button', { name: 'Maybe later' }).click());
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Persistent comment anchors');
   const conversationId = await latestConversationId(page, projectId);
@@ -385,7 +387,9 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   await openDesignFile(page, file);
   const toggle = page.getByTestId('chrome-comment-panel-toggle');
   if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  const frame = artifactPreviewFrame(page);
+  const frame = page.frameLocator(
+    '[data-testid^="artifact-preview-frame"]:not([aria-hidden="true"]), [data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])',
+  );
   async function save(note: string, anchorId: string, containerId: string) {
     await frame.locator(`[data-comment-anchor="${anchorId}"]`).click({ modifiers: ['Alt'] });
     await page.getByTestId('comment-popover-input').fill(note);
@@ -412,6 +416,7 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
     position: { x: 20, y: 20, width: 120, height: 25, anchorId: 'name:A', containerId: 'record:A' },
   } } });
   expect(duplicate.ok()).toBeTruthy();
+  const duplicateId = (await duplicate.json()).comment.id;
   const { comments } = await (await page.request.get(commentsPath)).json();
   expect(comments.filter((item: { id: string }) => [name, status, other].includes(item.id))).toHaveLength(3);
   const old = await page.request.post(commentsPath, { data: { note: 'Old comment text only',
@@ -434,14 +439,21 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
     await expect(page.getByTestId('comment-popover-existing-note')).toHaveText(note);
   }
   await select('Comment on name A');
-  const namePin = frame.getByTestId('comment-saved-marker-marker:name:A');
-  await expect(namePin).toHaveCount(1);
+  const namePins = frame.getByTestId('comment-saved-marker-marker:name:A');
+  await expect(namePins).toHaveCount(2);
+  const namePin = frame.locator(`button[data-comment-id="${name}"]`);
   await expect(namePin).not.toHaveText(/^#\d+$/);
-  // Separate cards for the same anchor must both select the same visible pin.
+  // Separate threads on the same anchor keep independently selectable pins.
   await select('Also check name A');
   await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Also check name A' })
     .locator('.comment-card-time')).toHaveText(/^[^#·]*\d[^#·]*$/);
-  await expect(namePin).toHaveCount(1);
+  await expect(namePins).toHaveCount(2);
+  const second = frame.locator(`button[data-comment-id="${duplicateId}"]`);
+  await expect(second).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => {
+    const [a, b] = await Promise.all([namePin.boundingBox(), second.boundingBox()]);
+    return a && b && Math.hypot(a.x - b.x, a.y - b.y) >= 36;
+  }).toBe(true);
   await expect(frame.locator('#transitions')).toHaveText('open A;');
   await select('Comment on name A');
   await expect(namePin).toBeVisible();
@@ -452,21 +464,14 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   })).toBe(true);
   await select('Comment on status A');
   await expect(frame.locator('#transitions')).toHaveText('open A;');
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Comment on name B' }).click();
-  await expect(frame.locator('#old-backdrop')).toBeVisible();
-  await expect(frame.getByRole('heading', { name: 'Name B' })).toBeHidden();
-  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;');
-  await expect(page.getByTestId('comment-popover')).toHaveCount(0);
-  await frame.locator('#old-backdrop').evaluate(element => {
-    const view = element.ownerDocument.defaultView;
-    if (view && 'releaseCommentBackdrop' in view && typeof view.releaseCommentBackdrop === 'function') {
-      view.releaseCommentBackdrop();
-    }
-  });
+  // A different record is restored in an independent preview. Neither of
+  // the two pins from the previous drawer may transfer to its replacement.
+  await select('Comment on name B');
+  await expect(namePins).toHaveCount(0);
+  await expect(frame.locator(`button[data-comment-id="${other}"]`)).toBeVisible();
   await expect(frame.locator('#old-backdrop')).toBeHidden();
   await expect(frame.getByRole('heading', { name: 'Name B' })).toBeVisible();
-  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;');
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Comment on name B');
+  await expect(frame.locator('#transitions')).toHaveText('open B;');
   await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
   await frame.getByRole('button', { name: 'Close record' }).click();
   await frame.getByRole('button', { name: 'Edit draft' }).click();
@@ -476,7 +481,7 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   await select('Also check name A');
   await expect(page.getByRole('status').filter({ hasText: 'Couldn’t find this comment’s location.' })).toBeVisible();
   await expect(frame.getByLabel('Draft name')).toHaveValue('Unsaved value');
-  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;close record:B;');
+  await expect(frame.locator('#transitions')).toHaveText('open B;close record:B;');
 });
 
 test.beforeEach(async ({ page }) => {

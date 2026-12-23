@@ -1,5 +1,5 @@
 import {
-  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, formatCommentTime,
+  commentCapabilities, commentFocusLabel, createCommentPinLayout, createCommentPreviewLifecycle, formatCommentTime,
   installCommentCardTooltips, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
@@ -899,6 +899,7 @@ export function buildPreviewCommentDocument(
     var CONFIG = ${config};
     var permissionsFor = ${commentCapabilities.toString()};
     var filterThreads = ${visibleCommentThreads.toString()};
+    var createPinLayout = ${createCommentPinLayout.toString()};
     var cardTime = ${formatCommentTime.toString()};
     var createPreview = ${createCommentPreviewLifecycle.toString()};
     var focusLabel = ${commentFocusLabel.toString()};
@@ -2098,14 +2099,10 @@ export function buildPreviewCommentDocument(
       var target = verifiedCommentTargets[comment.id];
       return target ? anchorPoint(target) : null;
     }
-    function visiblePinComments() {
-      var groups = new Map();
-      visibleComments().forEach(function(comment) {
-        if (!savedMarkerPoint(comment) && !(pinSession && verifiedCommentTargets[comment.id])) return;
-        var key = comment.position.anchorId || comment.id;
-        if (!groups.has(key) || comment.id === activeCommentId) groups.set(key, comment);
-      });
-      return Array.from(groups.values());
+    function positionSavedPin(pin, marker, place) {
+      var center = place(marker.x, marker.y);
+      pin.style.left = center.x + "px";
+      pin.style.top = center.y + "px";
     }
     function togglePinComment(comment) {
       if (activeCommentId === comment.id) {
@@ -2116,7 +2113,7 @@ export function buildPreviewCommentDocument(
       scrollCommentIntoView(comment.id);
     }
     function renderEmbeddedPins() {
-      var markers = commentMode ? visiblePinComments().filter(function(comment) {
+      var markers = commentMode ? visibleComments().filter(function(comment) {
         return comment.filePath === CONFIG.filePath && !hiddenCommentIds.has(comment.id) && verifiedCommentTargets[comment.id];
       }).map(function(comment) {
         var author = commentAuthorName(comment);
@@ -2155,15 +2152,15 @@ export function buildPreviewCommentDocument(
         draftPin.style.top = currentTarget.hoverPoint.y + "px";
         pinsEl.appendChild(draftPin);
       }
-      var visible = visiblePinComments();
+      if (pinSession) return;
+      var place = createPinLayout(frame.clientWidth, frame.clientHeight);
+      var visible = visibleComments();
       visible.forEach(function(comment) {
-        if (pinSession) return;
         var marker = savedMarkerPoint(comment);
         if (!marker) return;
         var pin = el("button", "comment-saved-pin");
         pin.type = "button";
-        pin.style.left = marker.x + "px";
-        pin.style.top = marker.y + "px";
+        positionSavedPin(pin, marker, place);
         var authorName = commentAuthorName(comment);
         pin.setAttribute("data-status", comment.status === "resolved" ? "resolved" : "open");
         pin.dataset.commentId = comment.id;
@@ -2456,12 +2453,13 @@ export function buildPreviewCommentDocument(
         });
         sharePositions = nextPositions;
         if (!samePins) renderPins();
-        else pinsEl.querySelectorAll("button[data-comment-id]").forEach(function(pin) {
-          var point = sharePositions.get(pin.dataset.commentId);
-          if (!point) return;
-          pin.style.left = point.x + "px";
-          pin.style.top = point.y + "px";
-        });
+        else {
+          var place = createPinLayout(frame.clientWidth, frame.clientHeight);
+          pinsEl.querySelectorAll("button[data-comment-id]").forEach(function(pin) {
+            var marker = sharePositions.get(pin.dataset.commentId);
+            if (marker) positionSavedPin(pin, marker, place);
+          });
+        }
         refreshPopoverPosition();
         return;
       }
