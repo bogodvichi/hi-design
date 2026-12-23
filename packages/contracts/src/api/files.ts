@@ -78,6 +78,11 @@ export interface ProjectFile {
   mime: string;
   artifactKind?: ArtifactKind;
   artifactManifest?: ArtifactManifest;
+  /**
+   * Static offline-preview result for HTML task files. Missing means an older
+   * daemon did not classify the file, so compatible clients keep it visible.
+   */
+  offlinePreviewable?: boolean;
   stubGuardWarning?: ProjectFileStubGuardWarning;
   traceObjectReason?: 'new' | 'modified' | 'recovered';
 }
@@ -92,6 +97,15 @@ export interface ProjectFolder {
 
 export interface ProjectFilesResponse {
   files: ProjectFile[];
+}
+
+/**
+ * On-demand static classification for HTML preview cards. Keys are the exact
+ * paths the caller asked about. A path the daemon omits stays visible, so an
+ * older daemon or an unreadable file never hides a page by accident.
+ */
+export interface ProjectHtmlPreviewStatusResponse {
+  status: Record<string, boolean>;
 }
 
 /**
@@ -110,13 +124,18 @@ export interface ProjectGitContextFile {
   /**
    * True when this task changed the path: the runner holds a modification
    * against the branch tip, or the file is new there. A page inside a `src` or
-   * `source` directory is listed only when the task directory itself holds
-   * such a directory; this flag never lists one on its own.
+   * `source` directory is never listed through repository context.
    *
    * Optional for compatibility with daemons that predate the flag; a missing
    * value means the daemon reported no change.
    */
   changed?: boolean;
+  /**
+   * Static offline-preview result for this repository HTML page. Missing means
+   * an older daemon did not classify the page, so compatible clients keep it
+   * visible.
+   */
+  offlinePreviewable?: boolean;
 }
 
 /**

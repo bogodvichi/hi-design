@@ -73,7 +73,9 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const preparedPath = workspaceOverviewPreparedHtmlPath(runtimePagePath);
       const preparedHtml = '<script>document.body.textContent = "runtime ready";</script>';
       const assets = new Map([
-        [ 'pages/index.html', '<link rel="stylesheet" href="/assets/style.css">'
+        // Output pages stay shareable even with absolute asset references;
+        // the static rebuild is what rewrites them for the public tree.
+        [ 'preview-dist/index.html', '<link rel="stylesheet" href="/assets/style.css">'
           + `<img src="/hdw/api/workspaces/ws/blobs/${imageDigest}">`
           + '<img src="/assets/receipt%20copy.png?size=2#code">'
           + '<script src="app.js"></script>' ],
@@ -83,7 +85,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
         [ 'assets/app.js', 'export const data = "./data.json";' ],
         [ 'assets/data.json', '{"asset":"./image.png"}' ],
         [ 'assets/image.png', png ],
-        [ 'pages/assets/receipt copy.png', Buffer.from('receipt') ],
+        [ 'preview-dist/assets/receipt copy.png', Buffer.from('receipt') ],
         [ 'fonts/font.woff2', font ],
       ]);
       for (const content of assets.values()) {
@@ -124,7 +126,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert.strictEqual(instance.ctx.body.code, 0);
       assert.strictEqual(await fs.readFile(path.join(legacyRoot, 'pages/index.html'), 'utf8'), 'Earlier share snapshot');
 
-      const shell = await readShareShell(insertedRows);
+      const shell = (await readShareShell(insertedRows)).replace(/\r\n/g, '\n');
       assert(shell.includes('[data-preview-page-sidebar].expanded { width: 260px;'));
       assert(!shell.includes('/*PREVIEW_PAGE_SIDEBAR_STYLES*/'));
       assert(shell.includes('.od-tooltip-layer,\n[data-od-tooltip]::after {'));
@@ -137,7 +139,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const projectRoot = path.join(baseDir, 'app/public/webresources/projects', bundle);
       assert.strictEqual(await fs.readFile(path.join(projectRoot, runtimePagePath), 'utf8'), preparedHtml);
       await assert.rejects(fs.access(path.join(projectRoot, preparedPath)), { code: 'ENOENT' });
-      const index = await fs.readFile(path.join(projectRoot, 'pages/index.html'), 'utf8');
+      const index = await fs.readFile(path.join(projectRoot, 'preview-dist/index.html'), 'utf8');
       const css = await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8');
       assert.strictEqual(index.includes('../assets/style.css'), true);
       assert.strictEqual(index.includes('../assets/image.png'), true);
@@ -146,7 +148,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert.strictEqual(css.includes('../fonts/font.woff2'), true);
 
       assert.deepStrictEqual(files.map(file => [ file.filePath, file.url ]), [
-        [ 'pages/index.html', prefix + bundle + '/pages/index.html' ],
+        [ 'preview-dist/index.html', prefix + bundle + '/preview-dist/index.html' ],
         [ runtimePagePath, prefix + bundle + '/' + runtimePagePath ],
       ]);
     } finally {

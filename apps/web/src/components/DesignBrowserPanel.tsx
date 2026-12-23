@@ -1113,8 +1113,10 @@ export function DesignBrowserPanel({
     artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
-    open: unifiedShareOpen,
-    enabled: isVueProject,
+    // Only the preview-service tab may query compile state or build; an
+    // ordinary browser tab shares nothing and must stay inert.
+    open: unifiedShareOpen && showShareButton,
+    enabled: isVueProject && showShareButton,
     projectId,
     conversationId: activeConversationId,
     workspaceContext,
@@ -1122,6 +1124,9 @@ export function DesignBrowserPanel({
     onDevelopmentPrompt,
     onDevelopmentError,
   });
+  useEffect(() => {
+    if (!showShareButton) setUnifiedShareOpen(false);
+  }, [showShareButton]);
   const setViewport = useCallback((nextViewport: BrowserViewportId) => {
     saveBrowserViewport(projectId, nextViewport);
     setViewportState(nextViewport);

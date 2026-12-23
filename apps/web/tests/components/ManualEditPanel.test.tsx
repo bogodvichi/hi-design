@@ -815,51 +815,16 @@ describe('ManualEditPanel', () => {
     expect(manualEditPatchSummary({ kind: 'set-full-source', source })).not.toContain('x'.repeat(100));
   });
 
-  it('shows the source sync explanation only while there is no state to report', () => {
-    renderPanel({ sourceSync: { state: 'idle', lastError: null, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.textContent).toContain('Editing here also updates the source code');
-    expect(notice.querySelector('[data-state]')).toBeNull();
-    expect(notice.querySelector('button')).toBeNull();
+  it('hides the source sync notice for every state so editing stays ordinary', () => {
+    const states: SourceSyncState[] = ['idle', 'pending', 'running', 'failed'];
+    for (const state of states) {
+      renderPanel({
+        sourceSync: { state, lastError: 'Source sync run failed', updateAvailable: true, onRetry: vi.fn() },
+      });
+      expect(host.querySelector('[data-testid="manual-edit-source-sync-notice"]')).toBeNull();
+      expect(host.querySelector('.manual-edit-right')).not.toBeNull();
+    }
   });
-
-  it('replaces the source sync explanation with the running state', () => {
-    renderPanel({ sourceSync: { state: 'running', lastError: null, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="running"]')?.textContent).toContain('Syncing the source code now');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-  });
-
-  it('replaces the source sync explanation with the failure and its retry', () => {
-    const onRetry = vi.fn();
-    renderPanel({ sourceSync: { state: 'failed', lastError: 'Source sync run failed', onRetry } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="failed"]')?.textContent).toContain('Source sync failed.');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-
-    act(() => {
-      Simulate.click(notice.querySelector('button') as HTMLButtonElement);
-    });
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it('replaces the source sync explanation with the compile hint', () => {
-    renderPanel({ sourceSync: { state: 'idle', lastError: null, updateAvailable: true, onRetry: vi.fn() } });
-
-    const notice = sourceSyncNotice();
-    expect(notice.querySelector('[data-state="updated"]')?.textContent).toContain('compile to apply it');
-    expect(notice.textContent).not.toContain('Editing here also updates the source code');
-    expect(notice.querySelector('button')).toBeNull();
-  });
-
-  function sourceSyncNotice(): HTMLElement {
-    const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]');
-    if (!notice) throw new Error('source sync notice not found');
-    return notice as HTMLElement;
-  }
 
   function tokenSuggestion(
     overrides: Partial<ProjectDesignTokenSuggestion> & Pick<ProjectDesignTokenSuggestion, 'prop' | 'token' | 'value'>,

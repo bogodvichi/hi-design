@@ -3,11 +3,11 @@ import type { DrawTool, Point } from './svg-document';
 export type Axis = 'x' | 'y';
 export type ManualGuide = { id: number; axis: Axis; value: number; locked: boolean };
 export type DrawingAids = {
-  rulers: boolean; grid: boolean; spacing: number; gridSnap: boolean; coordinates: boolean;
+  rulers: boolean; grid: boolean; pixelGrid: boolean; spacing: number; gridSnap: boolean; coordinates: boolean;
   showGuides: boolean; guides: ManualGuide[];
 };
 export const defaultAids: DrawingAids = {
-  rulers: true, grid: false, spacing: 1, gridSnap: true, coordinates: false, showGuides: true, guides: [],
+  rulers: true, grid: false, pixelGrid: false, spacing: 1, gridSnap: true, coordinates: false, showGuides: true, guides: [],
 };
 
 type Scale = { origin: number; scale: number; step: number; guides: number[] };

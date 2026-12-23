@@ -206,7 +206,7 @@ describe('HDW resource blob uploads', () => {
     await expect(readFile(join(dir, 'app.js'), 'utf8')).resolves.toBe('task output');
   });
 
-  it('publishes a confirmed Vue task directory with the whole task tree', async () => {
+  it('publishes a confirmed Vue task directory but omits pages that cannot open offline', async () => {
     const source = await mkdtemp(join(tmpdir(), 'hdw-vue-source-'));
     let manifest: HdwManifest | undefined;
     try {
@@ -218,6 +218,7 @@ describe('HDW resource blob uploads', () => {
       await mkdir(join(source, '.od-process/run-1'), { recursive: true });
       await writeFile(join(source, 'index.html'), '<script type="module" src="/src/main.js"></script>');
       await writeFile(join(source, 'src/main.js'), 'console.log("source")');
+      await writeFile(join(source, 'src/page.html'), '<h1>Source page</h1>');
       await writeFile(join(source, '.gitignore'), 'node_modules\n');
       await writeFile(join(source, '.env.local'), 'SECRET=1');
       await writeFile(join(source, 'node_modules/left-pad/index.js'), 'module.exports = 1');
@@ -254,7 +255,6 @@ describe('HDW resource blob uploads', () => {
         '.gitignore',
         'apps/web/dist/assets/main.js',
         'apps/web/dist/index.html',
-        'index.html',
         'packages/ui/.output/index.html',
         'preview-dist/index.html',
         'src/main.js',

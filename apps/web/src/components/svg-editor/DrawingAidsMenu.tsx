@@ -39,7 +39,7 @@ export function DrawingAidsMenu({ aids, change, host }: AidProps & { host: RefOb
     return () => { events.abort(); observer.disconnect(); };
   }, [open, host]);
 
-  function toggle(key: 'rulers' | 'grid' | 'gridSnap' | 'coordinates' | 'showGuides') {
+  function toggle(key: 'rulers' | 'grid' | 'pixelGrid' | 'gridSnap' | 'coordinates' | 'showGuides') {
     const label = t(`svgEditor.${key}`);
     return <label className={css.toggle} title={key === 'coordinates' ? t('svgEditor.coordsHelp') : undefined}>
       {label}
@@ -70,6 +70,8 @@ export function DrawingAidsMenu({ aids, change, host }: AidProps & { host: RefOb
         </div>
         {toggle('gridSnap')}
       </div>
+      <div className={css.card}>{toggle('pixelGrid')}</div>
+      {aids.pixelGrid && <p>{t('svgEditor.pixelGridHint')}</p>}
       <strong>{t('svgEditor.manualGuides')}</strong>
       {!!aids.guides.length && <div className={css.card}>
         {toggle('showGuides')}

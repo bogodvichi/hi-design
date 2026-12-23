@@ -14,6 +14,7 @@ export function isGitContextFile(file: ProjectFile): boolean {
 }
 
 const GIT_CONTEXT_HIDDEN_PAGE_SEGMENTS = new Set(['preview-dist']);
+const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
 
 /**
  * A `preview-dist` path at any depth is a compiled deliverable, never
@@ -36,21 +37,28 @@ export function isHiddenGitContextPagePath(relativePath: string): boolean {
   return /\.html?$/iu.test(relativePath) && isPreviewDistPath(relativePath);
 }
 
+function hasSourceDirectorySegment(relativePath: string): boolean {
+  const directories = relativePath
+    .replace(/\\/gu, '/')
+    .split('/')
+    .slice(0, -1);
+  return directories.some((directory) => (
+    GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(directory.toLowerCase())
+  ));
+}
+
 /**
  * The repository surface is pages only. Linked repository resources (CSS, JS,
  * images, fonts) stay invisible as cards and are resolved only while a page
- * renders. The daemon already filters the listing; this keeps the invariant
- * when an older daemon answers with a wider set.
- *
- * Source-directory pages (`src`, `source`) are the daemon's decision alone: it
- * knows whether the task directory itself holds such a directory, which this
- * file list cannot answer for an empty directory. A page the daemon lists is
- * therefore never hidden again here.
+ * renders. Compiled output (`preview-dist`) and source-directory pages
+ * (`src`, `source`) never surface as cards, even when an older daemon answers
+ * with a wider set.
  */
 export function isGitContextPagePath(relativePath: string): boolean {
   const normalized = relativePath.replace(/\\/gu, '/');
   return /\.html?$/iu.test(normalized)
-    && !isHiddenGitContextPagePath(normalized);
+    && !isHiddenGitContextPagePath(normalized)
+    && !hasSourceDirectorySegment(normalized);
 }
 
 /**

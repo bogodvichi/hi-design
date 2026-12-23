@@ -18,9 +18,8 @@ export function matchingViewBox(root: Element): Bounds {
 }
 
 // The canvas may include letterboxing (meet) or clip part of the viewBox (slice).
-export function canvasBounds(root: Element, { align, mode } = viewAspect(root)) {
+export function canvasBounds(root: Element, { align, mode } = viewAspect(root), box = viewBounds(root)) {
   const { width, height } = svgSize(root);
-  const box = viewBounds(root);
   const scale = mode === 'slice' ? Math.max(width / box.width, height / box.height)
     : Math.min(width / box.width, height / box.height);
   const sx = mode === 'none' ? width / box.width : scale;
@@ -29,6 +28,23 @@ export function canvasBounds(root: Element, { align, mode } = viewAspect(root)) 
   const y = align.endsWith('YMin') ? 0 : align.endsWith('YMax') ? 1 : .5;
   const left = (width - box.width * sx) * x, top = (height - box.height * sy) * y;
   return { left: box.left - left / sx, top: box.top - top / sy, width: width / sx, height: height / sy };
+}
+
+// Map output pixels back onto the undistorted editing surface. The first
+// pixel can start outside the viewBox (meet) or inside it (slice).
+export function outputPixelGrid(root: Element, page: Bounds, draft?: Bounds) {
+  const view = viewBounds(root);
+  const box = draft ?? view;
+  const output = canvasBounds(root, viewAspect(root), box);
+  const size = svgSize(root);
+  const sx = page.width / view.width, sy = page.height / view.height;
+  const x = (output.left - view.left) * sx, y = (output.top - view.top) * sy;
+  const left = (Math.max(box.left, output.left) - view.left) * sx;
+  const top = (Math.max(box.top, output.top) - view.top) * sy;
+  const right = (Math.min(box.left + box.width, output.left + output.width) - view.left) * sx;
+  const bottom = (Math.min(box.top + box.height, output.top + output.height) - view.top) * sy;
+  return { left, top, width: right - left, height: bottom - top, offsetX: x - left, offsetY: y - top,
+    dx: output.width * sx / size.width, dy: output.height * sy / size.height };
 }
 
 // Compare proportions so fractional sizes and physical units do not trigger

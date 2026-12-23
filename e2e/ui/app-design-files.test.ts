@@ -634,6 +634,252 @@ async function runUploadedImageRendersInPreviewFlow(page: Page, entry: UiScenari
   await expectScenarioProjectState(page, entry, projectId);
 }
 
+test('[P1] inspect SVG icon pixels and compare actual sizes on different backgrounds', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const id = await openProjectFixture(page, 'SVG output pixels');
+  const name = 'pixel-icon.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="-16 -16 32 32">
+    <path id="house" d="M-12 -1L0 -12l12 11v13H4V4H-4v8h-8Z" stroke="#356bbe" fill="none" stroke-width="2" stroke-linejoin="round"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  const zoom = viewer.getByRole('combobox', { name: '画布缩放百分比' });
+  const setZoom = async (n: number) => { await zoom.fill(String(n)); await zoom.press('Enter'); };
+  const output = viewer.getByRole('region', { name: '输出预览' });
+  const previewZoom = async (label: string) => {
+    await output.getByRole('combobox', { name: /^预览倍率/ }).click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+  };
+  const pixels = viewer.locator('[data-svg-pixel-grid]');
+  const shot = (file: string) => viewer.screenshot({ path: testInfo.outputPath(file), style: 'nextjs-portal { display:none }' });
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  await setZoom(3200);
+  await button('绘图辅助').click();
+  const grid = viewer.getByRole('switch', { name: '像素网格' });
+  await expect(grid).not.toBeChecked();
+  await grid.check();
+  await expect(viewer.getByRole('switch', { name: '坐标网格' })).not.toBeChecked();
+  await expect(viewer.getByRole('switch', { name: '网格吸附' })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(pixels).toHaveCSS('background-size', '32px 32px, 32px 32px');
+  await setZoom(700);
+  await expect(pixels).toHaveCount(0);
+  await setZoom(800);
+  await expect(pixels).toHaveCSS('background-size', '8px 8px, 8px 8px');
+  await setZoom(2400);
+  await button('输出预览').click();
+  await expect(output.getByRole('tab')).toHaveCount(0);
+  const surface = output.locator('[data-background]');
+  const pattern = () => surface.evaluate(el => getComputedStyle(el).backgroundImage);
+  const light = await pattern();
+  expect(light).toContain('repeating-conic-gradient');
+  await previewZoom('适应窗口');
+  const samples = output.locator('canvas');
+  const painted = () => samples.evaluateAll(canvases => canvases.map(node => {
+    const canvas = node as HTMLCanvasElement;
+    const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    return data.some((value, i) => i % 4 === 3 && value > 0 && value < 255) && data[3] === 0;
+  }));
+  await expect.poll(painted).toEqual([true]);
+  await expect(samples).toHaveAttribute('width', '16');
+  await expect(samples).toHaveCSS('image-rendering', 'pixelated');
+  expect((await samples.boundingBox())!.width).toBeGreaterThan(64);
+  await shot('svg-pixel-preview.png');
+  await previewZoom('400%');
+  await expect(samples).toHaveCSS('width', '64px');
+  await expect(samples).toHaveAttribute('width', '16');
+  await previewZoom('尺寸对照');
+  await button('切换到深色背景').click();
+  const dark = await pattern();
+  expect(dark).toContain('repeating-conic-gradient');
+  expect(dark).not.toBe(light);
+  await expect.poll(painted).toEqual([true, true, true, true]);
+  expect(await samples.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().width))).toEqual([16, 20, 24, 32]);
+  await shot('svg-icon-sizes.png');
+  await previewZoom('100%');
+  await expect(output.getByRole('img')).toHaveCSS('width', '16px');
+  expect(await pattern()).toBe(dark);
+  await button('切换到浅色背景').click();
+  expect(await pattern()).toBe(light);
+  await expect(zoom).toHaveValue('2400%');
+  await expect(button('保存')).toBeDisabled();
+});
+
+test('[P1] zoom and pan image resources in raster and SVG previews', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const id = await openProjectFixture(page, 'Image preview controls');
+  await seedProjectFile(page, id, 'sample.png', TINY_PNG_B64, 'base64');
+  await seedProjectFile(page, id, 'preview.svg', `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+    <circle cx="120" cy="100" r="84" fill="#568cda"/><circle cx="200" cy="100" r="84" fill="#f8bd58" opacity=".85"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  // The Next.js development badge covers the bottom-right preview controls.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none }' });
+  for (const name of ['preview.svg', 'sample.png']) {
+    await openDesignFile(page, name);
+    const viewer = page.locator(name.endsWith('.svg') ? '.svg-viewer' : '.image-viewer').filter({ visible: true });
+    const viewport = viewer.getByRole('group', { name, exact: true });
+    const image = viewport.getByRole('img');
+    const percentage = viewer.getByRole('combobox', { name: '画布缩放百分比' });
+    await expect(percentage).toBeVisible();
+    const frame = (await viewport.boundingBox())!;
+    const initial = (await image.boundingBox())!;
+    expect(initial.width).toBeLessThan(frame.width - 32);
+    expect(initial.height).toBeLessThan(frame.height - 64);
+    expect(initial.x + initial.width / 2).toBeCloseTo(frame.x + frame.width / 2, 0);
+    expect(initial.y + initial.height / 2).toBeCloseTo(frame.y + frame.height / 2, 0);
+    await expect(viewport).not.toHaveAttribute('data-pannable');
+    const backdrop = viewport.locator('[data-background]');
+    await expect(backdrop).toHaveCSS('background-image', /repeating-conic-gradient/);
+    const light = await backdrop.evaluate(node => getComputedStyle(node).backgroundImage);
+    await viewer.getByRole('button', { name: '切换到深色背景' }).click();
+    await expect(backdrop).toHaveAttribute('data-background', 'dark');
+    await expect(backdrop).toHaveCSS('background-image', /repeating-conic-gradient/);
+    expect(await backdrop.evaluate(node => getComputedStyle(node).backgroundImage)).not.toBe(light);
+    if (name.endsWith('.svg')) await viewer.screenshot({ path: testInfo.outputPath('image-preview-dark.png') });
+    await viewer.getByRole('button', { name: '切换到浅色背景' }).click();
+    await viewport.hover();
+    await page.mouse.wheel(0, -400);
+    await expect(viewport).toHaveAttribute('data-pannable', '');
+    const enlarged = (await image.boundingBox())!;
+    expect(enlarged.width).toBeGreaterThan(initial.width * 2);
+    await page.mouse.down();
+    await page.mouse.move(frame.x + frame.width / 2 + 48, frame.y + frame.height / 2 + 32);
+    await page.mouse.up();
+    await expect.poll(async () => (await image.boundingBox())!.x - enlarged.x).toBeCloseTo(48, 0);
+    await percentage.click();
+    await viewer.getByRole('option', { name: '实际大小（100%）' }).click();
+    await expect(percentage).toHaveValue('100%');
+    await expect(image).toHaveCSS('width', name.endsWith('.svg') ? '320px' : '1px');
+    await expect(viewer.getByRole('button', { name: '缩小', exact: true })).toBeDisabled();
+    await viewer.getByRole('button', { name: '适应画布' }).click();
+    await expect(image).toHaveAttribute('data-fit', '');
+    expect(await image.boundingBox()).toEqual(initial);
+    if (name.endsWith('.svg')) await viewer.screenshot({ path: testInfo.outputPath('image-preview-light.png') });
+  }
+});
+
+test('[P1] zoom a small SVG independently of its actual-size preview and simplify tiny overlays', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const id = await openProjectFixture(page, 'SVG icon zoom');
+  const name = 'icon.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+    <path id="house" d="M2 7.5L8 2l6 5.5V14h-4v-4H6v4H2Z" stroke="#22324a" fill="none" stroke-linejoin="round"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  const zoom = viewer.getByRole('combobox', { name: '画布缩放百分比' });
+  const paper = viewer.locator('div:has(> iframe)');
+  const output = viewer.getByRole('region', { name: '输出预览' });
+  const image = output.getByRole('img');
+  const ruler = viewer.locator('[data-svg-ruler=x]');
+  const grid = viewer.locator('[data-svg-grid]');
+  const coords = viewer.locator('[data-svg-coordinates]');
+  const choose = async (control: RegExp, label: string) => {
+    await viewer.getByRole('combobox', { name: control }).click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+  };
+  const enter = async (text: string, key = 'Enter') => {
+    await zoom.fill(text);
+    await zoom.press(key);
+  };
+  const shot = (file: string) => viewer.screenshot({ path: testInfo.outputPath(file), style: 'nextjs-portal { display:none }' });
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  await expect(ruler).toBeVisible();
+  const fitted = (await paper.boundingBox())!.width;
+  expect(fitted).toBeGreaterThan(160);
+  await button('绘图辅助').click();
+  await viewer.getByRole('switch', { name: '坐标网格' }).click();
+  await viewer.getByRole('switch', { name: '实时坐标' }).click();
+  await page.keyboard.press('Escape');
+  await button('输出预览').click();
+  await expect(image).toHaveCSS('width', '16px');
+  await expect(image).toHaveCSS('height', '16px');
+  await expect(grid).toBeVisible();
+  await shot('svg-icon-fit.png');
+  await choose(/^画布缩放百分比/, '实际大小（100%）');
+  await expect(zoom).toHaveValue('100%');
+  await expect(paper).toHaveCSS('width', '16px');
+  await expect(ruler).toBeHidden();
+  await expect(grid).toBeHidden();
+  await paper.hover();
+  await expect(coords).toBeHidden();
+  await page.setViewportSize({ width: 1320, height: 900 });
+  await expect(paper).toHaveCSS('width', '16px');
+  await choose(/^预览倍率/, '400%');
+  await expect(image).toHaveCSS('width', '64px');
+  await expect(paper).toHaveCSS('width', '16px');
+  await enter('250%');
+  await expect(paper).toHaveCSS('width', '40px');
+  await enter('0');
+  await enter('700', 'Escape');
+  await expect(zoom).toHaveValue('250%');
+  await enter('5');
+  await expect(zoom).toHaveValue('100%');
+  await expect(button('缩小')).toBeDisabled();
+  await button('放大').click();
+  await expect(zoom).toHaveValue('125%');
+  await choose(/^画布缩放百分比/, '3200%');
+  await expect(paper).toHaveCSS('width', '512px');
+  await expect(image).toHaveCSS('width', '64px');
+  await expect(ruler).toBeVisible();
+  await expect(grid).toBeVisible();
+  await paper.hover();
+  await expect(coords).toBeVisible();
+  await choose(/^预览倍率/, '适应窗口');
+  expect((await image.boundingBox())!.width).toBeGreaterThan(64);
+  await choose(/^预览倍率/, '100%');
+  await expect(image).toHaveCSS('width', '16px');
+  await zoom.click();
+  const selected = page.getByRole('option', { name: '3200%', selected: true });
+  await expect(selected).toBeVisible();
+  await expect(page.getByRole('listbox', { name: '画布缩放预设' }).getByRole('option', { name: '适应窗口' })).toHaveCount(0);
+  expect((await selected.boundingBox())!.width).toEqual((await page.getByRole('option', { name: '200%', exact: true }).boundingBox())!.width);
+  expect((await zoom.boundingBox())!.width).toBeLessThanOrEqual(50);
+  await expect(page.getByRole('option', { name: '50%', exact: true })).toHaveCount(0);
+  await shot('svg-icon-presets.png');
+  await page.keyboard.press('Escape');
+  await paper.hover();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, 5000);
+  await expect(zoom).toHaveValue('100%');
+  await page.keyboard.up('Control');
+  await expect(ruler).toBeHidden();
+  await button('适应画布').click();
+  await expect(ruler).toBeVisible();
+  await expect(image).toHaveCSS('width', '16px');
+  await expect(button('保存')).toBeDisabled();
+  // Derive two larger square sizes from the space left after toolbars, so
+  // the test also detects accidentally using the full window or monitor.
+  const available = (await paper.boundingBox())!.width;
+  const width = viewer.getByRole('textbox', { name: '宽度', exact: true });
+  await button('锁定宽高比').click();
+  for (const [size, minimum] of [[Math.round(available * .75), '50%'], [Math.round(available * 1.2), '10%']] as const) {
+    await width.fill(String(size));
+    await width.press('Enter');
+    await enter('1');
+    await expect(zoom).toHaveValue(minimum);
+    await expect(button('缩小')).toBeDisabled();
+    await button('适应画布').click();
+  }
+});
+
 test('[P1] use floating SVG rulers, coordinates, grids and manual guides without changing the export', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   const id = await openProjectFixture(page, 'SVG drafting');
@@ -995,6 +1241,14 @@ test('[P1] match SVG canvas and compare view box scaling and alignment with prev
   await right.check();
   await expect(output).toContainText('存在留白');
   await expect(output).toContainText('360 × 180');
+  expect((await thumbnail.boundingBox())!.width).toBeLessThan(360);
+  await output.getByRole('combobox', { name: /^预览倍率/ }).click();
+  await page.getByRole('option', { name: '100%', exact: true }).click();
+  await expect(thumbnail).toHaveCSS('width', '360px');
+  await expect(thumbnail).toHaveCSS('height', '180px');
+  expect(await thumbnail.evaluate(el => el.parentElement!.scrollLeft)).toBeGreaterThan(0);
+  await output.getByRole('combobox', { name: /^预览倍率/ }).click();
+  await page.getByRole('option', { name: '自动', exact: true }).click();
   await stableDrawing();
   await shot('svg-alignment.png');
   await compare([blue, blue, gold, gold, blue, blue, green, green]);
@@ -1939,6 +2193,211 @@ test('[P1] switch SVG resize and scale tools with nested masks and editable bool
   await expect(box).toHaveAttribute('width', '60');
   await expect(frame.locator('#combined metadata')).toContainText('width="25"');
   await expect(frame.locator('#cut')).not.toHaveAttribute('transform');
+});
+
+test('[P1] edit SVG layer transforms independently of ancestors and bake or restore the source', async ({ page }, testInfo) => {
+  const id = await openProjectFixture(page, 'SVG affine controls');
+  const name = 'affine.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240">
+    <g id="frame" transform="translate(128 90) rotate(15) scale(1.5)">
+      <rect id="tile" x="-40" y="-20" width="80" height="40" rx="5" fill="#7195f9" transform="skewY(30)"/>
+    </g>
+    <path id="arrow" d="M0 0H40V-15L70 12L40 40V25H0Z" fill="#389777" transform="translate(258 142)"/>
+    <rect id="original" width="10" height="10" transform="rotate(7 20 20) translate(50,55)"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  const input = (name: string) => viewer.getByRole('spinbutton', { name, exact: true });
+  const set = async (name: string, value: string) => {
+    await input(name).fill(value);
+    await input(name).press('Enter');
+  };
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  const svg = viewer.frameLocator('iframe');
+  const tile = svg.locator('#tile');
+  const center = () => tile.evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+  });
+  await expect(tile).toBeVisible();
+  const box = (await tile.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(input('旋转')).toHaveValue('15');
+  await expect(button('更多变换')).toHaveAttribute('aria-expanded', 'false');
+  await button('更多变换').click();
+  await expect(input('本层旋转')).toHaveValue('0');
+  await expect(input('X 缩放')).toHaveValue('100');
+  await expect(input('垂直倾斜')).toHaveValue('30');
+  const before = await center();
+  await set('X 缩放', '125');
+  await set('Y 缩放', '80');
+  await set('水平倾斜', '-10');
+  await set('垂直倾斜', '25');
+  await button('水平翻转').click();
+  await expect(button('水平翻转')).not.toHaveAttribute('aria-pressed');
+  expect(await tile.evaluate(el => (el as SVGGraphicsElement).getCTM()!.a)).toBeLessThan(0);
+  await expect(input('旋转')).toHaveValue('15');
+  await expect(input('X 缩放')).toHaveValue('125');
+  await expect(input('Y 缩放')).toHaveValue('80');
+  await expect(svg.locator('#frame')).toHaveAttribute('transform', 'translate(128 90) rotate(15) scale(1.5)');
+  const after = await center();
+  after.forEach((value, i) => expect(value).toBeCloseTo(before[i]!, 3));
+  await button('应用并转为路径').scrollIntoViewIfNeeded();
+  await viewer.screenshot({ path: testInfo.outputPath('svg-affine.png'), style: 'nextjs-portal{display:none}' });
+  const transformed = await tile.getAttribute('transform');
+  await button('重置变换').click();
+  await expect(tile).not.toHaveAttribute('transform');
+  await expect(input('旋转')).toHaveValue('15');
+  await button('撤销').click();
+  await expect(tile).toHaveAttribute('transform', transformed!);
+  await button('应用并转为路径').click();
+  await expect(svg.locator('path#tile')).toBeVisible();
+  await expect(tile).not.toHaveAttribute('transform');
+  await button('撤销').click();
+  await expect(svg.locator('rect#tile')).toHaveAttribute('transform', transformed!);
+  await button('path arrow').click();
+  await button('rect original').click({ modifiers: ['Control'] });
+  await button('水平翻转').click();
+  await expect(svg.locator('#original')).not.toHaveAttribute('transform', 'rotate(7 20 20) translate(50,55)');
+  await expect(svg.locator('#arrow')).not.toHaveAttribute('transform', 'translate(258 142)');
+  await button('撤销').click();
+  await expect(svg.locator('#original')).toHaveAttribute('transform', 'rotate(7 20 20) translate(50,55)');
+  await expect(svg.locator('#arrow')).toHaveAttribute('transform', 'translate(258 142)');
+  await button('path arrow').click();
+  await button('垂直翻转').click();
+  await expect(button('垂直翻转')).not.toHaveAttribute('aria-pressed');
+  expect(await svg.locator('#arrow').evaluate(el => (el as SVGGraphicsElement).getCTM()!.d)).toBeLessThan(0);
+  await set('旋转', '25');
+  await button('旋转归零').click();
+  await expect(input('旋转')).toHaveValue('0');
+  if (await button('更多变换').getAttribute('aria-expanded') === 'false') await button('更多变换').click();
+  await button('应用变换').click();
+  await expect(svg.locator('#arrow')).not.toHaveAttribute('transform');
+  await button('保存').click();
+  await expect(viewer.getByRole('status')).toContainText('已保存');
+  const xml = await (await page.request.get('/api/projects/' + id + '/raw/' + name)).text();
+  expect(xml).toContain('rotate(7 20 20) translate(50,55)');
+  expect(xml).toContain(transformed!);
+});
+
+test('[P1] drag SVG pivots, resize skewed edges and cross handles with both tools', async ({ page }, testInfo) => {
+  const id = await openProjectFixture(page, 'SVG pivot');
+  const name = 'pivot.svg';
+  await seedProjectFile(page, id, name, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+    <g id="group" transform="translate(180 145) rotate(15)">
+      <rect id="card" x="-40" y="-28" width="80" height="56" rx="5" stroke="#2146aa" stroke-width="3"
+        fill="#7195f9" transform="skewX(-22) skewY(12)"/>
+    </g>
+    <path id="arrow" d="M290 190h35v-12l25 22-25 22v-12h-35Z" fill="#359675"/>
+  </svg>`);
+  await page.evaluate(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
+  await page.reload();
+  await openDesignFile(page, name);
+  const viewer = page.locator('.svg-viewer');
+  const button = (name: string) => viewer.getByRole('button', { name, exact: true }).first();
+  const input = (name: string) => viewer.getByRole('spinbutton', { name, exact: true });
+  const grip = (key: string) => viewer.locator('[data-selection-grip="' + key + '"]');
+  const center = async (key: string) => {
+    const b = (await grip(key).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const near = async (key: string, expected: { x: number; y: number }) => {
+    const p = await center(key);
+    expect(Math.hypot(p.x - expected.x, p.y - expected.y)).toBeLessThan(.25);
+  };
+  const drag = async (key: string, end: { x: number; y: number }) => {
+    const start = await center(key);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 5 });
+  };
+  await viewer.getByRole('tab', { name: '编辑', exact: true }).click();
+  const card = viewer.frameLocator('iframe').locator('#card');
+  await button('展开图层 group').click();
+  await button('rect card').click();
+  const paper = (await viewer.locator('iframe').boundingBox())!;
+  const corners = await card.evaluate(node => {
+    const el = node as SVGGraphicsElement;
+    const box = el.getBBox();
+    return [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => {
+      const p = new DOMPoint(box.x + u! * box.width, box.y + v! * box.height).matrixTransform(el.getScreenCTM()!);
+      return { x: p.x, y: p.y };
+    });
+  });
+  for (const [i, key] of ['nw', 'ne', 'se', 'sw'].entries()) {
+    await near(key, { x: paper.x + corners[i]!.x, y: paper.y + corners[i]!.y });
+  }
+  const nw = await center('nw');
+  await expect(grip('pivot')).toHaveCount(0);
+  await button('调整旋转中心').click();
+  const middle = await center('pivot');
+  await drag('pivot', { x: nw.x + 2, y: nw.y });
+  await page.mouse.up();
+  await near('pivot', nw);
+  await expect(button('撤销')).toBeDisabled();
+  await viewer.screenshot({ path: testInfo.outputPath('svg-pivot.png'), style: 'nextjs-portal{display:none}' });
+  await input('旋转').fill('45');
+  await input('旋转').press('Enter');
+  await near('nw', nw);
+  await near('pivot', nw);
+  await expect(input('旋转')).toHaveValue('45');
+  const knob = await center('rotate');
+  await page.keyboard.down('Shift');
+  await drag('rotate', { x: nw.x + knob.y - nw.y, y: nw.y - knob.x + nw.x });
+  await expect(viewer.locator('[data-svg-transform-readout]')).toHaveText('-45°');
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await near('nw', nw);
+  await expect(input('旋转')).toHaveValue('-45');
+  await button('撤销').click();
+  await button('撤销').click();
+  await near('pivot', nw);
+  await page.mouse.dblclick(nw.x, nw.y);
+  await near('pivot', middle);
+  await button('调整旋转中心').click();
+  const w = await center('w'), e = await center('e');
+  const end = { x: w.x + (w.x - e.x) / 2, y: w.y + (w.y - e.y) / 2 };
+  for (const scale of [false, true]) {
+    if (scale) await button('整体缩放').click();
+    await page.keyboard.down('Alt');
+    await drag('e', end);
+    const held = await center('e');
+    await near('w', w);
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await near('w', held);
+    await near('e', w);
+    const width = Number(await card.getAttribute('width'));
+    expect(Math.abs(width - (scale ? 80 : 40))).toBeLessThan(1);
+    await expect(card).toHaveAttribute('stroke-width', '3');
+    await expect(input('旋转')).toHaveValue('15');
+    await button('撤销').click();
+    await near('e', e);
+    await expect(card).toHaveAttribute('transform', 'skewX(-22) skewY(12)');
+  }
+  await page.keyboard.press('v');
+  await button('path arrow').click({ modifiers: ['Control'] });
+  await button('调整旋转中心').click();
+  const anchor = await center('nw');
+  await drag('pivot', anchor);
+  await page.mouse.up();
+  await input('旋转').fill('30');
+  await input('旋转').press('Enter');
+  await near('nw', anchor);
+  await button('保存').click();
+  await expect(viewer.getByRole('status')).toContainText('已保存');
+  const xml = await (await page.request.get('/api/projects/' + id + '/raw/' + name)).text();
+  expect(xml).not.toContain('data-selection-grip');
+  expect(xml).not.toContain('pivot');
 });
 
 test('[P1] rotate SVG frames with nested artwork and resize along their own axes', async ({ page }, testInfo) => {
@@ -2908,7 +3367,7 @@ test('[P1] drag an SVG shape and save without dropping animations or filters', a
   const zoomBarBox = (await zoomBar.boundingBox())!;
   expect(hintBox.x + hintBox.width).toBeLessThan(zoomBarBox.x);
   expect(hintBox.y + hintBox.height).toBeCloseTo(zoomBarBox.y + zoomBarBox.height, 0);
-  const zoomText = (await zoomBar.locator('span').boundingBox())!;
+  const zoomText = (await zoomBar.getByRole('combobox', { name: '画布缩放百分比' }).boundingBox())!;
   const zoomButton = (await tool('放大').boundingBox())!;
   expect(zoomText.y + zoomText.height / 2).toBeCloseTo(zoomButton.y + zoomButton.height / 2, 0);
   const toolbarY = (await controls.boundingBox())!.y;

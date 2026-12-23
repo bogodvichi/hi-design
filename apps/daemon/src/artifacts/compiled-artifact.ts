@@ -20,6 +20,7 @@ import {
   sourceInputStatDigest, statFingerprint,
   type CapturedSourceInputs, type SourceInputDiff,
 } from './compiled-input-inventory.js';
+import { assertOfflinePreviewableHtml } from './offline-preview.js';
 
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
@@ -413,33 +414,7 @@ function inputsDiffer(diff: SourceInputDiff) {
 
 /** Validate that an HTML artifact can be opened directly with file://. */
 export function assertStandaloneHtml(buffer: Buffer) {
-  const document = load(buffer.toString('utf8'));
-  const fileRelativeReference = (value: string) => {
-    const raw = value.trim();
-    if (!raw || /^(?:data:|#|\?)/i.test(raw)) return true;
-    if (raw.startsWith('//') || raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\')) return false;
-    let decoded = raw;
-    try { decoded = decodeURIComponent(raw); } catch { return false; }
-    return !decoded.startsWith('//') && !decoded.startsWith('/') && !decoded.startsWith('\\')
-      && !/^[a-z][a-z0-9+.-]*:/i.test(decoded);
-  };
-  if (document('script[type="module"]').length
-    || document('script[src],link[rel="stylesheet"][href]').toArray()
-      .some(node => !fileRelativeReference(document(node).attr('src') ?? document(node).attr('href') ?? ''))) {
-    throw new Error('Standalone HTML must use classic scripts and file-relative assets, without ES modules');
-  }
-  const externalAsset = document('img[src],source[src],video[src],video[poster],audio[src],track[src],iframe[src],embed[src],object[data]')
-    .toArray().some(node => ['src', 'poster', 'data'].some(attribute => {
-      const value = document(node).attr(attribute); return value !== undefined && !fileRelativeReference(value);
-    }));
-  const externalCss = document('style').toArray().some(node => {
-    const css = document(node).text().replace(/\/\*[\s\S]*?\*\//g, '');
-    const urlResource = Array.from(css.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)).some(match => !fileRelativeReference(match[2] ?? ''));
-    const importResource = Array.from(css.matchAll(/@import\s+(?:url\(\s*(['"]?)(.*?)\1\s*\)|(['"])(.*?)\3)/gi))
-      .some(match => !fileRelativeReference(match[2] ?? match[4] ?? ''));
-    return urlResource || importResource;
-  });
-  if (externalAsset || externalCss) throw new Error('Standalone HTML must use file-relative asset paths');
+  assertOfflinePreviewableHtml(buffer.toString('utf8'));
 }
 
 export interface CompiledArtifactInventory {

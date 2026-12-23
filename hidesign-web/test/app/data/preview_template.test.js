@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { previewNavigation } = require('../../../../packages/components/src/preview-navigation.ts');
+const { previewNavigation } = require('../../../packages/components/src/preview-navigation.ts');
 
 describe('test/app/data/preview_template.test.js', () => {
   function createNavigationFixture(files, overview) {

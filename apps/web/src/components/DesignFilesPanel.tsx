@@ -17,18 +17,17 @@ import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import {
   liveArtifactPreviewUrl,
+  fetchProjectGitContextHtmlPreviewStatus,
+  fetchProjectHtmlPreviewStatus,
   projectFileUrl,
-  projectGitContextDirUrl,
   projectGitContextRawUrl,
   projectRawUrl,
 } from '../providers/registry';
 import {
   appendResourceQuery,
-  workspaceIdentityCacheKey,
   workspaceProjectHeaders,
 } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
-import { buildSrcdoc } from '../runtime/srcdoc';
 import type { LiveArtifactWorkspaceEntry, ProjectFile, ProjectFileKind, ProjectFolder } from '../types';
 import {
   createFileSystemReadError,
@@ -43,6 +42,7 @@ import {
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
+import { isProjectHtmlFile } from './project-file-html';
 import {
   buildArtifactOutputVisibility,
   isHiddenArtifactOutputDir,
@@ -59,14 +59,6 @@ import {
   ImageProjectCover,
   projectFallbackVisual,
 } from './project-cover';
-import {
-  getHtmlSourceSnapshot,
-  htmlSourceSnapshotRefreshKey,
-} from './html-source-snapshot-cache';
-import {
-  getHtmlThumbnailSource,
-  loadHtmlThumbnailSource,
-} from './html-thumbnail-source-cache';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
@@ -170,7 +162,6 @@ const PLUGIN_ACTIONS = [
   ['contribute', 'designFiles.pluginContribute'],
   ['publish-hdw', 'designFiles.pluginShare'],
 ] as const;
-const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -188,76 +179,7 @@ function truncatePageCardName(name: string): string {
 // nested file (see dirsAtCurrentDir), so a web-clone project can put 4000+
 // HTML files in one section — rendering them all at once froze the client.
 const GRID_RENDER_BATCH = 48;
-
-// At most this many thumbnail content fetches run concurrently. Each visible
-// card fetches its HTML to build a srcDoc preview; without a cap, a large
-// section fires thousands of parallel fetches, exhausting local sockets
-// (net::ERR_INSUFFICIENT_RESOURCES) and starving the web<->daemon proxy.
-const MAX_CONCURRENT_HTML_THUMBNAIL_FETCHES = 6;
-
-let activeHtmlThumbnailFetches = 0;
-const queuedHtmlThumbnailFetches: Array<() => void> = [];
-
-// Start queued thumbnail fetches on a microtask, never synchronously from a
-// release. A synchronous pump would let one card's unmount cleanup start a
-// queued fetch for a sibling card that is being torn down in the same commit
-// (its own cleanup just hasn't run yet). Deferring to a microtask lets every
-// cleanup dequeue its task first; the pump then only starts live tasks.
-function pumpHtmlThumbnailFetchQueue(): void {
-  queueMicrotask(() => {
-    while (
-      activeHtmlThumbnailFetches < MAX_CONCURRENT_HTML_THUMBNAIL_FETCHES
-      && queuedHtmlThumbnailFetches.length > 0
-    ) {
-      queuedHtmlThumbnailFetches.shift()!();
-    }
-  });
-}
-
-/**
- * FIFO concurrency gate for thumbnail content fetches. `start` runs once a
- * slot is free (synchronously when one is available now) and receives the
- * release function to call when the fetch settles. The returned function
- * abandons the reservation, for effect cleanup:
- * - abandoned before starting → the queued task is removed and never runs;
- * - abandoned after starting → the slot stays held until the underlying
- *   request settles and the settle path calls `release`. Cleanup must never
- *   free a slot whose request is still on the network: releasing early would
- *   let the queue pump start replacement fetches while the abandoned ones are
- *   still in flight, pushing real connection concurrency above the cap during
- *   directory/project navigation — the exact socket-exhaustion path this pool
- *   exists to prevent.
- */
-function acquireHtmlThumbnailFetchSlot(
-  start: (release: () => void) => void,
-): () => void {
-  let started = false;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    activeHtmlThumbnailFetches -= 1;
-    pumpHtmlThumbnailFetchQueue();
-  };
-  const run = () => {
-    started = true;
-    activeHtmlThumbnailFetches += 1;
-    start(release);
-  };
-  let abandoned = false;
-  const abandon = () => {
-    if (abandoned || started) return;
-    abandoned = true;
-    const index = queuedHtmlThumbnailFetches.indexOf(run);
-    if (index >= 0) queuedHtmlThumbnailFetches.splice(index, 1);
-  };
-  if (activeHtmlThumbnailFetches < MAX_CONCURRENT_HTML_THUMBNAIL_FETCHES) {
-    run();
-  } else {
-    queuedHtmlThumbnailFetches.push(run);
-  }
-  return abandon;
-}
+const HTML_PREVIEW_STATUS_TIMEOUT_MS = 8000;
 
 type FileSystemEntryWithReader = FileSystemEntry & {
   createReader?: () => FileSystemDirectoryReader;
@@ -479,7 +401,6 @@ function RotatingTip({ auxiliary = false }: { auxiliary?: boolean }) {
  */
 export function DesignFilesPanel({
   projectId,
-  filesRefreshKey = 0,
   previewService,
   onOpenPreviewService,
   onCapturePreviewCover,
@@ -524,6 +445,90 @@ export function DesignFilesPanel({
   const t = useT();
   useProjectCoverRefresh();
   const analytics = useAnalytics();
+
+  // HTML cards are classified on demand. Only the pages currently listed are
+  // sent for a static offline-preview check, and the daemon caches each
+  // answer by size + mtime, so a large task directory never pays for a full
+  // scan and revisiting a folder does not repeat the work. A page stays off
+  // the grid until it has an answer, so one that fails the offline check
+  // never appears first and disappears afterwards; known answers stay
+  // visible while a refresh re-checks them.
+  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, boolean | null>>({});
+  const htmlPreviewStatusRequestRef = useRef(0);
+  const htmlPreviewWorkspaceRef = useRef(workspaceContext);
+  htmlPreviewWorkspaceRef.current = workspaceContext;
+  useEffect(() => {
+    const htmlFiles = files.filter((file) => file.type !== 'dir' && isProjectHtmlFile(file));
+    const taskPaths = htmlFiles.filter((file) => !isGitContextFile(file)).map((file) => file.name);
+    const gitPaths = htmlFiles.filter(isGitContextFile).map((file) => file.name);
+    if (taskPaths.length === 0 && gitPaths.length === 0) {
+      setHtmlPreviewStatus({});
+      return;
+    }
+    const controller = new AbortController();
+    const requestId = ++htmlPreviewStatusRequestRef.current;
+    const requestedPaths = [...taskPaths, ...gitPaths];
+    setHtmlPreviewStatus((prev) => {
+      let next = prev;
+      for (const name of requestedPaths) {
+        if (name in next) continue;
+        if (next === prev) next = { ...prev };
+        next[name] = null;
+      }
+      return next;
+    });
+    // A stalled request must not hold the grid empty forever: give up and
+    // keep the page visible (fail open), as any unreadable file would be.
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<Record<string, boolean>>((resolve) => {
+      timeoutId = setTimeout(() => resolve({}), HTML_PREVIEW_STATUS_TIMEOUT_MS);
+    });
+    void Promise.all([
+      Promise.race([
+        fetchProjectHtmlPreviewStatus(projectId, taskPaths, {
+          signal: controller.signal,
+          workspaceContext: htmlPreviewWorkspaceRef.current,
+        }),
+        timeout,
+      ]),
+      Promise.race([
+        fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, {
+          signal: controller.signal,
+          workspaceContext: htmlPreviewWorkspaceRef.current,
+        }),
+        timeout,
+      ]),
+    ]).then(([taskStatus, gitStatus]) => {
+      if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
+      const mergedStatus = { ...taskStatus, ...gitStatus };
+      setHtmlPreviewStatus((prev) => {
+        const next = { ...prev };
+        for (const name of requestedPaths) next[name] = mergedStatus[name] ?? true;
+        return next;
+      });
+    });
+    return () => {
+      controller.abort();
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [files, projectId]);
+  // Only pages the daemon has approved reach the card grid and every share
+  // surface; an answer is awaited before the first paint of a page.
+  const displayFiles = useMemo(
+    () => files.filter((file) => (
+      file.type === 'dir'
+      || !isProjectHtmlFile(file)
+      || htmlPreviewStatus[file.name] === true
+    )),
+    [files, htmlPreviewStatus],
+  );
+  const htmlPreviewPending = useMemo(
+    () => files.some((file) => file.type !== 'dir'
+      && isProjectHtmlFile(file)
+      && htmlPreviewStatus[file.name] !== true
+      && htmlPreviewStatus[file.name] !== false),
+    [files, htmlPreviewStatus],
+  );
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [dropReadError, setDropReadError] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
@@ -544,8 +549,8 @@ export function DesignFilesPanel({
   // under them stay hidden, and a directory without any HTML beneath it is
   // hidden entirely.
   const { visibleFiles, visibleOutputDirs } = useMemo(
-    () => buildArtifactOutputVisibility(files),
-    [files],
+    () => buildArtifactOutputVisibility(displayFiles),
+    [displayFiles],
   );
 
   // Keep the parent's create-target in sync with the folder being viewed, so
@@ -1108,7 +1113,6 @@ export function DesignFilesPanel({
           <HtmlCardThumbnail
             projectId={projectId}
             file={f}
-            filesRefreshKey={filesRefreshKey}
             gitContext
           />
           <span className={gitContextStyles.badge} title={t('designFiles.gitContext.badge')}>
@@ -1167,7 +1171,7 @@ export function DesignFilesPanel({
           aria-label={openLabel}
         >
           {category === 'html' ? (
-            <HtmlCardThumbnail projectId={projectId} file={f} filesRefreshKey={filesRefreshKey} />
+            <HtmlCardThumbnail projectId={projectId} file={f} />
           ) : (
             <MediaThumbnail
               projectId={projectId}
@@ -1707,7 +1711,7 @@ export function DesignFilesPanel({
               </div>
             </div>
           ) : null}
-          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewService ? (
+          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewService && !htmlPreviewPending ? (
             downloadPending ? (
               // A shared project whose local mirror has not caught up yet
               // reads as EXACTLY the same zero-files result as a genuinely
@@ -2005,162 +2009,49 @@ const PAGE_THUMB_LAYOUT_WIDTH = 1200;
 // Matches the card thumb's 16/9 aspect-ratio box.
 const PAGE_THUMB_LAYOUT_HEIGHT = Math.round(PAGE_THUMB_LAYOUT_WIDTH * (9 / 16));
 
-// The HTML page thumbnail: fetch + buildSrcdoc (guarded by the inline size
-// cap), rendered through the #5517 reference's fixed-layout iframe scaled to
-// the card width. While no srcdoc is available (too large, still fetching, or
-// fetch failed) the glyph placeholder shows instead of URL-loading the iframe.
+// HTML pages always render through a URL-loaded iframe at the fixed desktop
+// viewport, scaled down to the card width. Fetching and rebuilding srcDoc in
+// the card left ordinary pages and compiled deliverables stuck on placeholders.
 function HtmlCardThumbnail({
   projectId,
   file,
-  filesRefreshKey,
   gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
-  filesRefreshKey: number;
   /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
 }) {
-  const {
-    workspaceContext,
-    workspaceContextLoading,
-  } = useProjectCollabContext();
-  const tooLargeForThumbnail = file.size > HTML_THUMBNAIL_INLINE_MAX_BYTES;
-  // Repository pages are fetched with workspace headers (a plain fetch can
-  // carry them) while their relative assets resolve through navigation query
-  // authority on the directory base href.
+  const { workspaceContext } = useProjectCollabContext();
   const url = gitContext
     ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
     : projectFileUrl(projectId, file.name, workspaceContext);
-  const authorizationScopeKey = workspaceContextLoading
-    ? null
-    : workspaceContext
-      ? `workspace:${workspaceIdentityCacheKey(workspaceContext)}`
-      : 'local';
-  const refreshKey = htmlSourceSnapshotRefreshKey(file, filesRefreshKey);
-  const thumbnailIdentity = authorizationScopeKey
-    ? {
-        authorizationScopeKey,
-        projectId,
-        // Repository bytes live under a different route than task-directory
-        // bytes, so they must never share a cache slot.
-        fileName: gitContext ? `git-context:${file.name}` : file.name,
-        refreshKey,
-      }
-    : null;
-  const baseHref = gitContext
-    ? projectGitContextDirUrl(projectId, baseDirForFile(file.name), workspaceContext)
-    : projectRawUrl(
-      projectId,
-      baseDirForFile(file.name),
-      workspaceContext,
-    );
-  const [srcDoc, setSrcDoc] = useState<string | null>(() => {
-    if (!thumbnailIdentity) return null;
-    const source =
-      getHtmlSourceSnapshot(
-        thumbnailIdentity.authorizationScopeKey,
-        thumbnailIdentity.projectId,
-        thumbnailIdentity.fileName,
-        thumbnailIdentity.refreshKey,
-      )?.source
-      ?? getHtmlThumbnailSource(thumbnailIdentity);
-    return source === null ? null : buildSrcdoc(source, { baseHref });
-  });
   const { hostRef, scale } = usePageThumbnailScale();
-
-  const nearViewport = useThumbnailVisibility(hostRef);
-
-  useEffect(() => {
-    setSrcDoc(null);
-    if (tooLargeForThumbnail || !thumbnailIdentity) return;
-    const cachedSource =
-      getHtmlSourceSnapshot(
-        thumbnailIdentity.authorizationScopeKey,
-        thumbnailIdentity.projectId,
-        thumbnailIdentity.fileName,
-        thumbnailIdentity.refreshKey,
-      )?.source
-      ?? getHtmlThumbnailSource(thumbnailIdentity);
-    if (cachedSource !== null) {
-      setSrcDoc(buildSrcdoc(cachedSource, { baseHref }));
-      return;
-    }
-    // Only an actual network load waits for viewport proximity (cached
-    // sources above render immediately) and for a free fetch slot — the
-    // gate + pool that keep a huge grid from firing thousands of fetches.
-    if (!nearViewport) return;
-    let cancelled = false;
-    const abandonSlot = acquireHtmlThumbnailFetchSlot((release) => {
-      void loadHtmlThumbnailSource(
-        thumbnailIdentity,
-        async () => {
-          const response = await fetch(
-            appendResourceQuery(
-              url,
-              gitContext
-                ? `v=${Math.round(file.mtime)}`
-                : `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
-            ),
-            // The repository-context route is workspace-scoped and has no
-            // share token, so a plain fetch must carry workspace headers.
-            gitContext && workspaceContext
-              ? { headers: workspaceProjectHeaders(workspaceContext) }
-              : {},
-          );
-          return response?.ok ? response.text() : null;
-        },
-      ).then((html) => {
-          if (cancelled || html === null) return;
-          const nextSrcDoc = buildSrcdoc(html, { baseHref });
-          if (!cancelled) setSrcDoc(nextSrcDoc);
-        })
-        .catch(() => {
-          if (!cancelled) setSrcDoc(null);
-        })
-        // Success and failure both pass through here exactly once per
-        // started fetch — the ONLY place a started fetch's slot is freed.
-        // Cleanup below abandons the reservation without freeing the slot,
-        // so a fetch abandoned mid-flight keeps its slot until the network
-        // actually settles it and real concurrency stays within the cap.
-        .finally(release);
-    });
-    return () => {
-      cancelled = true;
-      abandonSlot();
-    };
-  }, [
-    authorizationScopeKey,
-    baseHref,
-    gitContext,
-    nearViewport,
-    refreshKey,
-    tooLargeForThumbnail,
-    url,
-  ]);
+  const src = url
+    ? appendResourceQuery(
+        url,
+        `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
+      )
+    : undefined;
 
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
-      {tooLargeForThumbnail || srcDoc === null ? (
-        <FilePreviewPlaceholder file={file} />
-      ) : (
-        <iframe
-          title={file.name}
-          srcDoc={srcDoc}
-          sandbox="allow-scripts allow-downloads"
-          loading="lazy"
-          style={{
-            width: PAGE_THUMB_LAYOUT_WIDTH,
-            height: PAGE_THUMB_LAYOUT_HEIGHT,
-            ...(scale
-              ? {
-                  transform: `scale(${scale})`,
-                  transformOrigin: '0 0',
-                }
-              : {}),
-          }}
-        />
-      )}
+      <iframe
+        title={file.name}
+        src={src}
+        sandbox="allow-scripts allow-downloads"
+        loading="lazy"
+        style={{
+          width: PAGE_THUMB_LAYOUT_WIDTH,
+          height: PAGE_THUMB_LAYOUT_HEIGHT,
+          ...(scale
+            ? {
+                transform: `scale(${scale})`,
+                transformOrigin: '0 0',
+              }
+            : {}),
+        }}
+      />
     </div>
   );
 }
@@ -2317,25 +2208,6 @@ function PreviewServiceFrame({ url, onReady }: { url: string; onReady?: () => vo
       />
     </div>
   );
-}
-
-function FilePreviewPlaceholder({
-  file,
-  title,
-}: {
-  file: ProjectFile;
-  title?: string;
-}) {
-  return (
-    <div className="df-preview-placeholder" title={title}>
-      {categoryGlyph(fileCategory(file))}
-    </div>
-  );
-}
-
-function baseDirForFile(name: string): string {
-  const index = name.lastIndexOf('/');
-  return index >= 0 ? name.slice(0, index + 1) : '';
 }
 
 function fileExtensionLabel(name: string): string {

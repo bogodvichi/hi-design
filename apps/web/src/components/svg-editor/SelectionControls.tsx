@@ -9,7 +9,7 @@ import {
 import { useT } from '../../i18n';
 import type { Point } from './svg-document';
 import { mapPoint, type Bounds, type Grip, type Layout } from './selection-geometry';
-import { overlayPosition } from './overlay-zoom';
+import { overlayPosition, useOverlayFits } from './overlay-zoom';
 import aids from './DrawingAids.module.css';
 import styles from './SvgEditor.module.css';
 
@@ -26,38 +26,51 @@ export function TransformReadout({ value, style }: {
   </div>;
 }
 
-export function SelectionFrame({ bounds, rects, mapping, editable }: {
-  bounds: Bounds; rects: Bounds[]; mapping?: Matrix; editable: boolean;
+export function SelectionFrame({ bounds, rects, mapping, editable, pivot }: {
+  bounds: Bounds; rects: Bounds[]; mapping?: Matrix; editable: boolean; pivot?: Point;
 }) {
   const t = useT();
   const { left, top, width, height } = bounds;
+  const roomForHandles = useOverlayFits(Math.max(width, height), 18);
   const outlines = useMemo(() => rects.map(r =>
     'M' + r.left + ' ' + r.top + 'h' + r.width + 'v' + r.height + 'h' + -r.width + 'Z').join(''), [rects]);
   const point = (x: number, y: number) => mapping ? mapPoint({ x, y }, mapping) : { x, y };
   const topEdge = point(left + width / 2, top);
   const angle = mapping ? Math.atan2(mapping.b, mapping.a) : 0;
-  const cursorOffset = Math.round(angle * 4 / Math.PI);
-  const rotate = { x: Math.sin(angle) * 25, y: -Math.cos(angle) * 25 };
+  const normal = mapping && mapping.a * mapping.d < mapping.b * mapping.c ? -1 : 1;
+  const distance = pivot && Math.hypot(pivot.x - topEdge.x - Math.sin(angle) * 25 * normal,
+    pivot.y - topEdge.y + Math.cos(angle) * 25 * normal) < 15 ? 44 : 25;
+  const rotate = { x: Math.sin(angle) * distance * normal, y: -Math.cos(angle) * distance * normal };
   const translate = overlayPosition(topEdge);
   return <svg className={styles.selectionFrame} data-multi-selection={rects.length > 1 ? '' : undefined} width="100%" height="100%">
     <g transform={mapping?.toString()}>
       {rects.length > 1 && <path d={outlines} strokeOpacity=".42" vectorEffect="non-scaling-stroke"/>}
       <rect {...{ x: left, y: top, width, height }} vectorEffect="non-scaling-stroke"/>
     </g>
-    {editable && <>
+    {editable && (roomForHandles || pivot) && <>
       <line x2={rotate.x} y2={rotate.y} style={{ translate }}/>
       <circle cx={rotate.x} cy={rotate.y} r={5} data-selection-grip="rotate" style={{ translate, cursor: 'grab' }}>
         <title>{t('svgEditor.rotateSelection')}</title>
       </circle>
-      {grips.map((grip, index) => {
+      {grips.map(grip => {
         const x = grip.includes('w') ? 0 : grip.includes('e') ? 1 : .5;
         const y = grip.includes('n') ? 0 : grip.includes('s') ? 1 : .5;
         if (grip.length === 1 && (x === .5 ? width : height) < 24) return null;
         const p = point(left + width * x, top + height * y);
-        const cursor = grips[(index + cursorOffset + grips.length) % grips.length] + '-resize';
+        const dx = x - .5, dy = y - .5;
+        const direction = mapping ? Math.atan2(mapping.b * dx + mapping.d * dy, mapping.a * dx + mapping.c * dy)
+          : Math.atan2(dy, dx);
+        const cursor = grips[(11 + Math.round(direction * 4 / Math.PI)) % 8] + '-resize';
         return <rect key={grip} x={-4} y={-4} width={8} height={8} rx={1.5}
           data-selection-grip={grip} style={{ translate: overlayPosition(p), rotate: angle + 'rad', cursor }}><title>{t('svgEditor.resize')}</title></rect>;
       })}
+      {pivot && <g data-selection-grip="pivot" style={{ translate: overlayPosition(pivot), cursor: 'move' }}>
+          <title>{t('svgEditor.pivotHint')}</title>
+          <circle r="7" fill="white" fillOpacity=".9" stroke="none"/>
+          <circle r="4.5" fill="none"/>
+          <path d="M-8 0H-2M2 0H8M0 -8V-2M0 2V8" fill="none"/>
+          <circle r="1.2" fill="currentColor" stroke="none"/>
+      </g>}
     </>}
   </svg>;
 }

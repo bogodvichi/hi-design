@@ -91,8 +91,10 @@ describe('test/app/controller/api/share_link_public_base.test.js', () => {
     ];
     instance.getKnex = () => table => {
       assert.strictEqual(table, 'share_links');
-      return { where: fields => {
-        const matches = row => Object.entries(fields).every(([key, value]) => row[key] === value);
+      const matchesFor = fields => row => Object.entries(fields)
+        .every(([key, value]) => row[key] === value);
+      const where = fields => {
+        const matches = matchesFor(fields);
         return {
           async first() { return rows.find(matches); },
           async del() {
@@ -100,7 +102,11 @@ describe('test/app/controller/api/share_link_public_base.test.js', () => {
             return rows.splice(0, rows.length, ...remaining).length - remaining.length;
           },
         };
-      } };
+      };
+      return {
+        select() { return { where: fields => Promise.resolve(rows.filter(matchesFor(fields))) }; },
+        where,
+      };
     };
     instance.ctx.query = { project_id: 'task', workspace_id: 'workspace' };
     await instance.revoke();

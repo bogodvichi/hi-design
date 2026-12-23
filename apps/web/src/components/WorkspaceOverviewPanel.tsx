@@ -7,6 +7,7 @@ import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutable
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey, workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
+import { ImagePreview } from './ImagePreview';
 import { useProjectFileEvents } from '../providers/project-events';
 import { requestProjectPreviewDocument } from '../providers/registry';
 import { inferProjectFileKind } from '../utils/project-file-kind';
@@ -468,7 +469,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
 
 function OverviewPreviewLoading({ preparing = false }: { preparing?: boolean }) {
   const t = useT();
-  return <div className={styles.previewLoading}><CenteredLoader label={t(preparing ? 'workspaceOverview.preparingPreview' : 'fileViewer.loading')} /></div>;
+  return <div className={styles.previewLoading} aria-busy="true"><CenteredLoader label={t(preparing ? 'workspaceOverview.preparingPreview' : 'fileViewer.loading')} /></div>;
 }
 
 const PREVIEW_SYNC_STALL_MS = 60_000;
@@ -632,7 +633,7 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
   }
   if (preview === 'text') return <div className={styles.document}><h3>{name}</h3>{!content
     ? <p role="status">{t('common.loading')}</p> : <pre>{content.text}</pre>}</div>;
-  if (fileKind === 'image') return <img className={styles.previewMedia} src={url} alt={name} onError={() => setError(true)} />;
+  if (fileKind === 'image') return <ImagePreview src={url} name={name} onError={() => setError(true)}/>;
   if (fileKind === 'video') return <video className={styles.previewMedia} src={url} controls onError={() => setError(true)} />;
   if (fileKind === 'audio') return <audio className={styles.previewMedia} src={url} controls onError={() => setError(true)} />;
   return <iframe title={name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" src={url} />;

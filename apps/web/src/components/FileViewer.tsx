@@ -38,7 +38,7 @@ import {
   commentCapabilities, commentFocusLabel, createCommentPinLayout, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
   installCommentCardTooltips, pendingCommentPreviewMask, visibleCommentThreads,
 } from '@open-design/preview-comments';
-import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES, previewHtmlWritesSrcdoc } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -79,7 +79,6 @@ import {
 } from './markdown-scroll-sync';
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
-import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import {
   adoptSourceSyncStatus,
@@ -213,6 +212,7 @@ import type {
 import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import { SvgViewerPanel, type SvgViewerProps } from './svg-editor/SvgViewerPanel';
+import { ImagePreview } from './ImagePreview';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
@@ -1573,7 +1573,6 @@ interface OverviewCommentControls {
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
-  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -1609,11 +1608,6 @@ interface Props {
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
-  onDevelopmentPrompt?: (
-    prompt: string,
-    action: DevelopmentAction,
-  ) => Promise<unknown> | unknown;
-  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -1670,7 +1664,6 @@ function FileViewerLoading() {
 function FileViewerContent({
   projectId,
   projectKind,
-  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -1697,8 +1690,6 @@ function FileViewerContent({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
-  onDevelopmentPrompt,
-  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -1778,7 +1769,6 @@ function FileViewerContent({
       <HtmlViewer
         projectId={projectId}
         projectKind={projectKind}
-        projectFramework={projectFramework}
         file={file}
         liveHtml={liveHtml}
         previewProjectFiles={previewProjectFiles}
@@ -1804,8 +1794,6 @@ function FileViewerContent({
         onOpenFileReplacing={onOpenFileReplacing}
         presentation={presentation}
         previewConversationId={previewConversationId}
-        onDevelopmentPrompt={onDevelopmentPrompt}
-        onDevelopmentError={onDevelopmentError}
         commentActivationRequest={commentActivationRequest}
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
@@ -7498,7 +7486,6 @@ export interface PreviewCommentActivationRequest {
 function HtmlViewer({
   projectId,
   projectKind,
-  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -7524,8 +7511,6 @@ function HtmlViewer({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
-  onDevelopmentPrompt,
-  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -7550,7 +7535,6 @@ function HtmlViewer({
 }: {
   projectId: string;
   projectKind: TrackingProjectKind;
-  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -7576,11 +7560,6 @@ function HtmlViewer({
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
-  onDevelopmentPrompt?: (
-    prompt: string,
-    action: DevelopmentAction,
-  ) => Promise<unknown> | unknown;
-  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -8078,23 +8057,6 @@ function HtmlViewer({
  const [deployMenuOpen, setDeployMenuOpen] = useState(false);
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
-  const isVueProject = projectFramework === 'vue';
-  const {
-    state: vueShareCompileState,
-    artifactPresent: vueArtifactPresent,
-    compileArtifact: compileVueArtifactForShare,
-  } = useVueShareCompileGate({
-    open: unifiedShareOpen,
-    enabled: isVueProject || isProjectHtmlFile(file),
-    projectId,
-    conversationId: previewConversationId,
-    workspaceContext,
-    compileDisabled: streaming,
-    onDevelopmentPrompt,
-    onDevelopmentError,
-  });
-  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file)
-    || vueShareCompileState === 'building';
   // Hand-editing a compiled deliverable is always allowed: the edit itself
   // reaches source through source sync, so nothing about the build state may
   // block it. A deliverable that no longer matches its source only earns a
@@ -15801,11 +15763,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     && workspaceContext.lifecycleState === 'active';
   const canInspectExistingTeamLink = activeTeamViewer;
   const canInitiateTeamShare = activeTeamViewer && !isTeamGuest;
-  const canOpenShareDialog = !viewerOnly || canInspectExistingTeamLink;
+  const canOpenShareDialog = !gitContextFile && (!viewerOnly || canInspectExistingTeamLink);
   // Explicit guest exclusion prevents a transient/stale writable snapshot
   // from showing guest mutations while ownership is revalidating.
-  const canShareProjectFile = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
-  const canGenerateProjectLink = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
+  const canShareProjectFile = !gitContextFile && !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
+  const canGenerateProjectLink = !gitContextFile && !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
   // PPTX export is slide-based, so show it only for explicit decks plus
   // structured deck runtimes. Do not key this off plain `.slide`: ordinary
   // parallax/long pages may use that class but must remain page-mode exports.
@@ -16658,12 +16620,14 @@ async function openReviewListModal() {
       // repository pages included, is an ordinary file edit and carries no
       // sync notice. The status store keeps its last snapshot per project, so
       // the current file decides whether the notice belongs here at all.
-      sourceSync={compiledOutputFile && sourceSyncStatus.status?.supported ? {
-        state: sourceSyncStatus.status.state,
-        lastError: sourceSyncStatus.status.lastError,
-        updateAvailable: compiledOutputUpdateAvailable,
-        onRetry: retrySourceSync,
-      } : null}
+      // Temporarily disabled: manual edits to `preview-dist` HTML are ordinary
+      // edits and no longer sync back into source.
+      // sourceSync={compiledOutputFile && sourceSyncStatus.status?.supported ? {
+      //   state: sourceSyncStatus.status.state,
+      //   lastError: sourceSyncStatus.status.lastError,
+      //   updateAvailable: compiledOutputUpdateAvailable,
+      //   onRetry: retrySourceSync,
+      // } : null}
       fileVariables={editFileVariables}
       pageName={file.name}
       onSaveVariable={async (definition, value) => {
@@ -18383,7 +18347,7 @@ async function openReviewListModal() {
         document.body,
      ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
-    {unifiedShareOpen ? (
+    {unifiedShareOpen && !gitContextFile ? (
       <UnifiedShareDialog
         portalHost={inTabPresent ? presentOverlayRef.current : null}
         projectId={projectId}
@@ -18391,21 +18355,11 @@ async function openReviewListModal() {
         projectName={projectName || ''}
         entryFile={file?.name || null}
         workspaceContext={workspaceContext}
-        canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest}
+        canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest && !gitContextFile}
         canShareFile={canShareProjectFile}
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
-        vueCompileRequired={shareCompileRequired}
-        vueCompileState={vueShareCompileState}
-        vueArtifactPresent={vueArtifactPresent}
-        vueCompileDisabled={
-          !shareCompileRequired
-          || !previewConversationId
-          || !onDevelopmentPrompt
-          || streaming
-        }
-        onCompileArtifact={compileVueArtifactForShare}
         onClose={() => setUnifiedShareOpen(false)}
       />
     ) : null}
@@ -18589,8 +18543,8 @@ function ImageViewer({
           ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={16} />,
             onSelect: () => openUrlPreviewInNewTab(fileUrl, file.name) }]]} />
       </div>
-      <div className="viewer-body image-body">
-        <img alt={file.name} src={url} />
+      <div className="viewer-body">
+        <ImagePreview name={file.name} src={url}/>
       </div>
       {exportToast && typeof document !== 'undefined' ? createPortal(
         <Toast

@@ -1565,7 +1565,7 @@ describe('project git routes', () => {
       expect(raw.status).toBe(200);
     });
 
-    it('lists every repository page once the task directory has a src or source directory', async () => {
+    it('hides repository src and source pages even when the task directory holds source', async () => {
       const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
       await mkdir(path.join(taskRoot, 'source'), { recursive: true });
       const base = await listen(app);
@@ -1577,23 +1577,26 @@ describe('project git routes', () => {
         files: { relativePath: string }[];
         assetPaths: string[];
       };
-      // The task directory owns source, so repository source pages are listed
-      // like any other page, at any depth.
+      // Source pages never become session preview cards, at any depth, even
+      // when the task directory itself holds a src or source directory.
       expect(body.files.map(file => file.relativePath)).toEqual([
         'docs/Sources/case.html',
         'pages/index.html',
         'pages/nested/detail.html',
-        'pages/source/detail.html',
-        'src/index.html',
-        'src/pages/detail.html',
       ]);
+      expect(body.files.map(file => file.relativePath))
+        .not.toContain('src/index.html');
+      expect(body.files.map(file => file.relativePath))
+        .not.toContain('pages/source/detail.html');
+      expect(body.files.map(file => file.relativePath))
+        .not.toContain('src/pages/detail.html');
       // Compiled output stays a task artifact, never a repository page.
       expect(body.files.map(file => file.relativePath))
         .not.toContain('preview-dist/index.html');
       expect(body.assetPaths).toContain('src/app.js');
     });
 
-    it('lists repository source pages once a nested task directory holds src', async () => {
+    it('hides repository source pages when a nested task directory holds src', async () => {
       const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
       await mkdir(path.join(taskRoot, 'app', 'src'), { recursive: true });
       const base = await listen(app);
@@ -1604,8 +1607,9 @@ describe('project git routes', () => {
       const body = await response.json() as {
         files: { relativePath: string }[];
       };
-      expect(body.files.map(file => file.relativePath)).toContain('src/index.html');
-      expect(body.files.map(file => file.relativePath)).toContain('pages/source/detail.html');
+      expect(body.files.map(file => file.relativePath)).not.toContain('src/index.html');
+      expect(body.files.map(file => file.relativePath)).not.toContain('pages/source/detail.html');
+      expect(body.files.map(file => file.relativePath)).not.toContain('src/pages/detail.html');
     });
 
     it('serves object-cache HTML and resources without materializing them', async () => {

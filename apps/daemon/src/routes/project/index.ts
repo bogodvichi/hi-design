@@ -11,7 +11,7 @@ import {
 } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
@@ -44,9 +44,11 @@ import {
   copyPreparedApplicationBuilds,
   hasGitWorktreeMetadata,
   mimeFor,
+  resolveProjectFilePath,
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from '../../projects.js';
+import { classifyHtmlPreviewPath, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
@@ -300,6 +302,12 @@ export function rewriteOutsideExecutableHtmlRanges(
     rewrittenHtml = rewrittenHtml.split(marker).join(value);
   }
   return rewrittenHtml;
+}
+
+/** Paths from a `?files=a,b` or repeated `?files=` query, de-duplicated and bounded. */
+function requestedHtmlPreviewPaths(raw: unknown): string[] {
+  const values = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
+  return [...new Set(values.map(value => String(value).trim()).filter(Boolean))].slice(0, 200);
 }
 
 function parseLocalCatalogScope(value: unknown, field: string): LocalCatalogScope | null {
@@ -8513,6 +8521,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   // The design-token suggestion route reads the design-system roots to resolve
   // a project's tokens, so this scope needs them alongside PROJECTS_DIR.
   const { PROJECTS_DIR, DESIGN_SYSTEMS_DIR, USER_DESIGN_SYSTEMS_DIR, RUNTIME_DATA_DIR } = ctx.paths;
+  const htmlPreviewStatusCache = new HtmlPreviewStatusCache(RUNTIME_DATA_DIR);
   /**
    * Push one freshly written task file into this task's Git runner.
    *
@@ -9932,6 +9941,55 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       /** @type {import('@open-design/contracts').ProjectFilesResponse} */
       const body = { files };
       res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  // Static offline-preview classification is requested for the pages a
+  // folder is about to show, never for the whole tree up front: parsing every
+  // HTML file during listing would scale with task size. Answers persist by
+  // size + mtime, so revisiting a folder or sharing a page does not re-check.
+  app.get('/api/projects/:id/files/html-preview-status', async (req, res) => {
+    try {
+      const project = getProject(db, req.params.id);
+      if (!project) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+      }
+      if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+      const status: Record<string, boolean> = {};
+      await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (name) => {
+        const pathClass = classifyHtmlPreviewPath(name);
+        if (pathClass === 'output') {
+          status[name] = true;
+          return;
+        }
+        if (pathClass !== 'check') {
+          // Source pages never surface; unknown extensions are not our call.
+          if (pathClass === 'source') status[name] = false;
+          return;
+        }
+        try {
+          const info = await resolveProjectFilePath(
+            PROJECTS_DIR,
+            project.id,
+            name,
+            project?.metadata ?? null,
+          );
+          status[name] = await htmlPreviewStatusCache.check(
+            `task:${project.id}`,
+            name,
+            { size: info.size, mtime: Math.trunc(info.mtime) },
+            () => readFile(info.filePath),
+          );
+        } catch {
+          // An unreadable path stays unclassified, so it remains visible
+          // instead of disappearing on a transient filesystem error.
+        }
+      }));
+      void htmlPreviewStatusCache.flush();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ status });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }
@@ -11436,16 +11494,19 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           ? await withCompiledOutputLock(
             resolveProjectDir(PROJECTS_DIR, req.params.id, uploadProject?.metadata),
             async () => {
-              const before = await readCompiledOutput(desiredName);
+              // const before = await readCompiledOutput(desiredName);
               const result = await runFileWrite();
-              const written = await readCompiledOutput(result.meta.name);
+              // Temporarily disabled: manual edits to `preview-dist` HTML stay
+              // local to the deliverable and no longer sync back into source.
+              // Keep the recording code for restoring the workflow later.
+              // const written = await readCompiledOutput(result.meta.name);
               // Recording only queues the net change; the agent run that
               // edits source starts later, off this request's path.
-              ctx.sourceSync!.recordEdit(req.params.id, {
-                file: result.meta.name.replaceAll('\\', '/'),
-                baseContent: before,
-                nextContent: written,
-              });
+              // ctx.sourceSync!.recordEdit(req.params.id, {
+              //   file: result.meta.name.replaceAll('\\', '/'),
+              //   baseContent: before,
+              //   nextContent: written,
+              // });
               return result;
             },
           )
