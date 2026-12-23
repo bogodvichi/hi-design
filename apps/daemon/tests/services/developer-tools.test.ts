@@ -326,6 +326,90 @@ it('abandons an in-progress build when its conversation run stops', async () => 
   }
 });
 
+it('withholds a compile failure while the owning Run is active and publishes it once the Run ends', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'held-build-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'held-build-runner-'));
+  let activeRuns: string[] = ['run-1'];
+  const service = createDeveloperToolsService(undefined, undefined, undefined, () => activeRuns);
+  try {
+    await writeFile(path.join(runtimeRoot, 'index.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runtimeRoot)).build!.id;
+    service.noteAgentAttempt('build', root, 'run-1');
+
+    const withheld = await service.failBuild('build', root, buildId, 'vite exited 1');
+    expect(withheld.build).toMatchObject({ id: buildId, status: 'building', error: null });
+    expect(service.heldBuildFailure('build', root)).toEqual({ buildId, error: 'vite exited 1' });
+    expect((await service.status('build', root, runtimeRoot)).build?.status).toBe('building');
+
+    activeRuns = [];
+    expect((await service.status('build', root, runtimeRoot)).build).toMatchObject({
+      id: buildId, status: 'failed', error: 'vite exited 1',
+    });
+    expect(service.heldBuildFailure('build', root)).toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('withholds a preview start failure while an agent is expected and retries the repaired config', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'held-preview-task-'));
+  const service = createDeveloperToolsService(undefined, undefined, undefined, () => []);
+  try {
+    await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({ static: true, cwd: 'missing', path: '/' }));
+    service.expectAgentAttempt('build', root);
+
+    const withheld = await service.preparePreview('build', root);
+    expect(withheld.status.preview).toMatchObject({
+      state: 'starting', url: null, error: expect.stringMatching(/ENOENT/), canRestart: true,
+    });
+    expect((await service.status('build', root)).preview.state).toBe('starting');
+
+    // The agent repairs the config on disk; the next attempt picks it up.
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({ static: true, cwd: '.', path: '/' }));
+    const repaired = await service.preparePreview('build', root);
+    expect(repaired.status.preview).toMatchObject({ state: 'running', error: null });
+    expect(await fetch(repaired.status.preview.url!).then(r => r.text())).toContain('preview');
+    await service.stop('build', root);
+
+    // A broken config after the user stopped is withheld only while an
+    // agent is expected; a user takeover settles it immediately.
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({ static: true, cwd: 'missing', path: '/' }));
+    service.expectAgentAttempt('build', root);
+    expect((await service.preparePreview('build', root)).status.preview.state).toBe('starting');
+    await service.clearAgentAttempt('build', root);
+    expect((await service.status('build', root)).preview).toMatchObject({
+      state: 'failed', error: expect.stringMatching(/ENOENT/),
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('publishes preview and compile failures immediately when no agent Run is observable', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'unobserved-preview-task-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({ static: true, cwd: 'missing', path: '/' }));
+    service.expectAgentAttempt('build', root);
+    service.noteAgentAttempt('build', root, 'run-1');
+    expect((await service.preparePreview('build', root)).status.preview.state).toBe('failed');
+    await writeFile(path.join(root, 'index.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    })).build!.id;
+    expect((await service.failBuild('build', root, buildId, 'stopped')).build?.status).toBe('failed');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('does not abandon a build whose daemon-owned command has started', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'started-build-task-'));
   const service = createDeveloperToolsService();

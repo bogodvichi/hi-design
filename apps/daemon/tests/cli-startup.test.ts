@@ -244,6 +244,38 @@ describe('CLI startup boundaries', () => {
     }
   });
 
+  it.each([
+    ['od', []],
+    ['od daemon start', ['daemon', 'start', '--headless']],
+  ])('refuses to host the daemon in-process when %s runs from a packaged install on the bundled Node', async (_name, args) => {
+    const root = await mkdtemp(join(tmpdir(), 'od-cli-packaged-'));
+    try {
+      const failed = await execFileAsync(
+        process.execPath,
+        ['--import', 'tsx', cliEntry, ...args],
+        {
+          cwd: daemonRoot,
+          env: {
+            ...process.env,
+            OD_BIND_HOST: '127.0.0.1',
+            OD_DATA_DIR: join(root, 'data'),
+            OD_INSTALLATION_DIR: root,
+            OD_PORT: '0',
+          },
+        },
+      ).then(
+        () => null,
+        (error: unknown) => error as { code?: number; stdout?: string; stderr?: string },
+      );
+      const output = `${failed?.stdout ?? ''}${failed?.stderr ?? ''}`;
+      expect(failed?.code).toBe(2);
+      expect(output).toContain('cannot start the daemon in-process');
+      expect(output).not.toContain('NODE_MODULE_VERSION');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not import daemon startup code for media client commands', async () => {
     const root = await mkdtemp(join(tmpdir(), 'od-cli-media-'));
     const dataDir = join(root, 'data');

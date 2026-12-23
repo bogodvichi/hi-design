@@ -13,15 +13,25 @@ import {
   winResources,
 } from "../resources/index.js";
 import {
+  installNodeRuntime,
+  nodeRuntimeCacheIdentity,
+  resolveNodeRuntime,
+  type ResolvedNodeRuntime,
+} from "../resources/node-runtime.js";
+import {
   copyOptionalVelaCliBinary,
   resolveOptionalVelaCliBinary,
   resolveOptionalVelaCliOpenCodeCompanionTree,
 } from "../vela-cli.js";
 import type { WinPaths, ResourceTreeCacheMetadata } from "./types.js";
 
-const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 10;
+const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 11;
 
-async function createResourceTreeCacheKey(config: ToolPackConfig, workspaceBuildKey: string): Promise<string> {
+async function createResourceTreeCacheKey(
+  config: ToolPackConfig,
+  workspaceBuildKey: string,
+  nodeRuntime: ResolvedNodeRuntime,
+): Promise<string> {
   const velaCliBin = await resolveOptionalVelaCliBinary({
     requireBundled: config.requireVelaCli,
   });
@@ -35,6 +45,9 @@ async function createResourceTreeCacheKey(config: ToolPackConfig, workspaceBuild
     designTemplates: await hashPath(join(config.workspaceRoot, "design-templates")),
     forDesigner: await hashPath(join(config.workspaceRoot, "for-designer")),
     node: "win.resource-tree",
+    // The official Node binary under bin/ is part of this node's output; its
+    // version and pinned archive digest must therefore be key inputs (R1).
+    nodeRuntime: await nodeRuntimeCacheIdentity(nodeRuntime),
     pluginOfficial: await hashPath(join(config.workspaceRoot, "plugins", "_official")),
     pluginPreviews: await hashPath(join(config.workspaceRoot, "data", "plugin-previews")),
     pluginRegistry: await hashPath(join(config.workspaceRoot, "plugins", "registry")),
@@ -63,7 +76,8 @@ export async function prepareResourceTree(
   options: { bundleAgentRuntimes?: boolean; materialize: boolean },
   workspaceBuildKey = "workspace-build-not-provided",
 ): Promise<ResourceTreeResult> {
-  const key = await createResourceTreeCacheKey(config, workspaceBuildKey);
+  const nodeRuntime = await resolveNodeRuntime({ platform: "win32", arch: "x64" });
+  const key = await createResourceTreeCacheKey(config, workspaceBuildKey, nodeRuntime);
   const node = {
     id: "win.resource-tree",
     key,
@@ -85,6 +99,7 @@ export async function prepareResourceTree(
       await mkdir(join(resourceRoot, "bin"), { recursive: true });
       await cp(winResources.sevenZipExe, join(resourceRoot, "bin", "7z.exe"));
       await cp(winResources.sevenZipDll, join(resourceRoot, "bin", "7z.dll"));
+      await installNodeRuntime({ resourceRoot, runtime: nodeRuntime, cacheDir: cache.root });
       await copyOptionalVelaCliBinary({
         platform: "win",
         requireBundled: config.requireVelaCli,

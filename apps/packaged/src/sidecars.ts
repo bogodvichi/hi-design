@@ -918,6 +918,19 @@ function pickPackagedDesktopHandoffEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return selected;
 }
 
+/**
+ * Electron-as-Node is toggled with `ELECTRON_RUN_AS_NODE`. Environment keys are
+ * case-insensitive on Windows, so a real Node child must not inherit any
+ * casing of the marker from its launcher, and an Electron child must not end
+ * up with two conflicting spellings of it.
+ */
+function applyElectronRunAsNode(env: NodeJS.ProcessEnv, enabled: boolean): void {
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
+  }
+  if (enabled) env.ELECTRON_RUN_AS_NODE = "1";
+}
+
 async function spawnSidecarChild(options: {
   app: AppKey;
   electronNodeCommand: string | null;
@@ -961,10 +974,10 @@ async function spawnSidecarChild(options: {
       ...options.env,
       NODE_ENV: "production",
       PATH: resolvePackagedPathEnv(),
-      ...(usesElectronAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     },
     stamp,
   });
+  applyElectronRunAsNode(childEnv, usesElectronAsNode);
   // Enable Node's cache before loading the sidecar bundle. A process-local
   // preload keeps the cache out of the environment inherited by agent CLIs.
   const cacheDirectory = join(options.paths.cacheRoot, "node-compile");

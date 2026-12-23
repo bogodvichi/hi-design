@@ -40,6 +40,7 @@ import {
   linuxResources,
   packBundledDshRuntime,
 } from "./resources/index.js";
+import { installNodeRuntime, resolveNodeRuntime } from "./resources/node-runtime.js";
 import { copyOptionalVelaCliBinary } from "./vela-cli.js";
 import { electronBuilderVersionForAppVersion, readRuntimeAppVersion } from "./versioning/index.js";
 import { processWebSourcemaps } from "./web-sourcemaps.js";
@@ -54,7 +55,10 @@ const DESKTOP_LOG_ECHO_ENV = "OD_DESKTOP_LOG_ECHO";
 const PRODUCTION_INSTALL_PNPM_BIN_ENV = "OD_TOOLS_PACK_PNPM_BIN";
 const CONTAINER_PNPM_PATH = "/tmp/pnpm";
 const CONTAINER_PNPM_HOME = "/tmp/pnpm-home";
-const CONTAINER_NODE_VERSION = "24.14.1";
+// Must match tools/pack/resources/node-runtime-lock.json: the daemon sidecar
+// runs on that shipped binary, so the container's native-module build has to
+// target the same Node ABI.
+const CONTAINER_NODE_VERSION = "24.22.3";
 const CONTAINER_TOOLS_PACK_CLI_PATH = "tools/pack/bin/tools-pack.mjs";
 
 export const INTERNAL_PACKAGES = [
@@ -552,8 +556,11 @@ async function copyResourceTree(config: ToolPackConfig, paths: LinuxPaths): Prom
     resourceRoot: paths.resourceRoot,
   });
   await mkdir(join(paths.resourceRoot, "bin"), { recursive: true });
-  await cp(process.execPath, join(paths.resourceRoot, "bin", "node"));
-  await chmod(join(paths.resourceRoot, "bin", "node"), 0o755);
+  await installNodeRuntime({
+    resourceRoot: paths.resourceRoot,
+    runtime: await resolveNodeRuntime({ platform: "linux", arch: process.arch }),
+    cacheDir: config.roots.cacheRoot,
+  });
   await copyOptionalVelaCliBinary({
     platform: "linux",
     requireBundled: config.requireVelaCli,

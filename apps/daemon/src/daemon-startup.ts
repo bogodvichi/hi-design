@@ -30,6 +30,26 @@ export type DaemonCliStartupParseResult =
 
 export const DEFAULT_DAEMON_BIND_HOST = '127.0.0.1';
 
+/**
+ * The packaged daemon's native modules are rebuilt for Electron's Node ABI and
+ * the desktop app (or tools-pack) owns the daemon process. An `od` launched by
+ * an agent runs on the bundled official Node (`OD_NODE_BIN`), so it must never
+ * host the daemon in-process: it would die on the first native require.
+ * `OD_INSTALLATION_DIR` is only injected into the packaged daemon's child env.
+ */
+export function isPackagedCliWithoutElectronRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  versions: Readonly<Record<string, string | undefined>> = process.versions,
+): boolean {
+  return Boolean(env.OD_INSTALLATION_DIR) && !versions.electron;
+}
+
+export const PACKAGED_CLI_DAEMON_HOST_MESSAGE = [
+  'The packaged Hi Design daemon is managed by the Hi Design Team app;',
+  'this `od` process runs on the bundled Node runtime and cannot start the daemon in-process.',
+  'Start the app, then run `od <subcommand>` against the running daemon.',
+].join(' ');
+
 export function normalizeDaemonBindHost(input: unknown): string {
   const host = String(input ?? '').trim();
   return host || DEFAULT_DAEMON_BIND_HOST;
@@ -116,6 +136,10 @@ export async function closeHttpServer(
 }
 
 export async function startDaemonRuntime(options: DaemonRuntimeOptions = {}): Promise<StartedDaemonRuntime> {
+  if (isPackagedCliWithoutElectronRuntime()) {
+    console.error(PACKAGED_CLI_DAEMON_HOST_MESSAGE);
+    process.exit(2);
+  }
   const { openBrowser: shouldOpenBrowser = false, logListening = false, ...serverOptions } = options;
   const { startServer } = await import('./server.js');
   const started = await startServer({

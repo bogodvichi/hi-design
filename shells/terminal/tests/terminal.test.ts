@@ -13,9 +13,9 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root,
 
 describe("Terminal shell skeleton", () => {
   it("pins the exact official Node carrier", () => {
-    expect(OFFICIAL_NODE_VERSION).toBe("24.18.0");
-    expect(() => assertOfficialNodeVersion("24.18.0")).not.toThrow();
-    expect(() => assertOfficialNodeVersion("24.18.1")).toThrow("requires official Node 24.18.0");
+    expect(OFFICIAL_NODE_VERSION).toBe("24.22.3");
+    expect(() => assertOfficialNodeVersion("24.22.3")).not.toThrow();
+    expect(() => assertOfficialNodeVersion("24.22.4")).toThrow("requires official Node 24.22.3");
   });
 
   it("persists the Web/daemon-independent lifecycle fixture", async () => {
@@ -91,10 +91,10 @@ describe("Terminal shell skeleton", () => {
   it("rejects a foreign Node carrier before parsing commands or opening a store", () => {
     const result = spawnSync(process.execPath, [
       "--import", "tsx",
-      "--eval", "Object.defineProperty(process.versions, 'node', { value: '24.18.1' }); await import('./src/cli.ts');",
+      "--eval", "Object.defineProperty(process.versions, 'node', { value: '24.22.4' }); await import('./src/cli.ts');",
     ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Terminal carrier requires official Node 24.18.0; got 24.18.1");
+    expect(result.stderr).toContain("Terminal carrier requires official Node 24.22.3; got 24.22.4");
     expect(result.stderr).not.toContain("missing --root");
   });
 

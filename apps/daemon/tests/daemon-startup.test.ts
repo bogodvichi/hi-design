@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseDaemonCliStartupArgs } from '../src/daemon-startup.js';
+import { isPackagedCliWithoutElectronRuntime, parseDaemonCliStartupArgs } from '../src/daemon-startup.js';
+
+describe('packaged CLI daemon hosting guard', () => {
+  it('only flags a packaged CLI that runs on a non-Electron Node runtime', () => {
+    expect(isPackagedCliWithoutElectronRuntime({ OD_INSTALLATION_DIR: 'C:\\Hi Design Team' }, {})).toBe(true);
+    expect(isPackagedCliWithoutElectronRuntime({ OD_INSTALLATION_DIR: 'C:\\Hi Design Team' }, { electron: '38.0.0' })).toBe(false);
+    expect(isPackagedCliWithoutElectronRuntime({}, {})).toBe(false);
+  });
+});
 
 describe('daemon startup CLI parsing', () => {
   it('parses the documented daemon startup flags', () => {

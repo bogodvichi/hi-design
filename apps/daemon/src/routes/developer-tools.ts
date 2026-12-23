@@ -736,8 +736,13 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         return res.json({ status });
       };
+      // An agent action binds the failure lease to its Run: while that Run is
+      // still working on the preview or compile, the panel keeps showing
+      // "starting"/"compiling" instead of a retry button for a known problem.
+      if (toolGrant && method === 'post') ctx.developerTools.noteAgentAttempt(key, root, toolGrant.runId);
       switch (body?.action) {
         case 'prompt-preview': case 'prompt-build': {
+          if (!toolGrant) ctx.developerTools.expectAgentAttempt(key, root);
           let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           const previousBuild = status.build;
           const artifactPresent = status.artifactPresent === true;
@@ -752,7 +757,6 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             status = prepared.status;
             previewConfig = prepared.config;
             if (status.preview.state === 'running') return await finish(status, 'preview');
-            if (prepared.attemptedProjectConfig && status.preview.state === 'failed') return await finish(status);
           } else {
             lastRecipe = await previousBuildRecipe(root, key, runtimeRoot ?? undefined);
             if (previousBuild?.status !== 'building') {
@@ -767,6 +771,10 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               && !(await frontendCapabilities(root, gitContext, serviceRoot)).build
               && await localServiceCapability(serviceRoot);
           }
+          // A compile error withheld from the panel still has to reach the
+          // agent, or it would retry blind.
+          const heldBuild = ctx.developerTools.heldBuildFailure(key, root);
+          const buildError = heldBuild && heldBuild.buildId === status.build?.id ? heldBuild.error : undefined;
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             runtimeRoot: runtimeRoot ?? undefined,
@@ -776,6 +784,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
+            buildError,
             existingBuildFile,
             service,
           }) });
@@ -812,6 +821,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
             }
           }
+          // The user stopped the compile themselves: whatever was withheld is
+          // now the final answer, not something an agent is still fixing.
+          if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
           return res.json({ status });
         }
         case 'run-logged': {
@@ -852,13 +864,18 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'attach-preview':
           if (typeof body.url !== 'string') throw new Error('url is required');
           return await finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
-        case 'start': return await finish(await ctx.developerTools.start(key, root, body.config, runtimeRoot ?? undefined), 'preview');
+        case 'start':
+          if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
+          return await finish(await ctx.developerTools.start(key, root, body.config, runtimeRoot ?? undefined), 'preview');
         case 'stop':
           await closePreviewWatcher(key);
+          if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
           return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
-        case 'restart': return await finish(await ctx.developerTools.restart(
-          key, root, body.instanceId, runtimeRoot ?? undefined,
-        ), 'preview');
+        case 'restart':
+          if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
+          return await finish(await ctx.developerTools.restart(
+            key, root, body.instanceId, runtimeRoot ?? undefined,
+          ), 'preview');
         case 'capture-cover': {
           await captureCover(project.id, key, root, project.metadata, { force: true }).catch(() => {});
           return res.json({
