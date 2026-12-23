@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DesignFilesPanel } from '../../src/components/DesignFilesPanel';
@@ -41,8 +41,8 @@ function file(overrides: Partial<ProjectFile> & Pick<ProjectFile, 'name'>): Proj
   };
 }
 
-function renderPanel(files: ProjectFile[]) {
-  return render(
+async function renderPanel(files: ProjectFile[]) {
+  const result = render(
     <DesignFilesPanel
       projectId="test-project"
       files={files}
@@ -59,6 +59,10 @@ function renderPanel(files: ProjectFile[]) {
       onNewSketch={vi.fn()}
     />,
   );
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  });
+  return result;
 }
 
 beforeEach(() => {
@@ -75,12 +79,12 @@ const LONG_NAME =
 const LONG_ROW_NAME = LONG_NAME.replace(/\.jpeg$/, '.txt');
 
 describe('DesignFilesPanel long filename truncation (#3260)', () => {
-  it('limits page names without splitting emoji or hiding the original filename', () => {
+  it('limits page names without splitting emoji or hiding the original filename', async () => {
     const emoji = '👩🏽‍💻';
     const prefix = `${'a'.repeat(30)}${emoji}`;
     const longestUntruncatedName = `${prefix}b`;
     const longName = `${prefix}-extended-page-title.html`;
-    const { getByTestId } = renderPanel([
+    const { getByTestId } = await renderPanel([
       file({ name: `${longestUntruncatedName}.html`, kind: 'html', mime: 'text/html' }),
       file({ name: longName, kind: 'html', mime: 'text/html' }),
     ]);
@@ -92,22 +96,22 @@ describe('DesignFilesPanel long filename truncation (#3260)', () => {
     expect(longCardName?.getAttribute('title')).toBe(longName);
   });
 
-  it('renders the image card for a long filename without crashing', () => {
-    const { container } = renderPanel([file({ name: LONG_NAME })]);
+  it('renders the image card for a long filename without crashing', async () => {
+    const { container } = await renderPanel([file({ name: LONG_NAME })]);
     const card = container.querySelector(`[data-testid="design-file-row-${LONG_NAME}"]`);
     expect(card).toBeTruthy();
   });
 
-  it('exposes the full filename via a `title` attribute on the image card thumb (hover tooltip)', () => {
-    const { container } = renderPanel([file({ name: LONG_NAME })]);
+  it('exposes the full filename via a `title` attribute on the image card thumb (hover tooltip)', async () => {
+    const { container } = await renderPanel([file({ name: LONG_NAME })]);
     const thumb = container.querySelector('.df-card-thumb') as HTMLElement | null;
     expect(thumb).toBeTruthy();
     // The tooltip still exposes the full path when the overlay truncates the stem.
     expect(thumb?.getAttribute('title')).toContain(LONG_NAME);
   });
 
-  it('exposes the full filename via a `title` attribute on the row name span (hover tooltip)', () => {
-    const { container } = renderPanel([
+  it('exposes the full filename via a `title` attribute on the row name span (hover tooltip)', async () => {
+    const { container } = await renderPanel([
       file({ name: LONG_ROW_NAME, kind: 'text', mime: 'text/plain' }),
     ]);
     const nameSpan = container.querySelector('.df-row-name') as HTMLElement | null;
@@ -118,8 +122,8 @@ describe('DesignFilesPanel long filename truncation (#3260)', () => {
     expect(nameSpan?.getAttribute('title')).toBe(LONG_ROW_NAME);
   });
 
-  it('keeps the truncate-friendly DOM structure (.df-row-name-wrap > .df-row-name-btn > .df-row-name-wrap > .df-row-name)', () => {
-    const { container } = renderPanel([
+  it('keeps the truncate-friendly DOM structure (.df-row-name-wrap > .df-row-name-btn > .df-row-name-wrap > .df-row-name)', async () => {
+    const { container } = await renderPanel([
       file({ name: LONG_ROW_NAME, kind: 'text', mime: 'text/plain' }),
     ]);
     // The CSS fix relies on this nesting: the outer `.df-row-name-wrap`

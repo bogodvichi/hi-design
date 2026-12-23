@@ -12,6 +12,7 @@ import { buildSrcdoc } from '../runtime/srcdoc';
 import { fetchProjectCollabStatus } from '../collab/collab-client';
 import { notifyToast } from './toast-context';
 import { useI18n, useT } from '../i18n';
+import { ImagePreview } from './ImagePreview';
 import { randomUUID } from '../utils/uuid';
 import { Icon } from './Icon';
 import { PreviewModal } from './PreviewModal';
@@ -173,7 +174,7 @@ function MaterialPreview({ item, context }: { item: WorkspaceLibraryItem; contex
   }
   if (preview.needsTaskRuntime) return <p role="alert">{t('workspaceOverview.runtimePreviewUnavailable')}</p>;
   if (preview.error) return <p role="alert">{t('workspaceLibrary.issue.read')}</p>;
-  if (item.kind === 'image' && preview.url) return <img className={styles.imagePreview} src={preview.url} alt={item.name} />;
+  if (item.kind === 'image' && preview.url) return <ImagePreview src={preview.url} name={item.name}/>;
   if (html && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={buildSrcdoc(preview.text)} />;
   if (textual || office) return <pre className={styles.textPreview}>{preview.text ?? '…'}</pre>;
   if (ext === 'pdf' && preview.url) return <iframe className={styles.framePreview} title={item.name} sandbox="" src={preview.url} />;

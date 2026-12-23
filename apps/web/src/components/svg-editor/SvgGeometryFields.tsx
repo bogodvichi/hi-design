@@ -1,7 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { Button, Input } from '@open-design/components';
-import { Crop, Link2, Plus, Scan, Trash2, Unlink2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Crop, Crosshair, FlipHorizontal2, FlipVertical2, Link2, Plus, RotateCcw, Scan, Trash2, Unlink2 } from 'lucide-react';
+import type { useCanvasSelection } from './useCanvasSelection';
 import { useT } from '../../i18n';
 import { CustomSelect } from '../CustomSelect';
 import { canvasLength, updateCanvas, viewAlignments, viewAspect, type CanvasPatch, type ScaleMode, type ViewAlignment } from './svg-document';
@@ -19,17 +20,17 @@ function measuredLabel(value: number) {
 
 // Commit a whole number once. Partial values such as "-" or "1." must not
 // rebuild the SVG, accumulate matrices or change a locked dimension mid-entry.
-function Field({ label, caption, value, length, positive, disabled, suffix, hint, commit }: {
+function Field({ label, caption, value, length, positive, skew, disabled, suffix, hint, commit }: {
   label: string; caption?: string; value: string; length?: boolean; positive?: boolean;
-  disabled?: boolean; suffix?: string; hint?: string; commit: (value: string) => void;
+  disabled?: boolean; skew?: boolean; suffix?: string; hint?: string; commit: (value: string) => void;
 }) {
   const t = useT();
   const [draft, setDraft] = useState<string>();
   const text = draft?.trim();
   const invalid = text !== undefined && text !== value && (length
     ? !!text && text !== 'auto' && !canvasLength(text)
-    : !text || !Number.isFinite(Number(text)) || (positive && Number(text) <= 0));
-  const error = t(length ? 'svgEditor.invalidSize' : 'svgEditor.invalidValue');
+    : !text || !Number.isFinite(Number(text)) || (positive && Number(text) <= 0) || (skew && Math.abs(Number(text)) >= 90));
+  const error = t(skew ? 'svgEditor.skewLimit' : length ? 'svgEditor.invalidSize' : 'svgEditor.invalidValue');
   return <label className={styles.field} title={invalid ? error : length ? t('svgEditor.sizeHint') : hint ?? label}>
     <span>{caption ?? label}</span>
     <Input aria-label={label} type={length ? 'text' : 'number'} step={length ? undefined : 'any'}
@@ -79,7 +80,13 @@ const axes = [
   ['width', 'W', 'width'], ['height', 'H', 'height'],
 ] as const;
 
-export function TransformFields({ geometry, scale, baseSize, applyScale, multiple, change, locked, toggle }: {
+type Advanced = Pick<ReturnType<typeof useCanvasSelection>,
+  'layer' | 'setLayer' | 'flip' | 'bake' | 'moreTransforms' | 'setMoreTransforms' | 'pivot' | 'togglePivot'>;
+
+export function TransformFields({ geometry, scale, baseSize, applyScale, multiple, change, locked, toggle,
+  advanced: { layer, setLayer, flip, bake, moreTransforms: open, setMoreTransforms: setOpen, pivot, togglePivot }, convert }: {
+  advanced: Advanced;
+  convert: () => void;
   geometry: Bounds & { rotation: number }; multiple: boolean;
   scale?: { x: number; y: number };
   baseSize?: number;
@@ -88,6 +95,17 @@ export function TransformFields({ geometry, scale, baseSize, applyScale, multipl
   locked: boolean; toggle: () => void;
 }) {
   const t = useT();
+  const Arrow = open ? ChevronDown : ChevronRight;
+  const parent = layer?.parent;
+  const summary = open && parent && layer && [
+    (Math.abs(layer.inherited.e) > .00001 || Math.abs(layer.inherited.f) > .00001) &&
+      t('svgEditor.parentOffset') + ' ' + measuredLabel(layer.inherited.e) + ', ' + measuredLabel(layer.inherited.f),
+    Math.abs(parent.rotation) > .00001 && t('svgEditor.rotation') + ' ' + rounded(parent.rotation) + '°',
+    (Math.abs(parent.sx - 1) > .00001 || Math.abs(parent.sy - 1) > .00001) &&
+      'X ' + measuredLabel(parent.sx * 100) + '%  Y ' + measuredLabel(parent.sy * 100) + '%',
+    Math.abs(parent.skewX) > .00001 && t('svgEditor.skewX') + ' ' + rounded(parent.skewX) + '°',
+    Math.abs(parent.skewY) > .00001 && t('svgEditor.skewY') + ' ' + rounded(parent.skewY) + '°',
+  ].filter(Boolean).join(' · ');
   return <>
     {baseSize !== undefined ? <>
       <div className={styles.geometryTitle}><strong>{t('svgEditor.scale')}</strong><Link2 size={15}/></div>
@@ -104,17 +122,57 @@ export function TransformFields({ geometry, scale, baseSize, applyScale, multipl
           commit={text => change(key, Number(text))}/>;
       })}
     </div>
-    <div title={multiple ? t('svgEditor.multiRotation') : undefined}>
+    <div className={styles.rotationRow} title={multiple ? t('svgEditor.multiRotation') : undefined}>
       <Field label={t('svgEditor.rotation')} value={rounded(geometry.rotation)} suffix="°"
         commit={text => change('rotation', Number(text))}/>
+      {togglePivot && <Button variant="ghost" size="icon" title={t('svgEditor.pivotHint')}
+        aria-pressed={!!pivot} aria-label={t('svgEditor.pivot')} onClick={togglePivot}><Crosshair size={15}/></Button>}
+      <Button variant="ghost" size="icon" disabled={Math.abs(geometry.rotation) < .00001}
+        title={t('svgEditor.resetRotation')} aria-label={t('svgEditor.resetRotation')} onClick={() => change('rotation', 0)}>
+        <RotateCcw size={14}/>
+      </Button>
     </div>
-    {!multiple && scale && baseSize === undefined && <div className={styles.field} title={t('svgEditor.effectiveScaleHint')}>
+    {baseSize === undefined && <div className={styles.fitActions}>
+      <Button variant="ghost" onClick={() => flip(true)}>
+        <FlipHorizontal2 size={14}/>{t('svgEditor.flipX')}
+      </Button>
+      <Button variant="ghost" onClick={() => flip(false)}>
+        <FlipVertical2 size={14}/>{t('svgEditor.flipY')}
+      </Button>
+    </div>}
+    {!multiple && scale && baseSize === undefined && !(open && layer) && <div className={styles.field} title={t('svgEditor.effectiveScaleHint')}>
       <span>{t('svgEditor.effectiveScale')}</span>
       <small className={styles.objectScale}>X {Number((scale.x * 100).toFixed(2))}%　Y {Number((scale.y * 100).toFixed(2))}%</small>
     </div>}
-    {!multiple && applyScale && <div className={styles.fitActions}>
+    {!multiple && applyScale && !open && <div className={styles.fitActions}>
       <Button variant="ghost" title={t('svgEditor.applyScaleHint')} onClick={applyScale}>{t('svgEditor.applyScale')}</Button>
     </div>}
+    {!multiple && layer && <>
+      <Button variant="ghost" className={styles.pathHeading} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <strong>{t('svgEditor.moreTransforms')}</strong><Arrow size={14}/>
+      </Button>
+      {open && <>
+        {summary && <p className={styles.parentTransform}><span>{t('svgEditor.parentTransform')}</span>{summary}</p>}
+        <fieldset className={styles.fields} aria-label={t('svgEditor.localTransform')}>
+          {summary && <Field label={t('svgEditor.localRotation')} value={rounded(layer.parts.rotation)}
+            suffix="°" commit={text => setLayer('rotation', Number(text))}/>}
+          {(['sx', 'sy'] as const).map(key => <Field key={key} positive suffix="%"
+            label={t(key === 'sx' ? 'svgEditor.scaleX' : 'svgEditor.scaleY')}
+            value={measuredLabel(Math.abs(layer.parts[key]) * 100)} commit={text => setLayer(key, Number(text) / 100)}/>)}
+          {(['skewX', 'skewY'] as const).map(key => <Field key={key} skew suffix="°" label={t(`svgEditor.${key}`)}
+            value={rounded(layer.parts[key])} commit={text => setLayer(key, Number(text))}/>)}
+        </fieldset>
+        <div className={styles.fitActions}>
+          <Button variant="ghost" disabled={!bake} title={t(bake?.convert ? 'svgEditor.applyPathHint' : 'svgEditor.applyTransformHint')}
+            onClick={() => bake?.convert ? convert() : setLayer('apply')}>
+            {t(bake?.convert ? 'svgEditor.bakeAsPath' : 'svgEditor.applyTransform')}
+          </Button>
+          <Button variant="ghost" disabled={!layer.initial} title={t('svgEditor.resetTransformHint')}
+            onClick={() => setLayer('reset')}>{t('svgEditor.resetTransform')}</Button>
+        </div>
+        {layer.initial && !bake && <p>{t('svgEditor.applyUnavailable')}</p>}
+      </>}
+    </>}
   </>;
 }
 

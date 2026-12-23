@@ -100,6 +100,46 @@ it('rechecks a previously located preview before switching back and discards sta
   expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
 });
 
+it('checks the original without replaying actions and falls back only after a miss or timeout', () => {
+  vi.useFakeTimers();
+  let serial = 0;
+  const render = vi.fn();
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: {
+    replay: { sourceRevision: '1:abcd', view: id, steps: [{}] },
+  } });
+  try {
+    preview.start(target('dialog'));
+    expect(preview.focus?.mountedOnly).toBe(true);
+    preview.result(preview.focus!.id, 'dialog', { hidden: true }, false);
+    const dialog = preview.focus!.id;
+    preview.result(dialog, 'dialog', { locationKind: 'exact' }, true);
+    preview.start(target('home'));
+    const check = preview.focus!.id;
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({
+      visible: dialog, pendingOriginal: true, frames: [dialog], focus: expect.objectContaining({ mountedOnly: true }),
+    }));
+    vi.advanceTimersByTime(750);
+    expect(preview.focus?.homeOnly).toBe(true);
+    expect(preview.result(check, 'home', { locationKind: 'exact' }, true)).toBe(false);
+    preview.cancel();
+    preview.start(target('home'));
+    preview.result(preview.focus!.id, 'home', { locationKind: 'reference' }, true);
+    expect(preview.focus?.homeOnly).toBe(true);
+    preview.cancel();
+    preview.start(target('home'));
+    expect(preview.result(preview.focus!.id, 'home', { locationKind: 'exact' }, true)).toBe(true);
+    expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null, frames: [dialog] });
+    preview.reset();
+    expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
+  } finally {
+    preview.reset();
+    vi.useRealTimers();
+  }
+});
+
 it('rechecks a retained replay before repeating actions and starts fresh on a miss', () => {
   let serial = 0;
   const render = vi.fn();

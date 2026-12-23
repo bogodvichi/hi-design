@@ -27,11 +27,53 @@ export function createCommentPinLayout(width: number, height: number, spacing = 
   };
 }
 
+// Both the editor and the standalone preview position the thread in viewport
+// coordinates. Keep the preferred corner order for equally clear placements.
+export function placeCommentPopover(
+  anchor: { x: number; y: number },
+  size: { width: number; height: number },
+  bounds: { width: number; height: number; scrollLeft?: number; scrollTop?: number },
+  pins: readonly { x: number; y: number }[],
+) {
+  const pad = 14, gap = 6, radius = 18;
+  const x = Math.max(0, bounds.scrollLeft ?? 0), y = Math.max(0, bounds.scrollTop ?? 0);
+  const right = x + bounds.width - pad, bottom = y + (bounds.height || Infinity) - pad;
+  const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
+  const candidates = [];
+  for (const below of [true, false]) {
+    for (const after of [true, false]) {
+      const width = (after ? right - anchor.x : anchor.x - x - pad) - gap;
+      const height = below ? bottom - anchor.y : anchor.y - y - pad;
+      const left = clamp(after ? anchor.x + gap : anchor.x - gap - size.width, x + pad, right - size.width);
+      let top = clamp(below ? anchor.y : anchor.y - size.height, y + pad, bottom - size.height);
+      // Slide along the active pin if its neighbours leave room between them.
+      const adjacent = pins.filter(pin => pin.x >= left && pin.x <= left + size.width);
+      let above = -Infinity, belowPin = Infinity;
+      for (const pin of adjacent) {
+        if (pin.y < anchor.y) above = Math.max(above, pin.y);
+        else belowPin = Math.min(belowPin, pin.y);
+      }
+      const min = Math.max(y + pad, anchor.y - size.height);
+      const max = Math.min(bottom - size.height, anchor.y);
+      // In tight gaps preserve the clickable centers before the avatar edges.
+      const clearance = Math.min(radius, (belowPin - above - size.height) / 2, max - above, belowPin - size.height - min);
+      if (min <= max && clearance > 0) {
+        top = clamp(top, Math.max(min, above + clearance), Math.min(max, belowPin - size.height - clearance));
+      }
+      const covered = adjacent.filter(pin => pin.y >= top && pin.y <= top + size.height).length;
+      const area = Math.max(0, Math.min(size.width, width)) * Math.max(0, Math.min(size.height, height));
+      candidates.push({ left, top, area, covered });
+    }
+  }
+  const best = candidates.reduce((a, b) => b.area > a.area || b.area === a.area && b.covered < a.covered ? b : a);
+  return { left: best.left, top: best.top };
+}
+
 type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } | undefined };
 type Position = {
-  replay?: { view?: string; steps: unknown[] };
+  replay?: { sourceRevision?: string; view?: string; steps: unknown[] };
   anchorId?: string;
   pageId?: string;
   homePoint?: unknown;
@@ -52,6 +94,7 @@ type FocusResult = {
 export type CommentPreviewState<T> = {
   visible: string | null;
   pending: string | null;
+  pendingOriginal?: boolean;
   frames?: string[];
   focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean; replayAttempt?: ReplayAttempt } | null;
 };
@@ -74,6 +117,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   const frameSources = new Map<string, string>();
   const frameComments = new Map<string, string>();
   const frameViews = new Map<string, string>();
+  const candidates = new Set<string | null>();
   let native = false;
   // Single-page apps can share a source and URL across distinct tabs and dialogs.
   // This only selects a candidate frame. The bridge still verifies the target.
@@ -88,9 +132,10 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     frameViews.delete(frame);
   }
   function identity(comment: T) {
-    const { anchorId, artifactAnchor } = comment.position;
-    return anchorId && artifactAnchor?.sourceRevision
-      ? JSON.stringify([comment.id, anchorId, artifactAnchor.sourceRevision]) : undefined;
+    const { anchorId, artifactAnchor, replay } = comment.position;
+    const revision = artifactAnchor?.sourceRevision ?? replay?.sourceRevision;
+    return revision && (anchorId || replay?.view)
+      ? JSON.stringify([comment.id, anchorId, revision, replay?.view]) : undefined;
   }
   function publish(next: CommentPreviewState<T>) {
     const frames = (state.frames ?? []).filter(id => recent.has(id) || id === next.visible || id === next.pending);
@@ -105,29 +150,38 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     if (state.focus) host.abort(state.focus.id);
   }
 
-  function request(comment: T, stage?: 'locate' | 'home' | 'reuse', mounted?: string, replayAttempt?: ReplayAttempt) {
+  function checkNext(comment: T) {
+    const next = candidates.values().next();
+    if (next.done) return request(comment, comment.position.replay ? 'home' : undefined);
+    candidates.delete(next.value);
+    request(comment, 'reuse', next.value);
+  }
+
+  function request(comment: T, stage?: 'locate' | 'home' | 'reuse', mounted?: string | null, replayAttempt?: ReplayAttempt) {
     stop();
     const id = host.requestId();
     const { position } = comment;
-    const mountedOnly = Boolean(mounted || stage === 'reuse' && position.replay);
-    // A retained frame is checked without actions. A miss or timeout must
-    // still restart recorded actions in an isolated document.
+    const mountedOnly = stage === 'reuse';
     const unresolved = position.reference?.unresolved;
-    if (!mounted && !stage && (position.replay?.steps.length || unresolved?.candidate || unresolved?.display)
+    if (!stage && (position.replay?.steps.length || unresolved?.candidate || unresolved?.display)
       && host.canReplay(comment)) stage = 'home';
+    const pending = mountedOnly
+      ? (mounted === state.visible ? null : mounted ?? null)
+      : (stage ? id : null);
     const display = position.artifactAnchor?.display ?? unresolved?.display ?? unresolved?.candidate;
     const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
       if (mountedOnly) {
-        if (mounted) forgetFrame(mounted);
-        return request(comment, mounted ? undefined : 'home');
+        if (pending) forgetFrame(pending);
+        return checkNext(comment);
       }
       if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
       cancel();
       host.timedOut(comment);
     }, mountedOnly ? 750 : timeout);
-    publish({ visible: state.visible, pending: mounted ?? (stage && stage !== 'reuse' ? id : null),
+    publish({ visible: state.visible, pending,
+      ...(mounted === null && state.visible ? { pendingOriginal: true } : {}),
       focus: { id, comment, homeOnly: stage === 'home', ...(replayAttempt && { replayAttempt }),
         ...(mountedOnly ? { mountedOnly: true } : {}) } });
   }
@@ -148,34 +202,33 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         frameComments.clear();
         frameViews.clear();
       }
+      candidates.clear();
+      if (!host.canReplay(comment)) return request(comment);
+      const { position } = comment;
       const key = identity(comment);
-      const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
-      const view = viewKey(comment.position.pageId, comment.position);
-      if (options.visibleTarget && comment.position.replay && host.canReplay(comment)) {
-        return request(comment, 'reuse');
+      const sourceRevision = position.artifactAnchor?.sourceRevision ?? position.replay?.sourceRevision;
+      const view = viewKey(position.pageId, position);
+      const current = state.visible;
+      const compatible = current && sourceRevision && frameSources.get(current) === sourceRevision
+        && (!view || frameViews.get(current) === view) && frameComments.get(current) !== comment.id;
+      const checkOriginal = !current && position.replay?.sourceRevision && (position.replay.steps.length || recent.size);
+      if (position.replay && (options.visibleTarget || checkOriginal || compatible || current && key && recent.get(current)?.includes(key))) {
+        candidates.add(current);
       }
-      if (key && host.canReplay(comment)) {
-        if (state.visible && recent.get(state.visible)?.includes(key)) {
-          return request(comment, undefined, comment.position.replay?.steps.length ? state.visible : undefined);
-        }
-        for (const [frame, keys] of recent) {
-          if (keys.includes(key)) return request(comment, undefined, frame);
-        }
+      for (const [frame, keys] of recent) {
+        if (frame !== current && key && keys.includes(key)) candidates.add(frame);
       }
       if (sourceRevision && view) {
-        for (const [frame, frameSource] of frameSources) {
-          if (frame !== state.visible && frameSource === sourceRevision && frameViews.get(frame) === view) {
-            request(comment, undefined, frame);
-            return;
+        for (const frame of recent.keys()) {
+          if (frame !== current && frameSources.get(frame) === sourceRevision && frameViews.get(frame) === view) {
+            candidates.add(frame);
           }
         }
       }
-      if (state.visible && sourceRevision && frameSources.get(state.visible) === sourceRevision
-        && (!view || frameViews.get(state.visible) === view)
-        && frameComments.get(state.visible) !== comment.id) {
-        request(comment, 'reuse');
-        return;
-      }
+      // The original has no replay id or recorded view. Only an exact,
+      // action-free check can promote it back to the visible document.
+      if (current && position.replay?.sourceRevision) candidates.add(null);
+      if (candidates.size) return checkNext(comment);
       request(comment);
     },
     result(id: string | undefined, commentId: string | null, data: FocusResult, valid: boolean) {
@@ -185,7 +238,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       const { position } = comment;
       if (focus.mountedOnly && (!valid || data.hidden || data.locationKind !== 'exact')) {
         if (pending) forgetFrame(pending);
-        request(comment, pending ? undefined : 'home');
+        checkNext(comment);
         return false;
       }
       // Each fallback gets a fresh document. A frame may only advance to a
@@ -208,9 +261,9 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         }
       }
       clearTimeout(timer);
-      const confirmed = pending && valid && !data.hidden ? pending : visible;
+      const confirmed = state.pendingOriginal ? null : pending && valid && !data.hidden ? pending : visible;
       const key = identity(comment);
-      const sourceRevision = comment.position.artifactAnchor?.sourceRevision;
+      const sourceRevision = position.artifactAnchor?.sourceRevision ?? position.replay?.sourceRevision;
       if (confirmed && sourceRevision && valid && !data.hidden && data.locationKind === 'exact') {
         frameSources.set(confirmed, sourceRevision);
         frameComments.set(confirmed, comment.id);
@@ -231,7 +284,8 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     },
     cancel,
     reset(keepFocus = false) {
-      if (!state.visible && !state.focus) return;
+      if (!state.visible && !state.focus && !state.frames?.length) return;
+      candidates.clear();
       recent.clear();
       frameSources.clear();
       frameComments.clear();

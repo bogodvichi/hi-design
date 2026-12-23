@@ -52,6 +52,8 @@ export interface CompiledArtifactBuild {
   };
   /** Deterministic digest of all preview-dist output-tree files, or null when unknown. */
   outputTreeDigest?: string | null;
+  /** Run that started this attempt through begin-build; absent for receipts predating Run binding. */
+  runId?: string;
 }
 
 export type DevelopmentAction = 'preview' | 'build';

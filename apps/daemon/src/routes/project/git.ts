@@ -22,6 +22,7 @@ import type { AuthorizeProjectRequest } from '../../collab/project-request-autho
 import { LanzAccountService } from '../../integrations/lanz-account.js';
 import { callFinalizeProviderWithRetry, extractDesignMd } from '../../design/finalize-design.js';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../../artifact-output-dirs.js';
+import { HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import {
   createProjectGitCommit,
@@ -37,7 +38,6 @@ import {
   resolveProjectWorktreeRoot,
 } from '../../projects.js';
 import {
-  isIgnoredProjectDirName,
   isProjectGitExcludedPath,
 } from '../../project-ignored-dirs.js';
 import {
@@ -113,18 +113,13 @@ const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
 const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
 /**
  * Directories that only ever hold source code. A repository page inside one is
- * context rather than task work, so the session view lists it only when the
- * task directory already holds such a directory itself. The bytes always stay
- * in `assetPaths` and stay servable, so an already-open page and a link from a
- * visible page keep working. Only `src` and `source` qualify: every other
+ * source rather than a session preview card, so the listing never includes it.
+ * The bytes still stay in `assetPaths` and stay servable, so a link from a
+ * visible page keeps working. Only `src` and `source` qualify: every other
  * directory name stays listed, because a page the user can see is safer than a
  * page guessed away.
  */
 const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
-/** Upper bound on directories one task-directory source scan may visit. */
-const TASK_SOURCE_DIRECTORY_SCAN_LIMIT = 50_000;
-/** Upper bound on depth for one task-directory source scan. */
-const TASK_SOURCE_DIRECTORY_SCAN_MAX_DEPTH = 32;
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -250,47 +245,30 @@ function isGitContextPagePath(relativePath: string): boolean {
 
 /**
  * Whether a repository page belongs in the session view.
- *
- * A page inside a `src` or `source` directory stays hidden while only the
- * repository holds it: the task directory is what decides whether source is
- * part of this task. Once the task directory itself has such a directory the
- * filter is skipped entirely and every page is listed like any other.
  */
 function isListedRepositoryPage(
   file: ProjectGitContextFile,
-  taskHasSourceDirectory: boolean,
 ): boolean {
-  if (taskHasSourceDirectory) return true;
   return !isSourceDirectoryGitContextPagePath(file.relativePath);
 }
 
 /**
- * Whether the task directory itself holds a `src` or `source` directory at
- * any depth. Compiled output, dependency installs, and daemon namespaces are
- * never task source, so the scan skips them.
- *
- * An exhausted budget answers `true`: a page the task may own must never be
- * hidden because the scan stopped early.
+ * Repository pages never inherit the task's output-directory exception: the
+ * repository surface is read-only reference context, so every page that is
+ * not hidden still has to open directly from a file:// URL.
  */
-async function hasTaskSourceDirectory(taskRoot: string): Promise<boolean> {
-  let visited = 0;
-  const walk = async (directory: string, depth: number): Promise<boolean> => {
-    if (depth > TASK_SOURCE_DIRECTORY_SCAN_MAX_DEPTH) return false;
-    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
-      if (!entry.isDirectory()) continue;
-      // The task file panel hides every dot-prefixed entry, so a daemon
-      // namespace such as `.od-preview/src` is not task source either.
-      if (entry.name.startsWith('.')) continue;
-      if (visited >= TASK_SOURCE_DIRECTORY_SCAN_LIMIT) return true;
-      visited += 1;
-      const name = entry.name.toLowerCase();
-      if (GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(name)) return true;
-      if (isIgnoredProjectDirName(name) || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(name)) continue;
-      if (await walk(path.join(directory, entry.name), depth + 1)) return true;
-    }
-    return false;
-  };
-  return walk(taskRoot, 0);
+function classifyGitContextHtmlPreviewPath(relativePath: string): 'hidden' | 'check' | null {
+  if (!GIT_CONTEXT_HTML_PATTERN.test(relativePath)) return null;
+  if (hasPreviewDistSegment(relativePath) || isSourceDirectoryGitContextPagePath(relativePath)) {
+    return 'hidden';
+  }
+  return 'check';
+}
+
+/** Paths from a `?files=a,b` or repeated `?files=` query, de-duplicated and bounded. */
+function requestedHtmlPreviewPaths(raw: unknown): string[] {
+  const values = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
+  return [...new Set(values.map(value => String(value).trim()).filter(Boolean))].slice(0, 200);
 }
 
 function pathContains(parent: string, child: string): boolean {
@@ -655,6 +633,7 @@ function gitRouteFailure(error: unknown): GitRouteFailure {
 
 export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRoutesDeps): void {
   const account = new LanzAccountService(ctx.paths.RUNTIME_DATA_DIR);
+  const htmlPreviewStatusCache = new HtmlPreviewStatusCache(ctx.paths.RUNTIME_DATA_DIR);
   const generate = ctx.generateCommitMessageDraft ?? (async (input: string, signal: AbortSignal) => {
     const credentials = await account.load();
     if (!credentials.ok) throw new Error('MODEL_UNAVAILABLE');
@@ -1072,14 +1051,11 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         await reconcileRunnerChanges(taskId, task.metadata);
       }
       const objectContext = await resolveTaskGitObjectContext(task.metadata);
-      const [objectListing, runnerListing, taskHasSourceDirectory] = await Promise.all([
+      const [objectListing, runnerListing] = await Promise.all([
         objectContext ? listObjectContextFiles(objectContext) : null,
         runner.state === 'ready' && runner.root
           ? listRunnerContextFiles(runner.root)
           : null,
-        // The task directory decides whether repository source pages belong to
-        // this task, so it is read after the runner reconciliation above.
-        hasTaskSourceDirectory(requireTaskWorktreeRoot(taskId, task.metadata)),
       ]);
       const available = objectListing !== null || runnerListing !== null;
       const listing = available
@@ -1087,12 +1063,73 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         : { files: [], assetPaths: [] };
       const response: ProjectGitContextFilesResponse = {
         state: available ? 'ready' : 'unavailable',
-        files: listing.files.filter(file => isListedRepositoryPage(file, taskHasSourceDirectory)),
+        files: listing.files.filter(file => isListedRepositoryPage(file)),
         assetPaths: listing.assetPaths,
         caseInsensitivePaths: process.platform === 'win32',
       };
       res.setHeader('Cache-Control', 'no-store');
       return res.json(response);
+    } catch (error) {
+      const routeFailure = gitRouteFailure(error);
+      return fail(routeFailure.status, routeFailure.code);
+    }
+  });
+
+  // Repository pages are classified only when a folder is about to show them.
+  // Committed bytes come from the immutable object cache, so size + commit
+  // time identify the content without checking out or copying anything.
+  app.get(/^\/api\/projects\/([^/]+)\/git-context\/html-preview-status$/u, async (req, res) => {
+    const taskId = String((req.params as unknown as { 0?: string })[0] ?? '');
+    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
+    if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'read' })) return;
+    const task = await loadTaskById(taskId);
+    if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    try {
+      const runner = await gitContextRunnerState(taskId, task.metadata);
+      const objectContext = await resolveTaskGitObjectContext(task.metadata);
+      const commitMtime = objectContext
+        ? await readGitObjectCommitTimestamp(objectContext)
+        : 0;
+      const status: Record<string, boolean> = {};
+      await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (relativePath) => {
+        const pathClass = classifyGitContextHtmlPreviewPath(relativePath);
+        if (pathClass === null) return;
+        if (pathClass === 'hidden') {
+          status[relativePath] = false;
+          return;
+        }
+        try {
+          if (objectContext) {
+            const entry = await findGitObjectTreeEntry(objectContext, relativePath);
+            if (entry) {
+              status[relativePath] = await htmlPreviewStatusCache.check(
+                `git:${taskId}`,
+                relativePath,
+                { size: entry.size, mtime: commitMtime },
+                () => readGitObjectBlob(objectContext, entry.oid),
+              );
+              return;
+            }
+          }
+          if (runner.state !== 'ready' || !runner.root) return;
+          const file = await resolveRunnerFile(runner.root, relativePath);
+          if (!file) return;
+          const info = await stat(file);
+          status[relativePath] = await htmlPreviewStatusCache.check(
+            `git:${taskId}`,
+            relativePath,
+            { size: info.size, mtime: Math.trunc(info.mtimeMs) },
+            () => readFile(file),
+          );
+        } catch {
+          // A path that cannot be read right now stays unclassified and
+          // therefore visible; the card's own open flow reports the error.
+        }
+      }));
+      void htmlPreviewStatusCache.flush();
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ status });
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);

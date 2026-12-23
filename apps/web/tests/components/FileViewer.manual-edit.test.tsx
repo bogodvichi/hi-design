@@ -404,10 +404,13 @@ describe('FileViewer manual edit regressions', () => {
     const first = heroTarget();
     const other = { ...first, id: 'other', text: 'Other', fields: { text: 'Other' } };
     const broadcastTargets = (targets: ManualEditTarget[]) => {
+      // Reopening Edit can replace the preview. A real broadcast always comes
+      // from the currently mounted frame, never the detached first one.
+      const activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           data: { type: 'od-edit-targets', targets },
-          source: frame.contentWindow,
+          source: activeFrame.contentWindow,
         }));
       });
     };

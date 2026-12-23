@@ -40,7 +40,9 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   const comments = [
     first,
     { ...first, id: 'coincident', note: 'Second comment on banner' },
-    { ...first, id: 'distant', note: 'Other side of banner', position: { ...first.position, mx: 870 } },
+    { ...first, id: 'distant', note: 'Other side of banner', position: { ...first.position, mx: 950 } },
+    { ...first, id: 'above', note: 'Near upper edge', position: { ...first.position, mx: 800, my: 4 } },
+    { ...first, id: 'below', note: 'Near lower edge', position: { ...first.position, mx: 800, my: 196 } },
     {
       id: 'free', filePath: 'index.html', elementId: 'pin-free', note: 'Free pin in the scrolling area',
       memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
@@ -94,6 +96,20 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   }
   await checkIndependentPins();
   await expect.poll(() => markerBox('free')).not.toBeNull();
+  await surface.locator('button[data-comment-id="banner"]').click();
+  await expect(surface.locator('#comment-popover')).toBeVisible();
+  // A marker can still be in the DOM while the open thread covers its center.
+  await expect.poll(() => surface.locator('button[data-comment-id="coincident"]').evaluate(pin => {
+    const rect = pin.getBoundingClientRect();
+    return pin.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  })).toBe(true);
+  await surface.locator('#comment-popover').getByRole('button', { name: '关闭' }).click();
+  await surface.locator('button[data-comment-id="distant"]').click();
+  await expect(surface.locator('#comment-popover')).toBeVisible();
+  for (const id of ['above', 'below']) {
+    await surface.locator('button[data-comment-id="' + id + '"]').click({ trial: true, timeout: 2000 });
+  }
+  await surface.locator('#comment-popover').getByRole('button', { name: '关闭' }).click();
   await page.setViewportSize({ width: 690, height: 760 });
   await expect(banner).toHaveCSS('height', '120px');
   await expect.poll(async () => {
@@ -111,7 +127,7 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   const reply = popover.getByRole('textbox');
   await reply.fill('Unsent reply');
   await artifact.locator('#content').evaluate(node => { node.scrollTop = 420; });
-  await expect.poll(() => markerBox('banner')).toBeNull();
+  await expect(surface.locator('button[data-comment-id="banner"]')).toBeHidden();
   await expect(popover).toBeHidden();
   await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
   await expect.poll(() => markerBox('banner')).not.toBeNull();
@@ -538,9 +554,16 @@ for (const overview of [false, true]) {
         await expect(surface.getByText('评论无法确认位置')).toBeHidden();
       }
       await locatePoint();
+      const home = await artifact.locator('body').elementHandle();
+      const headingPin = surface.locator('button[data-comment-id="member-heading"]');
+      await expect(headingPin).toHaveAttribute('data-comment-location', 'exact');
       await cardFor('member-comment').click();
       await expect(artifact.locator('#detail-dialog[open]')).toHaveAttribute('data-source', 'b2');
+      const frameCount = await surface.locator('iframe').count();
       await locatePoint();
+      expect(await artifact.locator('body').evaluate((body, previous) => body === previous, home)).toBe(true);
+      expect(await surface.locator('iframe').count()).toBe(frameCount);
+      await expect(headingPin).toHaveAttribute('data-comment-location', 'exact');
       await cardFor('marked-dates').click();
       await expect(artifact.getByText('Date range information')).toBeVisible();
       await locatePoint();

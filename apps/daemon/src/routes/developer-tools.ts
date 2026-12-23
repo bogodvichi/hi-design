@@ -445,10 +445,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         at: Date.now(),
       });
     };
-    watcher.on('all', (_event, changed) => {
+    watcher.on('all', (event, changed) => {
       // `ignored` already drops compiled outputs; this keeps a late event for a
       // directory that was watched before it became one harmless.
       if (isCompiledOutput(changed)) return;
+      if (event === 'add' || event === 'change') {
+        void ctx.developerTools.registerPreviewFile(
+          key, projectDir, runtimeRoot, path.relative(watchRoot, changed),
+        ).catch(() => {});
+      }
       if (entry.timer) clearTimeout(entry.timer);
       entry.timer = setTimeout(() => {
         delete entry.timer;
@@ -674,9 +679,13 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               });
             }
           }
-          // Entering a conversation is cheap: keep a healthy existing cover.
+          // Re-entering a conversation must reattach an already-running preview
+          // to its runner mirror and file watcher without creating a checkout.
           if (status.preview.state === 'running' && status.preview.url) {
+            const linkedRuntimeRoot = gitContext?.runtimeRoot ?? null;
+            mirrorTaskRootIntoRuntime(root, linkedRuntimeRoot);
             schedulePreviewCover(project.id, key, root, project.metadata);
+            watchPreviewFiles(project.id, key, root, project.metadata, linkedRuntimeRoot ?? undefined);
           } else {
             void closePreviewWatcher(key);
           }
@@ -775,20 +784,29 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           if (status.build?.status === 'building') {
             const stoppedCommand = await ctx.developerTools.stopBuildProcess(key);
-            const activeRuns = ctx.design.runs.list({ conversationId: key, status: 'active' });
-            // Only the latest compile request owns permission to interrupt its Run;
-            // an active unrelated turn must not be cancelled by a stale build receipt.
-            const canStopRun = activeRuns.length > 0 && latestUserDevelopmentAction(key) === 'build';
-            if (canStopRun) {
-              await Promise.all(activeRuns.map(
-                (run: NonNullable<ReturnType<typeof ctx.design.runs.get>>) =>
-                  ctx.design.runs.cancel(run, 'user_stop'),
+            const activeRuns = ctx.design.runs.list({ conversationId: key, status: 'active' }) as { id: string }[];
+            // The Run that began this attempt owns it: stopping the build cancels
+            // that Run and nothing else, even when the user has since chatted in
+            // this conversation. Receipts from before Run binding keep the older
+            // heuristic: the latest user turn being a compile request is the
+            // only sign of who owns the build.
+            const ownerRunId = status.build.runId;
+            const ownerRun = ownerRunId ? activeRuns.find((run) => run.id === ownerRunId) : undefined;
+            const legacyOwner = ownerRunId === undefined
+              && activeRuns.length > 0 && latestUserDevelopmentAction(key) === 'build';
+            const ownedRuns = ownerRun ? [ownerRun] : legacyOwner ? activeRuns : [];
+            if (ownedRuns.length > 0) {
+              await Promise.all(ownedRuns.map(
+                run => ctx.design.runs.cancel(run, 'user_stop'),
               ));
             }
-            if (stoppedCommand || canStopRun || activeRuns.length === 0) {
+            // A recorded owner that already ended leaves nothing to wait for:
+            // the receipt is stale, not an in-flight compile.
+            const ownerFinished = ownerRunId !== undefined && !ownerRun;
+            if (stoppedCommand || ownedRuns.length > 0 || ownerFinished || activeRuns.length === 0) {
               status = await ctx.developerTools.abandonBuild(key, root, RUN_STOPPED_BUILD_ERROR);
             }
-            if (stoppedCommand && !canStopRun && activeRuns.length > 0) {
+            if (stoppedCommand && ownedRuns.length === 0 && !ownerFinished && activeRuns.length > 0) {
               // The daemon-owned command is gone, but this turn owns unrelated
               // work; leave the Run and receipt untouched until the agent reports.
               status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
@@ -819,7 +837,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           return await finish(await ctx.developerTools.beginBuild(key, root, {
             file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
             ...(body.volatile === undefined ? {} : { volatile: body.volatile }),
-            ...(runtimeRoot && toolGrant ? { runId: toolGrant.runId } : {}),
+            ...(toolGrant ? { runId: toolGrant.runId } : {}),
           }, runtimeRoot ?? undefined), 'build');
         case 'set-build-output':
           if (typeof body.buildId !== 'string' || typeof body.file !== 'string') throw new Error('buildId and file are required');

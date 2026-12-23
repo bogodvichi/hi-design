@@ -460,6 +460,7 @@ export function buildPreviewSelectionBridge(
     shareReview?: boolean;
     applicationDocument?: boolean;
     artifactSourceRevision?: string;
+    editedSourceRevision?: string;
     artifactAnchors?: Record<string, unknown>;
     nestedPreview?: boolean;
   } = {},
@@ -472,6 +473,7 @@ export function buildPreviewSelectionBridge(
   var shareReview = ${Boolean(options.shareReview)};
   var applicationDocument = ${Boolean(options.applicationDocument)};
   var artifactSourceRevision = ${JSON.stringify(options.artifactSourceRevision || '')};
+  var editedSourceRevision = ${JSON.stringify(options.editedSourceRevision || '')};
   var artifactAnchors = new Map(Object.entries(${JSON.stringify(options.artifactAnchors || {}).replace(/</g, '\\u003c')}));
   var nestedPreview = ${Boolean(options.nestedPreview)};
   var commentAltHint = ${JSON.stringify(DEFAULT_COMMENT_ALT_HINT)};
@@ -2600,6 +2602,38 @@ function meaningfulDomFallbackTarget(el) {
     return label && pair.selector === domSelectorFor(value.parentElement) && pair.text === label + target.text
       && uniqueScopeTarget(document, { tag:'dt', text:label }) === term ? value : null;
   }
+  // The editor can replace a sibling's text after the app renders. Keep the
+  // actual before/after pair only for declared overrides, never for live data.
+  var editorCopies = new Map();
+  if (editedSourceRevision && editedSourceRevision !== artifactSourceRevision) {
+    try {
+      var editorData = document.getElementById('od-manual-edit-runtime-overrides');
+      var copies = JSON.parse(editorData?.textContent || '{}').text || {};
+      for (var [copyId, copyText] of Object.entries(copies)) {
+        if (copyId.startsWith('runtime:body ') && copyText) editorCopies.set(copyId.slice(8), { value:copyText });
+      }
+    } catch (_) {}
+  }
+  function observeEditorCopy(record){
+    if (!editorCopies.size || record.type !== 'childList' || record.removedNodes.length !== 1
+      || record.removedNodes[0].nodeType !== 3 || record.addedNodes[0]?.nodeType !== 3) return;
+    var node = record.target;
+    var copy = editorCopies.get(domSelectorFor(node));
+    if (copy && node.textContent === copy.value) {
+      copy.node = node;
+      copy.before = record.removedNodes[0].nodeValue;
+    }
+  }
+  function originalContextText(region, subject, text){
+    var pair = subject.parentElement;
+    if (!editorCopies.size || !pair || pair === region) return text;
+    for (var copy of editorCopies.values()) {
+      if (!copy.before || !pair.contains(copy.node) || subject.contains(copy.node)
+        || copy.node.textContent !== copy.value || text.split(copy.value).length !== 2) continue;
+      text = text.replace(copy.value, function(){ return copy.before; });
+    }
+    return text;
+  }
   function matchesObjectView(evidence, subject){
     var entry = currentObjectEntry();
     if (!evidence) return !entry;
@@ -2623,7 +2657,8 @@ function meaningfulDomFallbackTarget(el) {
         var scope = scopeElement(outer);
         if (node?.contains(subject) && scope?.contains(node) && matchesAttributes(scope, outer)) {
           var text = commentTargetText(node);
-          if (readingShape(local.text) === readingShape(text)
+          if ((readingShape(local.text) === readingShape(text) || editorCopies.size
+            && readingShape(local.text) === readingShape(originalContextText(node, subject, text)))
             && resolveCommentFingerprint({ ...local, text:text }) === node) return true;
         }
       }
@@ -5981,14 +6016,18 @@ function meaningfulDomFallbackTarget(el) {
         var layers = display && readArtifactDisplays(display)?.containers;
         return found.el && blockingCommentModal(found.el, new Set(layers)) ? { reason:'blockedByOverlay' } : found;
       };
-      var element = position?.anchorId && position.artifactAnchor && position.artifactAnchor.sourceRevision === artifactSourceRevision && lookup().el;
+      var candidate = position?.anchorId && position.artifactAnchor && position.artifactAnchor.sourceRevision === artifactSourceRevision && lookup();
+      var element = candidate?.el;
       if (element) {
         await revealCommentAnchor(element, request, position, true);
         element = await waitForCommentGeometry(element, lookup, position, request, Date.now() + 350);
       }
       if (controller.signal.aborted || request !== commentFocusRequest) return;
       var page = activeCommentPage();
-      var match = element && lookup().el === element && liveMarkedPayload(data, page);
+      // A wrapper can lose its aggregate text match while its recorded
+      // descendant hit is still verified by the live pin observer.
+      var inherited = candidate && !candidate.el && !candidate.reason && position.replay?.hit;
+      var match = (inherited || element && lookup().el === element) && liveMarkedPayload(data, page);
       if (match?.locationKind !== 'exact') match = null;
       if (match) followCommentDisplay(data.commentId, element, position);
       else if (!element && position.replay) {
@@ -5997,6 +6036,11 @@ function meaningfulDomFallbackTarget(el) {
         if (match) followObservedTarget(data, observed);
       }
       completedCommentFocusId = data.requestId;
+      // The host may have switched documents since the previous projection.
+      if (match && shareReview && data.staged) {
+        lastShareCommentPoints = undefined;
+        postShareCommentPoints();
+      }
       window.parent.postMessage(Object.assign({}, match, { type:'od:comment-focus-result', requestId:data.requestId,
         pageId:commentPageId(page), locationKind:match ? 'exact' : 'text', hidden:!match,
         origins:match && readCommentContentOrigins(match.position.contentPoint?.containerSelector) }), '*');
@@ -6372,7 +6416,7 @@ function meaningfulDomFallbackTarget(el) {
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
       var plan = comment.position.replay;
-      if (!observed.isConnected) return null;
+      if (!observed.isConnected) return verifiedFormGaps.has(focusedCommentDisplay.id) ? displayHit(comment) : null;
       var verified = plan.sourceRevision !== artifactSourceRevision
         ? displayTarget(plan, comment.position) === observed
         : displayNode(observed).identity === plan.target.identity || liveLayoutTarget(comment.position) === observed;
@@ -6396,6 +6440,7 @@ function meaningfulDomFallbackTarget(el) {
       el:legacyTextField(comment, page, recoverTextareaChoice(comment, page))?.el || referenceTarget(comment.position, page, comment.selector, commentId)
     };
     if (!marker.el && !marker.reason && comment.position.anchorId) {
+      if (comment.position.replay && verifiedFormGaps.has(commentId)) return displayHit(comment);
       var background = inheritedLayoutPoint(comment);
       if (background) return background;
     }
@@ -6618,7 +6663,15 @@ function meaningfulDomFallbackTarget(el) {
     for (var comment of watchedComments) {
       var payload = liveMarkedPayload(comment, page);
       if (!payload) hidden.push(comment.id);
-      else if (targets) targets.push(Object.assign(payload, { commentId:comment.id }));
+      else {
+        var plan = comment.position.replay;
+        if (payload.locationKind === 'exact' && payload.hoverPoint && !verifiedFormGaps.has(comment.id)
+          && (plan?.target.tag === 'section' || plan?.target.tag === 'article')) {
+          var gap = formGapSignature(comment.position, displayHitNode(payload.hoverPoint));
+          if (gap && plan.view === displayState(null, true)) verifiedFormGaps.set(comment.id, gap);
+        }
+        if (targets) targets.push(Object.assign(payload, { commentId:comment.id }));
+      }
     }
     var visibility = JSON.stringify([pageId, hidden]);
     if (focusedCommentDisplay && (!commentViewMatches(focusedCommentDisplay, page)
@@ -6930,6 +6983,18 @@ function meaningfulDomFallbackTarget(el) {
       window.setTimeout(restoreIfCurrent, 80);
     });
   }
+  // Older clients hashed the editor's presentation layer as well. Accept the
+  // exact current file alongside the base, without changing stored evidence.
+  function currentCommentRevision(comment){
+    var position = comment?.position;
+    if (!position || !editedSourceRevision || editedSourceRevision === artifactSourceRevision) return comment;
+    var anchor = position.artifactAnchor, replay = position.replay;
+    if (anchor?.sourceRevision !== editedSourceRevision && replay?.sourceRevision !== editedSourceRevision) return comment;
+    return { ...comment, position:{ ...position,
+      artifactAnchor:anchor?.sourceRevision === editedSourceRevision ? { ...anchor, sourceRevision:artifactSourceRevision } : anchor,
+      replay:replay?.sourceRevision === editedSourceRevision ? { ...replay, sourceRevision:artifactSourceRevision } : replay,
+    } };
+  }
   window.addEventListener('message', function(ev){
     var data = ev && ev.data;
     if (!data || !data.type) return;
@@ -6949,7 +7014,7 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
       watchedTargetsOnly = data.targetScope === 'watched';
       var previouslyWatched = watchedComments || [];
-      watchedComments = Array.isArray(data.comments) ? data.comments : [];
+      watchedComments = Array.isArray(data.comments) ? data.comments.map(currentCommentRevision) : [];
       if (window.__odNestedCommentTargets) watchedComments = watchedComments.filter(comment => !comment.elementId?.startsWith('nested-frame:'));
       var retained = new Set(watchedComments.map(function(comment){ return comment.position?.anchorId; }));
       watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
@@ -6957,6 +7022,7 @@ function meaningfulDomFallbackTarget(el) {
         var updated = watchedCommentsById.get(previous.id);
         if (!updated) pinRegions.delete(previous.elementId);
         if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
+        verifiedFormGaps.delete(previous.id);
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id
           || focusedCommentDisplay?.id === previous.id || focusedTicker?.id === previous.id) clearCommentReveal();
         var removed = previous.position?.anchorId;
@@ -6993,6 +7059,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
+      data = currentCommentRevision(data);
       if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
       if (data.readOnly === true) {
         rememberSavedArtifactAnchor(data.position, true);
@@ -7266,6 +7333,11 @@ function meaningfulDomFallbackTarget(el) {
       && !meaningfulDomFallbackTarget(result.target)
       && (/^path-/.test(result.target.getAttribute('data-od-id') || '')
         || (page && !result.target.hasAttribute('data-od-id')));
+    // A direct hit outside the form belongs to its margin, even when an
+    // older comment projected its automatic marker onto the wrapper.
+    if (commentPickerClick && !buttonOrControl && result?.target === ev.target
+      && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))
+      && marginForm(ev.target)) blankArea = true;
     // A projected ancestor must not take ownership of a layout gap.
     if (commentPickerClick && !buttonOrControl && result && result.target !== ev.target
       && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))) {
@@ -7432,7 +7504,10 @@ function meaningfulDomFallbackTarget(el) {
   }, true);
   var mo = new MutationObserver(function(records){
     if (!window.document?.documentElement) return;
-    for (var record of records) if (record.type !== 'attributes') observeReading(record);
+    for (var record of records) if (record.type !== 'attributes') {
+      observeReading(record);
+      observeEditorCopy(record);
+    }
     confirmChoiceEffect();
     if (records.every(function(record){
       return record.type === 'attributes' && record.attributeName.startsWith('data-od-comment-');

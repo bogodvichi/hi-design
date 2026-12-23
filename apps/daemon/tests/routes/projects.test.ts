@@ -612,6 +612,50 @@ describe('GET /api/projects/:id resolvedDir', () => {
 
 
 
+  it('classifies HTML preview status on demand for only the requested paths', async () => {
+    const projectId = `proj-html-status-${Date.now()}`;
+    const createResp = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'HTML status fixture',
+        skillId: null,
+        designSystemId: null,
+      }),
+    });
+    expect(createResp.status).toBe(200);
+
+    const write = (name: string, content: string) => fetch(
+      `${baseUrl}/api/projects/${projectId}/files`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, content }),
+      },
+    );
+    expect((await write('index.html', '<!doctype html><h1>ok</h1>')).status).toBe(200);
+    expect((await write('broken.html', '<script type="module" src="app.js"></script>')).status).toBe(200);
+    expect((await write('src/source.html', '<h1>source</h1>')).status).toBe(200);
+    expect((await write('preview-dist/index.html', '<script src="/assets/app.js"></script>')).status).toBe(200);
+    expect((await write('notes.txt', 'hello')).status).toBe(200);
+
+    const statusResp = await fetch(
+      `${baseUrl}/api/projects/${projectId}/files/html-preview-status`
+      + '?files=index.html,broken.html,src/source.html,preview-dist/index.html,notes.txt',
+    );
+    expect(statusResp.status).toBe(200);
+    expect(statusResp.headers.get('cache-control')).toBe('no-store');
+    await expect(statusResp.json()).resolves.toEqual({
+      status: {
+        'index.html': true,
+        'broken.html': false,
+        'src/source.html': false,
+        'preview-dist/index.html': true,
+      },
+    });
+  });
+
   it('serves nested project html files through the raw route and allows Origin: null', async () => {
     const projectId = `proj-raw-nested-${Date.now()}`;
     const createResp = await fetch(`${baseUrl}/api/projects`, {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,7 +18,6 @@ import {
   type DesignFilesNavState,
 } from "../../src/components/DesignFilesPanel";
 import { mergeGitContextFiles } from "../../src/components/design-files/gitContextFiles";
-import { setHtmlSourceSnapshot } from "../../src/components/html-source-snapshot-cache";
 import type {
   ProjectFile,
   ProjectFileKind,
@@ -101,7 +101,15 @@ function generateFiles(count: number): ProjectFile[] {
   });
 }
 
-function renderPanel(
+// HTML cards wait for the daemon's offline-preview answer before they
+// render; settle that request so assertions see the final card grid.
+async function flushHtmlPreviewStatus() {
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  });
+}
+
+async function renderPanel(
   files: ProjectFile[],
   overrides: Partial<ComponentProps<typeof DesignFilesPanel>> = {},
 ) {
@@ -127,6 +135,7 @@ function renderPanel(
       {...overrides}
     />,
   );
+  await flushHtmlPreviewStatus();
   return { ...result, onDeleteFiles, onOpenFile, onClearUploadError };
 }
 
@@ -148,8 +157,32 @@ describe("DesignFilesPanel sections", () => {
     vi.useRealTimers();
   });
 
-  it("shows business files through the existing categories without resource-management controls", () => {
-    renderPanel([
+  it("shows a skeleton card per pending page and hides the Pages count until every answer arrives", async () => {
+    let answerPreviewStatus!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      answerPreviewStatus = resolve;
+    })));
+    try {
+      await renderPanel([file({ name: "page.html" })]);
+
+      const pagesTab = screen.getByTestId("design-files-tab-cat:html");
+      expect(pagesTab.querySelector("[data-filter-count]")).toBeNull();
+      expect(screen.getByTestId("design-file-skeleton-page.html")).toBeTruthy();
+      expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
+
+      answerPreviewStatus(Response.json({ status: { "page.html": true } }));
+      await flushHtmlPreviewStatus();
+
+      expect(screen.queryByTestId("design-file-skeleton-page.html")).toBeNull();
+      expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+      expect(pagesTab.querySelector("[data-filter-count]")?.textContent).toBe("1");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows business files through the existing categories without resource-management controls", async () => {
+    await renderPanel([
       file({ name: 'app/index.html' }),
       file({ name: 'app/public/component-preview.svg', kind: 'sketch' }),
       file({ name: 'app/main.js', kind: 'code' }),
@@ -164,8 +197,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText('app/main')).toBeTruthy();
   });
 
-  it("shows compiled artifact pages while hiding their referenced resources", () => {
-    renderPanel([
+  it("shows compiled artifact pages while hiding their referenced resources", async () => {
+    await renderPanel([
       file({ name: 'preview-dist/index.html' }),
       file({ name: 'dist/detail.html' }),
       file({ name: 'dist/vendor/app.js', kind: 'code', mime: 'text/javascript' }),
@@ -182,11 +215,11 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId('design-file-row-dist/images/logo.png')).toBeNull();
   });
 
-  it("shows the running preview service first with a live frame and current URL", () => {
+  it("shows the running preview service first with a live frame and current URL", async () => {
     const onOpenPreviewService = vi.fn();
     const onCapturePreviewCover = vi.fn();
     const onPreviewServiceFrameReady = vi.fn();
-    const { rerender } = renderPanel([], {
+    const { rerender } = await renderPanel([], {
       previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       onOpenPreviewService,
       onCapturePreviewCover,
@@ -198,13 +231,19 @@ describe("DesignFilesPanel sections", () => {
       "aria-selected",
       "true",
     );
-    const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
-    expect(cover?.getAttribute("src")).toBe("/api/projects/test-project/cover");
+    const serviceThumb = (): HTMLElement => (
+      screen.getByTestId("design-files-preview-service-card").querySelector<HTMLElement>(".df-card-thumb")!
+    );
+    // The cover position shimmers until the live frame has loaded; the
+    // project cover no longer stands in underneath.
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeTruthy();
+    expect(serviceThumb().querySelector(".df-preview-service-cover")).toBeNull();
     const frame = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
     expect(frame?.getAttribute("src")).toBe("http://127.0.0.1:4173/");
     expect(frame?.getAttribute("data-ready")).toBeNull();
     fireEvent.load(frame!);
     expect(frame?.getAttribute("data-ready")).toBe("true");
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeNull();
     // A rendered frame is the moment a fresh cover is worth capturing.
     expect(onPreviewServiceFrameReady).toHaveBeenCalledWith("1:instance-a");
     expect(screen.getByText("Local preview service")).toBeTruthy();
@@ -241,13 +280,14 @@ describe("DesignFilesPanel sections", () => {
     expect(restarted?.getAttribute("src")).toBe("http://127.0.0.1:4174/");
     expect(restarted).not.toBe(frame);
     expect(restarted?.getAttribute("data-ready")).toBeNull();
+    expect(serviceThumb().querySelector(".df-image-skeleton")).toBeTruthy();
     fireEvent.load(restarted!);
     expect(onPreviewServiceFrameReady).toHaveBeenLastCalledWith("2:instance-b");
   });
 
-  it("combines service, live dashboard and HTML in Pages and preserves their open targets", () => {
+  it("combines service, live dashboard and HTML in Pages and preserves their open targets", async () => {
     const onOpenLiveArtifact = vi.fn();
-    renderPanel([file({ name: "home.html" })], {
+    await renderPanel([file({ name: "home.html" })], {
       previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       onOpenLiveArtifact,
       liveArtifacts: [{
@@ -267,24 +307,28 @@ describe("DesignFilesPanel sections", () => {
     expect(onOpenLiveArtifact).toHaveBeenCalledWith("live:sales");
   });
 
-  it("falls back to the project initial when the service cover fails to load", () => {
-    renderPanel([], {
+  it("falls back to the project cover when the live frame fails, then to its initial", async () => {
+    await renderPanel([], {
       previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       projectName: "design studio",
       onOpenPreviewService: vi.fn(),
     });
 
+    const frame = document.querySelector<HTMLIFrameElement>(".df-preview-service-frame");
+    fireEvent.error(frame!);
+
     const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
     expect(cover).toBeTruthy();
+    expect(document.querySelector(".df-image-skeleton")).toBeNull();
     fireEvent.error(cover!);
 
     const fallback = document.querySelector<HTMLElement>(".df-preview-service-fallback");
     expect(fallback?.textContent).toBe("D");
   });
 
-  it("keeps the cover card while the service is stopped and drops it without a service", () => {
+  it("keeps the cover card while the service is stopped and drops it without a service", async () => {
     const onOpenPreviewService = vi.fn();
-    const { rerender } = renderPanel([], {
+    const { rerender } = await renderPanel([], {
       previewService: { url: "http://127.0.0.1:4173/", instanceKey: "1:instance-a" },
       onOpenPreviewService,
     });
@@ -344,8 +388,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByTestId("design-files-empty")).toBeTruthy();
   });
 
-  it("orders ten categories and keeps design sources under Other", () => {
-    renderPanel([
+  it("orders ten categories and keeps design sources under Other", async () => {
+    await renderPanel([
       file({ name: "kit.fig", kind: "binary" }),
       file({ name: "kit.sketch", kind: "binary" }),
       file({ name: "sketch-draft.png", kind: "sketch" }),
@@ -372,8 +416,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByTestId("design-file-row-kit.sketch")).toBeTruthy();
   });
 
-  it("filters mixed image thumbnails without losing original open paths", () => {
-    const { onOpenFile } = renderPanel([
+  it("filters mixed image thumbnails without losing original open paths", async () => {
+    const { onOpenFile } = await renderPanel([
       file({ name: "sketch-1.png", kind: "sketch" }),
       file({ name: "assets/sketch-2.jpg", kind: "image" }),
       file({ name: "assets/logo.SVG", kind: "sketch" }),
@@ -394,8 +438,8 @@ describe("DesignFilesPanel sections", () => {
     expect(document.querySelectorAll(".df-card-thumb img")).toHaveLength(3);
   });
 
-  it("opens editable sketches and videos from preview cards", () => {
-    const { onOpenFile } = renderPanel([
+  it("opens editable sketches and videos from preview cards", async () => {
+    const { onOpenFile } = await renderPanel([
       file({ name: "draft.sketch.json", kind: "sketch", mime: "application/json" }),
       file({ name: "clip.mp4", kind: "video", mime: "video/mp4" }),
     ]);
@@ -411,8 +455,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByTestId("design-file-menu-clip.mp4")).toBeTruthy();
   });
 
-  it("lists a plugin once under Folders with its actions and nested navigation", () => {
-    renderPanel([
+  it("lists a plugin once under Folders with its actions and nested navigation", async () => {
+    await renderPanel([
       file({ name: "kit/open-design.json", kind: "code" }),
       file({ name: "kit/SKILL.md", kind: "text" }),
     ], { onPluginFolderAgentAction: vi.fn() });
@@ -423,8 +467,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByTestId("design-file-row-kit/SKILL.md")).toBeTruthy();
   });
 
-  it("groups Vue components with code and preserves the Vue subtitle", () => {
-    renderPanel([
+  it("groups Vue components with code and preserves the Vue subtitle", async () => {
+    await renderPanel([
       file({ name: 'src/App.vue', kind: 'vue', mime: 'text/x-vue; charset=utf-8' }),
     ]);
 
@@ -434,8 +478,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText('src/App')).toBeTruthy();
   });
 
-  it("does not show grouping, sort, filter, or pagination chrome", () => {
-    renderPanel(generateFiles(60));
+  it("does not show grouping, sort, filter, or pagination chrome", async () => {
+    await renderPanel(generateFiles(60));
 
     expect(screen.queryByRole("group", { name: "Group by" })).toBeNull();
     expect(document.querySelector(".df-table")).toBeNull();
@@ -445,8 +489,8 @@ describe("DesignFilesPanel sections", () => {
     expect(document.querySelector(".df-page-btn")).toBeNull();
   });
 
-  it("renders a single-line toolbar with no up/refresh buttons, and no new-document/upload actions once files exist", () => {
-    renderPanel([file({ name: "page.html", kind: "html" })]);
+  it("renders a single-line toolbar with no up/refresh buttons, and no new-document/upload actions once files exist", async () => {
+    await renderPanel([file({ name: "page.html", kind: "html" })]);
 
     expect(document.querySelector(".df-topbar")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Up" })).toBeNull();
@@ -458,13 +502,13 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId("design-files-empty-new-document")).toBeNull();
   });
 
-  it("shows prioritized project starter actions in the empty state", () => {
+  it("shows prioritized project starter actions in the empty state", async () => {
     const onNewSketch = vi.fn();
     const onOpenBrowser = vi.fn();
     const onPaste = vi.fn();
     const onUpload = vi.fn();
 
-    renderPanel([], {
+    await renderPanel([], {
       onNewSketch,
       onOpenBrowser,
       onPaste,
@@ -483,13 +527,13 @@ describe("DesignFilesPanel sections", () => {
     expect(onUpload).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps empty-state actions visible but disables mutations for read-only shared viewers", () => {
+  it("keeps empty-state actions visible but disables mutations for read-only shared viewers", async () => {
     const onNewSketch = vi.fn();
     const onOpenBrowser = vi.fn();
     const onPaste = vi.fn();
     const onUpload = vi.fn();
 
-    renderPanel([], {
+    await renderPanel([], {
       viewerOnly: true,
       onNewSketch,
       onOpenBrowser,
@@ -521,8 +565,8 @@ describe("DesignFilesPanel sections", () => {
     expect(onOpenBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("groups files into category tabs and shows one group at a time", () => {
-    renderPanel([
+  it("groups files into category tabs and shows one group at a time", async () => {
+    await renderPanel([
       file({ name: "page.html", kind: "html", mime: "text/html" }),
       file({ name: "chart.png", kind: "image", mime: "image/png" }),
     ]);
@@ -539,9 +583,9 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByTestId("design-file-row-page.html")).toBeNull();
   });
 
-  it("filters mixed code by subtype with counts and distinct row icons", () => {
+  it("filters mixed code by subtype with counts and distinct row icons", async () => {
     const names = ["main.ts", "App.vue", "theme.scss", "config.json"];
-    renderPanel([
+    await renderPanel([
       file({ name: "main.ts", kind: "code" }),
       file({ name: "App.vue", kind: "vue" }),
       file({ name: "theme.scss", kind: "binary" }),
@@ -563,8 +607,8 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getAllByTestId(/^design-file-row-/)).toHaveLength(4);
   });
 
-  it("groups stylesheets with code and keeps their own subtitles", () => {
-    renderPanel([
+  it("groups stylesheets with code and keeps their own subtitles", async () => {
+    await renderPanel([
       file({ name: "styles.css", kind: "code", mime: "text/css" }),
       file({ name: "app.ts", kind: "code", mime: "text/typescript" }),
     ]);
@@ -576,11 +620,11 @@ describe("DesignFilesPanel sections", () => {
     expect(tsRow.querySelector(".df-row-sub")?.textContent).toBe("Script");
   });
 
-  it('shows the file size beside the modified time while preserving the type subtitle', () => {
+  it('shows the file size beside the modified time while preserving the type subtitle', async () => {
     // Images now render as bare masonry cards without a meta strip, so the
     // list-row size/subtitle contract is asserted on a stylesheet file, which
     // still renders as a compact row.
-    renderPanel([
+    await renderPanel([
       file({ name: 'styles.css', kind: 'code', mime: 'text/css', size: 4096 }),
     ]);
 
@@ -592,8 +636,8 @@ describe("DesignFilesPanel sections", () => {
   // #5517 removed the always-on footer drop-hint strip and its rotating
   // useful-info tip; drag & drop still works via the df-drop-overlay, which
   // the drag-and-drop suite above covers.
-  it("renders no footer info strip", () => {
-    renderPanel([file({ name: "page.html", kind: "html" })]);
+  it("renders no footer info strip", async () => {
+    await renderPanel([file({ name: "page.html", kind: "html" })]);
 
     expect(document.querySelector(".df-footer-info")).toBeNull();
     expect(document.querySelector(".df-drop-hint")).toBeNull();
@@ -603,18 +647,18 @@ describe("DesignFilesPanel sections", () => {
 describe("DesignFilesPanel large list", () => {
   afterEach(() => cleanup());
 
-  it("renders every entry of the active tab at once (no pagination)", () => {
-    const { container } = renderPanel(generateFiles(500));
+  it("renders every entry of the active tab at once (no pagination)", async () => {
+    const { container } = await renderPanel(generateFiles(500));
     // 500 files cycle through 6 kinds; the default Pages tab holds the
     // ⌈500/6⌉ = 84 html files, all rendered as page cards without pagination.
     expect(container.querySelectorAll(".df-card-grid .df-card").length).toBe(84);
     expect(document.querySelector(".df-pagination")).toBeNull();
   });
 
-  it("renders 500 files within a reasonable time", () => {
+  it("renders 500 files within a reasonable time", async () => {
     const files = generateFiles(500);
     const start = performance.now();
-    renderPanel(files);
+    await renderPanel(files);
     const elapsed = performance.now() - start;
     expect(elapsed).toBeLessThan(2000);
   });
@@ -623,9 +667,9 @@ describe("DesignFilesPanel large list", () => {
 describe("DesignFilesPanel selection", () => {
   afterEach(() => cleanup());
 
-  it("shows the batch bar and passes every selected file to batch delete", () => {
+  it("shows the batch bar and passes every selected file to batch delete", async () => {
     const files = generateFiles(3);
-    const { container, onDeleteFiles } = renderPanel(files);
+    const { container, onDeleteFiles } = await renderPanel(files);
 
     // Selection spans category tabs: pick one file on the default Pages tab
     // and a second one behind the Images tab. Both categories render as cards
@@ -710,6 +754,7 @@ describe("DesignFilesPanel selection", () => {
         />
       </CollabProvider>,
     );
+    await flushHtmlPreviewStatus();
 
     fireEvent.click(screen.getByRole("checkbox", { name: "page.html" }));
     fireEvent.click(
@@ -740,8 +785,8 @@ describe("DesignFilesPanel selection", () => {
     ["video", "clip.mp4"],
     ["text", "notes.txt"],
     ["binary", "source.fig"],
-  ] as const)("toggles the named %s checkbox independently of opening the file", (kind, name) => {
-    const { onOpenFile } = renderPanel([file({ name, kind })], { sketches: {} });
+  ] as const)("toggles the named %s checkbox independently of opening the file", async (kind, name) => {
+    const { onOpenFile } = await renderPanel([file({ name, kind })], { sketches: {} });
     const check = screen.getByRole("checkbox", { name });
     expect(check).not.toBeChecked();
     fireEvent.click(check);
@@ -753,9 +798,9 @@ describe("DesignFilesPanel selection", () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
-  it("does not open files from card controls", () => {
+  it("does not open files from card controls", async () => {
     const files = generateFiles(1);
-    const { container, onOpenFile } = renderPanel(files);
+    const { container, onOpenFile } = await renderPanel(files);
     const card = container.querySelector(".df-card")!;
 
     fireEvent.click(screen.getByRole("checkbox"));
@@ -776,7 +821,7 @@ describe("DesignFilesPanel selection", () => {
       value: { writeText },
     });
     try {
-      const { container } = renderPanel([
+      const { container } = await renderPanel([
         file({
           name: "alpha.html",
           localPath: "/tmp/open-design/projects/test-project/alpha.html",
@@ -807,9 +852,9 @@ describe("DesignFilesPanel selection", () => {
   // #5517 contract: the card grid IS the preview surface, so one click on the
   // thumb opens the page in a workspace tab. There is no detail pane and no
   // double-click step.
-  it("opens the file from a single click on the card thumb", () => {
+  it("opens the file from a single click on the card thumb", async () => {
     const files = generateFiles(1);
-    const { container, onOpenFile } = renderPanel(files);
+    const { container, onOpenFile } = await renderPanel(files);
     const card = container.querySelector(".df-card")!;
 
     fireEvent.click(card.querySelector(".df-card-thumb")!);
@@ -817,8 +862,8 @@ describe("DesignFilesPanel selection", () => {
     expect(container.querySelector(".df-preview")).toBeNull();
   });
 
-  it("opens the image from a single click on its masonry card", () => {
-    const { container, onOpenFile } = renderPanel([
+  it("opens the image from a single click on its masonry card", async () => {
+    const { container, onOpenFile } = await renderPanel([
       file({ name: "shot.png", kind: "image", mime: "image/png" }),
     ]);
     clickTab("cat:image");
@@ -831,8 +876,8 @@ describe("DesignFilesPanel selection", () => {
   it.each([
     ["assets/cover.v2.png", "image", "cover.v2.png"],
     ["icons/首页背景图.SVG", "sketch", "首页背景图.SVG"],
-  ] as const)("shows the filename and toggles the image menu without opening %s", (name, kind, label) => {
-    const { onOpenFile } = renderPanel([file({ name, kind })]);
+  ] as const)("shows the filename and toggles the image menu without opening %s", async (name, kind, label) => {
+    const { onOpenFile } = await renderPanel([file({ name, kind })]);
     clickTab("cat:image");
     const card = screen.getByTestId(`design-file-row-${name}`);
     expect(card).toHaveTextContent(label);
@@ -847,8 +892,8 @@ describe("DesignFilesPanel selection", () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
-  it("reserves a full thumbnail skeleton until masonry image bytes load", () => {
-    const { container } = renderPanel([
+  it("reserves a full thumbnail skeleton until masonry image bytes load", async () => {
+    const { container } = await renderPanel([
       file({ name: "slow-shot.png", kind: "image", mime: "image/png" }),
     ]);
     clickTab("cat:image");
@@ -865,8 +910,8 @@ describe("DesignFilesPanel selection", () => {
     expect(thumb?.querySelector(".df-image-skeleton")).toBeNull();
   });
 
-  it("opens the file from a single click on a list row's name", () => {
-    const { container, onOpenFile } = renderPanel([
+  it("opens the file from a single click on a list row's name", async () => {
+    const { container, onOpenFile } = await renderPanel([
       file({ name: "notes.txt", kind: "text", mime: "text/plain" }),
     ]);
 
@@ -879,7 +924,7 @@ describe("DesignFilesPanel selection", () => {
   // stays a plain open target for read-only viewers (who have no rename path).
   it("shows and edits the page name without the extension, then saves with the original format", async () => {
     const onRenameFile = vi.fn(async (_from: string, to: string) => file({ name: to }));
-    const { container, onOpenFile } = renderPanel([file({ name: "corporate-website.html" })], { onRenameFile });
+    const { container, onOpenFile } = await renderPanel([file({ name: "corporate-website.html" })], { onRenameFile });
 
     const name = container.querySelector(".df-card-name")!;
     expect(name.textContent).toBe("corporate-website");
@@ -901,7 +946,7 @@ describe("DesignFilesPanel selection", () => {
     ["design.v2/cover.png", "cover", "Cover", "design.v2/Cover.png", "image"],
   ] as const)("renames %s from the file menu without changing its folder or format", async (from, baseName, draft, to, kind) => {
     const onRenameFile = vi.fn(async (_from: string, name: string) => file({ name, kind }));
-    renderPanel([file({ name: from, kind })], { onRenameFile });
+    await renderPanel([file({ name: from, kind })], { onRenameFile });
     clickTab(`cat:${kind === "text" ? "document" : kind}`);
 
     fireEvent.click(screen.getByTestId(`design-file-menu-${from}`));
@@ -914,9 +959,9 @@ describe("DesignFilesPanel selection", () => {
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
   });
 
-  it("opens instead of renaming from the card name for read-only viewers", () => {
+  it("opens instead of renaming from the card name for read-only viewers", async () => {
     const files = generateFiles(1);
-    const { container, onOpenFile } = renderPanel(files, { viewerOnly: true });
+    const { container, onOpenFile } = await renderPanel(files, { viewerOnly: true });
 
     fireEvent.click(container.querySelector(".df-card-name-btn")!);
     expect(container.querySelector(".df-rename-input")).toBeNull();
@@ -927,144 +972,113 @@ describe("DesignFilesPanel selection", () => {
 describe("DesignFilesPanel page thumbnails", () => {
   afterEach(() => cleanup());
 
-  it("does not fetch or iframe large HTML files for the Design Files thumbnail", () => {
-    const fetchMock = vi.fn();
+  it.each([
+    ["small", 16 * 1024],
+    ["large", 2 * 1024 * 1024],
+  ])(
+    "directly URL-loads %s task HTML thumbnails without fetching their source",
+    async (_label, size) => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(
+        JSON.stringify({ status: { "page.html": true } }),
+        { status: 200 },
+      ));
+      vi.stubGlobal("fetch", fetchMock);
+      const mtime = 1700000000000;
+      const { container } = await renderPanel([
+        file({
+          name: "page.html",
+          kind: "html",
+          mime: "text/html",
+          size,
+          mtime,
+        }),
+      ]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]![0])).toBe(
+        "/api/projects/test-project/files/html-preview-status?files=page.html",
+      );
+      const iframe = container.querySelector<HTMLIFrameElement>(
+        ".df-card-thumb iframe",
+      );
+      expect(iframe).toBeTruthy();
+      expect(iframe?.getAttribute("src")).toBe(
+        `/api/projects/test-project/raw/page.html?v=${mtime}&odPreviewBridge=base`,
+      );
+      expect(iframe?.getAttribute("loading")).toBe("lazy");
+      expect(iframe?.getAttribute("sandbox")).toBe(
+        "allow-scripts allow-downloads",
+      );
+      expect(iframe?.getAttribute("srcdoc")).toBeNull();
+      expect(iframe?.style.width).toBe("1200px");
+      expect(iframe?.style.height).toBe("675px");
+      expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+
+      // The cover position shimmers until the iframe reports its first load.
+      const cover = container.querySelector(".df-card-thumb .df-thumb-scale-host");
+      expect(cover?.querySelector(".df-image-skeleton")).toBeTruthy();
+      expect(iframe?.getAttribute("data-ready")).toBeNull();
+      fireEvent.load(iframe!);
+      expect(cover?.querySelector(".df-image-skeleton")).toBeNull();
+      expect(iframe?.getAttribute("data-ready")).toBe("true");
+    },
+  );
+
+  it("directly URL-loads a compiled output page thumbnail", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(
+      JSON.stringify({ status: { "preview-dist/index.html": true } }),
+      { status: 200 },
+    ));
     vi.stubGlobal("fetch", fetchMock);
-    const { container } = renderPanel([
+    const mtime = 1700000000000;
+    const { container } = await renderPanel([
       file({
-        name: "large.html",
+        name: "preview-dist/index.html",
         kind: "html",
         mime: "text/html",
         size: 2 * 1024 * 1024,
+        mtime,
       }),
     ]);
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    // Over the inline cap the card thumb never URL-loads the iframe; it falls
-    // back to the glyph placeholder.
-    expect(container.querySelector(".df-card-thumb iframe")).toBeNull();
-    expect(container.querySelector(".df-preview-placeholder")?.textContent).toContain("⟨⟩");
-  });
-
-  it("builds small HTML thumbnails asynchronously without URL-loading the iframe first", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response("<!doctype html><html><body><main>Small</main></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const { container } = renderPanel([
-      file({
-        name: "small.html",
-        kind: "html",
-        mime: "text/html",
-        size: 16 * 1024,
-        mtime: 1700000000000,
-      }),
-    ]);
-
-    await waitFor(() => {
-      const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-      expect(iframe).toBeTruthy();
-      expect(iframe?.getAttribute("src")).toBeNull();
-      expect(iframe?.getAttribute("srcdoc") ?? iframe?.srcdoc ?? "").toContain("Small");
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/test-project/raw/small.html?v=1700000000000&odPreviewBridge=base",
-      expect.any(Object),
-    );
-  });
-
-  it("reuses an exact-version HTML thumbnail source across panel remounts", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response("<!doctype html><html><body><main>Cached</main></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const cachedFile = file({
-      name: "cached.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000000,
-    });
-
-    const first = renderPanel([cachedFile]);
-    await waitFor(() => {
-      expect(first.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    first.unmount();
-
-    const second = renderPanel([cachedFile]);
-    await waitFor(() => {
-      expect(second.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    second.unmount();
-
-    const changed = renderPanel([{ ...cachedFile, mtime: cachedFile.mtime + 1 }]);
-    await waitFor(() => {
-      expect(changed.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("builds the current file thumbnail from the exact viewer source snapshot", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const currentFile = file({
-      name: "current.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000000,
-    });
-    setHtmlSourceSnapshot({
-      authorizationScopeKey: "local",
-      projectId: "test-project",
-      fileName: currentFile.name,
-      refreshKey: `${currentFile.mtime}:${currentFile.size}:7`,
-      source: "<!doctype html><html><body><main>Already loaded</main></body></html>",
-    });
-
-    const { container } = renderPanel([currentFile], { filesRefreshKey: 7 });
-
-    await waitFor(() => {
-      const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-      expect(iframe?.getAttribute("srcdoc") ?? iframe?.srcdoc ?? "")
-        .toContain("Already loaded");
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("mounts a cached HTML thumbnail with the desktop layout viewport on its first render", () => {
-    const cachedFile = file({
-      name: "deck.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000001,
-    });
-    setHtmlSourceSnapshot({
-      authorizationScopeKey: "local",
-      projectId: "test-project",
-      fileName: cachedFile.name,
-      refreshKey: `${cachedFile.mtime}:${cachedFile.size}:8`,
-      source: "<!doctype html><html><body><main>Deck</main></body></html>",
-    });
-
-    const { container } = renderPanel([cachedFile], { filesRefreshKey: 8 });
-    const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/files/html-preview-status");
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      ".df-card-thumb iframe",
+    );
     expect(iframe).toBeTruthy();
-    expect(iframe?.style.width).toBe("1200px");
-    expect(iframe?.style.height).toBe("675px");
+    expect(iframe?.getAttribute("src")).toBe(
+      `/api/projects/test-project/raw/preview-dist/index.html?v=${mtime}&odPreviewBridge=base`,
+    );
+    expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+  });
+
+  it("hides only pages the daemon classifies as not offline-previewable", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ status: { "broken.html": false, "ok.html": true } }),
+      { status: 200 },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await renderPanel([
+      file({ name: "broken.html", kind: "html", mime: "text/html" }),
+      file({ name: "ok.html", kind: "html", mime: "text/html" }),
+    ]);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("design-file-row-broken.html")).toBeNull();
+    });
+    expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
+  });
+
+  it("keeps pages visible when the on-demand status request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 500 })));
+
+    await renderPanel([file({ name: "page.html", kind: "html", mime: "text/html" })]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+    });
   });
 });
 
@@ -1073,9 +1087,9 @@ describe("DesignFilesPanel directory navigation", () => {
     cleanup();
   });
 
-  it("collapses nested files into a single folder row at root with correct descendant count", () => {
-    renderPanel([
-      file({ name: "assets/logo.png", kind: "image" }),
+  it("collapses nested files into a single folder row at root with correct descendant count", async () => {
+    await renderPanel([
+      file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       file({ name: "assets/icons/star.svg", kind: "image" }),
     ]);
 
@@ -1085,9 +1099,9 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(dirRows[0]!.textContent).toContain("2");
   });
 
-  it("pins folders behind a Folders tab", () => {
-    renderPanel([
-      file({ name: "assets/logo.png", kind: "image" }),
+  it("pins folders behind a Folders tab", async () => {
+    await renderPanel([
+      file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       file({ name: "top.html", kind: "html" }),
     ]);
 
@@ -1096,9 +1110,9 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(document.querySelectorAll(".df-dir-row").length).toBe(1);
   });
 
-  it("clicking a folder row navigates into it and shows only basenames and nested dirs", () => {
+  it("clicking a folder row navigates into it and shows only basenames and nested dirs", async () => {
     // Text files keep the list-row shell, so they cover the row basename contract.
-    renderPanel([
+    await renderPanel([
       file({ name: "assets/notes.txt", kind: "text", mime: "text/plain" }),
       file({ name: "assets/icons/readme.txt", kind: "text", mime: "text/plain" }),
     ]);
@@ -1123,13 +1137,13 @@ describe("DesignFilesPanel directory navigation", () => {
     );
   });
 
-  it("always renders the root breadcrumb on the default-root view", () => {
+  it("always renders the root breadcrumb on the default-root view", async () => {
     // Regression: managed-storage projects have currentDir==='' and no
     // rootDirName, which previously collapsed the whole breadcrumb nav to null
     // and left the toolbar blank on the left for the most common path. The root
     // crumb must always render, falling back to the t('designFiles.crumbs')
     // label when no rootDirName exists.
-    renderPanel([file({ name: "top.html", kind: "html" })]);
+    await renderPanel([file({ name: "top.html", kind: "html" })]);
 
     expect(document.querySelector(".df-breadcrumbs")).toBeTruthy();
     expect(document.querySelector(".df-breadcrumb-current")?.textContent).toBe(
@@ -1137,8 +1151,8 @@ describe("DesignFilesPanel directory navigation", () => {
     );
   });
 
-  it("shows rootDirName as the root breadcrumb when one is provided", () => {
-    renderPanel([file({ name: "top.html", kind: "html" })], {
+  it("shows rootDirName as the root breadcrumb when one is provided", async () => {
+    await renderPanel([file({ name: "top.html", kind: "html" })], {
       rootDirName: "my-folder",
     });
 
@@ -1147,9 +1161,9 @@ describe("DesignFilesPanel directory navigation", () => {
     );
   });
 
-  it("clicking the root breadcrumb navigates back to root", () => {
-    renderPanel([
-      file({ name: "assets/logo.png", kind: "image" }),
+  it("clicking the root breadcrumb navigates back to root", async () => {
+    await renderPanel([
+      file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       file({ name: "top.html", kind: "html" }),
     ]);
 
@@ -1168,9 +1182,9 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(document.querySelectorAll(".df-dir-row").length).toBe(1);
   });
 
-  it("includes subdirectory files in the flat root-level list", () => {
-    renderPanel([
-      file({ name: "assets/logo.png", kind: "image" }),
+  it("includes subdirectory files in the flat root-level list", async () => {
+    await renderPanel([
+      file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       file({ name: "top.html", kind: "html" }),
     ]);
 
@@ -1182,7 +1196,7 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(document.querySelectorAll(".df-dir-row").length).toBe(1);
   });
 
-  it("preserves the current directory when remounted with navState from a previous render", () => {
+  it("preserves the current directory when remounted with navState from a previous render", async () => {
     let saved: DesignFilesNavState | undefined;
 
     function makePanel(nav?: DesignFilesNavState) {
@@ -1190,7 +1204,7 @@ describe("DesignFilesPanel directory navigation", () => {
         <DesignFilesPanel
           projectId="test-project"
           files={[
-            file({ name: "assets/logo.png", kind: "image" }),
+            file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
             file({ name: "top.html", kind: "html" }),
           ]}
           liveArtifacts={[]}
@@ -1213,6 +1227,7 @@ describe("DesignFilesPanel directory navigation", () => {
     }
 
     const { unmount } = render(makePanel());
+    await flushHtmlPreviewStatus();
 
     fireEvent.click(screen.getByTestId("design-files-tab-folders"));
     fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
@@ -1222,6 +1237,7 @@ describe("DesignFilesPanel directory navigation", () => {
 
     unmount();
     render(makePanel(saved));
+    await flushHtmlPreviewStatus();
 
     expect(document.querySelector(".df-breadcrumb-current")?.textContent).toBe(
       "assets",
@@ -1229,8 +1245,8 @@ describe("DesignFilesPanel directory navigation", () => {
     expect(screen.getByTestId("design-file-row-assets/logo.png")).toBeTruthy();
   });
 
-  it("navigates up one level via the parent breadcrumb", () => {
-    renderPanel([file({ name: "assets/icons/star.svg", kind: "image" })]);
+  it("navigates up one level via the parent breadcrumb", async () => {
+    await renderPanel([file({ name: "assets/icons/star.svg", kind: "image" })]);
 
     fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
     fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
@@ -1245,9 +1261,9 @@ describe("DesignFilesPanel directory navigation", () => {
     );
   });
 
-  it("clears selection when navigating into or out of a directory", () => {
-    renderPanel([
-      file({ name: "assets/logo.png", kind: "image" }),
+  it("clears selection when navigating into or out of a directory", async () => {
+    await renderPanel([
+      file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       file({ name: "top.html", kind: "html" }),
     ]);
 
@@ -1267,7 +1283,7 @@ describe("DesignFilesPanel directory navigation", () => {
     ).toBe(0);
   });
 
-  it("resets currentDir automatically when all files in the current subdirectory are removed", () => {
+  it("resets currentDir automatically when all files in the current subdirectory are removed", async () => {
     function makePanel(files: ProjectFile[]) {
       return (
         <DesignFilesPanel
@@ -1290,10 +1306,11 @@ describe("DesignFilesPanel directory navigation", () => {
 
     const { rerender } = render(
       makePanel([
-        file({ name: "assets/logo.png", kind: "image" }),
+        file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
         file({ name: "top.html", kind: "html" }),
       ]),
     );
+    await flushHtmlPreviewStatus();
 
     fireEvent.click(screen.getByTestId("design-files-tab-folders"));
     fireEvent.click(document.querySelector(".df-dir-row .df-row-name-btn")!);
@@ -1302,6 +1319,7 @@ describe("DesignFilesPanel directory navigation", () => {
     );
 
     rerender(makePanel([file({ name: "top.html", kind: "html" })]));
+    await flushHtmlPreviewStatus();
 
     expect(
       document.querySelector(".df-breadcrumb-current")?.textContent,
@@ -1313,12 +1331,12 @@ describe("DesignFilesPanel directory navigation", () => {
 describe("DesignFilesPanel current-directory sync", () => {
   afterEach(() => cleanup());
 
-  it("reports the active folder so new files are created under it, not the root", () => {
+  it("reports the active folder so new files are created under it, not the root", async () => {
     const onCurrentDirChange = vi.fn();
-    renderPanel(
+    await renderPanel(
       [
         file({ name: "top.html", kind: "html" }),
-        file({ name: "assets/logo.png", kind: "image" }),
+        file({ name: "assets/logo.png", kind: "image", mime: "image/png" }),
       ],
       { onCurrentDirChange },
     );
@@ -1335,10 +1353,10 @@ describe("DesignFilesPanel current-directory sync", () => {
 describe("DesignFilesPanel persisted (empty) folders", () => {
   afterEach(() => cleanup());
 
-  it("shows an empty persisted folder that has no files under it", () => {
+  it("shows an empty persisted folder that has no files under it", async () => {
     // Only a root file + an empty persisted folder; the folder must still
     // appear (it would vanish if we derived dirs from file paths alone).
-    renderPanel([file({ name: "top.html", kind: "html" })], {
+    await renderPanel([file({ name: "top.html", kind: "html" })], {
       folders: [folder("assets")],
     });
     clickTab("folders");
@@ -1346,8 +1364,8 @@ describe("DesignFilesPanel persisted (empty) folders", () => {
     expect(dirRows.some((r) => r.textContent?.includes("assets"))).toBe(true);
   });
 
-  it("surfaces a nested empty persisted folder after navigating into its parent", () => {
-    renderPanel([], { folders: [folder("assets"), folder("assets/icons")] });
+  it("surfaces a nested empty persisted folder after navigating into its parent", async () => {
+    await renderPanel([], { folders: [folder("assets"), folder("assets/icons")] });
     // Zero files, but the persisted folder still renders the tree (not the
     // empty state), so 'assets' is navigable at the root.
     const rootDirs = [
@@ -1370,8 +1388,8 @@ describe("DesignFilesPanel persisted (empty) folders", () => {
 describe("DesignFilesPanel pending sync (downloadPending)", () => {
   afterEach(() => cleanup());
 
-  it("keeps an existing non-html file visible and openable while a newer version downloads", () => {
-    const { onOpenFile } = renderPanel(
+  it("keeps an existing non-html file visible and openable while a newer version downloads", async () => {
+    const { onOpenFile } = await renderPanel(
       [file({ name: "notes.txt", kind: "text", mime: "text/plain" })],
       { downloadPending: true },
     );
@@ -1385,8 +1403,8 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
     expect(onOpenFile).toHaveBeenCalledWith("notes.txt");
   });
 
-  it("keeps an existing HTML page card visible and openable while a newer version downloads", () => {
-    const { onOpenFile } = renderPanel(
+  it("keeps an existing HTML page card visible and openable while a newer version downloads", async () => {
+    const { onOpenFile } = await renderPanel(
       [file({ name: "page.html", kind: "html", mime: "text/html" })],
       { downloadPending: true },
     );
@@ -1400,8 +1418,8 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
     expect(onOpenFile).toHaveBeenCalledWith("page.html");
   });
 
-  it("keeps an existing image card visible and openable while a newer version downloads", () => {
-    const { onOpenFile } = renderPanel(
+  it("keeps an existing image card visible and openable while a newer version downloads", async () => {
+    const { onOpenFile } = await renderPanel(
       [file({ name: "photo.png", kind: "image", mime: "image/png" })],
       { downloadPending: true },
     );
@@ -1415,8 +1433,8 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
     expect(onOpenFile).toHaveBeenCalledWith("photo.png");
   });
 
-  it("still reports the correct per-category file counts in the tab bar while pending", () => {
-    renderPanel(
+  it("still reports the correct per-category file counts in the tab bar while pending", async () => {
+    await renderPanel(
       [
         file({ name: "a.txt", kind: "text", mime: "text/plain" }),
         file({ name: "b.txt", kind: "text", mime: "text/plain" }),
@@ -1426,14 +1444,14 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
     expect(tabLabels().join(" ")).toContain("2");
   });
 
-  it("uses the syncing empty state only when no local content is available", () => {
-    renderPanel([], { downloadPending: true, viewerOnly: true });
+  it("uses the syncing empty state only when no local content is available", async () => {
+    await renderPanel([], { downloadPending: true, viewerOnly: true });
 
     expect(screen.getByTestId("design-files-syncing")).toBeTruthy();
     expect(screen.queryByTestId("design-files-empty")).toBeNull();
   });
 
-  it("replaces the retained materialization directly when the pull completes", () => {
+  it("replaces the retained materialization directly when the pull completes", async () => {
     const commonProps = {
       projectId: "test-project",
       liveArtifacts: [],
@@ -1492,8 +1510,8 @@ describe("DesignFilesPanel artifact output directories", () => {
     fireEvent.click(row!.querySelector(".df-row-name-btn")!);
   }
 
-  it("lists only HTML under output directories and hides directories without HTML", () => {
-    renderPanel([
+  it("lists only HTML under output directories and hides directories without HTML", async () => {
+    await renderPanel([
       file({ name: "preview-dist/index.html" }),
       file({ name: "preview-dist/pages/about.html" }),
       file({
@@ -1535,8 +1553,8 @@ describe("DesignFilesPanel artifact output directories", () => {
     ).toBeNull();
   });
 
-  it("hides persisted output folders that hold no HTML page", () => {
-    renderPanel([file({ name: "preview-dist/index.html" })], {
+  it("hides persisted output folders that hold no HTML page", async () => {
+    await renderPanel([file({ name: "preview-dist/index.html" })], {
       folders: [
         folder("dist"),
         folder("dist/assets"),
@@ -1549,8 +1567,8 @@ describe("DesignFilesPanel artifact output directories", () => {
     expect(dirNames()).toEqual(["preview-dist", "source"]);
   });
 
-  it("shows the empty state when every task file is a hidden output resource", () => {
-    renderPanel(
+  it("shows the empty state when every task file is a hidden output resource", async () => {
+    await renderPanel(
       [
         file({
           name: "dist/vendor/app.js",
@@ -1570,8 +1588,8 @@ describe("DesignFilesPanel artifact output directories", () => {
     expect(tabLabels()).toEqual([]);
   });
 
-  it("keeps HTML pages in nested output directories and hides their resource folders", () => {
-    renderPanel([
+  it("keeps HTML pages in nested output directories and hides their resource folders", async () => {
+    await renderPanel([
       file({ name: "app/dist/index.html" }),
       file({
         name: "app/dist/assets/app.js",
@@ -1606,6 +1624,28 @@ describe("DesignFilesPanel artifact output directories", () => {
     clickTab("folders");
     expect(dirNames()).toEqual(["dist"]);
   });
+
+  it("hides src and source HTML pages while keeping compiled output pages with those directory names", async () => {
+    await renderPanel([
+      file({ name: "src/index.html" }),
+      file({ name: "source/index.html" }),
+      file({ name: "pages/src/detail.html" }),
+      file({ name: "dist/src/index.html" }),
+      file({ name: "preview-dist/source/detail.html" }),
+    ]);
+
+    expect(screen.queryByTestId("design-file-row-src/index.html")).toBeNull();
+    expect(screen.queryByTestId("design-file-row-source/index.html")).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-pages/src/detail.html"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("design-file-row-dist/src/index.html"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("design-file-row-preview-dist/source/detail.html"),
+    ).toBeTruthy();
+  });
 });
 
 describe("DesignFilesPanel Git runner pages", () => {
@@ -1636,14 +1676,14 @@ describe("DesignFilesPanel Git runner pages", () => {
   }
 
   function stubThumbnailFetch() {
-    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(null, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
 
   it("shows runner pages in the existing directory navigation with a Git badge", async () => {
-    stubThumbnailFetch();
-    const { container } = renderPanel(mergedFiles([]));
+    const fetchMock = stubThumbnailFetch();
+    const { container } = await renderPanel(mergedFiles([]));
 
     await waitFor(() => {
       expect(container.querySelectorAll('[data-source="git"]')).toHaveLength(2);
@@ -1660,11 +1700,23 @@ describe("DesignFilesPanel Git runner pages", () => {
       Array.from(container.querySelectorAll('[data-source="git"] .df-card-name'))
         .map(element => element.textContent),
     ).toEqual(["about", "home"]);
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-source="git"] .df-card-thumb iframe',
+    );
+    expect(iframe).toBeTruthy();
+    expect(iframe?.getAttribute("src")).toContain(
+      "/api/projects/test-project/git-context/raw/docs/about.html?",
+    );
+    expect(iframe?.getAttribute("src")).toContain("odPreviewBridge=base");
+    expect(
+      fetchMock.mock.calls.some(call => String(call[0]).includes("/git-context/raw/")),
+    ).toBe(false);
   });
 
   it("keeps a task page at the same path and drops its runner twin", async () => {
     stubThumbnailFetch();
-    const { container } = renderPanel(
+    const { container } = await renderPanel(
       mergedFiles([
         file({
           name: "docs/home.html",
@@ -1688,7 +1740,7 @@ describe("DesignFilesPanel Git runner pages", () => {
 
   it("keeps case variants apart when daemon paths are case-sensitive", async () => {
     stubThumbnailFetch();
-    const { container } = renderPanel(mergedFiles([file({ name: "Docs/HOME.html" })]));
+    const { container } = await renderPanel(mergedFiles([file({ name: "Docs/HOME.html" })]));
 
     await waitFor(() => {
       expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
@@ -1700,7 +1752,7 @@ describe("DesignFilesPanel Git runner pages", () => {
 
   it("lets a task page shadow a case variant when daemon paths ignore case", async () => {
     stubThumbnailFetch();
-    const { container } = renderPanel(
+    const { container } = await renderPanel(
       mergedFiles([file({ name: "Docs/HOME.html" })], true),
     );
 
@@ -1714,7 +1766,7 @@ describe("DesignFilesPanel Git runner pages", () => {
 
   it("opens a runner page through the ordinary file viewer", async () => {
     stubThumbnailFetch();
-    const { container, onOpenFile } = renderPanel(mergedFiles([]));
+    const { container, onOpenFile } = await renderPanel(mergedFiles([]));
 
     await waitFor(() => {
       expect(container.querySelector('[data-source="git"]')).toBeTruthy();

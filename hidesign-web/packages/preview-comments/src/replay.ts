@@ -41,14 +41,15 @@ export const REPLAY_OBSERVER = String.raw`
   function backgroundState(){
     return displayState(null, true, true);
   }
-  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark){
+  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point){
     var view = readDisplayView();
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
-    var selection = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
+    var selected = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
       if (!ignoreDropdowns) return true;
       if (el.closest(dropdownSelector)) return false;
       return el.matches(choices) || !dropdownTrigger(el);
-    }).map(function(el){
+    });
+    var selection = selected.map(function(el){
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
     var layers = visibleDisplayPopups().filter(function(el){
@@ -71,7 +72,43 @@ export const REPLAY_OBSERVER = String.raw`
       if (Number.isSafeInteger(number) && number > 0) selection.push([domSelectorFor(pager), number]);
       else if (requirePage) return null;
     }
-    return digestDisplay(state);
+    var current = digestDisplay(state);
+    if (point && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
+    return current;
+  }
+  // Old captures only store the whole view digest. For a verified point,
+  // substitute one sibling choice in memory. Everything else (including
+  // headings, pagination and overlays) must still match the original view.
+  function independentSelectionMatches(point, selected, selection, state, expected){
+    var el = point.el, position = point.position, plan = position.replay;
+    var region = el.closest(pinRegionSelector);
+    if (!region || activeCommentModal() || owningDisplayPopup(el)
+      || plan.sourceRevision === artifactSourceRevision && pinRegionElement(position.contentPoint.region, activeCommentPage()) !== region
+      || plan.layoutHash && pointLayoutHash(el) !== plan.layoutHash) return false;
+    // A passive page wrapper can itself be the blank surface around panels.
+    var wrapper = region.childElementCount === 1 && region.firstElementChild === el && passiveLayout(el);
+    for (var [index, active] of selected.entries()) {
+      var attr = active.matches('[aria-pressed="true"]') ? 'aria-pressed'
+        : active.matches('[role="radio"][aria-checked="true"]') ? 'aria-checked' : null;
+      if (!attr || active.closest('nav,[role="navigation"],[role="tablist"]') || owningDisplayPopup(active)) continue;
+      var owner = active.closest('section,article,[role="region"],[data-comment-container]');
+      if (!owner || owner.contains(el) || region.contains(owner) && !wrapper) continue;
+      var peers = Array.from(active.parentElement.children).filter(commentElementRendered);
+      if (peers.length < 2 || peers.length > 32 || peers.some(function(peer){
+        return peer.getAttribute(attr) !== (peer === active ? 'true' : 'false')
+          || peer.matches('[aria-current],[aria-controls],[aria-owns],[href],[aria-haspopup],[aria-expanded]');
+      })) continue;
+      var original = selection[index];
+      for (var peer of peers) {
+        if (peer === active) continue;
+        var candidate = displayNode(peer);
+        selection[index] = candidate.identity;
+        var matches = digestDisplay(state) === expected;
+        selection[index] = original;
+        if (matches && displayCandidate(candidate) === peer) return true;
+      }
+    }
+    return false;
   }
   function controlRegion(el){
     var region = el.parentElement?.closest(pinRegionSelector);
@@ -351,11 +388,13 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    var point = plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
+      && { el:el, position:data.position };
     if (plan.sourceRevision !== artifactSourceRevision) {
       if (!isPassivePoint(data.position)) return false;
       var landmark = data.position.homePoint.view.landmark;
       return plan.view === displayState(null, true, false, landmark)
-        || plan.view === displayState(null, true, true, landmark);
+        || plan.view === displayState(plan.view, true, true, landmark, point);
     }
     var focused = focusedCommentDisplay;
     if (focused?.liveKey && focused.id === (data.commentId || data.id)
@@ -387,7 +426,7 @@ export const REPLAY_OBSERVER = String.raw`
       return displayViewMatches(view) && !activeCommentModal();
     }
     return plan.view === displayState(plan.view, !data.position.anchorId)
-      || !el.closest(dropdownSelector) && plan.view === backgroundState();
+      || !el.closest(dropdownSelector) && plan.view === displayState(plan.view, true, true, undefined, point);
   }
   function displayHitNode(point){
     // The marker host covers its own point while the pins are visible.

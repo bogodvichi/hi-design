@@ -217,8 +217,10 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       });
       ctx.type = 'application/json';
       // Asset signatures belong to the share, not the underlying preview revision.
-      const sourceRevision = previewCommentSourceRevision(splitPreviewCommentEvidence(source).source);
-      ctx.body = { html: content, fonts, sourceRevision };
+      const original = splitPreviewCommentEvidence(source).source;
+      const sourceRevision = previewCommentSourceRevision(original);
+      const baseRevision = previewCommentSourceRevision(original, true);
+      ctx.body = { html: content, fonts, sourceRevision, ...(baseRevision !== sourceRevision && { baseRevision }) };
     } else {
       const body = ctx.query.preview_fonts === 'defer' && rewritable === 'css' ? splitOverviewFonts(content).css : content;
       ctx.body = body;

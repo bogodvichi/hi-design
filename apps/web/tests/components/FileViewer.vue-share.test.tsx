@@ -13,14 +13,12 @@ vi.mock('../../src/providers/developer-tools', () => ({
 vi.mock('../../src/components/UnifiedShareDialog', () => ({
   UnifiedShareDialog: (props: {
     vueCompileRequired?: boolean;
-    vueCompileState?: string;
     onCompileArtifact?: () => void;
   }) => (
     <div
       role="dialog"
       aria-label="Share"
-      data-vue-required={String(props.vueCompileRequired)}
-      data-vue-state={props.vueCompileState}
+      data-vue-required={String(props.vueCompileRequired ?? false)}
     >
       {props.onCompileArtifact ? (
         <button type="button" onClick={props.onCompileArtifact}>mock-compile</button>
@@ -65,26 +63,10 @@ function sourceHtmlFile(): ProjectFile {
   };
 }
 
-function previewDistHtmlFile(): ProjectFile {
-  return {
-    name: 'index.html',
-    path: 'preview-dist/index.html',
-    type: 'file',
-    size: 512,
-    mtime: 1710000000,
-    kind: 'html',
-    mime: 'text/html',
-  };
-}
-
 function stubProjectFetch() {
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url.includes('/api/workspace/context')) {
-      return new Response(JSON.stringify({ context: null }), { status: 200 });
-    }
-    return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
-  }));
+  vi.stubGlobal('fetch', vi.fn(async () => (
+    new Response(JSON.stringify({ deployments: [] }), { status: 200 })
+  )));
 }
 
 afterEach(() => {
@@ -93,36 +75,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('FileViewer Vue sharing', () => {
-  it('applies the Vue compile gate to the HtmlViewer share dialog', async () => {
-    requestDeveloperToolsMock.mockImplementation(async (
-      _projectId: string,
-      _conversationId: string,
-      _workspaceContext: unknown,
-      action?: unknown,
-    ) => action
-      ? {
-          status: { build: null },
-          prompt: 'compile the vue artifact',
-        }
-      : { status: { build: null } });
-    const onDevelopmentPrompt = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/workspace/context')) {
-        return new Response(JSON.stringify({ context: null }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
-    }));
+describe('FileViewer HTML sharing', () => {
+  it('shares a Vue source HTML without querying compile state', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: { build: null } });
+    stubProjectFetch();
 
     const props: ComponentProps<typeof FileViewer> = {
       projectId: 'project-vue',
       projectKind: 'prototype',
-      projectFramework: 'vue',
       file: vueHtmlFile(),
       liveHtml: '<html><body><div id="app"></div></body></html>',
       previewConversationId: 'conversation-vue',
-      onDevelopmentPrompt,
     };
 
     render(
@@ -132,96 +95,21 @@ describe('FileViewer Vue sharing', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-        'data-vue-state',
-        'uncompiled',
-      );
-    });
-    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-      'data-vue-required',
-      'true',
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'mock-compile' }));
-    await waitFor(() => {
-      expect(onDevelopmentPrompt).toHaveBeenCalledWith(
-        'compile the vue artifact',
-        'build',
-      );
-    });
-    expect(requestDeveloperToolsMock).toHaveBeenCalledWith(
-      'project-vue',
-      'conversation-vue',
-      null,
-      { action: 'prompt-build' },
-    );
-  });
-});
-
-describe('FileViewer source HTML sharing', () => {
-  it('requires compilation for a non-Vue source HTML without an artifact', async () => {
-    requestDeveloperToolsMock.mockImplementation(async (
-      _projectId: string,
-      _conversationId: string,
-      _workspaceContext: unknown,
-      action?: unknown,
-    ) => action
-      ? {
-          status: { build: null, artifactPresent: false },
-          prompt: 'compile the artifact',
-        }
-      : { status: { build: null, artifactPresent: false } });
-    const onDevelopmentPrompt = vi.fn().mockResolvedValue(undefined);
-    stubProjectFetch();
-
-    const props: ComponentProps<typeof FileViewer> = {
-      projectId: 'project-static-html',
-      projectKind: 'prototype',
-      projectFramework: 'other',
-      file: sourceHtmlFile(),
-      liveHtml: '<html><body><h1>Static page</h1></body></html>',
-      previewConversationId: 'conversation-static-html',
-      onDevelopmentPrompt,
-    };
-
-    render(
-      <I18nProvider initial="en">
-        <FileViewer {...props} />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-        'data-vue-state',
-        'uncompiled',
-      );
-    });
-    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-      'data-vue-required',
-      'true',
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'mock-compile' }));
-    await waitFor(() => {
-      expect(onDevelopmentPrompt).toHaveBeenCalledWith(
-        'compile the artifact',
-        'build',
-      );
-    });
+    const dialog = screen.getByRole('dialog', { name: 'Share' });
+    expect(dialog).toHaveAttribute('data-vue-required', 'false');
+    expect(screen.queryByRole('button', { name: 'mock-compile' })).toBeNull();
+    expect(requestDeveloperToolsMock).not.toHaveBeenCalled();
   });
 
-  it('derives non-Vue source HTML sharing from the existing artifact', async () => {
+  it('shares a static source HTML without a compile gate', async () => {
     requestDeveloperToolsMock.mockResolvedValue({
-      status: { build: { status: 'stale' }, artifactPresent: true },
+      status: { build: null, artifactPresent: false },
     });
     stubProjectFetch();
 
     const props: ComponentProps<typeof FileViewer> = {
       projectId: 'project-static-html',
       projectKind: 'prototype',
-      projectFramework: 'other',
       file: sourceHtmlFile(),
       liveHtml: '<html><body><h1>Static page</h1></body></html>',
       previewConversationId: 'conversation-static-html',
@@ -234,48 +122,13 @@ describe('FileViewer source HTML sharing', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-    const dialog = await screen.findByRole('dialog', { name: 'Share' });
-    expect(dialog).toHaveAttribute('data-vue-required', 'true');
-    await waitFor(() => {
-      expect(dialog).toHaveAttribute('data-vue-state', 'stale');
-    });
+    const dialog = screen.getByRole('dialog', { name: 'Share' });
+    expect(dialog).toHaveAttribute('data-vue-required', 'false');
+    expect(screen.queryByRole('button', { name: 'mock-compile' })).toBeNull();
+    expect(requestDeveloperToolsMock).not.toHaveBeenCalled();
   });
 
-  it('blocks sharing while a compiled output build is in progress', async () => {
-    requestDeveloperToolsMock.mockResolvedValue({
-      status: { build: { status: 'building' }, artifactPresent: true },
-    });
-    stubProjectFetch();
-
-    const props: ComponentProps<typeof FileViewer> = {
-      projectId: 'project-compiled-html',
-      projectKind: 'prototype',
-      projectFramework: 'other',
-      file: previewDistHtmlFile(),
-      liveHtml: '<html><body><h1>Compiled page</h1></body></html>',
-      previewConversationId: 'conversation-compiled-html',
-    };
-
-    render(
-      <I18nProvider initial="en">
-        <FileViewer {...props} />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-        'data-vue-state',
-        'building',
-      );
-    });
-    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-      'data-vue-required',
-      'true',
-    );
-  });
-
-  it('still shares a compiled output when no build is running', async () => {
+  it('warns before editing stale compiled output without blocking editing or sharing', async () => {
     requestDeveloperToolsMock.mockResolvedValue({
       status: { build: { status: 'stale' }, artifactPresent: true },
     });
@@ -284,8 +137,7 @@ describe('FileViewer source HTML sharing', () => {
     const props: ComponentProps<typeof FileViewer> = {
       projectId: 'project-compiled-html-stale',
       projectKind: 'prototype',
-      projectFramework: 'other',
-      file: previewDistHtmlFile(),
+      file: { ...vueHtmlFile(), name: 'preview-dist/index.html', path: 'preview-dist/index.html' },
       liveHtml: '<html><body><h1>Compiled page</h1></body></html>',
       previewConversationId: 'conversation-compiled-html-stale',
     };
@@ -303,16 +155,8 @@ describe('FileViewer source HTML sharing', () => {
     expect(edit).toBeEnabled();
     expect(edit).not.toHaveAttribute('aria-disabled');
 
-    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-        'data-vue-state',
-        'stale',
-      );
-    });
-    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
-      'data-vue-required',
-      'false',
-    );
+    fireEvent.click(screen.getByRole('button', { name: /^share$/i }));
+    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute('data-vue-required', 'false');
+    expect(screen.queryByRole('button', { name: 'mock-compile' })).toBeNull();
   });
 });

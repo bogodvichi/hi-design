@@ -107,6 +107,42 @@ describe('buildProjectArchive', () => {
   });
 
 
+  it('omits source and non-offline HTML from publication files', async () => {
+    const dir = path.join(projectsRoot, projectId);
+    await mkdir(path.join(dir, 'vue-app', 'dist'), { recursive: true });
+    await writeFile(path.join(dir, 'vue-app', 'package.json'), '{"devDependencies":{"vite":"6.1.0"}}');
+    await writeFile(
+      path.join(dir, 'vue-app', 'index.html'),
+      '<script type="module" src="/src/main.js"></script>',
+    );
+    await writeFile(
+      path.join(dir, 'vue-app', 'dist', 'index.html'),
+      '<script type="module" src="./assets/app.js"></script>',
+    );
+    await mkdir(path.join(dir, 'src'), { recursive: true });
+    await writeFile(path.join(dir, 'src', 'secret.html'), '<h1>source</h1>');
+
+    const publication = await prepareProjectPublicationFiles(
+      projectsRoot,
+      projectId,
+      { applicationPreviewVersion: 1 },
+      path.join(projectsRoot, 'publications'),
+    );
+    expect(publication).not.toBeNull();
+    await expect(
+      readFile(path.join(publication!.dir, 'ui-design', 'index.html'), 'utf8'),
+    ).resolves.toContain('hi');
+    await expect(
+      readFile(path.join(publication!.dir, 'vue-app', 'dist', 'index.html'), 'utf8'),
+    ).resolves.toContain('assets/app.js');
+    await expect(
+      readFile(path.join(publication!.dir, 'src', 'secret.html'), 'utf8'),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      readFile(path.join(publication!.dir, 'vue-app', 'index.html'), 'utf8'),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('builds a UEDRO html-review ZIP with a root entry and matching assets, not project notes', async () => {
     const { stream } = await createProjectArchiveStream(
       projectsRoot, projectId, '', undefined, { format: 'html-review', entryFile: 'ui-design/index.html' },

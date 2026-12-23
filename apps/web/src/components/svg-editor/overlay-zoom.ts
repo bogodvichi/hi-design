@@ -36,6 +36,14 @@ export function useOverlayZoom() {
   return useSyncExternalStore(zoom.subscribe, zoom.getSnapshot, zoom.getSnapshot);
 }
 
+// Most wheel frames stay on the same side of a visibility threshold.
+// Only notify React when there is actually a change in available space.
+export function useOverlayFits(length: number, minimum: number) {
+  const zoom = useContext(OverlayZoom);
+  const fits = () => length * zoom.getSnapshot() >= minimum;
+  return useSyncExternalStore(zoom.subscribe, fits, fits);
+}
+
 export function overlayLength(value: number) {
   return `calc(${value}px * var(--overlay-zoom))`;
 }

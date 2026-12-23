@@ -140,6 +140,12 @@ The dispatcher requires the ignored project-root `.config.json` and supports `--
 - Clarifying questions are emitted inline as the `<question-form>` artifact; answers flow back as the next user message through `POST /api/chat`.
 - HTML preview bridges inject only through the srcDoc path. Extend `UrlLoadDecision` for new srcDoc-only features.
 
+## Hi Design Web operations
+
+- Keep `hidesign-web` self-contained. Its runtime packages belong under `hidesign-web/packages`; never reference the repository workspace `packages/` or an external `D:\platform\packages` / `E:\platform\packages` tree.
+- Server migration and deployment backups for `10.15.68.104` must be stored under `E:\platform\`, never on `D:`. Back up both databases and the affected application directories before changing production code, and never write credentials into backup scripts, documents, or logs.
+- Keep local `hidesign-web` aligned with the 7002 tree at `D:\platform\hidesign-web`; the legacy 7003 tree is at `E:\platform\hidesign-web-offical`.
+
 ## Validation
 
 - Before adding or repairing tests, follow `docs/testing/test-efficiency.zh-CN.md`.

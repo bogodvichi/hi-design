@@ -1,4 +1,5 @@
 import { Matrix } from '@svgdotjs/svg.js';
+import { prependTransform, type Linear } from './affine';
 import { svgLayers, type Point } from './svg-document';
 
 export type Bounds = { left: number; top: number; width: number; height: number };
@@ -26,6 +27,38 @@ export function angleOf(matrix: Matrix) {
   return Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
 }
 
+// Keep the true edge directions, with lengths already accounted for by the
+// measured box. Remove reflections so the handles still name the visible sides.
+export function frameAxes(matrix: Matrix, parts: Linear) {
+  const x = Math.hypot(matrix.a, matrix.b) * Math.sign(parts.sx);
+  const y = Math.hypot(matrix.c, matrix.d) * Math.sign(parts.sy);
+  const axes = new Matrix(matrix.a / x, matrix.b / x, matrix.c / y, matrix.d / y, 0, 0);
+  if (Math.abs(axes.a * axes.d - axes.b * axes.c) < 1e-6) return new Matrix().rotate(parts.rotation);
+  return axes;
+}
+
+// A pivot is temporary selection state. Signed fractions keep it attached to
+// the same part of the artwork across zoom, resize, reflection and undo.
+export function pivotSpace(box: Bounds, axes: Matrix | undefined, parts: Linear | undefined, zoom: number) {
+  const sx = (box.width || zoom) * Math.sign(parts?.sx ?? 1);
+  const sy = (box.height || zoom) * Math.sign(parts?.sy ?? 1);
+  const basis = new Matrix(sx, 0, 0, sy, box.left + box.width / 2, box.top + box.height / 2);
+  return axes ? axes.multiply(basis) : basis;
+}
+
+export function pivotOffset(point: Point, space: Matrix, snap: boolean) {
+  if (snap) {
+    let distance = 8, best: Point | undefined;
+    for (const x of [0, -.5, .5]) for (const y of [0, -.5, .5]) {
+      const p = mapPoint({ x, y }, space);
+      const d = Math.hypot(point.x - p.x, point.y - p.y);
+      if (d < distance) { best = { x, y }; distance = d; }
+    }
+    if (best) return best;
+  }
+  return mapPoint(point, space.inverse());
+}
+
 export function mapPoint({ x, y }: Point, m: Matrix): Point {
   return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
 }
@@ -45,18 +78,25 @@ export function toScreen(delta: Matrix, root: Matrix) {
   return root.multiply(delta).multiply(root.inverse());
 }
 
-export function geometryDelta(box: Bounds & { rotation?: number }, key: GeometryKey, value: number, locked: boolean) {
+export function geometryDelta(box: Bounds & { rotation?: number }, key: GeometryKey, value: number, locked: boolean,
+  axes?: Matrix, pivot?: Point) {
   const { left, top, width, height } = box;
   if (!Number.isFinite(value)) return new Matrix();
   if (key === 'left') return new Matrix().translate(value - left, 0);
   if (key === 'top') return new Matrix().translate(0, value - top);
-  if (key === 'rotation') return new Matrix().rotate(value, left + width / 2, top + height / 2);
+  if (key === 'rotation') return new Matrix().rotate(value, pivot?.x ?? left + width / 2, pivot?.y ?? top + height / 2);
   if (value <= 0 || !box[key]) return new Matrix();
   const factor = value / measuredSize(box[key]);
   const sx = locked || key === 'width' ? factor : 1;
   const sy = locked || key === 'height' ? factor : 1;
   const delta = new Matrix(sx, 0, 0, sy, left * (1 - sx), top * (1 - sy));
-  return box.rotation ? toScreen(delta, new Matrix().rotate(box.rotation, left + width / 2, top + height / 2)) : delta;
+  const basis = axes ?? new Matrix().rotate(box.rotation ?? 0);
+  return toScreen(delta, centeredAxes(basis, { x: left + width / 2, y: top + height / 2 }));
+}
+
+export function centeredAxes(axes: Matrix, center: Point) {
+  const { x, y } = center;
+  return new Matrix().translate(x, y).multiply(axes).multiply(new Matrix().translate(-x, -y));
 }
 export type Grip = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 'e' | 's' | 'w';
 export type TransformMode = Grip | 'move' | 'rotate';
@@ -111,39 +151,50 @@ export function layoutOffsets(rects: Bounds[], layout: Layout): Point[] {
   return offsets;
 }
 
-export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, end: Point, snap: boolean, locked = false,
-  turn?: Matrix) {
+export function gripScale(mode: Grip, box: Bounds, delta: Point, locked: boolean, turn?: Matrix) {
   const { left, top, width, height } = box;
-  const delta = { x: end.x - start.x, y: end.y - start.y };
-  if (mode === 'move') return new Matrix().translate(delta.x, delta.y);
-  if (mode === 'rotate') {
-    const center = { x: left + width / 2, y: top + height / 2 };
-    const { x: cx, y: cy } = turn ? mapPoint(center, turn) : center;
-    const angle = (Math.atan2(end.y - cy, end.x - cx) - Math.atan2(start.y - cy, start.x - cx)) * 180 / Math.PI;
-    const current = turn ? angleOf(turn) : 0;
-    return new Matrix().rotate(snap ? Math.round((angle + current) / 15) * 15 - current : angle, cx, cy);
-  }
   const { x: dx, y: dy } = turn ? mapPoint(delta, turn.inverse()) : delta;
   const x = mode.includes('w') ? -width : mode.includes('e') ? width : 0;
   const y = mode.includes('n') ? -height : mode.includes('s') ? height : 0;
   const ax = x < 0 ? left + width : x ? left : left + width / 2;
   const ay = y < 0 ? top + height : y ? top : top + height / 2;
-  // Project corner drags onto the diagonal to preserve the aspect ratio.
-  const factor = Math.max(.01, 1 + (dx * x + dy * y) / Math.max(.001, x * x + y * y));
+  // Project onto the diagonal in the quadrant of the pointer. A locked side
+  // scales both axes but reflects only the axis that crossed its anchor.
+  const flipX = x * (x + dx) < 0, flipY = y * (y + dy) < 0;
+  const length2 = x * x + y * y;
+  const factor = length2 ? Math.max(.01, (Math.abs((x + dx) * x) + Math.abs((y + dy) * y)) / length2) : 1;
   const sx = locked || x || mode.length === 2 ? factor : 1, sy = locked || y || mode.length === 2 ? factor : 1;
-  const resize = new Matrix(sx, 0, 0, sy, ax * (1 - sx), ay * (1 - sy));
-  return turn ? toScreen(resize, turn) : resize;
+  const scale = (a: number, d: number) => {
+    const m = new Matrix(a, 0, 0, d, ax * (1 - a), ay * (1 - d));
+    return turn ? toScreen(m, turn) : m;
+  };
+  return { delta: scale(flipX ? -sx : sx, flipY ? -sy : sy),
+    reflection: flipX || flipY ? scale(flipX ? -1 : 1, flipY ? -1 : 1) : undefined };
+}
+
+export function gestureMatrix(mode: TransformMode, box: Bounds, start: Point, end: Point, snap: boolean, locked = false,
+  turn?: Matrix, pivot?: Point, rotation?: number) {
+  const { left, top, width, height } = box;
+  const delta = { x: end.x - start.x, y: end.y - start.y };
+  if (mode === 'move') return new Matrix().translate(delta.x, delta.y);
+  if (mode === 'rotate') {
+    const center = { x: left + width / 2, y: top + height / 2 };
+    const { x: cx, y: cy } = pivot ?? (turn ? mapPoint(center, turn) : center);
+    const angle = (Math.atan2(end.y - cy, end.x - cx) - Math.atan2(start.y - cy, start.x - cx)) * 180 / Math.PI;
+    const current = rotation ?? (turn ? angleOf(turn) : 0);
+    return new Matrix().rotate(snap ? Math.round((angle + current) / 15) * 15 - current : angle, cx, cy);
+  }
+  return gripScale(mode, box, delta, locked, turn).delta;
 }
 
 // A common canvas-space operation needs a different local transform under each parent.
-export function localTransform(delta: Matrix, parent: Matrix, initial: string) {
+export function localTransform(delta: Matrix, parent: Matrix, initial: string, resizing = false) {
   const local = parent.inverse().multiply(delta).multiply(parent);
-  if (local.equals(new Matrix())) return initial;
-  // Conjugating a translation preserves its linear identity. Test it before
-  // the matrix round trip so fractional viewport scales do not leak into XML.
-  const prefix = delta.a === 1 && delta.d === 1 && delta.b === 0 && delta.c === 0
-    ? 'translate(' + local.e + ' ' + local.f + ')' : local.toString();
-  return (prefix + ' ' + initial).trim();
+  // Conjugating a rotation by a stretched parent adds local shear. Use the
+  // gesture angle, reversing it if the parent has mirrored the axes.
+  const rotates = Math.abs(delta.a - delta.d) + Math.abs(delta.b + delta.c) < 1e-10;
+  const direction = Math.sign(parent.a * parent.d - parent.b * parent.c);
+  return prependTransform(local, initial, !resizing && rotates ? angleOf(delta) * direction : 0);
 }
 
 export function writeTransforms(doc: Document, changes: { index: number; value: string }[]) {

@@ -545,9 +545,30 @@ export function splitPreviewCommentEvidence(html: string): {
   return { source: html, anchors: {} };
 }
 
-export function previewCommentSourceRevision(source: string): string {
+export function previewCommentSourceRevision(source: string, beforePresentationEdits = false): string {
   // Older clients wrote automatic markers into the source without changing its revision.
   source = source.replace(/ data-comment-anchor="auto_[0-9a-f]{16}"/g, '');
+  // The editor stores runtime copy separately from the application. Only
+  // recognize the generated applier, never an arbitrary script with its id.
+  if (beforePresentationEdits && source.includes('od-manual-edit-runtime-overrides')) {
+    const data = /<script id="od-manual-edit-runtime-overrides" type="application\/json">([\s\S]*?)<\/script>/.exec(source);
+    const apply = /<script id="od-manual-edit-runtime-apply">[\s\S]*?<\/script>/.exec(source);
+    if (data && apply) {
+      try {
+        const edits = JSON.parse(data[1]!);
+        const presentation = Object.keys(edits).every(key => key === 'text' || key === 'html')
+          && Object.values(edits.html ?? {}).every(value => typeof value === 'string'
+            && !/<(?!\/?(?:h[1-6]|p|span|div|strong|em|b|i|small|svg|path|g|circle|rect|br)\b)|\s(?:on\w+|href|src|role|tabindex|data-[\w-]+)\s*=/i.test(value));
+        // The editor inlines two helpers with Function.toString(). Different
+        // bundlers preserve different quoting and indentation in those helpers.
+        if (presentation && ['5192:efb01731', '5145:28df7e3d'].includes(previewCommentSourceRevision(apply[0]))) {
+          source = source.replace(data[0], '').replace(apply[0], '');
+        }
+      } catch {
+        // Malformed editor metadata remains part of the source.
+      }
+    }
+  }
   let hash = 2166136261;
   for (let index = 0; index < source.length; index += 1) {
     hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);

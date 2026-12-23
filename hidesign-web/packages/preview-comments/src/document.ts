@@ -1,5 +1,5 @@
 import {
-  commentCapabilities, commentFocusLabel, createCommentPinLayout, createCommentPreviewLifecycle, formatCommentTime,
+  commentCapabilities, commentFocusLabel, createCommentPinLayout, createCommentPreviewLifecycle, formatCommentTime, placeCommentPopover,
   installCommentCardTooltips, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
@@ -613,7 +613,7 @@ export function buildPreviewCommentDocument(
     .app { position:relative; display:flex; flex:1; width:100%; min-height:0; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    iframe[data-replay-id][aria-hidden="true"] { position:absolute; inset:0; mask-image:${pendingCommentPreviewMask}; pointer-events:none; }
+    iframe[data-replay-id][aria-hidden="true"], #original-preview[aria-hidden="true"] { position:absolute; inset:0; mask-image:${pendingCommentPreviewMask}; pointer-events:none; }
     .toolbar { z-index:45; }
     #comments-toggle { font-size:12px; line-height:1; }
     .toolbar #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; cursor:pointer; }
@@ -972,6 +972,7 @@ export function buildPreviewCommentDocument(
     var selectedCommentIds = new Set();
     var currentTarget = null;
     var sharePositions = new Map();
+    var pendingSharePositions = null;
     var contentOrigins = new Map();
     var pinSession = null;
     var lastPinPayload = null;
@@ -990,7 +991,7 @@ export function buildPreviewCommentDocument(
     var popoverResizeObserver = null;
     var popoverPositionFrame = 0;
     var POPOVER_PAD = 14;
-    var POPOVER_GAP = 6;
+    var placePopover = ${placeCommentPopover.toString()};
     var POPOVER_DEFAULT_WIDTH = 320;
     var POPOVER_EXPANDED_ESTIMATED_HEIGHT = 320;
 
@@ -1291,8 +1292,10 @@ export function buildPreviewCommentDocument(
     }
     var replayFrames = new Map();
     function renderPreview(next) {
+      var previousRequest = focusRequest;
       focusRequest = next.focus?.id || null;
       var previous = frame;
+      var previousVisible = visibleFrame;
       for (var [id, replay] of replayFrames) {
         if (!next.frames?.includes(id)) {
           replay.remove();
@@ -1301,7 +1304,14 @@ export function buildPreviewCommentDocument(
       }
       visibleFrame = replayFrames.get(next.visible) || originalFrame;
       originalFrame.id = next.visible ? "original-preview" : "preview";
-      originalFrame.style.display = next.visible ? "none" : "";
+      originalFrame.style.display = next.visible && !next.pendingOriginal ? "none" : "";
+      if (next.pendingOriginal) {
+        originalFrame.tabIndex = -1;
+        originalFrame.setAttribute("aria-hidden", "true");
+      } else {
+        originalFrame.removeAttribute("tabindex");
+        originalFrame.removeAttribute("aria-hidden");
+      }
       replayLoading = Boolean(next.pending && !replayFrames.has(next.pending));
       if (replayLoading) {
         var pending = originalFrame.cloneNode(false);
@@ -1322,13 +1332,17 @@ export function buildPreviewCommentDocument(
           replay.setAttribute("aria-hidden", "true");
         }
       }
-      frame = replayFrames.get(next.pending) || visibleFrame;
-      if (frame !== previous) resetFrameTargets();
+      frame = next.pendingOriginal ? originalFrame : replayFrames.get(next.pending) || visibleFrame;
+      if (frame !== previous) pendingSharePositions = null;
+      if (visibleFrame !== previousVisible) {
+        resetFrameTargets();
+        if (pendingSharePositions) sharePositions = pendingSharePositions;
+        pendingSharePositions = null;
+      }
       if (replayLoading) visibleFrame.after(frame);
-      else if (frame !== previous) {
-        watchCommentAnchors();
-        // A stale retained target falls back to the mounted view without a load event.
-        if (next.focus && !next.pending) sendCommentFocus(next.focus.comment);
+      else {
+        if (frame !== previous || visibleFrame !== previousVisible) sendCommentMode();
+        if (next.focus && previousRequest !== focusRequest) sendCommentFocus(next.focus.comment);
       }
     }
     function sendCommentFocus(comment) {
@@ -1353,7 +1367,6 @@ export function buildPreviewCommentDocument(
       }
       if (!CONFIG.sharePreview || shareAnchorBridge || comment.position.anchorId || comment.position.reference || comment.position.homePoint) {
         preview.start(comment, { visibleTarget:Boolean(savedMarkerPoint(comment)) });
-        sendCommentFocus(comment);
       }
       hideHover();
       render();
@@ -2299,20 +2312,6 @@ export function buildPreviewCommentDocument(
         y:position.y + Math.min(position.height, 24)
       };
     }
-    function clampPopoverRange(value, min, max) {
-      if (!finite(value)) return min;
-      return Math.max(min, Math.min(max, Math.round(value)));
-    }
-    function clampPopoverPosition(left, top, size, width, height) {
-      var minLeft = POPOVER_PAD;
-      var minTop = POPOVER_PAD;
-      var maxLeft = Math.max(minLeft, width - size.width - POPOVER_PAD);
-      var maxTop = Math.max(minTop, height - size.height - POPOVER_PAD);
-      return {
-        left:clampPopoverRange(left, minLeft, maxLeft),
-        top:clampPopoverRange(top, minTop, maxTop)
-      };
-    }
     function positionPopover() {
       var followsPin = anchoredShareCommentId && anchoredShareCommentId === activeCommentId;
       if (popover.hidden && !(followsPin && commentMode && !focusRequest)) return;
@@ -2340,68 +2339,10 @@ export function buildPreviewCommentDocument(
         width:popover.offsetWidth || Math.min(POPOVER_DEFAULT_WIDTH, width - POPOVER_PAD * 2),
         height:Math.min(popover.offsetHeight || POPOVER_EXPANDED_ESTIMATED_HEIGHT, height * ${COMMENT_POPOVER_MAX_HEIGHT_RATIO})
       };
-      var viewportRight = width;
-      var viewportBottom = height;
-      var candidates = [
-        {
-          corner:"bottom-right",
-          left:anchor.x + POPOVER_GAP,
-          top:anchor.y,
-          availableWidth:viewportRight - anchor.x - POPOVER_GAP - POPOVER_PAD,
-          availableHeight:viewportBottom - anchor.y - POPOVER_PAD
-        },
-        {
-          corner:"bottom-left",
-          left:anchor.x - size.width - POPOVER_GAP,
-          top:anchor.y,
-          availableWidth:anchor.x - POPOVER_GAP - POPOVER_PAD,
-          availableHeight:viewportBottom - anchor.y - POPOVER_PAD
-        },
-        {
-          corner:"top-right",
-          left:anchor.x + POPOVER_GAP,
-          top:anchor.y - size.height,
-          availableWidth:viewportRight - anchor.x - POPOVER_GAP - POPOVER_PAD,
-          availableHeight:anchor.y - POPOVER_PAD
-        },
-        {
-          corner:"top-left",
-          left:anchor.x - size.width - POPOVER_GAP,
-          top:anchor.y - size.height,
-          availableWidth:anchor.x - POPOVER_GAP - POPOVER_PAD,
-          availableHeight:anchor.y - POPOVER_PAD
-        }
-      ].filter(function(item) {
-        return finite(item.availableWidth) && finite(item.availableHeight);
-      });
-      var ranked = candidates.map(function(item) {
-        return {
-          corner:item.corner,
-          left:item.left,
-          top:item.top,
-          availableHeight:item.availableHeight,
-          fits:item.availableWidth >= size.width && item.availableHeight >= size.height,
-          visibleArea:Math.max(0, Math.min(size.width, item.availableWidth))
-            * Math.max(0, Math.min(size.height, item.availableHeight)),
-          preference:item.corner === "bottom-right" ? 4
-            : item.corner === "bottom-left" ? 3
-              : item.corner === "top-right" ? 2 : 1
-        };
-      }).sort(function(a, b) {
-        return Number(b.fits) - Number(a.fits)
-          || b.visibleArea - a.visibleArea
-          || b.preference - a.preference;
-      });
-      var best = ranked[0];
-      var style;
-      if (best) {
-        style = clampPopoverPosition(best.left, best.top, size, width, height);
-      } else {
-        var fallbackLeft = anchor.x + POPOVER_PAD + size.width <= viewportRight - POPOVER_PAD
-          ? anchor.x + POPOVER_PAD
-          : anchor.x - size.width - POPOVER_PAD;
-        style = clampPopoverPosition(fallbackLeft, anchor.y + POPOVER_PAD, size, width, height);
-      }
+      var otherPins = Array.from(pinsEl.querySelectorAll("button[data-comment-id]"))
+        .filter(function(pin) { return pin.dataset.commentId !== activeCommentId; })
+        .map(function(pin) { return { x:parseFloat(pin.style.left), y:parseFloat(pin.style.top) }; });
+      var style = placePopover(anchor, size, { width:width, height:height }, otherPins);
       popover.style.left = style.left + "px";
       popover.style.top = style.top + "px";
     }
@@ -2434,6 +2375,8 @@ export function buildPreviewCommentDocument(
       if (CONFIG.sharePreview && (!shareAnchorBridge || event.origin !== "null")) return;
       var data = event.data;
       if (!data || typeof data.type !== "string") return;
+      // Keep the visible frame's markers until the candidate is confirmed.
+      if (frame !== visibleFrame && data.type !== "od:comment-focus-result" && data.type !== "od:share-comment-points") return;
       if (data.type === "od:comment-content-origins" && Array.isArray(data.origins)) {
         if (!CONFIG.sharePreview && typeof data.pinSession === "string" && data.pinSession !== pinSession) {
           pinSession = data.pinSession;
@@ -2448,6 +2391,10 @@ export function buildPreviewCommentDocument(
         var nextPositions = new Map(data.points.filter(function(entry) {
           return Array.isArray(entry) && typeof entry[0] === "string" && safePoint(entry[1]);
         }));
+        if (frame !== visibleFrame) {
+          pendingSharePositions = nextPositions;
+          return;
+        }
         var samePins = nextPositions.size === sharePositions.size && Array.from(nextPositions.keys()).every(function(id) {
           return sharePositions.has(id) && sharePositions.get(id).locationKind === nextPositions.get(id).locationKind;
         });
@@ -2815,7 +2762,7 @@ export function buildPreviewCommentDocument(
     function onFrameLoad(event) {
       if (event.target !== frame) return;
       replayLoading = false;
-      resetFrameTargets();
+      if (frame === visibleFrame) resetFrameTargets();
       sendCommentMode();
       if (!commentMode) return;
       var selected = findComment(activeCommentId);

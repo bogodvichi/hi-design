@@ -465,7 +465,7 @@ function changeInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function renderDesignFilesPanel(overrides: Partial<React.ComponentProps<typeof DesignFilesPanel>> = {}) {
+async function renderDesignFilesPanel(overrides: Partial<React.ComponentProps<typeof DesignFilesPanel>> = {}) {
   const props: React.ComponentProps<typeof DesignFilesPanel> = {
     projectId: 'project-1',
     files: [],
@@ -482,7 +482,12 @@ function renderDesignFilesPanel(overrides: Partial<React.ComponentProps<typeof D
     onNewSketch: vi.fn(),
     ...overrides,
   };
-  return render(<DesignFilesPanel {...props} />);
+  const result = render(<DesignFilesPanel {...props} />);
+  // HTML cards wait for the offline-preview answer before rendering.
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  });
+  return result;
 }
 
 
@@ -505,7 +510,7 @@ function unreadableDropDataTransfer(fallbackFiles: File[] = []) {
 }
 
 describe('FileWorkspace upload input', () => {
-  it('keeps the Design Files picker aligned with drag-and-drop file support', () => {
+  it('keeps the Design Files picker aligned with drag-and-drop file support', async () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -657,7 +662,7 @@ describe('FileWorkspace upload input', () => {
     });
   });
 
-  it('starts Design Files navigation fresh when switching projects', () => {
+  it('starts Design Files navigation fresh when switching projects', async () => {
     const baseProps: React.ComponentProps<typeof FileWorkspace> = {
       projectId: 'project-a',
       projectKind: 'prototype',
@@ -680,16 +685,20 @@ describe('FileWorkspace upload input', () => {
     fireEvent.click(container.querySelector('.df-dir-row .df-row-name-btn')!);
     expect(container.querySelector('.df-breadcrumb-current')?.textContent).toBe('assets');
 
-    rerender(
-      <FileWorkspace
-        {...baseProps}
-        projectId="project-b"
-        files={[
-          workspaceFile('beta-assets/logo.png'),
-          workspaceFile('home.html'),
-        ]}
-      />,
-    );
+    await act(async () => {
+      rerender(
+        <FileWorkspace
+          {...baseProps}
+          projectId="project-b"
+          files={[
+            workspaceFile('beta-assets/logo.png'),
+            workspaceFile('home.html'),
+          ]}
+        />,
+      );
+      // The new project's HTML rows wait for its preview-status answer.
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
 
     // #5517: the breadcrumb root falls back to designFiles.crumbs ("Project")
     // instead of the removed workspace.allProjectFiles label.
@@ -803,7 +812,7 @@ describe('FileWorkspace upload input', () => {
   it('falls back to the browser file list when a dragged entry cannot be read', async () => {
     const fallbackFile = new File(['mock'], 'fallback.png', { type: 'image/png' });
     const onUploadFiles = vi.fn();
-    const { container } = renderDesignFilesPanel({ onUploadFiles });
+    const { container } = await renderDesignFilesPanel({ onUploadFiles });
 
     fireEvent.drop(container.querySelector('.df-body')!, {
       dataTransfer: unreadableDropDataTransfer([fallbackFile]),
@@ -813,11 +822,11 @@ describe('FileWorkspace upload input', () => {
     expect(screen.queryByTestId('upload-error-banner')).toBeNull();
   });
 
-  it('uploads files pasted from the clipboard in Design Files', () => {
+  it('uploads files pasted from the clipboard in Design Files', async () => {
     const pastedFile = new File(['mock'], 'clipboard.png', { type: 'image/png' });
     const onUploadFiles = vi.fn();
     const onClearUploadError = vi.fn();
-    renderDesignFilesPanel({ onUploadFiles, onClearUploadError });
+    await renderDesignFilesPanel({ onUploadFiles, onClearUploadError });
 
     const event = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
     Object.defineProperty(event, 'clipboardData', {
@@ -834,10 +843,10 @@ describe('FileWorkspace upload input', () => {
     expect(onUploadFiles).toHaveBeenCalledWith([pastedFile]);
   });
 
-  it('does not steal clipboard files from text inputs', () => {
+  it('does not steal clipboard files from text inputs', async () => {
     const pastedFile = new File(['mock'], 'clipboard.png', { type: 'image/png' });
     const onUploadFiles = vi.fn();
-    renderDesignFilesPanel({ onUploadFiles });
+    await renderDesignFilesPanel({ onUploadFiles });
     const textarea = document.createElement('textarea');
     document.body.appendChild(textarea);
 
@@ -860,7 +869,7 @@ describe('FileWorkspace upload input', () => {
 
   it('shows a recoverable read error when a dragged entry disappears before import', async () => {
     const onUploadFiles = vi.fn();
-    const { container } = renderDesignFilesPanel({ onUploadFiles });
+    const { container } = await renderDesignFilesPanel({ onUploadFiles });
 
     fireEvent.drop(container.querySelector('.df-body')!, {
       dataTransfer: unreadableDropDataTransfer(),
@@ -874,7 +883,7 @@ describe('FileWorkspace upload input', () => {
     expect(onUploadFiles).not.toHaveBeenCalled();
   });
 
-  it('keeps the design-files control outside the scrolling tabs and preserves the workspace when hidden', () => {
+  it('keeps the design-files control outside the scrolling tabs and preserves the workspace when hidden', async () => {
     const props = {
       projectId: 'collapse-test', projectKind: 'prototype' as const,
       files: [], liveArtifacts: [], onRefreshFiles: vi.fn(), isDeck: false,
@@ -896,7 +905,7 @@ describe('FileWorkspace upload input', () => {
     expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
   });
 
-  it('hides the workspace focus control while the chat pane is open', () => {
+  it('hides the workspace focus control while the chat pane is open', async () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -916,7 +925,7 @@ describe('FileWorkspace upload input', () => {
     expect(markup).not.toContain('data-testid="workspace-focus-toggle"');
   });
 
-  it('pins the exit control to the RIGHT of the tab bar while focused', () => {
+  it('pins the exit control to the RIGHT of the tab bar while focused', async () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -944,7 +953,7 @@ describe('FileWorkspace upload input', () => {
     expect(document.querySelector('[data-testid="workspace-back-divider"]')).toBeNull();
   });
 
-  it('keeps the pages switcher before opened file tabs', () => {
+  it('keeps the pages switcher before opened file tabs', async () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -964,7 +973,7 @@ describe('FileWorkspace upload input', () => {
     );
   });
 
-  it('labels the workspace control as exit full view while focused', () => {
+  it('labels the workspace control as exit full view while focused', async () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -983,7 +992,7 @@ describe('FileWorkspace upload input', () => {
     expect(markup).toContain('Exit full view');
   });
 
-  it('omits the back control and divider for a read-only viewer', () => {
+  it('omits the back control and divider for a read-only viewer', async () => {
     const onFocusModeChange = vi.fn();
 
     render(
@@ -1008,7 +1017,7 @@ describe('FileWorkspace upload input', () => {
     expect(onFocusModeChange).not.toHaveBeenCalled();
   });
 
-  it('expands the personal-project chat directly without returning to projects', () => {
+  it('expands the personal-project chat directly without returning to projects', async () => {
     const onFocusModeChange = vi.fn();
 
     const { rerender } = render(
@@ -1088,7 +1097,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(screen.queryByRole('tab', { name: 'file:///tmp/offline%20missing.html' })).toBeNull();
   });
 
-  it('disambiguates matching file tabs and shows the path and category on hover', () => {
+  it('disambiguates matching file tabs and shows the path and category on hover', async () => {
     const tabs = ['v1/pages/home.html', 'v2/pages/home.html', 'notes/home.md', 'assets/logo.svg'];
     const files = tabs.map(name => name.endsWith('.svg')
       ? { ...workspaceFile(name), kind: 'sketch' as const, mime: 'image/svg+xml' }
@@ -1129,7 +1138,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(screen.getByTestId('design-files-tab').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('keeps the active file when closing another tab and never converts a vertical wheel gesture', () => {
+  it('keeps the active file when closing another tab and never converts a vertical wheel gesture', async () => {
     const { container } = render(<TabInteractionHarness />);
     fireEvent.click(within(screen.getByRole('tab', { name: /a\.html/ })).getByRole('button', { name: 'Close tab' }));
     expect(screen.getByRole('tab', { name: /b\.html/ }).getAttribute('aria-selected')).toBe('true');
@@ -2438,7 +2447,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(onActiveContextChange).toHaveBeenLastCalledWith(null);
   });
 
-  it('reports manual file tab activation even when that file is already active', () => {
+  it('reports manual file tab activation even when that file is already active', async () => {
     const onFileContextActivate = vi.fn();
     render(<FileWorkspace projectId="project-1" projectKind="prototype" files={[workspaceFile('cover.html')]}
       liveArtifacts={[]} onRefreshFiles={vi.fn()} isDeck={false}
@@ -2514,7 +2523,7 @@ describe('FileWorkspace launcher tab creation', () => {
     });
   });
 
-  it('shows Design Files when the persisted active file no longer exists', () => {
+  it('shows Design Files when the persisted active file no longer exists', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -2534,7 +2543,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(renderedTabLabels()).toEqual(['Design Files']);
   });
 
-  it('hides terminal creation while keeping browser creation available', () => {
+  it('hides terminal creation while keeping browser creation available', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -2557,7 +2566,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(screen.getByText('Create new')).toBeTruthy();
   });
 
-  it('renders terminal and side chat tabs after a Design Files-anchored browser tab', () => {
+  it('renders terminal and side chat tabs after a Design Files-anchored browser tab', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -2601,7 +2610,7 @@ describe('FileWorkspace launcher tab creation', () => {
     ]);
   });
 
-  it('shows project sync progress on the Design Files root tab without hiding materialized files', () => {
+  it('shows project sync progress on the Design Files root tab without hiding materialized files', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -2829,7 +2838,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(screen.getByTestId('tab-launcher-search')).toBe(document.activeElement);
   });
 
-  it('closes the active Design Files workspace tab with the browser close-tab shortcut', () => {
+  it('closes the active Design Files workspace tab with the browser close-tab shortcut', async () => {
     const onTabsStateChange = vi.fn();
     render(
       <FileWorkspace
@@ -3341,7 +3350,7 @@ describe('DesignFilesPanel plugin folders', () => {
 });
 
 describe('FileWorkspace tab reordering', () => {
-  it('persists a dragged file tab before the tab it is dropped on', () => {
+  it('persists a dragged file tab before the tab it is dropped on', async () => {
     const onTabsStateChange = vi.fn();
 
     const container = renderWorkspace(
@@ -3381,7 +3390,7 @@ describe('FileWorkspace tab reordering', () => {
     });
   });
 
-  it('persists a dragged file tab after the tab when dropped on its right side', () => {
+  it('persists a dragged file tab after the tab when dropped on its right side', async () => {
     const onTabsStateChange = vi.fn();
 
     const container = renderWorkspace(
@@ -3420,7 +3429,7 @@ describe('FileWorkspace tab reordering', () => {
     });
   });
 
-  it('does not persist when a tab is dropped on itself', () => {
+  it('does not persist when a tab is dropped on itself', async () => {
     const onTabsStateChange = vi.fn();
 
     const container = renderWorkspace(
@@ -3451,7 +3460,7 @@ describe('FileWorkspace tab reordering', () => {
     expect(onTabsStateChange).not.toHaveBeenCalled();
   });
 
-  it('clears the drop indicator when the drag leaves the tab bar', () => {
+  it('clears the drop indicator when the drag leaves the tab bar', async () => {
     const container = renderWorkspace(
       <FileWorkspace
         projectId="project-1"
@@ -3490,7 +3499,7 @@ describe('FileWorkspace tab reordering', () => {
 });
 
 describe('projectSplitClassName', () => {
-  it('uses the semantic workspace name for a root-level project', () => {
+  it('uses the semantic workspace name for a root-level project', async () => {
     expect(projectRootLocationLabel(null, '个人项目', '团队项目')).toBe('个人项目');
     expect(projectRootLocationLabel({
       workspaceType: 'personal',
@@ -3523,7 +3532,7 @@ describe('projectSplitClassName', () => {
     } as WorkspaceDirectoryItem)).toBe('个人项目');
   });
 
-  it('maps a project workspace id to the authoritative team directory name', () => {
+  it('maps a project workspace id to the authoritative team directory name', async () => {
     expect(projectWorkspaceNameFromDirectory([{
       workspaceId: 'workspace-internal-id',
       workspaceName: '体验设计团队',
@@ -3539,7 +3548,7 @@ describe('projectSplitClassName', () => {
     } as WorkspaceDirectoryItem], 'shared-space-id')).toBeNull();
   });
 
-  it('reads the immediate folder name without exposing storage paths', () => {
+  it('reads the immediate folder name without exposing storage paths', async () => {
     expect(projectFolderNameFromResponse({
       data: { folder_id: 'folder-1', folder_name: '品牌规范' },
     })).toBe('品牌规范');
@@ -3547,7 +3556,7 @@ describe('projectSplitClassName', () => {
     expect(projectFolderNameFromResponse(null)).toBeNull();
   });
 
-  it('treats a private project in a team workspace as a personal-project presentation', () => {
+  it('treats a private project in a team workspace as a personal-project presentation', async () => {
     const privateTeamProject = {
       kind: 'team',
       projectId: 'project-1',
@@ -3571,7 +3580,7 @@ describe('projectSplitClassName', () => {
     })).toBe(true);
   });
 
-  it('keeps personal project presentation stable across transient owner revalidation', () => {
+  it('keeps personal project presentation stable across transient owner revalidation', async () => {
     let state = stickyPersonalProjectPresentation(null, 'project-1', false);
     expect(state.personal).toBe(false);
 
@@ -3588,7 +3597,7 @@ describe('projectSplitClassName', () => {
     expect(state).toEqual({ projectId: 'project-2', personal: false });
   });
 
-  it('deletes a project file by its canonical path instead of its display name', () => {
+  it('deletes a project file by its canonical path instead of its display name', async () => {
     const files: ProjectFile[] = [
       {
         name: '用户上传的报告.pdf',
@@ -3604,7 +3613,7 @@ describe('projectSplitClassName', () => {
     expect(projectFileDeletePath(files, 'missing.txt')).toBe('missing.txt');
   });
 
-  it('disables the toolbar until initial writer authority is confirmed', () => {
+  it('disables the toolbar until initial writer authority is confirmed', async () => {
     let state = stableProjectReadOnlyPresentation(null, 'shared-project', 'pending');
     expect(state.readOnly).toBe(true);
     state = stableProjectReadOnlyPresentation(state, 'shared-project', 'pending');
@@ -3615,7 +3624,7 @@ describe('projectSplitClassName', () => {
     expect(state.readOnly).toBe(true);
   });
 
-  it('keeps a resolved writable local project usable without a collab status poll', () => {
+  it('keeps a resolved writable local project usable without a collab status poll', async () => {
     const loading = stableProjectReadOnlyPresentation(null, 'local-project', 'pending');
     expect(loading.readOnly).toBe(true);
     expect(stableProjectReadOnlyPresentation(loading, 'local-project', 'pending', true).readOnly)
@@ -3624,7 +3633,7 @@ describe('projectSplitClassName', () => {
       .toBe(true);
   });
 
-  it('keeps project read-only presentation stable while writer authority is pending', () => {
+  it('keeps project read-only presentation stable while writer authority is pending', async () => {
     let state = stableProjectReadOnlyPresentation(null, 'project-1', 'allowed');
     expect(state.readOnly).toBe(false);
 
@@ -3641,7 +3650,7 @@ describe('projectSplitClassName', () => {
     expect(state.readOnly).toBe(false);
   });
 
-  it('keeps a confirmed shared-project notice stable across transient collab revalidation', () => {
+  it('keeps a confirmed shared-project notice stable across transient collab revalidation', async () => {
     let state = stickySharedProjectNotice(null, 'project-1', false, null);
     expect(state).toEqual({
       projectId: 'project-1',
@@ -3693,7 +3702,7 @@ describe('projectSplitClassName', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it('does not render the shared-project banner from a fail-closed viewerOnly state alone', () => {
+  it('does not render the shared-project banner from a fail-closed viewerOnly state alone', async () => {
     const baseProps: React.ComponentProps<typeof FileWorkspace> = {
       projectId: 'project-1',
       projectKind: 'prototype',
@@ -3716,19 +3725,19 @@ describe('projectSplitClassName', () => {
     expect(confirmedShared).toContain('这是共享项目，当前为只读。');
   });
 
-  it('marks the project split as focused so the chat pane can collapse globally', () => {
+  it('marks the project split as focused so the chat pane can collapse globally', async () => {
     expect(projectSplitClassName(false)).toBe('split');
     expect(projectSplitClassName(true)).toBe('split split-focus');
   });
 
-  it('keeps a confirmed read-only project collapsed across transient pending refreshes', () => {
+  it('keeps a confirmed read-only project collapsed across transient pending refreshes', async () => {
     expect(projectWorkspaceFocusIsForced('project-1', 'denied', null)).toBe(true);
     expect(projectWorkspaceFocusIsForced('project-1', 'pending', 'project-1')).toBe(true);
     expect(projectWorkspaceFocusIsForced('project-2', 'pending', 'project-1')).toBe(false);
     expect(projectWorkspaceFocusIsForced('project-1', 'allowed', null)).toBe(false);
   });
 
-  it('keeps split-layout mode stable around the chat/workspace width threshold', () => {
+  it('keeps split-layout mode stable around the chat/workspace width threshold', async () => {
     // 746px is the raw switch point (345 chat + 1 divider + 400 workspace).
     // Measurements near it can bounce by a pixel or two while Chromium settles.
     // Hysteresis keeps the previous layout mode until we move decisively away.
@@ -3738,7 +3747,7 @@ describe('projectSplitClassName', () => {
     expect(stableWorkspacePanelMinWidthForSplit(762, 0)).toBe(400);
   });
 
-  it('uses CSS variables for split widths so pointer resize can update layout without rerendering workspace content', () => {
+  it('uses CSS variables for split widths so pointer resize can update layout without rerendering workspace content', async () => {
     // `.split`'s grid-template-columns is always
     // `var(--project-chat-panel-width) var(--project-chat-handle-width) var(--project-workspace-panel-track)`
     // (see shell.css), so the style object only needs to carry the three
@@ -4299,7 +4308,7 @@ describe('FileWorkspace sketch save', () => {
 });
 
 describe('FileWorkspace add-module menu', () => {
-  it('opens the add-module menu with Browser available and Terminal hidden', () => {
+  it('opens the add-module menu with Browser available and Terminal hidden', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4337,7 +4346,7 @@ describe('FileWorkspace add-module menu', () => {
     expect(addButton.closest('.ws-add-tab')).not.toBeNull();
   });
 
-  it('shows create new then files without a tab-switching section', () => {
+  it('shows create new then files without a tab-switching section', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4380,7 +4389,7 @@ describe('FileWorkspace add-module menu', () => {
     expect(launcher.getAllByTestId('tab-launcher-result')).toHaveLength(1);
   });
 
-  it('adds a new browser tab every time the Browser module is selected', () => {
+  it('adds a new browser tab every time the Browser module is selected', async () => {
     const onTabsStateChange = vi.fn();
     render(
       <FileWorkspace
@@ -4434,7 +4443,7 @@ describe('FileWorkspace add-module menu', () => {
     });
   });
 
-  it('restores persisted browser tabs with their active URL state', () => {
+  it('restores persisted browser tabs with their active URL state', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4469,7 +4478,7 @@ describe('FileWorkspace add-module menu', () => {
     expect(browserPanel.dataset.initialIconUrl).toBe('https://www.svgrepo.com/favicon.ico');
   });
 
-  it('persists browser-tab removal when a browser tab is closed', () => {
+  it('persists browser-tab removal when a browser tab is closed', async () => {
     const onTabsStateChange = vi.fn();
     render(
       <FileWorkspace
@@ -4740,7 +4749,7 @@ describe('FileWorkspace add-module menu', () => {
     }
   });
 
-  it('keeps the pinned brand browser tab mounted while another tab is active', () => {
+  it('keeps the pinned brand browser tab mounted while another tab is active', async () => {
     const browserTabs = [
       {
         id: '__browser__:1',
@@ -4790,7 +4799,7 @@ describe('FileWorkspace add-module menu', () => {
 });
 
 describe('FileWorkspace empty-project generation contract', () => {
-  it('shows the first-materialization syncing surface instead of mounting a cached workspace tab', () => {
+  it('shows the first-materialization syncing surface instead of mounting a cached workspace tab', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4809,7 +4818,7 @@ describe('FileWorkspace empty-project generation contract', () => {
     expect(screen.queryByTestId('design-files-empty')).toBeNull();
   });
 
-  it('keeps an already-materialized viewer and header actions mounted during route revalidation', () => {
+  it('keeps an already-materialized viewer and header actions mounted during route revalidation', async () => {
     const file = workspaceFile('artifact.html');
     const tabsState = { tabs: [file.name], active: file.name };
     const onTabsStateChange = vi.fn();
@@ -4882,7 +4891,7 @@ describe('FileWorkspace empty-project generation contract', () => {
     },
   );
 
-  it('keeps delivery recovery in Chat without mounting status over existing preview files', () => {
+  it('keeps delivery recovery in Chat without mounting status over existing preview files', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4911,7 +4920,7 @@ describe('FileWorkspace empty-project generation contract', () => {
     expect(screen.queryByTestId('preview-run-status-view-details')).toBeNull();
   });
 
-  it('does not mount main-preview delivery feedback over a browser tab', () => {
+  it('does not mount main-preview delivery feedback over a browser tab', async () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4943,7 +4952,7 @@ describe('FileWorkspace empty-project generation contract', () => {
     expect(screen.queryByTestId('preview-run-status')).toBeNull();
   });
 
-  it('does not mount a delivered confirmation over the preview canvas', () => {
+  it('does not mount a delivered confirmation over the preview canvas', async () => {
     const now = 1_700_000_012_500;
     vi.spyOn(Date, 'now').mockReturnValue(now);
     render(
