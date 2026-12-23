@@ -12,6 +12,35 @@ function digest(content) {
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
+function legacyFilesTemplate() {
+  return '\ufeff<!DOCTYPE html>\r\n<html lang="zh-CN"><script>\r\n'
+    + '    var HTML_FILES = /*HTML_FILES_DATA*/[];\r\n'
+    + '    var PROJECT_ID = /*PROJECT_ID*/"project-1";\r\n'
+    + '    var COMMENTS_DATA = /*COMMENTS_DATA*/[];\r\n'
+    + '(function(){})();\r\n</script>';
+}
+
+function createViewController({ baseDir, row, k, config = {}, query = {}, origin }) {
+  const warnings = [];
+  const errors = [];
+  const headers = {};
+  const controller = Object.create(ShareLinkController.prototype);
+  controller.app = { baseDir, config };
+  controller._knex = k;
+  controller.getKnex = () => k;
+  controller.ctx = {
+    params: { token: row.token },
+    query,
+    origin,
+    logger: {
+      warn(...args) { warnings.push(args); },
+      error(...args) { errors.push(args); },
+    },
+    set(name, value) { headers[name] = value; },
+  };
+  return { controller, warnings, errors, headers };
+}
+
 describe('test/app/controller/api/share_link_compat.test.js', () => {
   it('parses multiline embedded arrays with nested data and raw control characters', () => {
     const files = [{
@@ -73,6 +102,83 @@ describe('test/app/controller/api/share_link_compat.test.js', () => {
     assert(parsed.files[0].content.includes('const match = $&;'));
     assert(parsed.files[0].content.includes("const suffix = $';"));
     assert(parsed.files[0].content.includes('const marker = {$typeof: 1};'));
+  });
+
+  it('repairs isolated legacy replacement patterns and leaves an intact shell untouched', () => {
+    const template = legacyFilesTemplate();
+    const marker = /\/\*HTML_FILES_DATA\*\/\[\]/;
+
+    for (const pattern of [ '$`', '$&', "$'" ]) {
+      const content = 'literal ' + pattern + ' only';
+      const files = [{
+        name: 'index.html',
+        filePath: 'pages/index.html',
+        content,
+        home: true,
+      }];
+      const html = template.replace(
+        marker,
+        '/*HTML_FILES_DATA*/' + JSON.stringify(files)
+      );
+      const parsed = ShareLinkController.readPreviewData(html);
+
+      assert(parsed, 'expected a parsed preview for ' + pattern);
+      assert.strictEqual(parsed.repaired, true, 'expected repair for ' + pattern);
+      assert.strictEqual(parsed.files[0].content, content);
+    }
+
+    const intactContent = "literal $` $& $' $$ $1 only";
+    const intactFiles = [{
+      name: 'index.html',
+      filePath: 'pages/index.html',
+      content: intactContent,
+      home: true,
+    }];
+    const intactHtml = template.replace(
+      marker,
+      () => '/*HTML_FILES_DATA*/' + JSON.stringify(intactFiles)
+    );
+    const intact = ShareLinkController.readPreviewData(intactHtml);
+
+    assert(intact);
+    assert.strictEqual(intact.repaired, undefined);
+    assert.strictEqual(intact.files[0].content, intactContent);
+  });
+
+  it('repairs legacy comments when the old template has no avatar data anchor', () => {
+    const files = [{
+      name: 'index.html',
+      filePath: 'pages/index.html',
+      content: '<main>ok</main>',
+      home: true,
+    }];
+    const comments = [{
+      id: 'comment-1',
+      filePath: 'pages/index.html',
+      memberId: 'member-1',
+      note: "tail $' marker",
+    }];
+    const template = '\ufeff<!DOCTYPE html><script>\n'
+      + 'var HTML_FILES = /*HTML_FILES_DATA*/[];\n'
+      + 'var PROJECT_ID = /*PROJECT_ID*/"project-1";\n'
+      + 'var COMMENTS_DATA = /*COMMENTS_DATA*/[];\n'
+      + '(function first(){ var empty = []; })();\n'
+      + '(function second(){ var quoted = "tail"; })();\n'
+      + '</script>';
+    let html = template.replace(
+      /\/\*HTML_FILES_DATA\*\/\[\]/,
+      () => '/*HTML_FILES_DATA*/' + JSON.stringify(files)
+    );
+    html = html.replace(
+      /\/\*COMMENTS_DATA\*\/\[\]/,
+      '/*COMMENTS_DATA*/' + JSON.stringify(comments)
+    );
+
+    const parsed = ShareLinkController.readPreviewData(html);
+
+    assert(parsed);
+    assert.strictEqual(parsed.repaired, true);
+    assert.deepStrictEqual(parsed.comments, comments);
   });
 
   it('returns null for malformed files while keeping comment parsing independent', () => {
@@ -510,5 +616,207 @@ describe('test/app/controller/api/share_link_compat.test.js', () => {
     assert.strictEqual(controller.ctx.status, 404);
     assert.strictEqual(controller.ctx.body.error, 'not_found');
     assert.strictEqual(controller.ctx.body.message, 'Share content not found on disk');
+  });
+
+  it('renders a repaired legacy shell when its manifest is unavailable', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-repaired-fallback-'));
+    const blobDir = path.join(baseDir, 'blobs');
+    blobStore.init(blobDir);
+    try {
+      await fs.mkdir(path.join(baseDir, 'app/data'), { recursive: true });
+      await fs.copyFile(
+        path.join(__dirname, '../../../../app/data/preview_template.html'),
+        path.join(baseDir, 'app/data/preview_template.html')
+      );
+
+      const content = 'literal $& only';
+      const files = [{
+        name: 'index.html',
+        filePath: 'pages/index.html',
+        content,
+        home: true,
+      }];
+      const legacyShell = Buffer.from(legacyFilesTemplate().replace(
+        /\/\*HTML_FILES_DATA\*\/\[\]/,
+        '/*HTML_FILES_DATA*/' + JSON.stringify(files)
+      ));
+      const htmlDigest = digest(legacyShell);
+      await blobStore.writeBlob(htmlDigest, legacyShell);
+
+      const row = {
+        id: 'share-repaired-fallback',
+        token: 'repaired-fallback-token',
+        workspace_id: 'ws',
+        project_id: 'project-1',
+        version_id: 'version-1',
+        html_digest: htmlDigest,
+        display_name: 'Repaired fallback share',
+      };
+      const k = table => {
+        if (table === 'share_links') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(row); },
+          };
+        }
+        if (table === 'resource_versions') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(null); },
+          };
+        }
+        throw new Error('unexpected table ' + table);
+      };
+      const { controller, warnings } = createViewController({
+        baseDir, row, k,
+      });
+
+      await controller.view();
+
+      assert.strictEqual(controller.ctx.status, undefined);
+      assert(Buffer.isBuffer(controller.ctx.body));
+      const parsed = ShareLinkController.readPreviewData(
+        controller.ctx.body.toString('utf8')
+      );
+      assert(parsed);
+      assert.strictEqual(parsed.files[0].content, content);
+      assert.strictEqual(warnings.length, 0);
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns a controlled 404 for an unreadable shell without a manifest', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-broken-fallback-'));
+    const blobDir = path.join(baseDir, 'blobs');
+    blobStore.init(blobDir);
+    try {
+      const legacyShell = Buffer.from(
+        '<html><body>BROKEN_LEGACY<script>var HTML_FILES = /*HTML_FILES_DATA*/[{"x":]};\n'
+        + 'var COMMENTS_DATA = /*COMMENTS_DATA*/[];\n</script></body></html>'
+      );
+      const htmlDigest = digest(legacyShell);
+      await blobStore.writeBlob(htmlDigest, legacyShell);
+
+      const row = {
+        id: 'share-broken-fallback',
+        token: 'broken-fallback-token',
+        workspace_id: 'ws',
+        project_id: 'project-1',
+        version_id: 'version-1',
+        html_digest: htmlDigest,
+        display_name: 'Broken fallback share',
+      };
+      const k = table => {
+        if (table === 'share_links') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(row); },
+          };
+        }
+        if (table === 'resource_versions') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(null); },
+          };
+        }
+        throw new Error('unexpected table ' + table);
+      };
+      const { controller, headers } = createViewController({
+        baseDir, row, k,
+      });
+
+      await controller.view();
+
+      assert.strictEqual(controller.ctx.status, 404);
+      assert.strictEqual(headers['Cache-Control'], 'no-store');
+      assert.deepStrictEqual(controller.ctx.body, {
+        error: 'not_found',
+        message: 'Share content not found on disk',
+      });
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('redirects an unreadable local shell when a published fallback is available', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-broken-redirect-'));
+    const blobDir = path.join(baseDir, 'blobs');
+    blobStore.init(blobDir);
+    const originalFetch = global.fetch;
+    let fetchCall;
+    try {
+      const legacyShell = Buffer.from(
+        '<html><body>BROKEN_LEGACY<script>var HTML_FILES = /*HTML_FILES_DATA*/[{"x":]};\n'
+        + 'var COMMENTS_DATA = /*COMMENTS_DATA*/[];\n</script></body></html>'
+      );
+      const htmlDigest = digest(legacyShell);
+      await blobStore.writeBlob(htmlDigest, legacyShell);
+      global.fetch = async (url, options) => {
+        fetchCall = { url: String(url), options };
+        return {
+          ok: true,
+          headers: {
+            get(name) {
+              return name.toLowerCase() === 'content-type'
+                ? 'text/html; charset=utf-8'
+                : null;
+            },
+          },
+        };
+      };
+
+      const row = {
+        id: 'share-broken-redirect',
+        token: 'broken/redirect token',
+        workspace_id: 'ws',
+        project_id: 'project-1',
+        version_id: 'version-1',
+        html_digest: htmlDigest,
+        display_name: 'Broken redirect share',
+      };
+      const k = table => {
+        if (table === 'share_links') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(row); },
+          };
+        }
+        if (table === 'resource_versions') {
+          return {
+            where() { return this; },
+            first() { return Promise.resolve(null); },
+          };
+        }
+        throw new Error('unexpected table ' + table);
+      };
+      const { controller, headers } = createViewController({
+        baseDir,
+        row,
+        k,
+        origin: 'https://local.example.test',
+        query: { page: '2' },
+        config: {
+          env: 'local',
+          community: {
+            sharePreviewFallbackBase: 'https://published.example.test/base/',
+          },
+        },
+      });
+
+      await controller.view();
+
+      assert.strictEqual(controller.ctx.status, 302);
+      assert.strictEqual(
+        headers.Location,
+        'https://published.example.test/base/hdw/share/broken%2Fredirect%20token?page=2'
+      );
+      assert.strictEqual(fetchCall.options.method, 'HEAD');
+      assert.strictEqual(fetchCall.options.redirect, 'manual');
+    } finally {
+      global.fetch = originalFetch;
+      if (originalFetch === undefined) delete global.fetch;
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
   });
 });

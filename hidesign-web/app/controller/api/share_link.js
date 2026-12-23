@@ -128,7 +128,7 @@ function replaceLegacyPattern(value, pattern, replacement, remaining) {
   return { value: parts.join(''), remaining };
 }
 
-function findLegacySuffixRange(html, marker, startIndex) {
+function findLegacySuffixEnds(html, marker, startIndex) {
   let anchors;
   if (marker === HTML_FILES_MARKER) {
     anchors = [ 'var PROJECT_ID = /*PROJECT_ID*/' ];
@@ -136,22 +136,29 @@ function findLegacySuffixRange(html, marker, startIndex) {
     anchors = [
       'var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/',
       'var MEMBER_AVATARS',
+      '(function',
     ];
   } else {
-    return null;
+    return [];
   }
 
-  for (const anchor of anchors) {
-    const anchorIndex = html.lastIndexOf(anchor);
-    if (anchorIndex <= startIndex) continue;
-    const closeIndex = html.lastIndexOf('];', anchorIndex);
-    if (closeIndex < startIndex || anchorIndex - closeIndex > 2048) continue;
-    return {
-      payloadEnd: closeIndex + 1,
-      suffix: html.slice(closeIndex + 1),
-    };
+  const payloadEnds = [];
+  let closeIndex = html.indexOf('];', startIndex);
+  while (closeIndex >= 0) {
+    let anchorIndex = closeIndex + 2;
+    const anchorLimit = Math.min(html.length, anchorIndex + 2048);
+    while (anchorIndex < anchorLimit && /\s/.test(html[anchorIndex])) {
+      anchorIndex += 1;
+    }
+    if (
+      anchorIndex < html.length
+      && anchors.some(anchor => html.startsWith(anchor, anchorIndex))
+    ) {
+      payloadEnds.push(closeIndex + 1);
+    }
+    closeIndex = html.indexOf('];', closeIndex + 2);
   }
-  return null;
+  return payloadEnds;
 }
 
 // Older servers passed the serialized preview payload through a string
@@ -159,22 +166,25 @@ function findLegacySuffixRange(html, marker, startIndex) {
 // into the outer template around the embedded JSON. Restore those expansions
 // when the direct parse fails; callers still prefer the manifest for exact
 // file bytes.
-function repairLegacyReplacementShell(html, markerIndex, marker, startIndex) {
+function repairLegacyReplacementShell(
+  html, markerIndex, marker, startIndex, payloadEnd
+) {
   const placeholderOffset = marker.lastIndexOf('/*');
   if (placeholderOffset < 0) return null;
   const legacyPrefix = html.slice(0, markerIndex + placeholderOffset);
   if (!legacyPrefix) return null;
 
-  const suffixRange = findLegacySuffixRange(html, marker, startIndex);
-  const payloadEnd = suffixRange ? suffixRange.payloadEnd : html.length;
+  const suffix = html.slice(payloadEnd);
   let payload = html.slice(startIndex, payloadEnd);
   let remaining = 1024;
+  let repaired = false;
 
-  if (suffixRange && suffixRange.suffix.length > 1) {
+  if (suffix.length > 1) {
     const suffixRestored = replaceLegacyPattern(
-      payload, suffixRange.suffix, "$'", remaining
+      payload, suffix, "$'", remaining
     );
     if (!suffixRestored) return null;
+    repaired = repaired || suffixRestored.remaining !== remaining;
     payload = suffixRestored.value;
     remaining = suffixRestored.remaining;
   }
@@ -184,13 +194,16 @@ function repairLegacyReplacementShell(html, markerIndex, marker, startIndex) {
     payload, matched, '$&', remaining
   );
   if (!matchedRestored) return null;
+  repaired = repaired || matchedRestored.remaining !== remaining;
   payload = matchedRestored.value;
   remaining = matchedRestored.remaining;
 
   const prefixRestored = replaceLegacyPattern(
     payload, legacyPrefix, '$`', remaining
   );
-  if (!prefixRestored || prefixRestored.remaining === remaining) return null;
+  if (!prefixRestored) return null;
+  repaired = repaired || prefixRestored.remaining !== remaining;
+  if (!repaired) return null;
   return html.slice(0, startIndex)
     + prefixRestored.value
     + html.slice(payloadEnd);
@@ -214,15 +227,21 @@ function readEmbeddedJsonArray(html, marker, fromIndex = 0, preferLast = false) 
   if (html[index] !== '[') return null;
 
   const direct = parseScannedArray(scanEmbeddedJsonArray(html, index));
-  if (direct) return direct;
 
-  const repairedHtml = repairLegacyReplacementShell(html, markerIndex, marker, index);
-  const repaired = parseScannedArray(repairedHtml
-    ? scanEmbeddedJsonArray(repairedHtml, index)
-    : null);
-  return repaired
-    ? { value: repaired.value, end: repaired.end, repaired: true }
-    : null;
+  const payloadEnds = findLegacySuffixEnds(html, marker, index);
+  if (payloadEnds.length === 0) payloadEnds.push(html.length);
+  for (let i = payloadEnds.length - 1; i >= 0; i -= 1) {
+    const repairedHtml = repairLegacyReplacementShell(
+      html, markerIndex, marker, index, payloadEnds[i]
+    );
+    const repaired = parseScannedArray(repairedHtml
+      ? scanEmbeddedJsonArray(repairedHtml, index)
+      : null);
+    if (repaired) {
+      return { value: repaired.value, end: repaired.end, repaired: true };
+    }
+  }
+  return direct;
 }
 
 function readPreviewComments(html, fromIndex = 0) {
@@ -233,11 +252,14 @@ function readPreviewComments(html, fromIndex = 0) {
 function readPreviewData(html) {
   const files = readEmbeddedJsonArray(html, HTML_FILES_MARKER);
   if (!files || !Array.isArray(files.value)) return null;
+  const comments = readEmbeddedJsonArray(
+    html, COMMENTS_DATA_MARKER, files.repaired ? 0 : files.end, true
+  );
   const preview = {
     files: files.value,
-    comments: readPreviewComments(html, files.repaired ? 0 : files.end),
+    comments: comments && Array.isArray(comments.value) ? comments.value : [],
   };
-  if (files.repaired) preview.repaired = true;
+  if (files.repaired || (comments && comments.repaired)) preview.repaired = true;
   return preview;
 }
 
@@ -980,6 +1002,7 @@ class ShareLinkController extends Controller {
       const preview = readPreviewData(sourceHtml);
       const comments = preview ? preview.comments : readPreviewComments(sourceHtml);
       const previewFiles = preview && Array.isArray(preview.files) ? preview.files : [];
+      let renderableSource = Boolean(preview);
       let livePreview = null;
       const usesInlineLegacyContent = previewFiles.some(file => (
         file && typeof file.content === 'string'
@@ -997,18 +1020,22 @@ class ShareLinkController extends Controller {
       }
       if (livePreview && livePreview.files.length > 0) {
         try {
-          sourceHtml = await this._livePreview({
+          const rendered = await this._livePreview({
             files: livePreview.files,
             comments,
             title: row.display_name || '',
           });
+          if (rendered) {
+            sourceHtml = rendered;
+            renderableSource = true;
+          }
         } catch (renderError) {
           // A legacy shell is still a valid last-resort response. Never turn a
           // compatibility issue into a 500 for an existing public share link.
           ctx.logger.warn('[hdw] share-link live template render skipped:', renderError);
         }
       }
-      if (!sourceHtml) {
+      if (!sourceHtml || !renderableSource) {
         ctx.set('Cache-Control', 'no-store');
         const location = await this._publishedPreviewLocation(token);
         if (location) {
