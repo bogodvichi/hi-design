@@ -179,6 +179,7 @@ function truncatePageCardName(name: string): string {
 // nested file (see dirsAtCurrentDir), so a web-clone project can put 4000+
 // HTML files in one section — rendering them all at once froze the client.
 const GRID_RENDER_BATCH = 48;
+const HTML_PREVIEW_STATUS_TIMEOUT_MS = 8000;
 
 type FileSystemEntryWithReader = FileSystemEntry & {
   createReader?: () => FileSystemDirectoryReader;
@@ -448,8 +449,11 @@ export function DesignFilesPanel({
   // HTML cards are classified on demand. Only the pages currently listed are
   // sent for a static offline-preview check, and the daemon caches each
   // answer by size + mtime, so a large task directory never pays for a full
-  // scan and revisiting a folder does not repeat the work.
-  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, boolean>>({});
+  // scan and revisiting a folder does not repeat the work. A page stays off
+  // the grid until it has an answer, so one that fails the offline check
+  // never appears first and disappears afterwards; known answers stay
+  // visible while a refresh re-checks them.
+  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, boolean | null>>({});
   const htmlPreviewStatusRequestRef = useRef(0);
   const htmlPreviewWorkspaceRef = useRef(workspaceContext);
   htmlPreviewWorkspaceRef.current = workspaceContext;
@@ -463,25 +467,66 @@ export function DesignFilesPanel({
     }
     const controller = new AbortController();
     const requestId = ++htmlPreviewStatusRequestRef.current;
+    const requestedPaths = [...taskPaths, ...gitPaths];
+    setHtmlPreviewStatus((prev) => {
+      let next = prev;
+      for (const name of requestedPaths) {
+        if (name in next) continue;
+        if (next === prev) next = { ...prev };
+        next[name] = null;
+      }
+      return next;
+    });
+    // A stalled request must not hold the grid empty forever: give up and
+    // keep the page visible (fail open), as any unreadable file would be.
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<Record<string, boolean>>((resolve) => {
+      timeoutId = setTimeout(() => resolve({}), HTML_PREVIEW_STATUS_TIMEOUT_MS);
+    });
     void Promise.all([
-      fetchProjectHtmlPreviewStatus(projectId, taskPaths, {
-        signal: controller.signal,
-        workspaceContext: htmlPreviewWorkspaceRef.current,
-      }),
-      fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, {
-        signal: controller.signal,
-        workspaceContext: htmlPreviewWorkspaceRef.current,
-      }),
+      Promise.race([
+        fetchProjectHtmlPreviewStatus(projectId, taskPaths, {
+          signal: controller.signal,
+          workspaceContext: htmlPreviewWorkspaceRef.current,
+        }),
+        timeout,
+      ]),
+      Promise.race([
+        fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, {
+          signal: controller.signal,
+          workspaceContext: htmlPreviewWorkspaceRef.current,
+        }),
+        timeout,
+      ]),
     ]).then(([taskStatus, gitStatus]) => {
       if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
-      setHtmlPreviewStatus({ ...taskStatus, ...gitStatus });
+      const mergedStatus = { ...taskStatus, ...gitStatus };
+      setHtmlPreviewStatus((prev) => {
+        const next = { ...prev };
+        for (const name of requestedPaths) next[name] = mergedStatus[name] ?? true;
+        return next;
+      });
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (timeoutId) clearTimeout(timeoutId);
+    };
   }, [files, projectId]);
-  // A page the daemon classifies as not offline-previewable leaves the card
-  // grid and every share surface; unclassified pages stay visible.
+  // Only pages the daemon has approved reach the card grid and every share
+  // surface; an answer is awaited before the first paint of a page.
   const displayFiles = useMemo(
-    () => files.filter((file) => htmlPreviewStatus[file.name] !== false),
+    () => files.filter((file) => (
+      file.type === 'dir'
+      || !isProjectHtmlFile(file)
+      || htmlPreviewStatus[file.name] === true
+    )),
+    [files, htmlPreviewStatus],
+  );
+  const htmlPreviewPending = useMemo(
+    () => files.some((file) => file.type !== 'dir'
+      && isProjectHtmlFile(file)
+      && htmlPreviewStatus[file.name] !== true
+      && htmlPreviewStatus[file.name] !== false),
     [files, htmlPreviewStatus],
   );
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -1666,7 +1711,7 @@ export function DesignFilesPanel({
               </div>
             </div>
           ) : null}
-          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewService ? (
+          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewService && !htmlPreviewPending ? (
             downloadPending ? (
               // A shared project whose local mirror has not caught up yet
               // reads as EXACTLY the same zero-files result as a genuinely

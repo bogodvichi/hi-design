@@ -1009,6 +1009,27 @@ async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new S
   }
 }
 
+/**
+ * Plain projects publish the task directory itself (no prepared publication
+ * exists), so the share filter runs on the manifest entries. Same rule as
+ * `omitUnshareableHtmlEntries`: deliverable directories stay, `src`/`source`
+ * pages go, and every other page has to pass the static file:// check.
+ */
+export async function omitUnshareableHtmlManifestEntries(sourceDir, entries) {
+  const kept = [];
+  for (const entry of entries) {
+    const pathClass = classifyHtmlPreviewPath(entry.path);
+    if (!pathClass || pathClass === 'output') {
+      kept.push(entry);
+      continue;
+    }
+    if (pathClass === 'source') continue;
+    const bytes = await readFile(await resolveSafeReal(sourceDir, entry.path)).catch(() => null);
+    if (!bytes || isOfflinePreviewableHtml(bytes.toString('utf8'))) kept.push(entry);
+  }
+  return kept;
+}
+
 /** Share source and its selected builds. Receivers acquire runtime resources
  * using their own authority, rather than receiving an author's resource grant. */
 export async function prepareProjectPublicationFiles(projectsRoot, projectId, metadata, scratchRoot, options?) {

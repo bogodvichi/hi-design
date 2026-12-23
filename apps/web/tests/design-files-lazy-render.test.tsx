@@ -113,11 +113,11 @@ function imageFile(name: string, index: number): ProjectFile {
   };
 }
 
-function renderPanel(
+async function renderPanel(
   files: ProjectFile[],
   overrides: Partial<ComponentProps<typeof DesignFilesPanel>> = {},
 ) {
-  return render(
+  const result = render(
     <DesignFilesPanel
       projectId="lazy-render-project"
       files={files}
@@ -135,6 +135,11 @@ function renderPanel(
       {...overrides}
     />,
   );
+  // HTML cards wait for the offline-preview answer before rendering.
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  });
+  return result;
 }
 
 function stubNoFetch() {
@@ -176,9 +181,9 @@ afterEach(() => {
 });
 
 describe("DesignFilesPanel direct HTML thumbnails", () => {
-  it("mounts the initial HTML batch as lazy iframes with direct raw URLs and no source fetch", () => {
+  it("mounts the initial HTML batch as lazy iframes with direct raw URLs and no source fetch", async () => {
     const fetchMock = stubNoFetch();
-    const { container } = renderPanel(nestedHtmlFiles(200));
+    const { container } = await renderPanel(nestedHtmlFiles(200));
 
     const iframes = Array.from(
       container.querySelectorAll<HTMLIFrameElement>(".df-card-thumb iframe"),
@@ -194,9 +199,9 @@ describe("DesignFilesPanel direct HTML thumbnails", () => {
     expectNoSourceFetch(fetchMock);
   });
 
-  it("renders 48 HTML cards initially and grows to 96 on sentinel intersection", () => {
+  it("renders 48 HTML cards initially and grows to 96 on sentinel intersection", async () => {
     const fetchMock = stubNoFetch();
-    const { container } = renderPanel(nestedHtmlFiles(500));
+    const { container } = await renderPanel(nestedHtmlFiles(500));
 
     expect(container.querySelectorAll(".df-card-grid .df-card").length).toBe(48);
     expect(container.querySelectorAll(".df-card-thumb iframe").length).toBe(48);
@@ -210,9 +215,9 @@ describe("DesignFilesPanel direct HTML thumbnails", () => {
 });
 
 describe("DesignFilesPanel incremental grid rendering", () => {
-  it("renders the image masonry incrementally behind the same sentinel", () => {
+  it("renders the image masonry incrementally behind the same sentinel", async () => {
     const fetchMock = stubNoFetch();
-    const { container } = renderPanel(
+    const { container } = await renderPanel(
       Array.from({ length: 120 }, (_, i) => imageFile(`img-${i + 1}.png`, i)),
     );
 
@@ -228,9 +233,9 @@ describe("DesignFilesPanel incremental grid rendering", () => {
     expectNoSourceFetch(fetchMock);
   });
 
-  it("adds no visible chrome: no load-more button and no loading copy", () => {
+  it("adds no visible chrome: no load-more button and no loading copy", async () => {
     const fetchMock = stubNoFetch();
-    const { container } = renderPanel(nestedHtmlFiles(500));
+    const { container } = await renderPanel(nestedHtmlFiles(500));
 
     const sentinel = screen.getByTestId("design-files-grid-sentinel");
     expect(sentinel.textContent).toBe("");
@@ -248,9 +253,9 @@ describe("DesignFilesPanel incremental grid rendering", () => {
 describe("DesignFilesPanel root recursive listing (guard)", () => {
   it("still lists every nested file at the root and can reveal them all", {
     timeout: 15_000,
-  }, () => {
+  }, async () => {
     const fetchMock = stubNoFetch();
-    const { container } = renderPanel(nestedHtmlFiles(200));
+    const { container } = await renderPanel(nestedHtmlFiles(200));
 
     expect(
       document.querySelector(

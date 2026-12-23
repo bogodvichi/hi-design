@@ -12,6 +12,7 @@ const { viewWorkspaceOverviewShare, serveWorkspaceOverviewShareFile } = require(
 
 const { createShareAssetResolver, rewriteShareMarkup, shareAssetPath } = require('../../utils/share-assets.ts');
 const { readPreviewTemplate } = require('../../utils/preview-template.ts');
+const { classifyShareHtmlPath, isOfflinePreviewableHtml } = require('../../utils/offline-preview.ts');
 
 const Controller = require('egg').Controller;
 
@@ -20,6 +21,10 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 const HTML_FILES_MARKER = 'var HTML_FILES = /*HTML_FILES_DATA*/';
 const COMMENTS_DATA_MARKER = 'var COMMENTS_DATA = /*COMMENTS_DATA*/';
 const shareBundleBuilds = new Map();
+// Share-time static checks are content addressed: regenerating a link or
+// sharing another project that contains the same page never re-parses it.
+const offlinePreviewableByDigest = new Map();
+const OFFLINE_PREVIEW_CACHE_LIMIT = 5000;
 
 // Static tree directory name used by generate(). The hash inputs must stay
 // identical so revoke() and re-share can locate the tree of a share_links row.
@@ -561,6 +566,46 @@ class ShareLinkController extends Controller {
       + shareAssetPath(manifestPath);
   }
 
+  /**
+   * A share link publishes only pages a receiver can open offline. Build
+   * output directories stay shareable as deliverables, `src`/`source` pages
+   * are source code, and every other page must pass the static file:// check
+   * against the bytes that will actually be served (the standalone copy when
+   * the manifest has one).
+   */
+  async _shareableEntries(entries, entryMap) {
+    const kept = [];
+    for (const entry of entries) {
+      const pathClass = classifyShareHtmlPath(entry.path);
+      if (pathClass === 'source') continue;
+      if (pathClass === 'check') {
+        const prepared = entryMap.get(workspaceOverviewPreparedHtmlPath(entry.path));
+        if (!(await this._isOfflinePreviewableDigest((prepared || entry).digest))) continue;
+      }
+      kept.push(entry);
+    }
+    return kept;
+  }
+
+  async _isOfflinePreviewableDigest(digest) {
+    const key = String(digest || '').toLowerCase();
+    const cached = offlinePreviewableByDigest.get(key);
+    if (cached !== undefined) return cached;
+    let previewable = true;
+    try {
+      const html = (await readVerifiedBlob(key)).toString('utf8');
+      previewable = isOfflinePreviewableHtml(html);
+    } catch (_err) {
+      // The rebuild below reads the same blob and reports the real failure.
+      previewable = true;
+    }
+    if (offlinePreviewableByDigest.size >= OFFLINE_PREVIEW_CACHE_LIMIT) {
+      offlinePreviewableByDigest.clear();
+    }
+    offlinePreviewableByDigest.set(key, previewable);
+    return previewable;
+  }
+
   _avatarUrl(digest) {
     return '../api/community/avatar/' + digest;
   }
@@ -626,17 +671,18 @@ class ShareLinkController extends Controller {
 
     const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
     const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
-    const htmlEntries = staticEntries.filter(entry => /\.html?$/i.test(entry.path));
+    const entryMap = new Map(entries.map(entry => [ entry.path, entry ]));
+    const shareableEntries = await this._shareableEntries(staticEntries, entryMap);
+    const htmlEntries = shareableEntries.filter(entry => /\.html?$/i.test(entry.path));
     if (htmlEntries.length === 0) return null;
 
-    const entryMap = new Map(entries.map(entry => [ entry.path, entry ]));
     const bundle = shareBundleName(row.workspace_id, row.project_id, row.version_id);
     if (!bundle) return null;
     const bundleRoot = this._staticProjectRoot(bundle);
     if (!(await pathExists(bundleRoot))) {
       let build = shareBundleBuilds.get(bundle);
       if (!build) {
-        build = this._rebuildStaticProject(bundle, staticEntries, entryMap)
+        build = this._rebuildStaticProject(bundle, shareableEntries, entryMap)
           .finally(() => {
             if (shareBundleBuilds.get(bundle) === build) shareBundleBuilds.delete(bundle);
           });
@@ -846,13 +892,14 @@ class ShareLinkController extends Controller {
         .update(JSON.stringify([ workspaceId, projectId, versionRow.id ])).digest('hex');
       const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
       const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
-      await this._rebuildStaticProject(bundle, staticEntries, entryMap);
+      const shareableEntries = await this._shareableEntries(staticEntries, entryMap);
+      await this._rebuildStaticProject(bundle, shareableEntries, entryMap);
       createdBundle = { workspaceId, projectId, versionId: versionRow.id };
 
-      const htmlEntries = staticEntries.filter(e => /\.html?$/i.test(e.path));
+      const htmlEntries = shareableEntries.filter(e => /\.html?$/i.test(e.path));
       if (htmlEntries.length === 0) {
         await this._discardFailedShareBundle(createdBundle);
-        ctx.body = fail('No HTML files found in the project manifest');
+        ctx.body = fail('No shareable HTML files found in the project manifest');
         return;
       }
 
