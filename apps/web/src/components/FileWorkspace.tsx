@@ -104,6 +104,7 @@ import {
   mergeGitContextFiles,
   workspaceFileSourceKey,
 } from './design-files/gitContextFiles';
+import { isHiddenSourceHtmlPath } from './project-file-html';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -1139,7 +1140,10 @@ export function FileWorkspace({
   }, [liveBrowserTabIds, pinnedBrowserTabId, browserTabs]);
 
   const visibleFiles = useMemo(
-    () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
+    () => files.filter(
+      (file) => !isLiveArtifactImplementationPath(file.name)
+        && !isHiddenSourceHtmlPath(file.name),
+    ),
     [files],
   );
   // The workspace surface merges virtual repository pages after task files.
@@ -1164,7 +1168,10 @@ export function FileWorkspace({
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
-  const sideChatFileNames = useMemo(() => new Set(files.map((file) => file.name)), [files]);
+  const sideChatFileNames = useMemo(
+    () => new Set(visibleFiles.map((file) => file.name)),
+    [visibleFiles],
+  );
 
   const sketchFiles = useMemo(
     () => visibleFiles.filter((file) => isSketchName(file.name)),
@@ -2968,7 +2975,6 @@ export function FileWorkspace({
     <FileViewer
       projectId={projectId}
       projectKind={projectKind}
-      projectFramework={projectFramework}
       file={file}
       gitContextAssetPaths={gitContextAssetPaths}
       gitContextCaseInsensitivePaths={
@@ -2977,8 +2983,6 @@ export function FileWorkspace({
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
       onSvgSelectionPrompt={onSvgSelectionPrompt}
-      onDevelopmentPrompt={onDevelopmentPrompt}
-      onDevelopmentError={onDevelopmentError}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}

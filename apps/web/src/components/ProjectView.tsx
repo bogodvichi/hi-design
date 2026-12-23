@@ -224,7 +224,11 @@ import { filterImplicitProducedFiles } from '../produced-files';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
-import { isCompiledOutputHtmlPath, isProjectHtmlFile } from './project-file-html';
+import {
+  isCompiledOutputHtmlPath,
+  isHiddenSourceHtmlPath,
+  isProjectHtmlFile,
+} from './project-file-html';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
   workspaceIdentityCacheKey,
@@ -12204,7 +12208,11 @@ function filterProjectFilesByMinMtime(
 
 export function selectPrimaryProjectFile(files: ProjectFile[]): ProjectFile | null {
   const candidates = files
-    .filter((file) => !isProcessArtifactFile(file.name) && isProjectHtmlFile(file))
+    .filter(
+      (file) => !isProcessArtifactFile(file.name)
+        && !isHiddenSourceHtmlPath(file.name)
+        && isProjectHtmlFile(file),
+    )
     .map((file) => ({ file, rank: primaryProjectFileRank(file) }))
     .filter((candidate) => Number.isFinite(candidate.rank));
   if (candidates.length === 0) return null;

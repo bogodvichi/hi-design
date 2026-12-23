@@ -7,9 +7,16 @@ const COMPILED_OUTPUT_DIRECTORY_NAMES = new Set([
   '.output',
   'build',
   'dist',
+  'out',
   'output',
   'preview-dist',
 ]);
+
+const SOURCE_DIRECTORY_NAMES = new Set(['src', 'source']);
+
+function normalizedPathSegments(filePath: string): string[] {
+  return filePath.replace(/\\/gu, '/').split('/').filter(Boolean);
+}
 
 export function isProjectHtmlFile(file: ProjectFile): boolean {
   const mime = file.mime?.split(';', 1)[0]?.trim().toLowerCase();
@@ -19,12 +26,28 @@ export function isProjectHtmlFile(file: ProjectFile): boolean {
 
 export function isSourceProjectHtmlFile(file: ProjectFile): boolean {
   if (!isProjectHtmlFile(file)) return false;
-  const directoryPath = (file.path || file.name)
-    .replace(/\\/gu, '/')
-    .split('/')
-    .slice(0, -1);
+  const directoryPath = normalizedPathSegments(file.path || file.name).slice(0, -1);
   return !directoryPath.some(
     (directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()),
+  );
+}
+
+/**
+ * HTML under a `src` or `source` directory is source code, never a session
+ * preview card. Compiled output directories win over an ancestor with one of
+ * those names (`dist/src/page.html` is still a deliverable).
+ */
+export function isHiddenSourceHtmlPath(filePath: string | null | undefined): boolean {
+  if (!filePath) return false;
+  const segments = normalizedPathSegments(filePath);
+  if (segments.length < 2) return false;
+  if (!/\.(?:html?|xhtml)$/iu.test(segments[segments.length - 1]!)) return false;
+  const directories = segments.slice(0, -1);
+  if (directories.some(
+    (directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()),
+  )) return false;
+  return directories.some(
+    (directory) => SOURCE_DIRECTORY_NAMES.has(directory.toLowerCase()),
   );
 }
 

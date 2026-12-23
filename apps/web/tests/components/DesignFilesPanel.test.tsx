@@ -17,7 +17,6 @@ import {
   type DesignFilesNavState,
 } from "../../src/components/DesignFilesPanel";
 import { mergeGitContextFiles } from "../../src/components/design-files/gitContextFiles";
-import { setHtmlSourceSnapshot } from "../../src/components/html-source-snapshot-cache";
 import type {
   ProjectFile,
   ProjectFileKind,
@@ -927,144 +926,105 @@ describe("DesignFilesPanel selection", () => {
 describe("DesignFilesPanel page thumbnails", () => {
   afterEach(() => cleanup());
 
-  it("does not fetch or iframe large HTML files for the Design Files thumbnail", () => {
-    const fetchMock = vi.fn();
+  it.each([
+    ["small", 16 * 1024],
+    ["large", 2 * 1024 * 1024],
+  ])(
+    "directly URL-loads %s task HTML thumbnails without fetching their source",
+    (_label, size) => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(
+        JSON.stringify({ status: { "page.html": true } }),
+        { status: 200 },
+      ));
+      vi.stubGlobal("fetch", fetchMock);
+      const mtime = 1700000000000;
+      const { container } = renderPanel([
+        file({
+          name: "page.html",
+          kind: "html",
+          mime: "text/html",
+          size,
+          mtime,
+        }),
+      ]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]![0])).toBe(
+        "/api/projects/test-project/files/html-preview-status?files=page.html",
+      );
+      const iframe = container.querySelector<HTMLIFrameElement>(
+        ".df-card-thumb iframe",
+      );
+      expect(iframe).toBeTruthy();
+      expect(iframe?.getAttribute("src")).toBe(
+        `/api/projects/test-project/raw/page.html?v=${mtime}&odPreviewBridge=base`,
+      );
+      expect(iframe?.getAttribute("loading")).toBe("lazy");
+      expect(iframe?.getAttribute("sandbox")).toBe(
+        "allow-scripts allow-downloads",
+      );
+      expect(iframe?.getAttribute("srcdoc")).toBeNull();
+      expect(iframe?.style.width).toBe("1200px");
+      expect(iframe?.style.height).toBe("675px");
+      expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+    },
+  );
+
+  it("directly URL-loads a compiled output page thumbnail", () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(
+      JSON.stringify({ status: { "preview-dist/index.html": true } }),
+      { status: 200 },
+    ));
     vi.stubGlobal("fetch", fetchMock);
+    const mtime = 1700000000000;
     const { container } = renderPanel([
       file({
-        name: "large.html",
+        name: "preview-dist/index.html",
         kind: "html",
         mime: "text/html",
         size: 2 * 1024 * 1024,
+        mtime,
       }),
     ]);
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    // Over the inline cap the card thumb never URL-loads the iframe; it falls
-    // back to the glyph placeholder.
-    expect(container.querySelector(".df-card-thumb iframe")).toBeNull();
-    expect(container.querySelector(".df-preview-placeholder")?.textContent).toContain("⟨⟩");
-  });
-
-  it("builds small HTML thumbnails asynchronously without URL-loading the iframe first", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response("<!doctype html><html><body><main>Small</main></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const { container } = renderPanel([
-      file({
-        name: "small.html",
-        kind: "html",
-        mime: "text/html",
-        size: 16 * 1024,
-        mtime: 1700000000000,
-      }),
-    ]);
-
-    await waitFor(() => {
-      const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-      expect(iframe).toBeTruthy();
-      expect(iframe?.getAttribute("src")).toBeNull();
-      expect(iframe?.getAttribute("srcdoc") ?? iframe?.srcdoc ?? "").toContain("Small");
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/test-project/raw/small.html?v=1700000000000&odPreviewBridge=base",
-      expect.any(Object),
-    );
-  });
-
-  it("reuses an exact-version HTML thumbnail source across panel remounts", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response("<!doctype html><html><body><main>Cached</main></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const cachedFile = file({
-      name: "cached.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000000,
-    });
-
-    const first = renderPanel([cachedFile]);
-    await waitFor(() => {
-      expect(first.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    first.unmount();
-
-    const second = renderPanel([cachedFile]);
-    await waitFor(() => {
-      expect(second.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    second.unmount();
-
-    const changed = renderPanel([{ ...cachedFile, mtime: cachedFile.mtime + 1 }]);
-    await waitFor(() => {
-      expect(changed.container.querySelector(".df-card-thumb iframe")).toBeTruthy();
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("builds the current file thumbnail from the exact viewer source snapshot", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const currentFile = file({
-      name: "current.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000000,
-    });
-    setHtmlSourceSnapshot({
-      authorizationScopeKey: "local",
-      projectId: "test-project",
-      fileName: currentFile.name,
-      refreshKey: `${currentFile.mtime}:${currentFile.size}:7`,
-      source: "<!doctype html><html><body><main>Already loaded</main></body></html>",
-    });
-
-    const { container } = renderPanel([currentFile], { filesRefreshKey: 7 });
-
-    await waitFor(() => {
-      const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-      expect(iframe?.getAttribute("srcdoc") ?? iframe?.srcdoc ?? "")
-        .toContain("Already loaded");
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("mounts a cached HTML thumbnail with the desktop layout viewport on its first render", () => {
-    const cachedFile = file({
-      name: "deck.html",
-      kind: "html",
-      mime: "text/html",
-      size: 16 * 1024,
-      mtime: 1700000000001,
-    });
-    setHtmlSourceSnapshot({
-      authorizationScopeKey: "local",
-      projectId: "test-project",
-      fileName: cachedFile.name,
-      refreshKey: `${cachedFile.mtime}:${cachedFile.size}:8`,
-      source: "<!doctype html><html><body><main>Deck</main></body></html>",
-    });
-
-    const { container } = renderPanel([cachedFile], { filesRefreshKey: 8 });
-    const iframe = container.querySelector<HTMLIFrameElement>(".df-card-thumb iframe");
-
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/files/html-preview-status");
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      ".df-card-thumb iframe",
+    );
     expect(iframe).toBeTruthy();
-    expect(iframe?.style.width).toBe("1200px");
-    expect(iframe?.style.height).toBe("675px");
+    expect(iframe?.getAttribute("src")).toBe(
+      `/api/projects/test-project/raw/preview-dist/index.html?v=${mtime}&odPreviewBridge=base`,
+    );
+    expect(container.querySelector(".df-preview-placeholder")).toBeNull();
+  });
+
+  it("hides only pages the daemon classifies as not offline-previewable", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ status: { "broken.html": false, "ok.html": true } }),
+      { status: 200 },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPanel([
+      file({ name: "broken.html", kind: "html", mime: "text/html" }),
+      file({ name: "ok.html", kind: "html", mime: "text/html" }),
+    ]);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("design-file-row-broken.html")).toBeNull();
+    });
+    expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
+  });
+
+  it("keeps pages visible when the on-demand status request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 500 })));
+
+    renderPanel([file({ name: "page.html", kind: "html", mime: "text/html" })]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-page.html")).toBeTruthy();
+    });
   });
 });
 
@@ -1606,6 +1566,28 @@ describe("DesignFilesPanel artifact output directories", () => {
     clickTab("folders");
     expect(dirNames()).toEqual(["dist"]);
   });
+
+  it("hides src and source HTML pages while keeping compiled output pages with those directory names", () => {
+    renderPanel([
+      file({ name: "src/index.html" }),
+      file({ name: "source/index.html" }),
+      file({ name: "pages/src/detail.html" }),
+      file({ name: "dist/src/index.html" }),
+      file({ name: "preview-dist/source/detail.html" }),
+    ]);
+
+    expect(screen.queryByTestId("design-file-row-src/index.html")).toBeNull();
+    expect(screen.queryByTestId("design-file-row-source/index.html")).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-pages/src/detail.html"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("design-file-row-dist/src/index.html"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("design-file-row-preview-dist/source/detail.html"),
+    ).toBeTruthy();
+  });
 });
 
 describe("DesignFilesPanel Git runner pages", () => {
@@ -1636,13 +1618,13 @@ describe("DesignFilesPanel Git runner pages", () => {
   }
 
   function stubThumbnailFetch() {
-    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(null, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
 
   it("shows runner pages in the existing directory navigation with a Git badge", async () => {
-    stubThumbnailFetch();
+    const fetchMock = stubThumbnailFetch();
     const { container } = renderPanel(mergedFiles([]));
 
     await waitFor(() => {
@@ -1660,6 +1642,18 @@ describe("DesignFilesPanel Git runner pages", () => {
       Array.from(container.querySelectorAll('[data-source="git"] .df-card-name'))
         .map(element => element.textContent),
     ).toEqual(["about", "home"]);
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-source="git"] .df-card-thumb iframe',
+    );
+    expect(iframe).toBeTruthy();
+    expect(iframe?.getAttribute("src")).toContain(
+      "/api/projects/test-project/git-context/raw/docs/about.html?",
+    );
+    expect(iframe?.getAttribute("src")).toContain("odPreviewBridge=base");
+    expect(
+      fetchMock.mock.calls.some(call => String(call[0]).includes("/git-context/raw/")),
+    ).toBe(false);
   });
 
   it("keeps a task page at the same path and drops its runner twin", async () => {

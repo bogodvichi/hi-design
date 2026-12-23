@@ -120,6 +120,8 @@ export function ManualEditPanel({
   onRedo: () => void;
 }) {
   const t = useT();
+  // Kept in the prop contract while the source-sync notice is temporarily hidden.
+  void sourceSync;
   const [copied, setCopied] = useState<boolean | null>(null);
   useEffect(() => {
     if (copied === null) return;
@@ -253,6 +255,9 @@ export function ManualEditPanel({
           saveStyles(selectedTarget.id, patch, 'Style: ' + selectedTarget.label);
         }}>
         {(layers, configuration) => <section className={`manual-edit-modal cc-panel ${panelStyles.surface}`}>
+        {/* Temporarily hidden: editing a `preview-dist` deliverable should behave
+            like ordinary manual editing. Keep the notice implementation below
+            for restoring source-sync feedback later.
         {sourceSync ? (
           <div
             className={panelStyles.sourceSyncNotice}
@@ -285,7 +290,7 @@ export function ManualEditPanel({
               <span className={panelStyles.sourceSyncNoticeText}>{t('manualEdit.sourceSync.notice')}</span>
             )}
           </div>
-        ) : null}
+        ) : null} */}
         {configuration ?? <>
         <div className="manual-edit-titlebar">
           <span title={panelTitle}>{panelTitle}</span>

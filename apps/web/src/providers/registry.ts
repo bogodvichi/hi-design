@@ -3268,6 +3268,88 @@ export async function fetchProjectGitContextFiles(
   }
 }
 
+/**
+ * Static offline-preview classification for the HTML pages a folder is about
+ * to show. The daemon checks only the requested paths and caches the answer;
+ * a failed or old-daemon request returns no entries, which keeps pages
+ * visible.
+ */
+export async function fetchProjectHtmlPreviewStatus(
+  projectId: string,
+  files: readonly string[],
+  options?: {
+    signal?: AbortSignal;
+    workspaceContext?: WorkspaceCollabContext | null;
+  },
+): Promise<Record<string, boolean>> {
+  if (files.length === 0) return {};
+  try {
+    const status: Record<string, boolean> = {};
+    for (const batch of batchHtmlPreviewPaths(files)) {
+      const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
+      const resp = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}`,
+        {
+          signal: options?.signal,
+          cache: 'no-store',
+          ...(options?.workspaceContext
+            ? { headers: workspaceProjectHeaders(options.workspaceContext) }
+            : {}),
+        },
+      );
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as { status?: Record<string, boolean> };
+      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+    }
+    return status;
+  } catch {
+    return {};
+  }
+}
+
+/** Repository-context counterpart; repository pages never inherit output rules. */
+export async function fetchProjectGitContextHtmlPreviewStatus(
+  projectId: string,
+  files: readonly string[],
+  options?: {
+    signal?: AbortSignal;
+    workspaceContext?: WorkspaceCollabContext | null;
+  },
+): Promise<Record<string, boolean>> {
+  if (files.length === 0) return {};
+  try {
+    const status: Record<string, boolean> = {};
+    for (const batch of batchHtmlPreviewPaths(files)) {
+      const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
+      const resp = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/git-context/html-preview-status?${query}`,
+        {
+          signal: options?.signal,
+          cache: 'no-store',
+          ...(options?.workspaceContext
+            ? { headers: workspaceProjectHeaders(options.workspaceContext) }
+            : {}),
+        },
+      );
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as { status?: Record<string, boolean> };
+      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+    }
+    return status;
+  } catch {
+    return {};
+  }
+}
+
+/** Keep one status request inside common URL and header limits. */
+function batchHtmlPreviewPaths(files: readonly string[], batchSize = 50): string[][] {
+  const batches: string[][] = [];
+  for (let index = 0; index < files.length; index += batchSize) {
+    batches.push(files.slice(index, index + batchSize));
+  }
+  return batches;
+}
+
 /** Read one repository-context file with the revision a save must be based on. */
 export async function readProjectGitContextFile(
   projectId: string,

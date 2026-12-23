@@ -1216,26 +1216,6 @@ button.df-card-thumb:focus:not(:disabled) {
   width: 100%;
   box-sizing: border-box;
 }
-/* Glyph placeholder inside a card thumb (too-large or still-loading HTML):
-   reuse the preview-pane placeholder, sized down for the card box. */
-.df-card-thumb .df-preview-placeholder {
-  font-size: 30px;
-}
-
-/* Glyph fallback inside a card thumb when the page can't be inlined
-   (over the size cap, still fetching, or the fetch failed). */
-.df-preview-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-faint);
-  font-size: 38px;
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--bg-panel) 88%, var(--accent)) 0%, var(--bg-panel) 100%);
-}
-
 /* Row context menu */
 .df-row-popover {
   position: fixed;

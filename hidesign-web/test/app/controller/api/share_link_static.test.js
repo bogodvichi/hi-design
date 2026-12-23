@@ -124,7 +124,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert.strictEqual(instance.ctx.body.code, 0);
       assert.strictEqual(await fs.readFile(path.join(legacyRoot, 'pages/index.html'), 'utf8'), 'Earlier share snapshot');
 
-      const shell = await readShareShell(insertedRows);
+      const shell = (await readShareShell(insertedRows)).replace(/\r\n/g, '\n');
       assert(shell.includes('[data-preview-page-sidebar].expanded { width: 260px;'));
       assert(!shell.includes('/*PREVIEW_PAGE_SIDEBAR_STYLES*/'));
       assert(shell.includes('.od-tooltip-layer,\n[data-od-tooltip]::after {'));

@@ -17,6 +17,9 @@ const Controller = require('egg').Controller;
 
 const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const HTML_FILES_MARKER = 'var HTML_FILES = /*HTML_FILES_DATA*/';
+const COMMENTS_DATA_MARKER = 'var COMMENTS_DATA = /*COMMENTS_DATA*/';
+const shareBundleBuilds = new Map();
 
 // Static tree directory name used by generate(). The hash inputs must stay
 // identical so revoke() and re-share can locate the tree of a share_links row.
@@ -47,11 +50,208 @@ function shareBundleName(workspaceId, projectId, versionId) {
 function ok(data) { return { code: 0, msg: 'ok', data }; }
 function fail(error) { return { code: -1, msg: 'FAIL', error }; }
 
+function unicodeEscape(charCode) {
+  return '\\u' + charCode.toString(16).padStart(4, '0');
+}
+
+function scanEmbeddedJsonArray(html, startIndex) {
+  if (html[startIndex] !== '[') return null;
+
+  let depth = 0;
+  let inString = false;
+  let normalized = '';
+  for (let cursor = startIndex; cursor < html.length; cursor += 1) {
+    const character = html[cursor];
+    const charCode = html.charCodeAt(cursor);
+
+    if (inString) {
+      if (character === '"') {
+        inString = false;
+        normalized += character;
+        continue;
+      }
+      if (character === '\\') {
+        const next = html[cursor + 1];
+        if (next === undefined) return null;
+        const nextCode = html.charCodeAt(cursor + 1);
+        if (nextCode < 32 || nextCode === 127) {
+          normalized += '\\\\' + unicodeEscape(nextCode);
+          cursor += 1;
+        } else {
+          normalized += character + next;
+          cursor += 1;
+        }
+        continue;
+      }
+      normalized += charCode < 32 || charCode === 127 ? unicodeEscape(charCode) : character;
+      continue;
+    }
+
+    normalized += character;
+    if (character === '"') {
+      inString = true;
+    } else if (character === '[') {
+      depth += 1;
+    } else if (character === ']') {
+      depth -= 1;
+      if (depth === 0) return { normalized, end: cursor + 1 };
+      if (depth < 0) return null;
+    }
+  }
+  return null;
+}
+
+function parseScannedArray(scanned) {
+  if (!scanned) return null;
+  try {
+    return { value: JSON.parse(scanned.normalized), end: scanned.end };
+  } catch (_err) {
+    return null;
+  }
+}
+
+function replaceLegacyPattern(value, pattern, replacement, remaining) {
+  if (!pattern || value.indexOf(pattern) < 0) {
+    return { value, remaining };
+  }
+  const parts = [];
+  let cursor = 0;
+  let found = value.indexOf(pattern, cursor);
+  while (found >= 0) {
+    if (remaining <= 0) return null;
+    parts.push(value.slice(cursor, found), replacement);
+    remaining -= 1;
+    cursor = found + pattern.length;
+    found = value.indexOf(pattern, cursor);
+  }
+  parts.push(value.slice(cursor));
+  return { value: parts.join(''), remaining };
+}
+
+function findLegacySuffixRange(html, marker, startIndex) {
+  let anchors;
+  if (marker === HTML_FILES_MARKER) {
+    anchors = [ 'var PROJECT_ID = /*PROJECT_ID*/' ];
+  } else if (marker === COMMENTS_DATA_MARKER) {
+    anchors = [
+      'var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/',
+      'var MEMBER_AVATARS',
+    ];
+  } else {
+    return null;
+  }
+
+  for (const anchor of anchors) {
+    const anchorIndex = html.lastIndexOf(anchor);
+    if (anchorIndex <= startIndex) continue;
+    const closeIndex = html.lastIndexOf('];', anchorIndex);
+    if (closeIndex < startIndex || anchorIndex - closeIndex > 2048) continue;
+    return {
+      payloadEnd: closeIndex + 1,
+      suffix: html.slice(closeIndex + 1),
+    };
+  }
+  return null;
+}
+
+// Older servers passed the serialized preview payload through a string
+// replacement. Dollar-patterns such as `$``, `$&`, and `$'` were expanded
+// into the outer template around the embedded JSON. Restore those expansions
+// when the direct parse fails; callers still prefer the manifest for exact
+// file bytes.
+function repairLegacyReplacementShell(html, markerIndex, marker, startIndex) {
+  const placeholderOffset = marker.lastIndexOf('/*');
+  if (placeholderOffset < 0) return null;
+  const legacyPrefix = html.slice(0, markerIndex + placeholderOffset);
+  if (!legacyPrefix) return null;
+
+  const suffixRange = findLegacySuffixRange(html, marker, startIndex);
+  const payloadEnd = suffixRange ? suffixRange.payloadEnd : html.length;
+  let payload = html.slice(startIndex, payloadEnd);
+  let remaining = 1024;
+
+  if (suffixRange && suffixRange.suffix.length > 1) {
+    const suffixRestored = replaceLegacyPattern(
+      payload, suffixRange.suffix, "$'", remaining
+    );
+    if (!suffixRestored) return null;
+    payload = suffixRestored.value;
+    remaining = suffixRestored.remaining;
+  }
+
+  const matched = marker.slice(placeholderOffset) + '[]';
+  const matchedRestored = replaceLegacyPattern(
+    payload, matched, '$&', remaining
+  );
+  if (!matchedRestored) return null;
+  payload = matchedRestored.value;
+  remaining = matchedRestored.remaining;
+
+  const prefixRestored = replaceLegacyPattern(
+    payload, legacyPrefix, '$`', remaining
+  );
+  if (!prefixRestored || prefixRestored.remaining === remaining) return null;
+  return html.slice(0, startIndex)
+    + prefixRestored.value
+    + html.slice(payloadEnd);
+}
+
+// Legacy share shells were produced by older clients and may contain raw
+// control characters inside JSON strings. Scan the array while respecting
+// quoted strings and escapes, then normalize only those illegal characters
+// before passing the value to JSON.parse.
+function readEmbeddedJsonArray(html, marker, fromIndex = 0, preferLast = false) {
+  if (typeof html !== 'string') return null;
+  const minimumIndex = Math.max(0, fromIndex);
+  const markerIndex = preferLast
+    ? html.lastIndexOf(marker)
+    : html.indexOf(marker, minimumIndex);
+  if (markerIndex < minimumIndex) return null;
+
+  let index = markerIndex + marker.length;
+  while (index < html.length && /\s/.test(html[index])) index += 1;
+  if (html.charCodeAt(index) === 0xfeff) index += 1;
+  if (html[index] !== '[') return null;
+
+  const direct = parseScannedArray(scanEmbeddedJsonArray(html, index));
+  if (direct) return direct;
+
+  const repairedHtml = repairLegacyReplacementShell(html, markerIndex, marker, index);
+  const repaired = parseScannedArray(repairedHtml
+    ? scanEmbeddedJsonArray(repairedHtml, index)
+    : null);
+  return repaired
+    ? { value: repaired.value, end: repaired.end, repaired: true }
+    : null;
+}
+
+function readPreviewComments(html, fromIndex = 0) {
+  const result = readEmbeddedJsonArray(html, COMMENTS_DATA_MARKER, fromIndex, true);
+  return result && Array.isArray(result.value) ? result.value : [];
+}
+
 function readPreviewData(html) {
-  const files = html.match(/var HTML_FILES = \/\*HTML_FILES_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*var PROJECT_ID/);
-  if (!files) return null;
-  const comments = html.match(/var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*(?:var MEMBER_AVATARS|\(function)/);
-  return { files: JSON.parse(files[1]), comments: comments ? JSON.parse(comments[1]) : [] };
+  const files = readEmbeddedJsonArray(html, HTML_FILES_MARKER);
+  if (!files || !Array.isArray(files.value)) return null;
+  const preview = {
+    files: files.value,
+    comments: readPreviewComments(html, files.repaired ? 0 : files.end),
+  };
+  if (files.repaired) preview.repaired = true;
+  return preview;
+}
+
+function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+async function readVerifiedBlob(digest) {
+  const data = await blobStore.readBlob(digest);
+  const actual = sha256Hex(data);
+  if (actual !== String(digest).toLowerCase()) {
+    throw new Error(`Blob digest mismatch for ${digest}`);
+  }
+  return data;
 }
 
 function scriptJson(value) {
@@ -212,9 +412,9 @@ class ShareLinkController extends Controller {
           }
           // The standalone HTML already embeds the runtime. Keep its bytes and
           // install it at the source page path so existing page URLs still work.
-          output = await blobStore.readBlob(prepared.digest);
+          output = await readVerifiedBlob(prepared.digest);
         } else {
-          const content = await blobStore.readBlob(entry.digest);
+          const content = await readVerifiedBlob(entry.digest);
           const type = /\.html?$/i.test(entry.path) ? 'html' : /\.css$/i.test(entry.path) ? 'css' : null;
           output = type
             ? rewriteShareMarkup(content.toString('utf8'), type, ref => resolve(ref, entry.path))
@@ -367,24 +567,87 @@ class ShareLinkController extends Controller {
   }
 
   _commentMemberIds(html) {
-    const match = html.match(
-      /var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[\s\S]*?\]);\s*(?:var MEMBER_AVATARS|\(function)/
-    );
-    if (!match) return [];
-    try {
-      const comments = JSON.parse(match[1]);
-      const memberIds = [];
-      for (const comment of comments) {
-        for (const memberId of [ comment.memberId, comment.authorMemberId ]) {
-          if (typeof memberId === 'string' && memberId.trim()) {
-            memberIds.push(memberId.trim());
-          }
+    const comments = readPreviewComments(html);
+    const memberIds = [];
+    for (const comment of comments) {
+      for (const memberId of [ comment.memberId, comment.authorMemberId ]) {
+        if (typeof memberId === 'string' && memberId.trim()) {
+          memberIds.push(memberId.trim());
         }
       }
-      return Array.from(new Set(memberIds));
-    } catch (_err) {
-      return [];
     }
+    return Array.from(new Set(memberIds));
+  }
+
+  async _manifestFallbackPreview(k, row) {
+    if (!row || !row.version_id || !row.project_id || !row.workspace_id) return null;
+    const version = await k('resource_versions')
+      .where({ id: row.version_id })
+      .first('manifest_digest');
+    if (!version || !version.manifest_digest) return null;
+
+    const manifest = JSON.parse(
+      (await readVerifiedBlob(version.manifest_digest)).toString('utf8')
+    );
+    const rawEntries = Array.isArray(manifest.entries) ? manifest.entries : [];
+    const versionBlobs = await k('resource_version_blobs')
+      .where({ version_id: row.version_id })
+      .select('digest');
+    const allowedDigests = new Set(versionBlobs.map(item => String(item.digest || '').toLowerCase()));
+    const entries = rawEntries.filter(entry => (
+      entry
+      && validManifestPath(entry.path)
+      && SHA256_PATTERN.test(String(entry.digest || ''))
+      && allowedDigests.has(String(entry.digest).toLowerCase())
+    ));
+    if (entries.length === 0) return null;
+
+    const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
+    const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
+    const htmlEntries = staticEntries.filter(entry => /\.html?$/i.test(entry.path));
+    if (htmlEntries.length === 0) return null;
+
+    const entryMap = new Map(entries.map(entry => [ entry.path, entry ]));
+    const bundle = shareBundleName(row.workspace_id, row.project_id, row.version_id);
+    if (!bundle) return null;
+    const bundleRoot = this._staticProjectRoot(bundle);
+    if (!(await pathExists(bundleRoot))) {
+      let build = shareBundleBuilds.get(bundle);
+      if (!build) {
+        build = this._rebuildStaticProject(bundle, staticEntries, entryMap)
+          .finally(() => {
+            if (shareBundleBuilds.get(bundle) === build) shareBundleBuilds.delete(bundle);
+          });
+        shareBundleBuilds.set(bundle, build);
+      }
+      await build;
+    }
+
+    return {
+      files: htmlEntries.map(entry => {
+        const name = path.basename(entry.path);
+        return {
+          name,
+          filePath: entry.path,
+          url: this._staticProjectUrl(bundle, entry.path),
+          home: /^(index|home|main|default)\.html?$/i.test(name),
+        };
+      }),
+    };
+  }
+
+  _appendShareToken(html, token) {
+    const encoded = encodeURIComponent(token);
+    return html.replace(
+      /(\/blobs\/[0-9a-f]{64})(?![0-9a-f])(\?[^"'`\s<>]*)?/gi,
+      (match, blobPath, query = '') => {
+        if (/(?:^|[?&])share_token=/i.test(query)) return match;
+        const suffix = query
+          ? `?share_token=${encoded}&${query.slice(1)}`
+          : `?share_token=${encoded}`;
+        return blobPath + suffix;
+      }
+    );
   }
 
   async _memberAvatarMap(k, workspaceId, memberIds) {
@@ -700,7 +963,52 @@ class ShareLinkController extends Controller {
         return;
       }
 
-      if (!(await blobStore.exists(row.html_digest))) {
+      let sourceHtml = '';
+      const htmlDigest = typeof row.html_digest === 'string'
+        ? row.html_digest.toLowerCase()
+        : '';
+      if (SHA256_PATTERN.test(htmlDigest)) {
+        try {
+          if (await blobStore.exists(htmlDigest)) {
+            sourceHtml = (await readVerifiedBlob(htmlDigest)).toString('utf-8');
+          }
+        } catch (blobError) {
+          ctx.logger.warn('[hdw] share-link snapshot read skipped:', blobError);
+        }
+      }
+
+      const preview = readPreviewData(sourceHtml);
+      const comments = preview ? preview.comments : readPreviewComments(sourceHtml);
+      const previewFiles = preview && Array.isArray(preview.files) ? preview.files : [];
+      let livePreview = null;
+      const usesInlineLegacyContent = previewFiles.some(file => (
+        file && typeof file.content === 'string'
+      ));
+      if (!preview || previewFiles.length === 0 || preview.repaired || usesInlineLegacyContent) {
+        try {
+          livePreview = await this._manifestFallbackPreview(k, row);
+        } catch (fallbackError) {
+          ctx.logger.warn('[hdw] share-link manifest fallback skipped:', fallbackError);
+        }
+      }
+      if ((!livePreview || livePreview.files.length === 0)
+        && previewFiles.length > 0) {
+        livePreview = preview;
+      }
+      if (livePreview && livePreview.files.length > 0) {
+        try {
+          sourceHtml = await this._livePreview({
+            files: livePreview.files,
+            comments,
+            title: row.display_name || '',
+          });
+        } catch (renderError) {
+          // A legacy shell is still a valid last-resort response. Never turn a
+          // compatibility issue into a 500 for an existing public share link.
+          ctx.logger.warn('[hdw] share-link live template render skipped:', renderError);
+        }
+      }
+      if (!sourceHtml) {
         ctx.set('Cache-Control', 'no-store');
         const location = await this._publishedPreviewLocation(token);
         if (location) {
@@ -712,12 +1020,7 @@ class ShareLinkController extends Controller {
         ctx.body = { error: 'not_found', message: 'Share content not found on disk' };
         return;
       }
-
-      const data = await blobStore.readBlob(row.html_digest);
-      let sourceHtml = data.toString('utf-8');
-      const preview = readPreviewData(sourceHtml);
-      if (preview) sourceHtml = await this._livePreview({ ...preview, title: row.display_name || '' });
-      sourceHtml = sourceHtml.replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
+      sourceHtml = this._appendShareToken(sourceHtml, token);
       const memberIds = this._commentMemberIds(sourceHtml);
       const avatars = await this._memberAvatarMap(k, row.workspace_id, memberIds);
       const html = this._injectMemberAvatars(sourceHtml, avatars);
@@ -858,3 +1161,4 @@ class ShareLinkController extends Controller {
 
 module.exports = ShareLinkController;
 module.exports.readPreviewData = readPreviewData;
+module.exports.readPreviewComments = readPreviewComments;

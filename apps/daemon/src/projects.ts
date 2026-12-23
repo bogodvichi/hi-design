@@ -13,6 +13,8 @@ import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, s
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
+import { classifyHtmlPreviewPath } from './artifacts/html-preview-status.js';
+import { isOfflinePreviewableHtml } from './artifacts/offline-preview.js';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
@@ -981,6 +983,32 @@ export async function copyPreparedApplicationBuilds(sourceDir, targetDir, source
   }
 }
 
+/**
+ * A share or generated link carries only pages a receiver can open offline:
+ * `src`/`source` pages are source code, and any other page still has to pass
+ * the static file:// check. Compiled output directories stay shareable even
+ * when they reference absolute paths. Checks run at share time only.
+ */
+async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new Set()) {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    const pathClass = classifyHtmlPreviewPath(entry.relPath);
+    if (!pathClass || pathClass === 'output') continue;
+    if (pathClass === 'source') {
+      entries.splice(index, 1);
+      continue;
+    }
+    // The share also carries a standalone offline copy of this page.
+    if (preparedPaths.has(entry.relPath)) continue;
+    const bytes = entry.content !== undefined
+      ? Buffer.from(entry.content)
+      : await readFile(await resolveSafeReal(source, entry.relPath)).catch(() => null);
+    if (bytes && !isOfflinePreviewableHtml(bytes.toString('utf8'))) {
+      entries.splice(index, 1);
+    }
+  }
+}
+
 /** Share source and its selected builds. Receivers acquire runtime resources
  * using their own authority, rather than receiving an author's resource grant. */
 export async function prepareProjectPublicationFiles(projectsRoot, projectId, metadata, scratchRoot, options?) {
@@ -1000,6 +1028,7 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
     source, entries.map(entry => entry.relPath), metadata, { sourceEntries: entries },
   );
   const previews = [];
+  const preparedPaths = new Set();
   if (preparesHtml) {
     const assets = new Map([...entries, ...runtimeEntries].map(entry => [entry.relPath, entry]));
     const runtimePaths = new Set(runtimeEntries.map(entry => entry.relPath));
@@ -1033,6 +1062,8 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
         });
         if (usesRuntime) {
           previews.push({ relPath: workspaceOverviewPreparedHtmlPath(entry.relPath), content: preview.html });
+          preparedPaths.add(entry.relPath);
+          preparedPaths.add(workspaceOverviewPreparedHtmlPath(entry.relPath));
         }
       } catch (error) {
         if (!(error instanceof StandaloneHtmlExportError)) throw error;
@@ -1044,7 +1075,9 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
   await mkdir(scratchRoot, { recursive: true });
   const dir = await mkdtemp(path.join(scratchRoot, 'publication-'));
   try {
-    for (const entry of [...entries, ...builds, ...previews]) {
+    const publishedEntries = [...entries, ...builds, ...previews];
+    await omitUnshareableHtmlEntries(source, publishedEntries, preparedPaths);
+    for (const entry of publishedEntries) {
       const target = path.join(dir, entry.relPath);
       await mkdir(path.dirname(target), { recursive: true });
       const content = entry.content ?? await readFile(entry.fullPath);
