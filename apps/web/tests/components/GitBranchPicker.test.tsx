@@ -215,9 +215,9 @@ describe('GitBranchPicker', () => {
     expect(screen.getByText('拉取更新 (pull)')).toBeTruthy();
 
     const hints = [
-      ['git-branch-commit-hint', '先拉取并解决冲突，再提交；提交不会隐式拉取远程更新'],
-      ['git-branch-pull-hint', '守护进程自动合并任务改动；剩余冲突由当前 Agent 直接解决，任务目录不新增仓库文件、不删除任务文件'],
-      ['git-branch-push-hint', '先拉取并解决冲突，再非强制推送；推送后再次拉取以刷新 runner'],
+      ['git-branch-commit-hint', '基于 git-object-cache 和任务工作树刷新上下文并提交，不通过 runner 提交代码；最终状态确定后平台会及时把仓库和任务目录的最新状态同步到运行目录'],
+      ['git-branch-pull-hint', '基于 git-object-cache 和任务工作树拉取并整合；冲突在任务目录解决，不通过 runner 提交代码，最终状态确定后平台会及时把仓库和任务目录的最新状态同步到运行目录'],
+      ['git-branch-push-hint', '推送任务工作树中已提交的最终状态，不通过 runner 提交或推送代码；禁止 force，最终状态确定后平台会及时把仓库和任务目录的最新状态同步到运行目录'],
     ] as const;
     for (const [testId, hint] of hints) {
       const help = screen.getByTestId(testId);

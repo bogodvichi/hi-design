@@ -9,11 +9,12 @@ import { expect, it, vi } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
   CompiledArtifactInputsChangedError, declareCompiledArtifactOutput, readCompiledArtifact,
-  readCompiledArtifactStatus, readRunBuildOutput,
+  previousBuildRecipe, readCompiledArtifactStatus, readRunBuildOutput,
   resolveCompiledArtifactStatus, resolveCompiledDelivery, syncCompiledArtifactOutputs, verifyCompiledArtifact,
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { createProjectArchiveStream } from '../../src/projects.js';
+import { registerTaskTempFiles } from '../../src/task-temp-files.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -167,6 +168,29 @@ it('invalidates delivery when an explicitly recorded hidden export config change
     const staleDelivery = await resolveCompiledDelivery(root, 'preview-dist/export.html');
     expect(staleDelivery?.build.status).toBe('ready');
     expect(staleDelivery?.buffer.toString()).toBe('<main>compiled</main>');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('ignores registered generated configs when checking whether a build recipe changed', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-recipe-temp-files-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/export.html'), '<main>compiled</main>');
+    await writeFile(path.join(root, 'export.config.js'), 'export default { mode: "preview" };');
+    await writeFile(path.join(root, 'real.config.js'), 'export default { mode: "source" };');
+    await registerTaskTempFiles(root, ['export.config.js']);
+    const build = await beginCompiledArtifact(root, 'c', { file: 'preview-dist/export.html', sourceFile: 'index.html' });
+    const recipe = {
+      cwd: '.', buildCommand: 'pnpm export', verifyCommand: 'pnpm verify',
+      configFiles: ['export.config.js', 'real.config.js'],
+    };
+    await completeCompiledArtifact(root, 'c', build.id, 'preview-dist/export.html', 'index.html', recipe);
+
+    await writeFile(path.join(root, 'export.config.js'), 'export default { mode: "changed preview" };');
+    expect((await previousBuildRecipe(root, 'c'))?.changed).toBe(false);
+    await writeFile(path.join(root, 'real.config.js'), 'export default { mode: "changed source" };');
+    expect((await previousBuildRecipe(root, 'c'))?.changed).toBe(true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -466,6 +490,72 @@ it('uses source mtime and ignores output-tree changes for ready builds', async (
     await rm(path.join(root, 'preview-dist/asset.js'));
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
+
+it('ignores every registered process file, including tracked source changes in a Git runner', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-runner-process-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  const service = createDeveloperToolsService();
+  try {
+    await execFileAsync('git', ['init', '--initial-branch=main', runner]);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.email', 'test@example.com']);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.name', 'Test']);
+    await writeFile(path.join(runner, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(runner, 'main.ts'), 'export const version = 1');
+    await execFileAsync('git', ['-C', runner, 'add', 'index.html', 'main.ts']);
+    await execFileAsync('git', ['-C', runner, 'commit', '-m', 'base']);
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+
+    const buildId = (await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runner)).build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const script = `
+      const fs = require('node:fs');
+      fs.writeFileSync('export.config.js', 'module.exports = { output: "preview-dist" };');
+      fs.mkdirSync('scripts', { recursive: true });
+      fs.writeFileSync('scripts/mock.cjs', 'module.exports = {};');
+    `;
+    await service.runLogged('conversation', root, {
+      command: process.execPath,
+      args: ['-e', script],
+      cwd: runner,
+      scope: { taskRoot: root, runtimeRoot: runner, logDirectory },
+      buildId,
+    }, runner);
+
+    expect(JSON.parse(await readFile(path.join(root, '.temp.task.files.json'), 'utf8'))).toEqual({
+      files: ['export.config.js', 'scripts/mock.cjs'],
+    });
+    expect((await service.completeBuild(
+      'conversation', root, 'preview-dist/index.html', buildId, 'index.html', undefined, runner,
+    )).build?.status).toBe('ready');
+
+    await writeFile(path.join(runner, 'export.config.js'), 'module.exports = { output: "preview-dist", updated: true };');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+
+    await writeFile(path.join(runner, 'unregistered.config.js'), 'module.exports = {};');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('stale');
+    await rm(path.join(runner, 'unregistered.config.js'));
+    const rebuiltId = (await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runner)).build!.id;
+    expect((await service.completeBuild(
+      'conversation', root, 'preview-dist/index.html', rebuiltId, 'index.html', undefined, runner,
+    )).build?.status).toBe('ready');
+
+    const manifestPath = path.join(root, '.temp.task.files.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { files: string[] };
+    manifest.files.push('main.ts');
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await writeFile(path.join(runner, 'main.ts'), 'export const version = 2');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+  } finally {
+    await service.shutdown();
+    await rm(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+}, 60_000);
 
 it('offers a recompilation when a service branch changes after its offline page was captured', async () => {
   const parent = await mkdtemp(path.join(tmpdir(), 'compiled-service-'));
