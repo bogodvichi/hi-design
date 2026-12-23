@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
+import { previewCommentSourceRevision } from '@open-design/contracts';
 import {
   applyManualEditPatch,
   prepareManualEditSource,
@@ -442,6 +443,21 @@ describe('manual edit source patches', () => {
     });
     expect(alternate.ok).toBe(true);
     expect(readBrandPayload(alternate.source).brand.logo.alternates[0]).toBe('logos/alternate-new.svg');
+  });
+
+  it('recognizes the original comment source only for presentation edits with an unchanged runtime', async () => {
+    const source = '<!doctype html>\n<html><head></head><body><main></main><script src="app.js"></script></body></html>';
+    const id = 'runtime:body > main:nth-of-type(1) > span:nth-of-type(1)';
+    const result = await prepareManualEditSource(source, { kind: 'set-text', id, value: 'Updated' });
+    expect(result.ok).toBe(true);
+    const original = previewCommentSourceRevision(source);
+    expect(previewCommentSourceRevision(result.source)).not.toBe(original);
+    expect(previewCommentSourceRevision(result.source, true)).toBe(original);
+    for (const changed of [
+      result.source.replace('app.js', 'another.js'),
+      result.source.replace('function applyAll() {', 'function applyAll() { run();'),
+      result.source.replace('"text":', '"links":'),
+    ]) expect(previewCommentSourceRevision(changed, true)).not.toBe(original);
   });
 
   it('persists dynamic brand-kit static copy through runtime overrides', () => {

@@ -960,7 +960,9 @@
             var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
             var servedRevision = commentSourceRevision(source);
             var sourceRevision = bundle?.sourceRevision || servedRevision;
-            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', sourceRevision);
+            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge
+              .replace('__OD_SHARE_SOURCE_REVISION__', bundle?.sourceRevision ? bundle.baseRevision || sourceRevision : commentSourceRevision(source, true))
+              .replace('__OD_SHARE_EDITED_REVISION__', sourceRevision);
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
           }

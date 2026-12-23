@@ -13,7 +13,7 @@ export const COMMENT_SOURCE_REVISION = previewCommentSourceRevision.toString();
 
 export function buildShareCommentSelection() {
   const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, {
-    shareReview: true, artifactSourceRevision: '__OD_SHARE_SOURCE_REVISION__',
+    shareReview: true, artifactSourceRevision: '__OD_SHARE_SOURCE_REVISION__', editedSourceRevision: '__OD_SHARE_EDITED_REVISION__',
   });
   return style + script;
 }

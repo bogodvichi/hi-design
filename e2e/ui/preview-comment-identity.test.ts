@@ -18,8 +18,10 @@ type Message = {
 
 // Use a new opaque origin and a JSON round trip. No saved DOM marker or browser
 // cache may identify the element. Only the test knows the expected business item.
-async function preview(page: Page, artifactSourceRevision = '100:abcd') {
-  const bridge = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { initialCommentMode: true, artifactSourceRevision });
+async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSourceRevision?: string) {
+  const bridge = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, {
+    initialCommentMode: true, artifactSourceRevision, ...(editedSourceRevision && { editedSourceRevision }),
+  });
   await page.setContent('<iframe sandbox="allow-scripts" width="900" height="600"></iframe>');
   const iframe = page.locator('iframe');
   const frame = page.frameLocator('iframe');
@@ -374,6 +376,27 @@ test('[P1] a static target and a live reading stay visible together across reloa
   await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
 });
 
+test('[P1] an observed editor copy change preserves the adjacent target but not a changed record', async ({ page }) => {
+  const markup = '<section><h2>Device 27</h2><div><strong class="probe">Location</strong><span>Office</span></div></section>';
+  const original = await preview(page);
+  await original.render(markup);
+  await original.frame.locator('main').evaluate(el => el.removeAttribute('id'));
+  const saved = await original.capture();
+  const edited = await preview(page, '100:abcd', '200:abcd');
+  await edited.render(markup, '<script id="od-manual-edit-runtime-overrides" type="application/json">'
+    + '{"text":{"runtime:body > main:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)":"Office West"}}</script>');
+  await edited.frame.locator('main').evaluate(el => {
+    el.removeAttribute('id');
+    el.querySelector('span')!.textContent = 'Office West';
+  });
+  const watch = () => edited.watch([{ ...saved, id: 'one' }]);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await edited.verify(saved, true);
+  await edited.frame.locator('h2').evaluate(el => { el.textContent = 'Device 28'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  expect((await edited.focus(saved, false, true)).locationKind).not.toBe('exact');
+});
+
 test('[P1] local ancestry rejects a reused target during passive and staged focus', async ({ page }) => {
   const ui = await preview(page);
   async function render(record: string, clock: string) {
@@ -415,6 +438,49 @@ test('[P1] local ancestry survives a renderer replacing nodes that receive marke
   await expect(ui.focus(saved, false, true)).resolves.toMatchObject({ locationKind: 'exact' });
 });
 
+test('[P1] locating a thread in another panel keeps independent points and hides the previous panel content', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<div id="report"><div class="sheet"><h1>Summary</h1>'
+    + '<section class="summary" data-od-id="path-1"><h2>Meter A</h2><span>Online</span><div class="probe" aria-hidden="true" data-od-id="path-2"></div></section>'
+    + '<section class="reports" data-od-id="path-3"><h2>Reports</h2><div><button aria-pressed="true">Daily</button><button aria-pressed="false">Monthly</button></div>'
+    + '<strong>Daily total</strong><table></table></section><hr><footer>Archive</footer></div></div>',
+    `<style>.sheet{width:650px;height:400px}section{width:450px;height:120px;position:relative;isolation:isolate}
+      .probe{position:absolute;right:0;bottom:0;z-index:-1}</style>
+    <script>for (const button of document.querySelectorAll('button')) button.onclick = () => {
+      for (const item of document.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+      document.querySelector('strong').textContent = button.textContent + ' total';
+    }</script>`,
+  );
+  await render();
+  const gap = await ui.capture('.sheet', { x: 600, y: 90 });
+  const decoration = await ui.capture();
+  const daily = await ui.capture('.reports', { x: 370, y: 100 });
+  await ui.frame.getByText('Monthly', { exact: true }).click();
+  const thread = await ui.capture('strong');
+  await ui.frame.getByText('Daily', { exact: true }).click();
+  const summary = await ui.capture('.summary', { x: 320, y: 58 });
+  const other = [gap, decoration, daily, summary].map((item, i) => ({ ...item, id: String(i) }));
+  expect(other.map(c => c.position.replay?.kind)).toEqual(['point', 'point', 'point', 'point']);
+  await render();
+  await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await expect(ui.focus(thread, false, false, true)).resolves.toMatchObject({ locationKind: 'exact' });
+  await expect(ui.frame.getByText('Monthly total')).toBeVisible();
+  await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['2'] });
+  for (const point of [gap, decoration, summary]) {
+    await expect(ui.focus(point, false, true)).resolves.toMatchObject({ locationKind: 'exact', hoverPoint: point.hoverPoint });
+    await expect(ui.frame.getByText('Monthly total')).toBeVisible();
+    await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['2'] });
+  }
+  const active = ui.frame.locator('[aria-pressed="true"]');
+  await active.evaluate(el => el.setAttribute('aria-controls', 'report'));
+  await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['0', '1', '2', '3'] });
+  await active.evaluate(el => el.removeAttribute('aria-controls'));
+  await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['2'] });
+  await ui.frame.locator('.summary h2').evaluate(el => { el.textContent = 'Meter B'; });
+  await expect(ui.watch(other)).resolves.toMatchObject({ hiddenCommentIds: ['0', '1', '2', '3'] });
+});
+
 test('[P1] a blank layout point survives changing readings but not an overlay or another region', async ({ page }) => {
   const ui = await preview(page);
   const render = (heading = 'Overview') => ui.render(
@@ -447,6 +513,8 @@ test('[P1] a revised page preserves a live layout pin across title, copy and siz
   const detail = (title: string, caption: string, width: number) =>
     `<div id="root" style="width:${width}px"><div class="probe" style="width:100%;height:280px">
       <h1 style="margin:0">${title}</h1><section><h2>Meter 47</h2><span>45.00 kW</span></section>
+      <article><div role="radiogroup"><button role="radio" aria-checked="true">Chart</button>
+        <button role="radio" aria-checked="false">List</button></div></article>
       <footer>${caption}</footer></div></div>`;
   const original = await preview(page);
   await original.render(detail('Energy', 'Last hour', 500));
@@ -466,6 +534,11 @@ test('[P1] a revised page preserves a live layout pin across title, copy and siz
   await expect(current.focus(saved, false, false, true)).resolves.toMatchObject({ locationKind: 'exact', hoverPoint: point });
   await update('48.03 kW');
   await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await current.frame.locator('article button').evaluateAll(buttons => {
+    buttons.forEach((button, i) => button.setAttribute('aria-checked', String(i === 1)));
+  });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [], targets: [{ commentId: 'one', hoverPoint: point }] });
+  await expect(current.focus(saved, false, true)).resolves.toMatchObject({ locationKind: 'exact', hoverPoint: point });
   await current.frame.locator('h2').evaluate(el => { el.textContent = 'Meter 48'; });
   await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
   await expect(current.focus(saved, true)).resolves.toMatchObject({ hidden: true });
@@ -591,11 +664,16 @@ test('[P1] an older decorative background hit on the app wrapper verifies the lo
   expect(saved.position.replay?.hit).toBeDefined();
   await render('39.55');
   expect(await ui.focus(saved, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
+  // A visible pin must also pass the mounted-frame check. A miss here
+  // replaces the preview and loses the live readings for neighboring pins.
+  expect(await ui.focus(saved, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
   expect(await ui.focus(saved, false, false, true)).toMatchObject({ locationKind: 'exact', hoverPoint: saved.hoverPoint });
   await ui.frame.locator('.probe').evaluate(el => { el.onclick = () => {}; });
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
   await render('39.55', 'B2-087');
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
 });
 
 test('[P1] a Vue 2 static header retains its blank point across a component update and cold load', async ({ page }) => {
@@ -1036,21 +1114,26 @@ test('[P1] a failed shortcut retries the recorded route in a clean preview and i
     const response = ui.receive('od:comment-focus-result');
     const focus = lifecycle.focus!;
     await ui.iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'), {
-      ...saved, type: 'od:comment-focus', commentId: saved.id, staged: true, homeOnly: focus.homeOnly,
+      ...saved, type: 'od:comment-focus', commentId: saved.id, staged: !focus.mountedOnly, homeOnly: focus.homeOnly,
+      mountedOnly: focus.mountedOnly,
       requestId: focus.id, replayAttempt: focus.replayAttempt,
     });
     return response;
   }
   try {
     lifecycle.start(saved);
+    expect(lifecycle.focus?.mountedOnly).toBe(true);
+    const probe = await attempt();
+    expect(probe.locationKind).not.toBe('exact');
+    expect(lifecycle.result('1', saved.id, probe, false)).toBe(false);
     const first = await attempt();
     expect(first.locationKind).not.toBe('exact');
-    expect(lifecycle.result('1', saved.id, first, false)).toBe(false);
-    expect(lifecycle.focus?.id).toBe('2');
-    expect(lifecycle.result('1', saved.id, first, false)).toBe(false);
+    expect(lifecycle.result('2', saved.id, first, false)).toBe(false);
+    expect(lifecycle.focus?.id).toBe('3');
+    expect(lifecycle.result('2', saved.id, first, false)).toBe(false);
     const second = await attempt();
     expect(second.locationKind).toBe('exact');
-    expect(lifecycle.result('2', saved.id, second, true)).toBe(true);
+    expect(lifecycle.result('3', saved.id, second, true)).toBe(true);
     await expect(ui.frame.getByText('Report')).toBeVisible();
   } finally { lifecycle.reset(); }
 });
@@ -1485,12 +1568,18 @@ for (const target of ['subtitle', 'row', 'menu'] as const) {
         </style>`);
       });
       let staged = false;
+      let serial = 0;
       const lifecycle = createCommentPreviewLifecycle({
-        requestId: () => 'cold', canReplay: () => true, abort() {}, timedOut() {},
+        requestId: () => 'cold-' + ++serial, canReplay: () => true, abort() {}, timedOut() {},
         render(state) { staged = state.pending === state.focus?.id; },
       });
       lifecycle.start({ id: 'one', position });
       try {
+        if (lifecycle.focus?.mountedOnly) {
+          const probe = await ui.focus({ ...saved, position }, false, true);
+          expect(probe.locationKind).not.toBe('exact');
+          lifecycle.result(lifecycle.focus.id, 'one', probe, false);
+        }
         const response = ui.receive('od:comment-focus-result');
         const { id, homeOnly } = lifecycle.focus!;
         await ui.iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'), {
