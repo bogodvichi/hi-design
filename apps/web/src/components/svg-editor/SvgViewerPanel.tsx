@@ -8,6 +8,7 @@ import { fetchProjectFileText, projectFileUrl, writeProjectTextFileDetailed } fr
 import type { ProjectFile } from '../../types';
 import { RemixIcon } from '../RemixIcon';
 import { Modal } from '../Modal';
+import { ImagePreview } from '../ImagePreview';
 import toolbar from '../FileViewerToolbar.module.css';
 import type { LayerTransition } from './layer-actions';
 import type { Bounds } from './selection-geometry';
@@ -312,8 +313,8 @@ export function SvgViewerPanel({
       {(error === 'conflict' || error === 'loadFailed') && <button type="button" onClick={refresh}>{t('svgEditor.reload')}</button>}
     </div>}
     {session && sessionError && <div className={styles.error} role="alert">{t('svgEditor.maskFailed')}</div>}
-    <div className={'viewer-body ' + (visibleMode === 'preview' ? 'image-body' : styles.body)}>
-      {visibleMode === 'preview' ? (invalid && dirty ? null : <img alt={name} src={preview ?? url} />)
+    <div className={visibleMode === 'preview' ? 'viewer-body' : 'viewer-body ' + styles.body}>
+      {visibleMode === 'preview' ? (invalid && dirty ? null : <ImagePreview name={name} src={preview ?? url}/>)
         : loadNeeded || value === null ? (error ? null : loading)
         : visibleMode === 'source' ? <textarea className="viewer-source" aria-label={t('svgEditor.source')}
           spellCheck={false} readOnly={!editable} value={source()} onChange={event => change(event.target.value, 'source')} />

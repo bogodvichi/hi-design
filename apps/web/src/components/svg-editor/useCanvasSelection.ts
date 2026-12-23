@@ -3,6 +3,8 @@ import { Matrix } from '@svgdotjs/svg.js';
 import { pickLayer, type LayerPick } from './layer-actions';
 import { applyPatch, preparePatch, type LayerPatch, type PatchLayers } from './svg-patches';
 import { appliedScale } from './shape-resize';
+import { composedParts, decompose, formatTransform, linearMatrix, parseTransform, replaceLinear, type Linear, type TransformKey } from './affine';
+import { bakeAsPath, bakeTransform } from './bake-transform';
 import { resizePlan, type ResizeChange } from './resize-plan';
 import type { LayerState } from './svg-layers';
 import type { Point } from './svg-document';
@@ -11,7 +13,8 @@ import { intersectsCanvas, pageBounds } from './canvas-layout';
 import { maskInfo, maskOwner, visibleBounds } from './svg-masks';
 import { readoutPosition, type Axes } from './drawing-aids';
 import {
-  angleOf, boundsOf, boxFrom, enclosed, geometryDelta, gestureMatrix, layoutOffsets, localTransform,
+  angleOf, boundsOf, boxFrom, enclosed, frameAxes, geometryDelta, gestureMatrix, gripScale, layoutOffsets, localTransform,
+  pivotOffset, pivotSpace,
   frameGeometry, mapPoint, measuredSize, toScreen, type Bounds, type GeometryKey, type Layout, type TransformMode,
 } from './selection-geometry';
 
@@ -20,6 +23,7 @@ type Target = { index: number; node: SVGGraphicsElement; parent: Matrix; initial
 type Press = { start: Point; hits: number[]; additive: boolean };
 type Drag = Press & { id: number; capture: HTMLDivElement } & (
   | { mode: 'marquee' }
+  | { mode: 'pivot'; space: Matrix; startPivot: Point }
   | { mode: TransformMode; targets: Target[]; bounds: Bounds; turn?: Matrix; index?: ReturnType<typeof collectGuides> }
 );
 interface Options {
@@ -48,14 +52,23 @@ function readTarget(index: number, node: SVGGraphicsElement, state?: LayerState)
   return { index, node, parent: new Matrix(matrix), initial: node.getAttribute('transform') ?? '' };
 }
 
-function changes(targets: Target[], delta: (i: number) => Matrix, preview = false) {
+function changes(targets: Target[], delta: (i: number) => Matrix, preview = false, reflection?: Matrix) {
   const updates: ResizeChange[] = [];
   targets.forEach(({ index, parent, initial, resize }, i) => {
     const change = delta(i);
     if (resize) {
-      for (const attr of resize(change, preview)) updates.push(attr);
+      // V writes positive sizes to geometry. Keep the reflection on the root
+      // so children, mask definitions and strokes share the same mirror.
+      const edits = resize(reflection ? reflection.multiply(change) : change, preview);
+      if (reflection) {
+        const root = edits.find(edit => edit.index === index && edit.key === 'transform');
+        const value = localTransform(reflection, parent, root?.value ?? initial, true);
+        if (root) root.value = value;
+        else edits.push({ index, key: 'transform', value });
+      }
+      for (const attr of edits) updates.push(attr);
     } else {
-      const value = localTransform(change, parent, initial);
+      const value = localTransform(change, parent, initial, !!reflection);
       if (value !== initial) updates.push({ index, key: 'transform', value });
     }
   });
@@ -69,6 +82,10 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   const [snapping, setSnapping] = useState(true);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [keepRatio, setLockedRatio] = useState(false);
+  const [moreTransforms, setMoreTransforms] = useState(false);
+  const [pivot, setPivot] = useState<Point>();
+  const [pivotDraft, setPivotDraft] = useState<{ offset: Point; style: ReturnType<typeof readoutPosition> }>();
+  const pivotClick = useRef(false);
   const lockedRatio = scaling || keepRatio;
   const scaleStart = useRef<{ key: string; size: number }>();
   function resizeTargets(targets: Target[]) {
@@ -89,6 +106,7 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   const rotationOrigin = useRef<{ key: string; inverse?: Matrix }>();
   const [items, setItems] = useState<{
     rects: Bounds[]; visual: Bounds[]; targets: Target[]; root: Matrix; turn?: Matrix; reference: Matrix; baseSize?: number;
+    effective?: Linear; angle: number; orientation?: Linear;
   }>();
   const bounds = useMemo(() => items?.rects.length ? boundsOf(items.rects) : undefined, [items]);
   const editable = !disabled && !!items && items.targets.length === roots.length && roots.length > 0;
@@ -98,6 +116,7 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     const ctm = roots.length ? svg?.getScreenCTM() : undefined;
     if (!roots.length || !ctm || !(ctm.a * ctm.d - ctm.b * ctm.c)) {
       rotationOrigin.current = undefined;
+      setPivot(undefined);
       scaleStart.current = undefined;
       setItems(undefined);
       return;
@@ -108,12 +127,17 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     // first member was already rotated and the selection is resized on one axis.
     const key = roots.join(',');
     if (rotationOrigin.current?.key !== key) {
+      setPivot(undefined);
       const invertible = reference.a * reference.d !== reference.b * reference.c;
       rotationOrigin.current = { key, inverse: roots.length > 1 && invertible ? reference.inverse() : undefined };
     }
     const origin = rotationOrigin.current.inverse;
-    const angle = roots.length === 1 ? angleOf(reference) : origin ? angleOf(reference.multiply(origin)) : 0;
-    const turn = Math.abs(angle) > .00001 ? new Matrix().rotate(angle) : undefined;
+    const effective = roots.length === 1 ? composedParts(nodes.current?.[roots[0]!], reference) : undefined;
+    const relative = origin && reference.multiply(origin);
+    const orientation = effective ?? (relative ? decompose(relative) : undefined);
+    const angle = orientation?.rotation ?? 0;
+    const basis = effective ? frameAxes(reference, effective) : new Matrix().rotate(angle);
+    const turn = basis.equals(new Matrix()) ? undefined : basis;
     const axes = turn?.inverse();
     const rects: Bounds[] = [], visual: Bounds[] = [], targets: Target[] = [];
     for (const index of roots) {
@@ -132,7 +156,7 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       const box = frameGeometry(boundsOf(rects), root.inverse().multiply(turn ?? new Matrix()));
       scaleStart.current = { key, size: measuredSize(Math.max(box.width, box.height)) };
     }
-    setItems({ rects, visual, targets, root, turn, reference, baseSize: scaleStart.current?.size });
+    setItems({ rects, visual, targets, root, turn, reference, effective, angle, orientation, baseSize: scaleStart.current?.size });
   }, [roots, stateFor, page, nodes, frame, scaling]);
 
   const frameMapping = useMemo(() => preview && items?.turn ? preview.multiply(items.turn) : preview ?? items?.turn,
@@ -140,23 +164,58 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   const geometry = useMemo(() => {
     if (!bounds || !items) return;
     const inverse = items.root.inverse();
-    return frameGeometry(bounds, frameMapping ? inverse.multiply(frameMapping) : inverse);
-  }, [bounds, items, frameMapping]);
+    const box = frameGeometry(bounds, frameMapping ? inverse.multiply(frameMapping) : inverse);
+    // A vertical shear tilts the top edge without changing authored rotation.
+    const rotation = items.angle + (gesture?.mode === 'rotate' ? angleOf(gesture.delta) : 0);
+    return { ...box, rotation: (rotation + 540) % 360 - 180 };
+  }, [bounds, items, frameMapping, gesture]);
+
+  const space = pivot && bounds && items && pivotSpace(bounds, items.turn, items.orientation, Math.hypot(items.root.a, items.root.b));
+  const pivotPoint = space && pivot && mapPoint(pivotDraft?.offset ?? pivot, space);
+  const canvasPivot = pivotPoint && items && mapPoint(pivotPoint, items.root.inverse());
 
   const scale = useMemo(() => {
-    if (!items || items.targets.length !== 1) return;
-    const m = gesture?.patch.some(edit => edit.key === 'transform' && edit.index === items.targets[0]!.index)
-      ? items.root.inverse().multiply(gesture.delta).multiply(items.root).multiply(items.reference)
-      : items.reference;
-    const x = Math.hypot(m.a, m.b), y = Math.hypot(m.c, m.d);
+    if (!items?.effective || items.targets.length !== 1) return;
+    let parts = items.effective;
+    if (gesture?.patch.some(edit => edit.key === 'transform' && edit.index === items.targets[0]!.index)) {
+      const matrix = items.root.inverse().multiply(gesture.delta).multiply(items.root).multiply(items.reference);
+      parts = decompose(matrix, geometry?.rotation) ?? parts;
+    }
+    const x = Math.abs(parts.sx), y = Math.abs(parts.sy);
     if (Math.abs(x - 1) > .00001 || Math.abs(y - 1) > .00001) return { x, y };
-  }, [items, gesture]);
+  }, [items, gesture, geometry]);
+
+  const layer = useMemo(() => {
+    const target = items?.targets[0];
+    if (!items || !target || roots.length !== 1 || scaling) return;
+    const { node, initial, parent, index } = target;
+    const parsed = parseTransform(initial);
+    if (!parsed || node.hasAttribute('transform-origin') || node.style.transformOrigin ||
+        node.querySelector(':scope > animateTransform, :scope > animateMotion')) return;
+    // A stylesheet may override the attribute. Never expose stale values as
+    // editable fields in that case.
+    const own = parent.inverse().multiply(items.root).multiply(items.reference);
+    const expected = parsed.matrix.toArray();
+    if (!own.toArray().every((v, i) => Math.abs(v - expected[i]!) <= 1e-5 * Math.max(1, Math.abs(v)))) return;
+    const inherited = items.root.inverse().multiply(parent);
+    const parentParts = composedParts(node.parentElement, inherited);
+    const hasParent = !inherited.equals(new Matrix());
+    return { ...parsed, parent: hasParent ? parentParts : undefined, inherited, index, initial, node };
+  }, [items, roots, scaling]);
+
+  const bake = useMemo(() => {
+    if (!moreTransforms || !layer?.initial) return;
+    const edits = bakeTransform(layer.node, layer.index, layerIndices.current!);
+    if (edits) return { edits };
+    const convert = bakeAsPath(layer.node);
+    if (convert) return { convert };
+  }, [layer, layerIndices, moreTransforms]);
 
   const scaleEdits = useMemo(() => {
     const target = items?.targets[0];
-    if (scaling || !target || roots.length !== 1 || !scale || gesture) return;
+    if (moreTransforms || !layer || !target || !scale || gesture) return;
     return appliedScale(target.node)?.map(edit => ({ index: target.index, ...edit }));
-  }, [items, roots, scale, gesture, scaling]);
+  }, [items, layer, scale, gesture, moreTransforms]);
   const applyScale = editable && scaleEdits ? () => {
     onPatch(scaleEdits, '', { before: picked.indices, after: picked.indices });
   } : undefined;
@@ -169,6 +228,7 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     rollback.current = undefined;
     setGuides([]);
     setMarquee(undefined);
+    setPivotDraft(undefined);
     setPreview(undefined);
     if (active.capture.hasPointerCapture(active.id)) active.capture.releasePointerCapture(active.id);
     return true;
@@ -199,8 +259,9 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   function begin(event: PointerEvent<HTMLDivElement>, hits: number[]) {
     if (!enabled || disabled || event.button !== 0 || !frame.current || !viewport.current || drag.current) return;
     click.current = undefined;
+    pivotClick.current = false;
     const start = point(event);
-    const mode = (event.target as Element).closest<SVGElement>('[data-selection-grip]')?.dataset.selectionGrip as TransformMode | undefined;
+    const mode = (event.target as Element).closest<SVGElement>('[data-selection-grip]')?.dataset.selectionGrip as TransformMode | 'pivot' | undefined;
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
     const hit = hits[0] ?? -1;
     const target = nodes.current?.[hit];
@@ -218,7 +279,10 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       hits.some(index => node.contains(nodes.current?.[index] ?? null)));
     if (mode || (selected && editable && !additive && !event.altKey)) {
       if (!editable || !bounds || !items) return;
-      drag.current = mode
+      if (mode === 'pivot') {
+        if (!space || !pivotPoint) return;
+        drag.current = { ...base, mode, space, startPivot: pivotPoint };
+      } else drag.current = mode
         ? { ...base, mode, bounds, turn: items.turn,
           targets: mode === 'rotate' || mode === 'move' ? items.targets : resizeTargets(items.targets) }
         : { ...base, mode: 'move', bounds: boundsOf(items.visual), targets: items.targets };
@@ -245,6 +309,11 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
   }
 
   function selectOnClick(event: MouseEvent) {
+    if (pivotClick.current) {
+      pivotClick.current = false;
+      if (event.detail === 2) setPivot({ x: 0, y: 0 });
+      return;
+    }
     const press = click.current;
     if (!press) return;
     click.current = undefined;
@@ -286,16 +355,48 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     setPicked({ indices: result, anchor: result.at(-1) ?? -1 });
   }
 
-  function commit(targets: Target[], delta: (i: number) => Matrix, group?: string) {
-    const updates = changes(targets, delta);
+  function commit(targets: Target[], delta: (i: number) => Matrix, group?: string, reflection?: Matrix) {
+    const updates = changes(targets, delta, false, reflection);
     if (updates.length) onPatch(updates, group, { before: picked.indices, after: picked.indices });
   }
 
   function setGeometry(key: GeometryKey, value: number) {
     if (!editable || !items || !geometry || drag.current) return;
     const amount = key === 'rotation' ? value - geometry.rotation : value;
-    const delta = toScreen(geometryDelta(geometry, key, amount, lockedRatio), items.root);
+    const delta = toScreen(geometryDelta(geometry, key, amount, lockedRatio, items.turn, canvasPivot), items.root);
     commit(key === 'width' || key === 'height' ? resizeTargets(items.targets) : items.targets, () => delta);
+  }
+
+  function setLayer(key: TransformKey | 'reset' | 'apply', value = 0) {
+    if (!editable || !geometry || !layer || drag.current || !Number.isFinite(value)) return;
+    const transition = { before: picked.indices, after: picked.indices };
+    const { matrix, parts, index, inherited } = layer;
+    if (key === 'apply') {
+      if (bake?.edits) onPatch(bake.edits, '', transition);
+      return;
+    }
+    if (key === 'reset') {
+      onPatch([{ index, key: 'transform', value: '' }], '', transition);
+      return;
+    }
+    if ((key === 'skewX' || key === 'skewY') && Math.abs(value) >= 90) return;
+    if ((key === 'sx' || key === 'sy') && value <= 0) return;
+    const next = { ...parts, [key]: key === 'sx' || key === 'sy' ? Math.sign(parts[key]) * value : value };
+    const anchor = key === 'rotation' && canvasPivot ? canvasPivot :
+      { x: geometry.left + geometry.width / 2, y: geometry.top + geometry.height / 2 };
+    const center = mapPoint(anchor, inherited.inverse());
+    const result = replaceLinear(matrix, linearMatrix(next), center);
+    if (!decompose(result)) return;
+    onPatch([{ index, key: 'transform', value: formatTransform(result, next.rotation) }], '', transition);
+  }
+
+  function flip(horizontal: boolean) {
+    if (!editable || !items || !geometry || drag.current) return;
+    const cx = geometry.left + geometry.width / 2, cy = geometry.top + geometry.height / 2;
+    const basis = new Matrix().translate(cx, cy).multiply(items.turn ?? new Matrix());
+    const reflection = new Matrix(horizontal ? -1 : 1, 0, 0, horizontal ? 1 : -1, 0, 0);
+    const delta = toScreen(toScreen(reflection, basis), items.root);
+    commit(items.targets, () => delta);
   }
 
   function nudge(x: number, y: number) {
@@ -318,6 +419,15 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       setMarquee(undefined);
       setPreview(undefined);
     }
+    if (active.mode === 'pivot') {
+      const next = moved ? pivotOffset({
+        x: active.startPivot.x + end.x - active.start.x, y: active.startPivot.y + end.y - active.start.y,
+      }, active.space, !event.altKey) : undefined;
+      setPivotDraft(done || !next ? undefined : { offset: next, style: readoutPosition(event, viewport.current!.getBoundingClientRect()) });
+      pivotClick.current = done && !moved;
+      if (done && next) setPivot(next);
+      return;
+    }
     if (!moved) {
       setPreview(undefined);
       setMarquee(undefined);
@@ -339,11 +449,14 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
       end.y = active.start.y + snapped.delta.y;
       if (!done) setGuides(snapped.guides);
     } else if (guides.length) setGuides([]);
-    const delta = gestureMatrix(active.mode, active.bounds, active.start, end, event.shiftKey, lockedRatio, active.turn);
-    if (done) commit(active.targets, () => delta);
+    const { delta, reflection } = active.mode === 'rotate' || active.mode === 'move'
+      ? { delta: gestureMatrix(active.mode, active.bounds, active.start, end, event.shiftKey, lockedRatio, active.turn, pivotPoint, items?.angle),
+          reflection: undefined }
+      : gripScale(active.mode, active.bounds, { x: end.x - active.start.x, y: end.y - active.start.y }, lockedRatio, active.turn);
+    if (done) commit(active.targets, () => delta, undefined, reflection);
     else {
       const style = readoutPosition(event, event.currentTarget.getBoundingClientRect());
-      const edits = changes(active.targets, () => delta, true);
+      const edits = changes(active.targets, () => delta, true, reflection);
       const patch = edits.some(edit => edit.key === 'stroke-width') ? preparePatch(doc, edits) : edits;
       const layers = nodes.current!;
       const inverse = applyPatch(layers, patch);
@@ -358,13 +471,16 @@ export function useCanvasSelection({ doc, frame, viewport, nodes, roots, picked,
     commit(items.targets, i => new Matrix().translate(offsets[i]!.x, offsets[i]!.y));
   }
 
-  const readout = gesture && geometry && {
+  const readout = pivotDraft && canvasPivot ? { style: pivotDraft.style, value: canvasPivot } : gesture && geometry && {
     style: gesture.style,
     value: gesture.mode === 'move' ? { x: geometry.left, y: geometry.top }
       : gesture.mode === 'rotate' ? { rotation: geometry.rotation } : { width: geometry.width, height: geometry.height },
   };
   return { bounds, frameMapping, rects: items?.rects, geometry, setGeometry, lockedRatio, setLockedRatio, nudge, snapping, setSnapping, guides,
-    editable, scale, baseSize: items?.baseSize, applyScale, previewPatch: gesture?.patch, preview, readout, marquee, begin, apply, cancel, events: {
+    pivot: preview && pivotPoint ? mapPoint(pivotPoint, preview) : pivotPoint,
+    togglePivot: enabled ? () => setPivot(pivot ? undefined : { x: 0, y: 0 }) : undefined,
+    editable, scale, baseSize: items?.baseSize, applyScale, layer, setLayer, flip, bake, moreTransforms, setMoreTransforms,
+    previewPatch: gesture?.patch, preview, readout, marquee, begin, apply, cancel, events: {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
       if (event.target === event.currentTarget || (event.target as Element).hasAttribute('data-artwork-space')) begin(event, []);
     },

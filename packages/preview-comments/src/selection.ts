@@ -1367,6 +1367,7 @@ function meaningfulDomFallbackTarget(el) {
     commentRowRegion, projectStablePreviewCommentMarkers } = ${COMMENT_MARKER_PROJECTION};
   var transientCommentMarkers = new WeakMap();
   var projectedArtifactAnchors = new Map();
+  var remountedAnchors = new WeakMap();
   var verifiedHomeAnchors = new Set();
   var artifactProjectionDirty = true;
   var draftArtifactAnchor = null;
@@ -2568,12 +2569,14 @@ function meaningfulDomFallbackTarget(el) {
     var nodes = objectCaptions(entry.name);
     return nodes.length === 1 ? nodes[0] : null;
   }
-  function unscopedContext(evidence){
+  function unscopedContext(evidence, nearest){
     if (evidence.owner || evidence.scope || evidence.display || evidence.row || evidence.view?.choices) return;
-    return legacyObjectReferences.get(evidence)?.findLast(function(item){
+    var chain = legacyObjectReferences.get(evidence);
+    function independent(item){
       return item.identity.text && item.identity.text !== evidence.target.text
         && evidence.target.selector.startsWith(item.identity.selector + ' > ');
-    })?.identity;
+    }
+    return (nearest ? chain?.find(independent) : chain?.findLast(independent))?.identity;
   }
   // Keep record numbers, field names and units. Only the clock and measured
   // values may vary within an otherwise identical local caption.
@@ -2606,27 +2609,28 @@ function meaningfulDomFallbackTarget(el) {
       // stronger ownership, a conflicting saved context rules out the hit.
       var outer = unscopedContext(evidence);
       if (!outer) return true;
-      var context = resolveCommentFingerprint(outer);
-      if (context?.contains(subject)) return true;
-      if (!subject || evidence.sourceRevision !== artifactSourceRevision) return false;
-      // Dynamic lists can change around a stable form control.
-      if (['input', 'textarea', 'select'].includes(evidence.target.tag)) {
-        return resolveCommentFingerprint(evidence.target) === subject;
-      }
-      // A live update outside the target's section changes the page fingerprint.
-      // Verify the entire local section, including its record caption.
-      var scope = scopeElement(outer);
-      if (!scope?.contains(subject) || !matchesAttributes(scope, outer)) return false;
+      if (!subject) return false;
+      var sameSource = evidence.sourceRevision === artifactSourceRevision;
+      // Preserve the record boundary when present. Otherwise use the closest
+      // saved ancestor with evidence independent of the target's own text.
       var region = subject.parentElement?.closest('section,article,[role="region"]');
       var selector = region && domSelectorFor(region);
       var local = region ? legacyObjectReferences.get(evidence).find(function(item){
         return item.identity.selector === selector;
-      })?.identity : outer;
-      if (!local?.text || local.text === evidence.target.text) return false;
-      var node = region || scope;
-      var text = commentTargetText(node);
-      return readingShape(local.text) === readingShape(text)
-        && resolveCommentFingerprint({ ...local, text:text }) === node;
+      })?.identity : unscopedContext(evidence, true);
+      if (sameSource && local?.text && local.text !== evidence.target.text) {
+        var node = region || scopeElement(local);
+        var scope = scopeElement(outer);
+        if (node?.contains(subject) && scope?.contains(node) && matchesAttributes(scope, outer)) {
+          var text = commentTargetText(node);
+          if (readingShape(local.text) === readingShape(text)
+            && resolveCommentFingerprint({ ...local, text:text }) === node) return true;
+        }
+      }
+      if (resolveCommentFingerprint(outer)?.contains(subject)) return true;
+      // Dynamic lists can change around a stable form control.
+      return sameSource && ['input', 'textarea', 'select'].includes(evidence.target.tag)
+        && resolveCommentFingerprint(evidence.target) === subject;
     }
     var caption = entry ? objectCaption(entry) : resolveCommentFingerprint(saved.caption);
     if (!caption || !commentElementRendered(caption)) return false;
@@ -4707,6 +4711,16 @@ function meaningfulDomFallbackTarget(el) {
       if (evidence.sourceMarked && !savedRuntimeAnchors.has(id)) continue;
       var previous = projectedArtifactAnchors.get(id);
       var element = findArtifactAnchor(evidence, page);
+      // Some renderers replace the node whenever a foreign attribute appears.
+      // After a repeated remount keep the verified binding in memory so the
+      // marker itself cannot restart rendering on every geometry sample.
+      if (element && previous && !element.hasAttribute('data-comment-anchor') && unscopedContext(evidence)) {
+        if (!previous.isConnected) remountedAnchors.set(element, id);
+        if (remountedAnchors.get(previous) === id && (!previous.isConnected || previous === element)) {
+          projectedArtifactAnchors.set(id, element);
+          continue;
+        }
+      }
       if (previous && previous !== element) {
         if (previous.getAttribute('data-comment-anchor') === id) previous.removeAttribute('data-comment-anchor');
         projectedArtifactAnchors.delete(id);
@@ -6357,9 +6371,12 @@ function meaningfulDomFallbackTarget(el) {
     if (!comment?.position) return null;
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
-      return observed.isConnected && (displayNode(observed).identity === comment.position.replay.target.identity
-        || liveLayoutTarget(comment.position) === observed)
-        ? displayHit(comment, observed) : null;
+      var plan = comment.position.replay;
+      if (!observed.isConnected) return null;
+      var verified = plan.sourceRevision !== artifactSourceRevision
+        ? displayTarget(plan, comment.position) === observed
+        : displayNode(observed).identity === plan.target.identity || liveLayoutTarget(comment.position) === observed;
+      return verified ? displayHit(comment, observed) : null;
     }
     var commentId = comment.commentId || comment.id;
     if (comment.position.replay && !comment.position.anchorId && (!focusedTicker || focusedTicker.id !== commentId)) return displayHit(comment);

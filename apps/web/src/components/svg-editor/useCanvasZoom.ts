@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { minimumZoom, zoomLabel } from '../canvas-zoom';
 import { createOverlayZoom } from './overlay-zoom';
 import type { Bounds } from './selection-geometry';
 
@@ -8,16 +9,26 @@ type ZoomPosition = { zoom: number; left: number; top: number };
 type Session = { position: ZoomPosition; startX: number; startY: number; originX: number; originY: number };
 const settleDelay = 140;
 
+export function zoomLimits(width: number, height: number, fit: number) {
+  // Keep fit reachable for oversized documents. Bound the rendered iframe
+  // for large artwork while retaining the old 8× fit range for tiny icons.
+  const min = minimumZoom(fit);
+  return { min, max: Math.max(8 * fit, Math.min(512, 32768 / Math.max(width, height))) };
+}
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
 // Accumulate every wheel sample in unrounded virtual scroll coordinates.
 // The point under each successive cursor stays fixed, even within one frame.
-export function zoomAt(current: ZoomPosition, delta: number, x: number, y: number, fitWidth: number, fitHeight: number): ZoomPosition {
-  const zoom = Math.max(.25, Math.min(8, current.zoom * Math.exp(-delta * .002)));
+export function zoomAt(current: ZoomPosition, delta: number, x: number, y: number, width: number, height: number,
+  limits: ReturnType<typeof zoomLimits>): ZoomPosition {
+  const zoom = clamp(current.zoom * Math.exp(-delta * .002), limits.min, limits.max);
   if (zoom === current.zoom) return current;
   const factor = zoom / current.zoom;
   return {
     zoom,
-    left: Math.max(0, Math.min(fitWidth * zoom, (current.left + x) * factor - x)),
-    top: Math.max(0, Math.min(fitHeight * zoom, (current.top + y) * factor - y)),
+    left: clamp((current.left + x) * factor - x, 0, width * zoom),
+    top: clamp((current.top + y) * factor - y, 0, height * zoom),
   };
 }
 
@@ -25,12 +36,13 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
   const viewport = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
   const [overlayZoom] = useState(createOverlayZoom);
-  const percentage = useRef<HTMLSpanElement>(null);
+  const percentage = useRef<HTMLInputElement>(null);
   const preview = useRef<(motion?: ZoomPreview) => void>();
   const [fit, setFit] = useState(1);
-  const [zoom, setZoom] = useState(1);
+  const [manual, setManual] = useState<number>();
   const destination = useRef<ZoomPosition>();
-  const scale = fit * zoom;
+  const { min, max } = zoomLimits(width, height, fit);
+  const scale = manual === undefined ? fit : clamp(manual, min, max);
 
   function center() {
     viewport.current!.scrollTo(width * scale / 2, height * scale / 2);
@@ -45,16 +57,16 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
     let animation = 0, timer = 0;
 
     function showScale(value: number) {
-      const text = percentage.current?.firstChild;
-      const label = Math.round(value * 100) + '%';
-      if (text && text.nodeValue !== label) text.nodeValue = label;
+      const input = percentage.current;
+      const label = zoomLabel(value);
+      if (input && input.value !== label) input.value = label;
     }
 
     function paint() {
       animation = 0;
       if (!session) return;
       const { position, startX, startY } = session;
-      const ratio = position.zoom / zoom;
+      const ratio = position.zoom / scale;
       // The output page can be inset from the sheet when the viewBox is cropped.
       const x = startX - position.left - left * scale * (ratio - 1);
       const y = startY - position.top - top * scale * (ratio - 1);
@@ -62,7 +74,7 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
       preview.current?.({ x, y, ratio });
       overlayZoom.set(ratio);
       sheet.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + ratio + ')';
-      showScale(position.zoom * fit);
+      showScale(position.zoom);
     }
 
     function clear() {
@@ -84,12 +96,12 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
       if (!session) return;
       const { position } = session;
       clear();
-      if (position.zoom === zoom) {
+      if (position.zoom === scale) {
         host.scrollTo(position.left, position.top);
         return;
       }
       destination.current = position;
-      flushSync(() => setZoom(position.zoom));
+      flushSync(() => setManual(position.zoom));
     }
 
     function resize() {
@@ -109,18 +121,18 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
       event.stopPropagation();
       if (event.buttons || host.dataset.pan === 'dragging') return;
       if (!session) {
-        if ((zoom === 8 && event.deltaY < 0) || (zoom === .25 && event.deltaY > 0)) return;
+        if ((scale >= max && event.deltaY < 0) || (scale <= min && event.deltaY > 0)) return;
         const box = sheet.getBoundingClientRect();
         const startX = host.scrollLeft, startY = host.scrollTop;
         session = {
-          position: { zoom, left: startX, top: startY }, startX, startY,
+          position: { zoom: scale, left: startX, top: startY }, startX, startY,
           originX: box.left + left * scale + startX, originY: box.top + top * scale + startY,
         };
         sheet.style.willChange = 'transform';
       }
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? host.clientHeight : 1);
       session.position = zoomAt(session.position, delta, event.clientX - session.originX, event.clientY - session.originY,
-        width * fit, height * fit);
+        width, height, { min, max });
       if (!animation) animation = requestAnimationFrame(paint);
       window.clearTimeout(timer);
       timer = window.setTimeout(finish, settleDelay);
@@ -135,7 +147,7 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
     window.addEventListener('keyup', event => { if (event.key === 'Control') finish(); }, capture);
     window.addEventListener('blur', finish, capture);
     return () => { events.abort(); observer?.disconnect(); clear(); };
-  }, [width, height, left, top, rulers, scale, fit, zoom, overlayZoom]);
+  }, [width, height, left, top, rulers, scale, fit, min, max, overlayZoom]);
 
   useLayoutEffect(() => {
     const point = destination.current;
@@ -144,8 +156,10 @@ export function useCanvasZoom({ width, height, left, top }: Bounds, rulers: bool
     else center();
   }, [scale, width, height, left, top]);
 
-  return { viewport, paper, overlayZoom, percentage, preview, zoom, scale, zoomTo(value: number) {
-    if (value === zoom) center();
-    else setZoom(value);
-  } };
+  function zoomTo(value: number | 'fit') {
+    const next = value === 'fit' ? undefined : clamp(value, min, max);
+    if ((next ?? fit) === scale) center();
+    setManual(next);
+  }
+  return { viewport, paper, overlayZoom, percentage, preview, min, max, scale, zoomTo };
 }

@@ -1173,6 +1173,92 @@ describe('connected project overview', () => {
     expect(preview).toHaveBeenCalledTimes(1);
   });
 
+  it('prepares a shared module until sync finishes and automatically opens the published preview', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'sync-member' });
+    const previewUrl = '/api/projects/task/preview/synced-scope/pages/index.html';
+    let sync = 'placeholder';
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request = String(input);
+      if (request === url) return Response.json({
+        items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, publishedVersion: 3 }],
+      });
+      if (request === `${url}/references/ref/content/pages/index.html`) {
+        return new Response('<script type="module" src="./app.js"></script>');
+      }
+      if (request === '/api/projects/task/collab/status'
+        && new Headers(init?.headers).get('x-od-workspace-member-id') === context.workspaceMemberId) {
+        return Response.json({
+          awaitingFirstMaterialization: sync === 'placeholder', syncState: 'synced',
+          publishedVersion: 3, materializedVersion: sync === 'idle' ? 3 : null,
+          contentTransferState: sync === 'placeholder' ? null : { status: sync, startedAt: 1, updatedAt: 2 },
+        });
+      }
+      if (request.includes('/preview-url?') && request.includes('publishedVersion=3') && sync === 'idle') {
+        return Response.json({ url: previewUrl, file: source.path, iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000 });
+      }
+      return Response.json({ error: { code: 'PROJECT_NOT_FOUND' } }, { status: 404 });
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        render(<I18nProvider initial="zh-CN"><WorkspaceOverviewPanel workspaceId="overview-live" workspaceContext={context} /></I18nProvider>);
+      });
+      expect(screen.getByText('正在准备预览')).toBeTruthy();
+      sync = 'downloading';
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+      expect(screen.getByText('正在准备预览')).toBeTruthy();
+      expect(screen.queryByText('暂时无法加载此页面的运行依赖')).toBeNull();
+      sync = 'idle';
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(screen.getByTitle('index.html').getAttribute('src')).toBe(previewUrl);
+      expect(screen.queryByText('正在准备预览')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the pending sync check when switching deliverables', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'switch-member' });
+    const details = { ...item, id: 'details', name: 'Details', sourceId: 'details-source' };
+    const detailsSource = { ...source, id: details.sourceId, name: 'details.html', path: 'details.html' };
+    let pending: AbortSignal | null | undefined;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (input === url) return Response.json({
+        items: [item, details], revision: 1, role: 'member', canEdit: false, folderSequence: 0, sources: [source, detailsSource],
+      });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<script type="module" src="./app.js"></script>');
+      if (input === `${url}/references/details/content/details.html`) return new Response('<main>Details</main>');
+      if (input === '/api/projects/task/collab/status') {
+        pending = init?.signal;
+        return Response.json({ awaitingFirstMaterialization: true, syncState: 'synced' });
+      }
+      return Response.json({ error: { code: 'FILE_NOT_FOUND' } }, { status: 404 });
+    });
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" workspaceContext={context} /></I18nProvider>);
+    expect(await screen.findByText('Preparing preview')).toBeTruthy();
+    expect(pending?.aborted).toBe(false);
+    select('Details');
+    expect(await screen.findByTitle('details.html')).toBeTruthy();
+    expect(pending?.aborted).toBe(true);
+    expect(screen.queryByText('Preparing preview')).toBeNull();
+  });
+
+  it('does not retry denied module previews as pending syncs', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'denied-member' });
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({
+        items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0, sources: [source],
+      });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<script type="module" src="./app.js"></script>');
+      if (input === '/api/projects/task/collab/status') return Response.json({ awaitingFirstMaterialization: false, syncState: 'synced' });
+      return Response.json({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } }, { status: 403 });
+    });
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" workspaceContext={context} /></I18nProvider>);
+    expect(await screen.findByText('Could not load the dependencies for this page.')).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/preview-url?'))).toHaveLength(1);
+  });
+
   it.each([true, false])('previews an HTML module with a scoped task URL when available (%s)', async available => {
     const scopedUrl = '/api/projects/task/preview/test-scope/pages/index.html';
     vi.mocked(fetch).mockImplementation(async input => {

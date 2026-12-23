@@ -2142,7 +2142,7 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('daemon-owned Git metadata in .git');
   });
 
-  it('reads repository context from Git objects without requiring a runner', () => {
+  it('reads repository context from git-object-cache without using the runtime directory as context', () => {
     const hint = renderProjectGitWorktreeHint(
       branchMetadata('feature/object-context'),
       'git-workspace-object-context',
@@ -2151,23 +2151,29 @@ describe('renderProjectGitWorktreeHint', () => {
     );
 
     expect(hint).toContain('Repository context rule (system rule)');
-    expect(hint).toContain('shared Git object cache exposed through this task worktree');
-    expect(hint).toContain('A runner is not required to read repository code');
+    expect(hint).toContain('shared Git object cache (git-object-cache) exposed through this task worktree');
+    expect(hint).toContain('The runtime directory is a platform-managed runtime worktree');
+    expect(hint).toContain('the platform may keep updated to the latest repository and task-workspace state');
+    expect(hint).toContain('never commit code through it');
     expect(hint).toContain('git ls-tree -r --name-only <revision>');
     expect(hint).toContain('git show <revision>:<path>');
     expect(hint).toContain('git cat-file');
     expect(hint).toContain('git grep <pattern> <revision> -- <path>');
     expect(hint).toContain('refs/remotes/origin/feature/object-context');
-    expect(hint).toContain('Do not create or request a runner for repository reading or source editing');
+    expect(hint).toContain('Do not create or request a runtime directory to read repository context, edit source, or perform Git operations');
+    expect(hint).toContain('the platform owns its lifecycle and updates it with the latest repository and task-workspace state');
     expect(hint).toContain('Repository source edit rule (system rule)');
-    expect(hint).toContain('Task-directory authority rule (system rule)');
-    expect(hint).toContain('Runner merge rule (system rule)');
-    expect(hint).toContain('writes the same merged result back into the task directory');
+    expect(hint).toContain('Task worktree Git authority rule (system rule)');
+    expect(hint).toContain('Git freshness, conflict handling, commits, and pushes are calculated only from the shared Git object cache (git-object-cache) plus this task worktree');
+    expect(hint).toContain('Git integration rule (system rule)');
+    expect(hint).toContain('a managed pull or refresh integrates incoming origin changes with task-owned paths using git-object-cache and the task worktree');
     expect(hint).toContain('write each changed or added repository file to the task directory');
-    expect(hint).toContain('updates only this task\'s runner when that runner already exists');
-    expect(hint).toContain('it never creates a runner and never updates another task\'s runner');
-    expect(hint).not.toContain('This task already has its own runner at');
-    expect(hint).not.toContain('The runner is both the runtime environment and the repository context source');
+    expect(hint).toContain('Once the final task code state is settled, the platform promptly synchronizes the latest task code to the runtime directory');
+    expect(hint).not.toContain('does not participate in Git operations');
+    expect(hint).not.toContain('does not perform Git operations');
+    expect(hint).not.toContain('This task has a platform-managed runtime directory at');
+    expect(hint).not.toContain('Runtime synchronization rule (system rule)');
+    expect(hint).not.toContain('The runtime directory is both the runtime environment and the repository context source');
     expect(hint).not.toContain('Inspect the linked-branch runtime checkout first');
   });
 
@@ -2202,8 +2208,11 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('Managed Git workspace rule');
     expect(hint).toContain('git push origin HEAD:refs/heads/feature/chat-work');
     expect(hint).toContain('git-context-cache');
-    expect(hint).toContain('This task already has its own runner at');
-    expect(hint).toContain('The runner is an execution environment, not the repository context source');
+    expect(hint).toContain('This task has a platform-managed runtime directory at');
+    expect(hint).toContain('The runtime directory is a platform-managed runtime worktree for dependency installation, compilation, builds, previews, and development servers');
+    expect(hint).toContain('The platform may update it to the latest repository and task-workspace state');
+    expect(hint).toContain('you must never commit code through it or inspect or edit it to decide or settle Git state');
+    expect(hint).not.toContain('does not perform Git operations');
     expect(hint).not.toContain('read-only reference checkout');
     expect(hint).toContain('Use git fetch rather than raw git pull');
     expect(hint).toContain('Judge the user\'s actual intent before repository work');
@@ -2212,22 +2221,27 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain(
       'proactively run the managed `od project git pull <projectId> --json` once',
     );
+    expect(hint).toContain('git-object-cache');
+    expect(hint).toContain('Runtime synchronization rule (system rule)');
+    expect(hint).toContain('Git state is calculated from git-object-cache and this task worktree first');
+    expect(hint).toContain('after the final task code state is determined it promptly synchronizes the latest task code there');
     expect(hint).toContain('Do not pull for conversation-only requests');
     expect(hint).toContain('do not repeat a successful pull within the same task flow');
-    expect(hint).toContain('Runner conflict rule (system rule)');
+    expect(hint).toContain('Managed Git conflict rule (system rule)');
     expect(hint).toContain('`error.details.runnerRefresh.runner.conflictedPaths`');
     expect(hint).toContain('`GIT_RUNNER_CONFLICT`');
     expect(hint).toContain(
       'must resolve every listed path immediately instead of asking the user to choose',
     );
-    expect(hint).toContain('Runner refresh failure rule (system rule)');
+    expect(hint).toContain('Runtime synchronization gate rule (system rule)');
     expect(hint).toContain('`runnerRefresh.state === "failed"`');
     expect(hint).toContain('Retry the same managed command');
     expect(hint).toContain('`GIT_RUNNER_NOT_READY`');
     expect(hint).toContain('`GIT_RUNNER_WRITEBACK_INCOMPLETE`');
+    expect(hint).toContain('Do not inspect the runtime directory to infer state');
   });
 
-  it('describes the task runner and task directory boundary', () => {
+  it('describes the task worktree and runtime directory boundary', () => {
     const projectId = 'git-workspace-runtime';
     const runtimeRoot = path.join('data-root', 'git-context-cache', 'repo', 'runners', 'branch', projectId);
     const hint = renderProjectGitWorktreeHint(
@@ -2238,39 +2252,33 @@ describe('renderProjectGitWorktreeHint', () => {
     );
 
     expect(hint).toContain('Task directory boundary (system rule)');
+    expect(hint).toContain('the task directory is a sparse Git worktree and the authority for this task\'s final repository code state');
     expect(hint).toContain('only repository files modified by this task, build outputs, and other artifacts produced by this task conversation');
-    expect(hint).toContain('Never fetch, clone, checkout, merge, or pull repository code into the task directory');
+    expect(hint).toContain('Never clone or materialize a full repository checkout there, and never populate base repository files merely for context');
     expect(hint).toContain('Never run dependency installation, compilation, build, preview, or development-server commands in the task directory');
-    expect(hint).toContain('This task already has its own runner at');
+    expect(hint).toContain('This task has a platform-managed runtime directory at');
     expect(hint).toContain(JSON.stringify(runtimeRoot));
     expect(hint).toContain('runners/<branchHash>/<projectId>');
-    expect(hint).toContain('The runner is an execution environment, not the repository context source');
-    expect(hint).toContain('read repository context from the shared object cache plus the task directory');
+    expect(hint).toContain('The runtime directory is a platform-managed runtime worktree for dependency installation, compilation, builds, previews, and development servers');
+    expect(hint).toContain('you must never commit code through it or inspect or edit it to decide or settle Git state');
+    expect(hint).toContain('Read repository context from git-object-cache plus the task directory');
     expect(hint).toContain('must never be created or recreated manually');
-    expect(hint).toContain('Never read or write another task\'s runner');
-    expect(hint).toContain('mirrors task-directory changes into the runner automatically');
-    expect(hint).toContain('tracked deletions are mirrored too');
-    expect(hint).toContain('overwrites the runner bytes for that path, even bytes the runner gained after the last writeback');
-    expect(hint).toContain('so the runner reflects both this task\'s new changes and the remote\'s new changes');
+    expect(hint).toContain('Never read or write another task\'s runtime directory');
+    expect(hint).toContain('For repository reading, source editing, and Git operations, use git-object-cache and this task worktree only');
+    expect(hint).toContain('never inspect the runtime directory to decide Git state, never commit through it, never edit it to resolve Git conflicts');
+    expect(hint).toContain('never manually copy task files into it, and never rely on a runtime writeback');
+    expect(hint).toContain('once the final task code state is settled it promptly synchronizes the latest task code there for execution');
     expect(hint).not.toContain('first copy every modified and untracked task file');
-    expect(hint).toContain('build registration mirrors the runner\'s root `preview-dist` directory into the task directory');
+    expect(hint).toContain('build registration publishes the runtime directory\'s root `preview-dist` directory to the task directory\'s `preview-dist`');
     expect(hint).toContain('Compiled deliverables always live in `preview-dist/index.html` at the task root');
     expect(hint).toContain('never the delivery location');
-    expect(hint).toContain('Never write to another task\'s runner');
-    expect(hint).toContain(
-      'The platform prepares or refreshes this task\'s runner to the latest origin code before preview or build',
-    );
-    expect(hint).toContain('Managed Git operations never create a runner and never update another task\'s runner');
-    expect(hint).toContain('A refresh first attempts an automatic three-way merge');
-    expect(hint).toContain('Only task-modified paths are merged or updated in the task directory');
-    expect(hint).toContain(
-      'a refresh never adds new repository files there and never deletes task files',
-    );
-    expect(hint).toContain(
-      'A repository deletion leaves an existing task-owned path behind as an uncommitted task change',
-    );
-    expect(hint).toContain('untouched paths are never written back or deleted');
-    expect(hint).toContain('Runner conflict rule (system rule)');
+    expect(hint).toContain('Never write to another task\'s runtime directory');
+    expect(hint).toContain('Runtime synchronization rule (system rule)');
+    expect(hint).toContain('Git state is calculated from git-object-cache and this task worktree first');
+    expect(hint).toContain('runtime-directory contents are not an input to that calculation');
+    expect(hint).toContain('after the final task code state is determined it promptly synchronizes the latest task code there');
+    expect(hint).toContain('Managed Git operations never create or update another task\'s runtime directory');
+    expect(hint).toContain('Managed Git conflict rule (system rule)');
     expect(hint).toContain(
       'exact unresolved paths in `error.details.runnerRefresh.runner.conflictedPaths`',
     );
@@ -2278,11 +2286,14 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain(
       'must resolve every listed path immediately instead of asking the user to choose',
     );
-    expect(hint).toContain('Runner refresh failure rule (system rule)');
+    expect(hint).toContain('Resolve each path in the task worktree at the same repository-relative path');
+    expect(hint).toContain('Do not read, compare, edit, or synchronize the runtime directory to derive a resolution');
+    expect(hint).toContain('Runtime synchronization gate rule (system rule)');
     expect(hint).toContain('`runnerRefresh.state === "failed"`');
-    expect(hint).toContain(
-      'Never use raw git pull, merge, rebase, reset, checkout, restore, or stash',
-    );
+    expect(hint).toContain('`GIT_RUNNER_NOT_READY`');
+    expect(hint).toContain('`GIT_RUNNER_WRITEBACK_INCOMPLETE`');
+    expect(hint).toContain('`error.details.runnerWriteback`');
+    expect(hint).toContain('never use raw git pull, merge, rebase, reset, checkout, restore, commit, push, or stash inside it');
     expect(hint).toContain('Never create a service directory inside the task directory');
     expect(hint).not.toContain('read-only reference checkout');
   });

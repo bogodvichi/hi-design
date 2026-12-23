@@ -29,6 +29,7 @@ import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { Icon, type IconName } from './Icon';
 import { CenteredLoader } from './Loading';
 import { useI18n, useT } from '../i18n';
+import { ImagePreview } from './ImagePreview';
 import type { Dict } from '../i18n/types';
 import { navigate } from '../router';
 import { getProject, remixHdwPlugin } from '../state/projects';
@@ -946,14 +947,14 @@ function SquarePluginPreview({
             fileName={previewContent.fileName}
           />
         )
-      : previewContent?.kind === 'text' || previewContent?.kind === 'image'
+      : previewContent?.kind === 'image'
+        ? <ImagePreview src={previewContent.url} name={previewContent.fileName || title}/>
+        : previewContent?.kind === 'text'
         ? (
             <div className={publishStyles.communityPreviewScroll}>
               <div className={publishStyles.communityPreviewDocument}>
                 {previewContent.fileName ? <div className={publishStyles.communityPreviewFileName}>{previewContent.fileName}</div> : null}
-                {previewContent.kind === 'image'
-                  ? <img className={publishStyles.communityPreviewImage} src={previewContent.url} alt={previewContent.fileName || title} />
-                  : <pre className={publishStyles.communityPreviewText}>{previewContent.text}</pre>}
+                <pre className={publishStyles.communityPreviewText}>{previewContent.text}</pre>
               </div>
             </div>
           )

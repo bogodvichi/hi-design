@@ -18,8 +18,8 @@ type Message = {
 
 // Use a new opaque origin and a JSON round trip. No saved DOM marker or browser
 // cache may identify the element. Only the test knows the expected business item.
-async function preview(page: Page) {
-  const bridge = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { initialCommentMode: true, artifactSourceRevision: '100:abcd' });
+async function preview(page: Page, artifactSourceRevision = '100:abcd') {
+  const bridge = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { initialCommentMode: true, artifactSourceRevision });
   await page.setContent('<iframe sandbox="allow-scripts" width="900" height="600"></iframe>');
   const iframe = page.locator('iframe');
   const frame = page.frameLocator('iframe');
@@ -60,10 +60,10 @@ async function preview(page: Page) {
     return saved;
   }
   let id = 0;
-  async function focus(saved: Message, readOnly = false, mountedOnly = false, staged = false) {
+  async function focus(saved: Message, readOnly = false, mountedOnly = false, staged = false, commentId = 'one') {
     const response = receive('od:comment-focus-result');
     await iframe.evaluate((el: HTMLIFrameElement, message) => el.contentWindow!.postMessage(message, '*'),
-      { ...saved, type: 'od:comment-focus', requestId: String(++id), commentId: 'one', readOnly, mountedOnly, staged });
+      { ...saved, type: 'od:comment-focus', requestId: String(++id), commentId, readOnly, mountedOnly, staged });
     return response;
   }
   async function verify(saved: Message, staged = false) {
@@ -347,6 +347,74 @@ test('[P1] keeps layout gaps as points even when a parent inherits its only chil
   await ui.verify(saved, true);
 });
 
+test('[P1] a static target and a live reading stay visible together across reload, focus changes and ticks', async ({ page }) => {
+  const ui = await preview(page);
+  async function render(value: string) {
+    await ui.render(
+      '<div><aside><div><strong class="probe">Usage</strong></div><button>Export</button></aside>'
+      + '<section><h2>Meter A7</h2><dl><div><dt>Energy</dt><dd>' + value + ' kWh</dd></div></dl></section>'
+      + '<footer>' + 'Meter history '.repeat(20) + '</footer></div>',
+    );
+    // No explicit owner. Both comments must recover from their saved ancestry.
+    await ui.frame.locator('main').evaluate(el => el.removeAttribute('id'));
+  }
+  await render('46.00');
+  const title = await ui.capture();
+  const reading = await ui.capture('dd');
+  expect(title.position.artifactAnchor?.target.text).toBe('Usage');
+  const watch = () => ui.watch([{ ...title, id: 'one' }, { ...reading, id: 'reading' }]);
+  await render('47.32');
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.verify(title, true);
+  await expect(ui.focus(reading, false, false, true, 'reading')).resolves.toMatchObject({ locationKind: 'exact' });
+  await ui.frame.locator('dd').evaluate(el => { el.textContent = '48.51 kWh'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await expect(ui.focus(title, true)).resolves.toMatchObject({ locationKind: 'exact' });
+  await ui.frame.locator('aside').evaluate(el => el.after(el.cloneNode(true)));
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+});
+
+test('[P1] local ancestry rejects a reused target during passive and staged focus', async ({ page }) => {
+  const ui = await preview(page);
+  async function render(record: string, clock: string) {
+    await ui.render('<div><figure><b>' + record + '</b><p><span class="probe">Balance</span></p></figure>'
+      + '<time>' + clock + '</time></div>');
+    await ui.frame.locator('main').evaluate(el => el.removeAttribute('id'));
+  }
+  await render('Account A', '10:12:13');
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.text).toBe('Balance');
+  await render('Account A', '10:12:14');
+  await ui.verify(saved, true);
+  await ui.frame.locator('b').evaluate(el => { el.textContent = 'Account B'; });
+  await expect(ui.watch([{ ...saved, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  await expect(ui.focus(saved, true)).resolves.toMatchObject({ hidden: true });
+  await render('Account B', '10:12:15');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] local ancestry survives a renderer replacing nodes that receive marker attributes', async ({ page }) => {
+  const ui = await preview(page);
+  const render = async (value: string) => {
+    await ui.render('<div><div><em class="probe">Summary</em><button>Share</button></div>'
+      + '<output>' + value + '</output></div>', `<script>
+      const original = document.querySelector('.probe').cloneNode(true);
+      new MutationObserver(() => {
+        const node = document.querySelector('.probe');
+        if (node.hasAttribute('data-comment-anchor')) node.replaceWith(original.cloneNode(true));
+      }).observe(document.body, { subtree: true, attributes: true });
+    </script>`);
+    await ui.frame.locator('main').evaluate(el => el.removeAttribute('id'));
+  };
+  await render('17');
+  const saved = await ui.capture();
+  expect(saved.position.anchorId).toBeDefined();
+  await render('23');
+  await expect(ui.watch([{ ...saved, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await ui.verify(saved, true);
+  await expect(ui.focus(saved, false, true)).resolves.toMatchObject({ locationKind: 'exact' });
+});
+
 test('[P1] a blank layout point survives changing readings but not an overlay or another region', async ({ page }) => {
   const ui = await preview(page);
   const render = (heading = 'Overview') => ui.render(
@@ -373,6 +441,108 @@ test('[P1] a blank layout point survives changing readings but not an overlay or
   await render();
   await update('Different static content');
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a revised page preserves a live layout pin across title, copy and size changes only in the original detail', async ({ page }) => {
+  const detail = (title: string, caption: string, width: number) =>
+    `<div id="root" style="width:${width}px"><div class="probe" style="width:100%;height:280px">
+      <h1 style="margin:0">${title}</h1><section><h2>Meter 47</h2><span>45.00 kW</span></section>
+      <footer>${caption}</footer></div></div>`;
+  const original = await preview(page);
+  await original.render(detail('Energy', 'Last hour', 500));
+  const saved = await original.capture('.probe', { x: 400, y: 210 });
+  expect(saved.position.replay).toMatchObject({ kind: 'point', steps: [] });
+  expect(saved.position.contentPoint?.region?.heading).toBe('Energy');
+  // Legacy pins only have the view digest, original title and two relative offsets.
+  delete saved.position.replay!.layoutHash;
+
+  const current = await preview(page, '200:feed');
+  await current.render(detail('Consumption', 'Last 60 minutes', 650));
+  const watch = () => current.watch([{ ...saved, id: 'one' }]);
+  const update = (value: string) => current.frame.locator('span').evaluate((el, text) => { el.textContent = text; }, value);
+  await update('46.20 kW');
+  const point = { x: saved.hoverPoint!.x + 120, y: saved.hoverPoint!.y };
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [], targets: [{ commentId: 'one', hoverPoint: point }] });
+  await expect(current.focus(saved, false, false, true)).resolves.toMatchObject({ locationKind: 'exact', hoverPoint: point });
+  await update('48.03 kW');
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await current.frame.locator('h2').evaluate(el => { el.textContent = 'Meter 48'; });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  await expect(current.focus(saved, true)).resolves.toMatchObject({ hidden: true });
+});
+
+test('[P1] a revised layout needs the same unique surface and record, even after focus', async ({ page }) => {
+  const surface = (name: string, description: string) =>
+    `<div id="panel"><div class="probe" style="width:100%;height:280px">
+      <h1 style="margin:0">${name}</h1><article data-record-id="A7"><h3>Invoice A7</h3><p>${description}</p></article>
+    </div></div>`;
+  const original = await preview(page);
+  await original.render(surface('Review', 'Previous total'));
+  const saved = await original.capture('.probe', { x: 620, y: 230 });
+  expect(saved.position.replay?.kind).toBe('point');
+  const current = await preview(page, '230:abca');
+  const revised = surface('Summary', 'Total including tax');
+  await current.render(revised);
+  await current.verify(saved, true);
+  const watch = () => current.watch([{ ...saved, id: 'one' }]);
+  await current.frame.locator('article').evaluate(el => el.setAttribute('data-record-id', 'A8'));
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  for (const html of [
+    revised + revised,
+    revised.replace('<article', '<aside').replace('</article>', '</aside>'),
+    revised + '<button style="position:fixed;inset:0">Cover</button>',
+    '<h1>Summary</h1>',
+  ]) {
+    await current.render(html);
+    expect((await current.focus(saved, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] a revised source keeps a local background but rejects duplicate regions and stale gestures', async ({ page }) => {
+  const card = '<div><div><section style="position:relative;height:240px;isolation:isolate"><h2>Order 49</h2><span>Open</span>'
+    + '<div class="probe" aria-hidden="true" style="position:absolute;right:0;bottom:0;z-index:-1"></div></section><footer>History</footer></div></div>';
+  const original = await preview(page);
+  await original.render('<h1>Orders</h1>' + card);
+  const saved = await original.capture();
+  expect(saved.position.replay?.kind).toBe('point');
+  const current = await preview(page, '300:bcee');
+  await current.render('<h1>Sales</h1>' + card);
+  await current.verify(saved, true);
+  await current.render('<h1>Sales</h1>' + card + card);
+  expect((await current.focus(saved, true)).locationKind).not.toBe('exact');
+
+  const action = '<button>Run</button><div hidden>' + card + '</div>';
+  const script = `<script>document.querySelector('button').onclick = () => {
+    document.body.dataset.clicked = 'yes';
+    document.querySelector('[hidden]').hidden = false;
+  }</script>`;
+  await original.render(action, script);
+  await original.frame.getByRole('button').click();
+  const behindAction = await original.capture();
+  expect(behindAction.position.replay?.steps.length).toBeGreaterThan(0);
+  await current.render(action, script);
+  expect((await current.focus(behindAction, false, false, true)).locationKind).not.toBe('exact');
+  await expect(current.frame.locator('body')).not.toHaveAttribute('data-clicked', 'yes');
+});
+
+test('[P1] elements and a linked menu still verify their owner across revisions', async ({ page }) => {
+  const markup = '<h1>Assets</h1><article data-record-id="device-46"><button aria-controls="choices" aria-haspopup="listbox">Type</button>'
+    + '<ul id="choices" role="listbox" hidden><li role="option" class="probe">Sensor</li></ul></article>';
+  const script = `<script>document.querySelector('button').onclick = () => { document.querySelector('ul').hidden = false; }</script>`;
+  const original = await preview(page);
+  await original.render(markup, script);
+  const control = await original.capture('button');
+  await original.frame.getByRole('button').click();
+  const option = await original.capture();
+  const current = await preview(page, '300:abcd');
+  await current.render(markup + '<footer>Updated</footer>', script);
+  expect((await current.focus(control, false, false, true)).locationKind).toBe('exact');
+  await current.verify(option, true);
+  await current.render(markup.replace('device-46', 'device-47'), script);
+  for (const pin of [control, option]) {
+    expect((await current.focus(pin, false, false, true)).locationKind).not.toBe('exact');
+  }
+  await expect(current.frame.getByRole('listbox')).toBeHidden();
 });
 
 test('[P1] a decorative background keeps its point in the same live record after reflow', async ({ page }) => {

@@ -787,6 +787,8 @@ export interface PreviewCommentReplay {
   sourceRevision: string;
   kind: 'element' | 'point';
   target: ReplayNode;
+  /** Local structure and record identity of a passive region, independent of page copy. */
+  layoutHash?: string;
   /** Descendant hit inside the annotated element. */
   hit?: string;
   offset: { x: number; y: number };
@@ -806,7 +808,7 @@ export interface PreviewCommentReplay {
 // No selector, input value, script, URL or arbitrary event payload crosses this boundary.
 export function normalizePreviewCommentReplay(input: unknown): PreviewCommentReplay | undefined {
   if (!input || typeof input !== 'object') return;
-  const { version, sourceRevision, kind, target, hit, offset, view, steps } = input as PreviewCommentReplay;
+  const { version, sourceRevision, kind, target, layoutHash, hit, offset, view, steps } = input as PreviewCommentReplay;
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
     if (!value || typeof value.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.tag)
@@ -833,7 +835,9 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
       effect: step.effect, ...(reveals ? { reveals } : {}),
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }
-  return { version, sourceRevision, kind, target: subject, ...(hit ? { hit } : {}), offset: point, view, steps: actions };
+  if (layoutHash !== undefined && (kind !== 'point' || actions.length || !digest(layoutHash))) return;
+  return { version, sourceRevision, kind, target: subject, ...(layoutHash ? { layoutHash } : {}),
+    ...(hit ? { hit } : {}), offset: point, view, steps: actions };
 }
 
 export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewCommentPosition,

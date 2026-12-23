@@ -318,6 +318,7 @@ async function recipeConfigDigest(root: string, recipe: BuildRecipe, sourceRoot 
   const canonicalRoot = await realpath(sourceRoot);
   const cwd = await compiledArtifactPath(canonicalRoot, recipe.cwd);
   if (!(await lstat(cwd)).isDirectory()) throw new Error('Build recipe cwd must be a directory');
+  const tempFilePaths = await readTaskTempFilePaths(root);
   const hash = createHash('sha256');
   const files = new Set(['package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', ...(recipe.configFiles ?? [])]);
   for (const name of [...files].sort()) {
@@ -325,6 +326,11 @@ async function recipeConfigDigest(root: string, recipe: BuildRecipe, sourceRoot 
     hash.update(name).update('\0');
     try {
       const target = await compiledArtifactPath(canonicalRoot, path.relative(canonicalRoot, path.resolve(cwd, name)));
+      const relative = path.relative(canonicalRoot, target).split(path.sep).join('/');
+      if (isTaskTempFilePath(relative, tempFilePaths)) {
+        hash.update('ignored');
+        continue;
+      }
       if (!(await lstat(target)).isFile()) throw new Error('Build config must be a file');
       hash.update(digest(await readFile(target)));
     } catch (error) {
@@ -343,8 +349,8 @@ export async function previousBuildRecipe(root: string, conversationId: string, 
   catch { /* The working directory or a recorded config may have moved. */ }
   return { recipe: saved.recipe, sourceFile: saved.sourceFile, outputFile: saved.outputFile, changed };
 }
-async function sourceDigest(root: string, outputFile: string): Promise<string> {
-  return sourceInputStatDigest(await collectSourceInputs(root, { outputFile }));
+async function sourceDigest(root: string, outputFile: string, manifestRoot = root): Promise<string> {
+  return sourceInputStatDigest(await collectSourceInputs(root, { outputFile, manifestRoot }));
 }
 
 function pathKey(value: string) {
@@ -454,9 +460,11 @@ function sourceIsNewer(
   return sourceMtime === null || sourceMtime - compiledAt > 10;
 }
 
-async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string): Promise<number | null> {
+async function latestSourceMtime(
+  sourceRoot: string, excludeSourceFile?: string, manifestRoot = sourceRoot,
+): Promise<number | null> {
   let latest = 0;
-  const tempFilePaths = await readTaskTempFilePaths(sourceRoot);
+  const tempFilePaths = await readTaskTempFilePaths(manifestRoot);
   async function walk(dir: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.isSymbolicLink()) continue;
@@ -529,7 +537,7 @@ export async function inspectCompiledArtifactInventory(
   try { await walk(root, ''); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  if (sourceRoot !== root) maxSourceMtime = await latestSourceMtime(sourceRoot) ?? 0;
+  if (sourceRoot !== root) maxSourceMtime = await latestSourceMtime(sourceRoot, undefined, root) ?? 0;
   const sourceMtime = maxSourceMtime;
   if (!outputs.length) return { outputFile: null, outputMtime: null, sourceMtime };
   const outputMtime = Math.max(...outputs.map(item => item.mtime));
@@ -554,17 +562,21 @@ function isEnvironmentSourcePath(relative: string) {
  * file it already modified changes its mtime without changing the tree, and a
  * metadata digest would report that as a changed build environment.
  */
-async function runnerDirtyDigest(root: string, volatile: readonly string[] = []): Promise<string | null> {
+async function runnerDirtyDigest(
+  root: string, volatile: readonly string[] = [], manifestRoot = root,
+): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('git', [
       '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
       '--untracked-files=all', '--no-renames',
     ], { cwd: root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    const tempFilePaths = await readTaskTempFilePaths(manifestRoot);
     const hash = createHash('sha256');
     for (const record of stdout.split('\0')) {
       if (!record) continue;
       const relative = record.slice(3);
       if (!relative || !isEnvironmentSourcePath(relative) || isVolatilePath(relative, volatile)) continue;
+      if (isTaskTempFilePath(relative, tempFilePaths)) continue;
       hash.update(record).update('\0');
       const file = path.resolve(root, ...relative.split('/'));
       const info = await lstat(file).catch(() => null);
@@ -576,12 +588,14 @@ async function runnerDirtyDigest(root: string, volatile: readonly string[] = [])
   } catch { return null; }
 }
 
-async function runnerEnvironment(sourceRoot: string, volatile: readonly string[] = []): Promise<BuildEnvironment> {
+async function runnerEnvironment(
+  sourceRoot: string, volatile: readonly string[] = [], taskRoot?: string,
+): Promise<BuildEnvironment> {
   const root = await realpath(sourceRoot);
   const revision = await execFileAsync('git', ['--literal-pathspecs', 'rev-parse', '--verify', 'HEAD^{commit}'], {
     cwd: root, windowsHide: true, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout.trim()).catch(() => null);
-  return { kind: 'runner', revision, dirtyDigest: await runnerDirtyDigest(root, volatile) };
+  return { kind: 'runner', revision, dirtyDigest: await runnerDirtyDigest(root, volatile, taskRoot ?? root) };
 }
 
 function sameBuildEnvironment(left?: BuildEnvironment, right?: BuildEnvironment) {
@@ -729,10 +743,12 @@ export async function beginCompiledArtifact(
     }
     await assertVolatilePathsUntracked(captureRoot, volatile);
   }
-  const capturedInputs = input ? await collectSourceInputs(captureRoot!, { outputFile: input.file, volatile }) : null;
+  const capturedInputs = input
+    ? await collectSourceInputs(captureRoot!, { outputFile: input.file, volatile, manifestRoot: root })
+    : null;
   const captured = capturedInputs ? sourceInputStatDigest(capturedInputs) : null;
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
-  const environment = runnerRoot ? await runnerEnvironment(runnerRoot, volatile) : undefined;
+  const environment = runnerRoot ? await runnerEnvironment(runnerRoot, volatile, root) : undefined;
   return mutate(root, async receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
@@ -882,13 +898,20 @@ export async function completeCompiledArtifact(
       configDigest: await recipeConfigDigest(root, recipe, sourceRoot) };
   }
   const capturedInputs = await readCapturedInputs(root, buildId, sourceRoot ?? root);
+  const tempFilePaths = await readTaskTempFilePaths(root);
+  const capturedFiles = capturedInputs
+    ? new Map([...capturedInputs.files].filter(([name]) => !isTaskTempFilePath(name, tempFilePaths)))
+    : undefined;
   const currentInputs = await collectSourceInputs(sourceRoot ?? root, {
     outputFile: relative,
-    ...(capturedInputs ? { volatile: capturedInputs.volatile, baseline: capturedInputs.files } : {}),
+    manifestRoot: root,
+    ...(capturedInputs && capturedFiles ? { volatile: capturedInputs.volatile, baseline: capturedFiles } : {}),
   });
   const input = sourceInputStatDigest(currentInputs);
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
-  const currentEnvironment = runnerRoot ? await runnerEnvironment(runnerRoot, capturedInputs?.volatile ?? []) : undefined;
+  const currentEnvironment = runnerRoot
+    ? await runnerEnvironment(runnerRoot, capturedInputs?.volatile ?? [], root)
+    : undefined;
   return mutate(root, async receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
@@ -896,10 +919,10 @@ export async function completeCompiledArtifact(
     if (build.outputFile !== relative || build.sourceFile !== sourceRelative) {
       throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
     }
-    if (capturedInputs) {
+    if (capturedInputs && capturedFiles) {
       // Timestamps alone never fail a registration: a compiler that rewrites a
       // file with identical bytes leaves the captured inputs current.
-      const diff = diffSourceInputs(capturedInputs.files, currentInputs);
+      const diff = diffSourceInputs(capturedFiles, currentInputs);
       if (inputsDiffer(diff)) throw new CompiledArtifactInputsChangedError(diff);
     } else if (build.sourceDigest !== input) {
       throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
@@ -954,22 +977,26 @@ export async function verifyCompiledArtifact(
   const captured = await readCapturedInputs(root, build.id, sourceTree);
   if (captured) {
     try {
+      const tempFilePaths = await readTaskTempFilePaths(root);
+      const capturedFiles = new Map(
+        [...captured.files].filter(([name]) => !isTaskTempFilePath(name, tempFilePaths)),
+      );
       const current = await collectSourceInputs(sourceTree, {
-        outputFile: build.outputFile, volatile: captured.volatile, baseline: captured.files,
+        outputFile: build.outputFile, volatile: captured.volatile, baseline: capturedFiles, manifestRoot: root,
       });
       // Only a content difference makes a registered build stale; a touched
       // file whose bytes are unchanged keeps the artifact current.
-      if (inputsDiffer(diffSourceInputs(captured.files, current))) return stale;
+      if (inputsDiffer(diffSourceInputs(capturedFiles, current))) return stale;
       comparedAgainstCapture = true;
     } catch { /* Fall back to the legacy comparison when the captured tree cannot be walked. */ }
   }
   if (!comparedAgainstCapture) {
-    const sourceMtime = inventory?.sourceMtime ?? await latestSourceMtime(sourceTree, build.outputFile);
+    const sourceMtime = inventory?.sourceMtime ?? await latestSourceMtime(sourceTree, build.outputFile, root);
     const compiledAt = build.completedAt ?? build.startedAt;
     if (sourceIsNewer(sourceMtime, compiledAt)) return stale;
     if (build.sourceDigest !== null) {
       try {
-        if (await sourceDigest(sourceTree, build.outputFile) !== build.sourceDigest) return stale;
+        if (await sourceDigest(sourceTree, build.outputFile, root) !== build.sourceDigest) return stale;
       } catch { /* Timestamp comparison remains authoritative when source inventory cannot be hashed. */ }
     }
   }

@@ -629,9 +629,9 @@ describe('ChatComposer /search command', () => {
     expect(previewImage.src).toContain(`/api/projects/project-1/raw/uploads/${longName}`);
     expect(viewer.contains(previewImage)).toBe(true);
     expect(previewImage.hasAttribute('data-fit')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Zoom (100%)' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: longName }).contains(previewImage)).toBe(true);
     expect(viewer.querySelector('[data-preview-header]')).toBeNull();
-    expect(viewer.querySelectorAll('[data-preview-overlay-button]')).toHaveLength(2);
+    expect(viewer.querySelectorAll('[data-preview-overlay-button]')).toHaveLength(1);
     expect(screen.getByText('Image').getAttribute('data-tooltip')).toBe(longName);
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));

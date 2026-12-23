@@ -107,10 +107,16 @@ export async function hashInputFile(file: string, size: number): Promise<string 
  */
 export async function collectSourceInputs(
   root: string,
-  options: { outputFile?: string; volatile?: readonly string[]; baseline?: SourceInputInventory } = {},
+  options: {
+    outputFile?: string;
+    volatile?: readonly string[];
+    baseline?: SourceInputInventory;
+    /** Task root owning the helper-file manifest when `root` is a runtime runner. */
+    manifestRoot?: string;
+  } = {},
 ): Promise<SourceInputInventory> {
   const files: SourceInputInventory = new Map();
-  const tempFilePaths = await readTaskTempFilePaths(root);
+  const tempFilePaths = await readTaskTempFilePaths(options.manifestRoot ?? root);
   const volatile = options.volatile ?? [];
   async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {

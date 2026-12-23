@@ -112,7 +112,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   expect(pullPrompt).toContain('GIT_RUNNER_NOT_READY');
   expect(pullPrompt).toContain('error.details.activation.worktreeReady');
   expect(pullPrompt).toContain('不要把选择题交给用户');
-  expect(pullPrompt).toContain('不会向任务目录写入新的仓库文件');
+  expect(pullPrompt).toContain('拉取不会向稀疏任务目录写入新的基础仓库文件');
   expect(onSend).toHaveBeenCalledWith(
     pullPrompt,
     [],
@@ -164,6 +164,24 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   expect(onSend.mock.calls[2]?.[3]).toEqual(
     expect.objectContaining({ actionCard: 'git-push' }),
   );
+
+  for (const prompt of [pullPrompt, commitPrompt, pushPrompt]) {
+    expect(prompt).toContain('git-object-cache');
+    expect(prompt).toContain('任务目录（任务工作树）是本任务代码状态的唯一权威');
+    expect(prompt).toContain('运行目录（runner）是平台管理的运行时 worktree');
+    expect(prompt).toContain('不能通过运行目录提交代码');
+    expect(prompt).toContain('Git 运算以 git-object-cache 和任务工作树为准');
+    expect(prompt).toContain('不要检查、比较');
+    expect(prompt).toContain('编辑运行目录内部');
+    expect(prompt).toContain('平台会及时把最新任务代码同步到运行目录');
+    expect(prompt).not.toContain('不承担 Git 运算');
+    expect(prompt).not.toContain('确保任务副本与 runner 一致');
+    expect(prompt).not.toContain('提交命令本身会准备本任务 runner');
+    expect(prompt).not.toContain('严格把 runner 改动写回任务目录');
+    expect(prompt).not.toContain('推送命令本身会准备本任务 runner');
+    expect(prompt).not.toContain('把本任务的 runner 追平');
+    expect(prompt).not.toContain('刷新本任务 runner');
+  }
 });
 
 it('opens Git actions from the branch trigger for legacy workspace metadata', async () => {
@@ -212,6 +230,10 @@ it('uses the automatic commit-message command when no description is provided', 
   expect(prompt).toContain('GIT_RUNNER_REFRESH_FAILED');
   expect(prompt).not.toContain('--message');
   expect(prompt).not.toContain('{projectId}');
+  expect(prompt).toContain('任务目录（任务工作树）是本任务代码状态的唯一权威');
+  expect(prompt).toContain('运行目录（runner）是平台管理的运行时 worktree');
+  expect(prompt).toContain('不能通过运行目录提交代码');
+  expect(prompt).toContain('平台会及时把最新任务代码同步到运行目录');
 });
 
 it('omits workspace flags when no workspace context is available', async () => {
@@ -236,5 +258,5 @@ it('omits workspace flags when no workspace context is available', async () => {
   expect(prompt).toContain('GIT_RUNNER_NOT_READY');
   expect(prompt).toContain('error.details.activation.worktreeReady');
   expect(prompt).toContain('不要把选择题交给用户');
-  expect(prompt).toContain('不会向任务目录写入新的仓库文件');
+  expect(prompt).toContain('拉取不会向稀疏任务目录写入新的基础仓库文件');
 });

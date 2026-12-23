@@ -36,9 +36,14 @@ const previewEntryConfirmRule = '候选里有多个非静态服务时，先让�
 const shellRule = '执行 Shell 命令时使用平台默认 shell 的语法：Windows 上是 PowerShell，不要用 bash.exe -c 或 Git Bash 执行 PowerShell cmdlet（Get-Content、Get-ChildItem、Select-Object、ForEach-Object、Where-Object 等），Git Bash 里也没有 rg。命令的工作目录必须填写实际存在的目录，拼错会导致进程无法启动。';
 
 const taskTempFilesRule = (manifestPath: string, runtimeRoot?: string) => [
-  `如果确实必须在${runtimeRoot ? '任务目录' : '当前任务目录'}中创建预览或编译流程专用辅助文件，创建后把它登记到 ${JSON.stringify(manifestPath)}，格式为 {"files":["preview.config.json","export.config.js"]} 或 {"files":[{"path":"preview.config.json","reason":"preview-only"}]}。登记路径是任务相对路径；保留已有条目，不要写入凭据或重复登记仓库已有文件。`,
+  `如果确实必须在${runtimeRoot ? '任务目录' : '当前任务目录'}中创建预览或编译流程专用辅助文件，创建后把它登记到 ${JSON.stringify(manifestPath)}，格式为 {"files":["preview.config.json","export.config.js"]} 或 {"files":[{"path":"preview.config.json","reason":"preview-only"}]}。登记路径是任务相对路径；保留已有条目，不要写入凭据，也不要登记真实源码或工程已有文件。清单中的路径在判断编译是否可更新时一律忽略。`,
   `preview.config.json 只有在本次新创建于任务目录时才可登记；仓库本来就有的 preview.config.json 不能登记。${TASK_TEMP_FILES_MANIFEST_NAME} 自身不要登记、不要展示为任务文件。`,
   'preview-dist 绝对不要登记；它是编译成果物位置，必须保持可见。',
+].join('\n\n');
+
+const runtimeTaskTempFilesRule = (manifestPath: string) => [
+  `预览/编译过程中生成的配置、脚本、mock 适配等普通文件，辅助文件仍只写入任务专属运行目录，不要为了登记复制到任务目录。若你手动创建了这类运行目录文件，请把同一相对路径登记到任务根的 ${JSON.stringify(manifestPath)}，格式为 {"files":["export.config.js"]} 或 {"files":[{"path":"export.config.js","reason":"preview-only"}]}；保留已有条目，不要写入凭据。`,
+  `不要登记真实源码、工程已有文件、${TASK_TEMP_FILES_MANIFEST_NAME} 自身或 preview-dist。清单中的路径在判断编译是否可更新时一律忽略，因此只登记本次预览/编译流程确实生成的辅助文件；daemon 托管的预览与编译进程新建的普通辅助文件会自动登记。`,
 ].join('\n\n');
 
 export function developerToolsPrompt(input: {
@@ -73,20 +78,25 @@ export function developerToolsPrompt(input: {
     '通过注入的 OD_NODE_BIN 与 OD_BIN 调用 CLI，避免 PATH 中同名命令和 PowerShell .ps1 执行策略问题。若使用 cmd.exe，将前缀转换为 "%OD_NODE_BIN%" "%OD_BIN%" dev-tools；Windows 包管理器使用明确的 .cmd 入口或 node + CLI 脚本。',
   ].join('\n\n');
   const runtimeRules = runtimeRoot ? [
-    '系统规则：任务目录是稀疏 Git 工作树，只能存放本任务修改过的仓库文件、build-complete 同步来的 preview-dist 内容，以及任务对话产出的与预览/编译过程没有直接关系的其他内容。严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码形成工作副本，也不要把基础仓库文件铺到任务目录。',
+    '系统规则：任务目录是稀疏 Git 工作树，也是本任务代码状态的唯一权威，只能存放本任务修改过的仓库文件、build-complete 发布来的 preview-dist 内容，以及任务对话产出的与预览/编译过程没有直接关系的其他内容。严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码形成工作副本，也不要把基础仓库文件铺到任务目录。',
+    `运行目录 ${JSON.stringify(runtimeRoot)} 是平台管理的运行时 worktree，可由平台更新到仓库和任务目录的最新状态，供依赖安装、编译、构建、预览和开发服务使用。不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突；Git 运算以共享 Git 对象缓存（git-object-cache）和任务工作树为准。不要检查、比较、推断或编辑运行目录来落定 Git 状态，也不要手动把任务文件复制或写回运行目录。`,
     '严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令；这些命令一律在任务专属运行目录中执行。只读参考检出仅用于查看仓库结构，禁止写入、安装依赖或启动服务。',
-    `任务目录中的改动由守护进程自动同步到 ${JSON.stringify(runtimeRoot)}：修改、新增和未跟踪文件（包括未提交改动）会按原相对路径即时镜像，已跟踪文件的删除也会同步；不要手动复制任务文件到运行目录，也不要把稀疏工作树中本来未检出的文件误判为删除。在该运行目录中执行安装、构建和预览命令；静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根，不得以任务目录或稀疏 .worktree 为服务根。`,
+    `任务目录中的最新代码状态由平台在最终状态确定后及时自动同步到 ${JSON.stringify(runtimeRoot)}：修改、新增和未跟踪文件（包括未提交改动）会按原相对路径同步，已跟踪文件的删除也会同步；不要手动复制任务文件到运行目录，也不要把稀疏工作树中本来未检出的文件误判为删除。在该运行目录中执行安装、构建和预览命令；静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根，不得以任务目录或稀疏 .worktree 为服务根。`,
     '预览/编译辅助文件只写入任务专属运行目录，不写入任务目录；包括 preview.config.json、独立 Vite/export 配置、构建或导出脚本、mock 适配/启动配置，以及这类流程专用的环境或配置文件。可以修改运行目录中已有的工程配置，但不要为了让预览或产出物可渲染而向任务目录新增这些文件。',
     '判定当前任务能否启动预览或编译产出物时，只能依据当前关联 Git 分支在运行目录中的实际代码、入口、依赖和配置；其他分支能启动或能编译，不能推断当前分支也能启动或能编译。逐分支区分能力：只有包含可编译源码和导出/构建配置的分支才尝试编译；只包含 dist/preview-dist/静态 HTML 等产出物的分支只能提供预览服务，不得编译。',
     '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。登记前直接验证运行目录里的产物，无需等待任务目录出现该文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
-    '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
+    '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并按需把任务改动同步到该副本后在其中运行（平台只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
   const runnerCheck = runtimeRoot ? `在 begin-build 后，使用 ${shortCli} browser --config-file -，通过标准输入发送 ${JSON.stringify({
     operation: 'open', target: { kind: 'runner-file', buildId: input.buildId,
       file: input.existingBuildFile && isCompiledOutputFile(input.existingBuildFile) ? input.existingBuildFile : COMPILED_OUTPUT_FILE },
   })}。file 必须与 begin-build 的实际输出相对路径一致。直接检查运行目录的 preview-dist，不要用 file 打开任务目录旧文件。修改产物后重新打开并验证，通过后再执行 build-complete。` : '';
   const validate = runnerCheck + `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
-  const sharedTaskTempFilesRule = taskTempFilesRule(taskTempFilesManifestPath(input.cwd), runtimeRoot);
+  const manifestPath = taskTempFilesManifestPath(input.cwd);
+  const sharedTaskTempFilesRule = taskTempFilesRule(manifestPath, runtimeRoot);
+  const taskTempFilesGuidance = runtimeRoot
+    ? runtimeTaskTempFilesRule(manifestPath)
+    : sharedTaskTempFilesRule;
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   const installRule = `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录内的实际工程目录（实际包含 package.json 的目录）' : '实际包含 package.json 的工程目录'}，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`;
@@ -119,7 +129,7 @@ export function developerToolsPrompt(input: {
       ? `本任务关联 Git 分支。任务目录为 ${JSON.stringify(input.cwd)}，任务专属运行目录为 ${JSON.stringify(runtimeRoot)}（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）。先检查文件再完成工作，不要只提供操作建议。`
       : `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
     '遵守工程已有约定，先检查 package.json、锁文件、入口、路由、环境变量和 API 调用；使用工程匹配的包管理器。保留源工程，避免改写生产配置。',
-    ...runtimeRoot ? [] : [sharedTaskTempFilesRule],
+    taskTempFilesGuidance,
     installRule,
     ...runtimeRules,
     cliUsage,
@@ -205,9 +215,10 @@ export function developerToolsPrompt(input: {
     return [actionOrigin, userActionIntent('用户通过开发工具发起了「重新编译」，明确要求重新编译当前源码并覆盖已有成果物。'),
       cliContext,
       shellRule,
+      taskTempFilesGuidance,
       prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
         : recompileGoal,
-      '重新编译允许覆盖已有输出、清理构建中间产物；保留源码和配置。编译所需文件由守护进程自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
+      '重新编译允许覆盖已有输出、清理构建中间产物；保留源码和配置。任务目录是代码状态的唯一权威；最终任务代码状态确定后，平台会及时把最新代码自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突；直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
       '以不改业务源码为原则，沿用现有 mock；真实接口不可用或拿不到数据时，用现有或可剥离的 mock 数据兜底，确保页面能通过 file:// 打开并完成验证。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径；优先保留或改为 ./assets/... 相对路径引用，资源加载失败时先修复路径、base 和导出配置，不要用内联掩盖；只有确认相对引用确实无法修复时才用单文件打包或 data: 内联兜底。确实需要新增能力时，仅新增独立 mock/导出配置（如 Vite 导出配置）并在导出构建中启用；新增辅助文件必须放在任务专属运行目录内，不要写入任务目录。',
       ...outputContext,
@@ -241,7 +252,7 @@ export function developerToolsPrompt(input: {
     ...shared,
     saveRecipe,
     runtimeRoot
-      ? `目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，并把输出重定向到运行目录根下的 preview-dist，再通过 build-complete 把该目录同步到任务目录的 preview-dist。任务目录只接收编译产出物，不保留工程源码。`
+      ? `目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，并把输出重定向到运行目录根下的 preview-dist，再通过 build-complete 把该目录发布到任务目录的 preview-dist。任务目录只接收编译产出物，不保留运行目录的整套工程源码；任务目录是代码状态的唯一权威，平台会在最终任务代码状态确定后及时把最新代码同步到运行目录。`
       : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，保留源代码。',
     ...outputContext,
     runtimeRoot ? '在运行目录根下生成或核对本次 preview-dist 产物，不能用任务目录旧文件代替本次输出。' : `先检查任务目录 preview-dist 中已有的编译成果物。确认最终 HTML 在 file:// 下正确渲染，且资源路径、页面初始化、数据和接口展示都没有问题时，直接沿用该产出物，不需要做路径改写、内联或新增导出配置。dist、build、output 等目录只是普通文件，不能直接登记为成果物；没有可用的 preview-dist 成果物时必须重新编译并输出到 preview-dist。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。出现空白页、布局异常、缺失资源或数据/接口展示问题时，先定位并修复对应原因，再做验证。`,

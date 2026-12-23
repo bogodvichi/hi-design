@@ -21,6 +21,11 @@ it('round trips observed transitions for both pins and controls and rejects part
   expect(regional('3333333333333333')?.steps[0]?.control.region).toBe('3333333333333333');
   expect(regional('section')).toBeUndefined();
   expect(read({ ...replay, kind: 'point', steps: [] })?.kind).toBe('point');
+  const layout = { ...replay, kind: 'point', steps: [], layoutHash: 'abcdabcdabcdabcd' };
+  expect(read(layout)).toEqual(layout);
+  expect(read({ ...layout, layoutHash: 'section' })).toBeUndefined();
+  expect(read({ ...layout, steps: [step] })).toBeUndefined();
+  expect(read({ ...layout, kind: 'element' })).toBeUndefined();
   const pagination = { binding: node.path, page: 73, size: 8 };
   const paged = (value: unknown) => read({ ...replay, steps: [{ ...step, pagination: value }] });
   expect(paged({ ...pagination, selector: 'ignored' })?.steps[0]?.pagination).toEqual(pagination);

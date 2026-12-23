@@ -252,7 +252,8 @@ export function isDeferredProjectGitWorktreeState(
 
 /**
  * Proof attached to a pull error after the task directory was successfully
- * activated but a later runner gate still failed.
+ * activated but a later final-state settlement or runtime-synchronization gate
+ * still failed.
  */
 export interface ProjectGitWorktreeActivationDetails {
   worktreeState: 'active';
@@ -266,45 +267,53 @@ export interface ProjectGitPullResponse {
   upstreamCommit: string;
   fetchedAt: string;
   /**
-   * Legacy runner-change field kept for older clients. New clients should
-   * prefer `runnerRefresh` on a successful response.
+   * Legacy compatibility field for settled path changes, kept for older
+   * clients. New clients should prefer `runnerRefresh` on a successful
+   * response.
    */
   runner?: ProjectGitRunnerChange;
   /**
-   * Outcome of the daemon-owned runner refresh after the branch fetch.
-   * Runner failures, incomplete writeback, and unresolved conflicts are not
-   * successful pull responses: the route returns HTTP 409 and carries this
-   * value under `error.details.runnerRefresh`.
+   * Compatibility outcome of final-state settlement and runtime
+   * synchronization after the branch fetch. Settlement failures, incomplete
+   * synchronization, and unresolved conflicts are not successful pull
+   * responses: the route returns HTTP 409 and carries this value under
+   * `error.details.runnerRefresh`.
    */
   runnerRefresh?: ProjectGitRunnerRefreshResult;
 }
 
 /**
- * Outcome of bringing one task runner up to the fetched origin tip.
+ * Compatibility result for settling the fetched origin tip against the task
+ * worktree and then synchronizing the task runtime directory.
  * `fetchSelectedProjectGitBranch` can return a failed result after the fetch,
  * while the managed pull route settles that result as HTTP 409 so callers
- * cannot treat an unverified runner as current repository context.
+ * cannot treat unverified state as current repository context. The task
+ * worktree remains the Git authority; the runtime directory is a
+ * platform-managed runtime worktree that may be updated from the latest
+ * repository and task state, but code is never committed through it.
  */
 export interface ProjectGitRunnerRefreshResult {
   state: 'refreshed' | 'failed';
-  /** Repository-relative changes; absent when the refresh failed. */
+  /** Repository-relative settled changes; absent when settlement failed. */
   runner?: ProjectGitRunnerChange;
-  /** Safe public failure summary. It never contains the runner absolute path. */
+  /** Safe public failure summary. It never contains the runtime absolute path. */
   error?: string;
 }
 
 /**
- * Repository-relative paths changed while a task runner caught up with
- * origin. The daemon never exposes the runner's absolute directory here.
+ * Repository-relative paths settled while the task's final code state caught
+ * up with origin and the platform synchronized the task runtime directory.
+ * The task worktree is the authority; the daemon never exposes the runtime
+ * directory's absolute path here.
  */
 export interface ProjectGitRunnerChange {
-  /** Paths whose runner content was replaced with newer repository content. */
+  /** Paths updated with newer repository content during synchronization. */
   updatedPaths: string[];
-  /** Paths three-way merged with this task's uncommitted content. */
+  /** Paths three-way merged with this task's uncommitted task-worktree content. */
   mergedPaths: string[];
-  /** Paths that still need the current agent to resolve a conflict. */
+  /** Paths the current agent must resolve in the task worktree at the same relative path. */
   conflictedPaths: string[];
-  /** Paths removed from the runner because the repository deleted them. */
+  /** Paths removed from the runtime directory because the repository deleted them. */
   removedPaths: string[];
 }
 
@@ -360,7 +369,7 @@ export interface ProjectFrontendCapabilities {
   /**
    * Immutable Git object revision the linked scan described. A missing value
    * is a legacy record and must be detected again; a changed value likewise
-   * invalidates the record without touching any task runner.
+   * invalidates the record without touching any task runtime directory.
    */
   revision?: string;
   detectedAt: number;

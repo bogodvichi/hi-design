@@ -1,4 +1,5 @@
 import { Matrix, SVG } from '@svgdotjs/svg.js';
+import { prependTransform } from './affine';
 import { namespace } from './parse-svg';
 import { effectAttribute, effectSelector, svgLayers } from './svg-layer-index';
 import { lockedSelector } from './svg-layers';
@@ -117,7 +118,9 @@ function preservePlacement(node: Element, parent: Element, rendered: Map<Element
   if (!before.equals(after)) {
     const delta = after.inverse().multiply(before);
     if (!delta.toArray().every(Number.isFinite) || property(node, 'transform') !== node.getAttribute('transform')) return false;
-    node.setAttribute('transform', (delta.toString() + ' ' + (node.getAttribute('transform') ?? '')).trim());
+    const next = prependTransform(delta, node.getAttribute('transform') ?? '');
+    if (next) node.setAttribute('transform', next);
+    else node.removeAttribute('transform');
   }
   for (const key of inherited) {
     if (property(node, key)) continue;

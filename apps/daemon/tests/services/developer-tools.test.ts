@@ -106,6 +106,74 @@ it('runs a Git-backed preview from the repository runtime checkout without popul
   }
 });
 
+it('registers files generated while a Git-backed preview starts without copying them into the task directory', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-process-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-process-runner-'));
+  const service = createDeveloperToolsService();
+  try {
+    const script = `
+      const fs = require('node:fs');
+      fs.mkdirSync('generated', { recursive: true });
+      fs.writeFileSync('generated/preview.config.js', 'module.exports = {};');
+      require('node:http').createServer((_req, res) => res.end('generated preview'))
+        .listen(Number(process.argv[2]), '127.0.0.1');
+    `;
+    const started = await service.start('preview', root, {
+      command: process.execPath,
+      args: ['-e', script, 'generated/preview.config.js', '{port}'],
+      cwd: '.',
+    }, runtimeRoot);
+    expect(started.preview.state).toBe('running');
+    const manifest = JSON.parse(await readFile(path.join(root, '.temp.task.files.json'), 'utf8')) as {
+      files: string[];
+    };
+    expect(manifest.files).toEqual(['generated/preview.config.js']);
+    expect(await readdir(root)).toEqual(['.temp.task.files.json']);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('registers only new process files produced by run-logged commands', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'logged-process-files-'));
+  const service = createDeveloperToolsService();
+  const logDirectory = '.od-process/run/command-000001';
+  try {
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'existing.config.js'), 'module.exports = "before";');
+    const script = `
+      const fs = require('node:fs');
+      fs.writeFileSync('existing.config.js', 'module.exports = "after";');
+      fs.writeFileSync('export.config.js', 'module.exports = {};');
+      fs.mkdirSync('scripts', { recursive: true });
+      fs.writeFileSync('scripts/mock.cjs', 'module.exports = {};');
+      fs.writeFileSync('preview-dist/index.html', '<main>output</main>');
+      fs.mkdirSync('dist', { recursive: true });
+      fs.writeFileSync('dist/report.json', '{}');
+      fs.mkdirSync('node_modules/pkg', { recursive: true });
+      fs.writeFileSync('node_modules/pkg/index.js', '');
+      fs.writeFileSync('.env.local', 'SECRET=hidden');
+    `;
+    await service.runLogged('preview', root, {
+      command: process.execPath,
+      args: ['-e', script],
+      cwd: root,
+      scope: { taskRoot: root, logDirectory },
+    });
+
+    const manifest = JSON.parse(await readFile(path.join(root, '.temp.task.files.json'), 'utf8')) as {
+      files: Array<string | { path: string; reason?: string }>;
+    };
+    expect(manifest.files).toEqual(['export.config.js', 'scripts/mock.cjs']);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('registers a build whose source entry exists only in the repository runtime checkout', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-build-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-build-checkout-'));
@@ -638,7 +706,9 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(recompile).toContain('用户通过开发工具发起了「重新编译」');
   expect(recompile).toContain('重新编译');
   expect(recompile).toContain('覆盖');
-  expect(recompile).toContain('编译所需文件由守护进程自动同步到任务专属运行目录');
+  expect(recompile).toContain('任务目录是代码状态的唯一权威');
+  expect(recompile).toContain('最终任务代码状态确定后，平台会及时把最新代码自动同步到任务专属运行目录');
+  expect(recompile).toContain('不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突');
   expect(recompile).not.toContain('use-build');
   expect(build).toContain('页面初始化必须正确');
   expect(build).toContain('逐屏检查渲染效果');
@@ -932,13 +1002,16 @@ it('routes Git-backed development commands through the task runtime runner', () 
     expect(prompt).toContain('git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>');
     expect(prompt).toContain(JSON.stringify(input.runtimeRoot));
     expect(prompt).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
-    expect(prompt).toContain('严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码');
-    expect(prompt).toContain('build-complete 同步来的 preview-dist 内容');
+    expect(prompt).toContain('任务目录是稀疏 Git 工作树，也是本任务代码状态的唯一权威');
+    expect(prompt).toContain('严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码形成工作副本');
+    expect(prompt).toContain('Git 运算以共享 Git 对象缓存（git-object-cache）和任务工作树为准');
+    expect(prompt).toContain('不要检查、比较、推断或编辑运行目录来落定 Git 状态，也不要手动把任务文件复制或写回运行目录');
+    expect(prompt).toContain('build-complete 发布来的 preview-dist 内容');
     expect(prompt).toContain('预览/编译辅助文件只写入任务专属运行目录，不写入任务目录');
     expect(prompt).toContain('build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist');
     expect(prompt).toContain('不得把编译结果只留在运行目录');
     expect(prompt).toContain('同一仓库分支需要多个服务时');
-    expect(prompt).toContain('自动同步到');
+    expect(prompt).toContain('任务目录中的最新代码状态由平台在最终状态确定后及时自动同步到');
     expect(prompt).toContain('其他分支能启动或能编译，不能推断当前分支也能启动或能编译');
     expect(prompt).toContain('只包含 dist/preview-dist/静态 HTML 等产出物的分支只能提供预览服务，不得编译');
     expect(prompt).toContain('包括未提交改动');
@@ -966,6 +1039,19 @@ it('routes Git-backed development commands through the task runtime runner', () 
   expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
   expect(build).toContain('begin-build 的 --file 是任务目录内 preview-dist 下的输出相对路径');
   expect(build).toContain('set-build-output --build-id');
+});
+
+it('tells Git-backed agents how to register runtime helper files in the outer task manifest', () => {
+  const input = {
+    taskId: 'task', conversationId: 'conversation', cwd: 'task-root',
+    runtimeRoot: 'cache/git-context-cache/repo/branch', daemonUrl: 'http://127.0.0.1:1234',
+  };
+  const prompt = developerToolsPrompt({ ...input, action: 'prompt-preview' });
+  expect(prompt).toContain(JSON.stringify(path.join(input.cwd, '.temp.task.files.json')));
+  expect(prompt).toContain('辅助文件仍只写入任务专属运行目录');
+  expect(prompt).toContain('把同一相对路径登记到任务根');
+  expect(prompt).toContain('清单中的路径在判断编译是否可更新时一律忽略');
+  expect(prompt).toContain('不要登记真实源码、工程已有文件');
 });
 
 it('preserves the dependency download failure without echoing registry credentials', () => {

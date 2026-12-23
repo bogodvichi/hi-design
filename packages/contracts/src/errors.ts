@@ -62,9 +62,13 @@ export const API_ERROR_CODES = [
   'AGENT_RUNTIME_DEF_INVALID',
   'PROJECT_NOT_FOUND',
   'PROJECT_MATERIALIZATION_PENDING',
-  // Managed Git runner gates. These are returned as HTTP 409 when a task's
-  // runner cannot be prepared, refreshed to origin, reconciled back into the
-  // task directory, or automatically merged without conflicts.
+  // Compatibility gates for managed Git final-state settlement and runtime
+  // synchronization. These are returned as HTTP 409 when a task's final code
+  // state cannot be settled against origin or synchronized into its runtime
+  // directory. The task directory remains the Git authority; the runtime
+  // directory is a platform-managed runtime worktree that may receive the
+  // latest repository and task-directory state, but code is never committed
+  // through it.
   'GIT_RUNNER_NOT_READY',
   'GIT_RUNNER_REFRESH_FAILED',
   'GIT_RUNNER_WRITEBACK_INCOMPLETE',

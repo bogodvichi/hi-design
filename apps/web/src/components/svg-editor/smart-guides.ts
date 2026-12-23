@@ -1,4 +1,4 @@
-import type { Matrix } from '@svgdotjs/svg.js';
+import { Matrix } from '@svgdotjs/svg.js';
 import { gestureMatrix, mapBounds, mapPoint, type Bounds, type Grip, type TransformMode } from './selection-geometry';
 import type { Point } from './svg-document';
 import { intersectsCanvas, pageBounds } from './canvas-layout';
@@ -72,35 +72,41 @@ function snapRotated(index: Index | undefined, box: Bounds, grip: Grip, delta: P
   const dx = grip.includes('w') ? -box.width : grip.includes('e') ? box.width : 0;
   const dy = grip.includes('n') ? -box.height : grip.includes('s') ? box.height : 0;
   const held = mapPoint({ x: box.left + (box.width + dx) / 2, y: box.top + (box.height + dy) / 2 }, turn);
-  const vector = { x: turn.a * dx + turn.c * dy, y: turn.b * dx + turn.d * dy };
+  const anchor = mapPoint({ x: box.left + (box.width - dx) / 2, y: box.top + (box.height - dy) / 2 }, turn);
+  const projected = mapPoint(held, gestureMatrix(grip, box, { x: 0, y: 0 }, delta, false, false, turn));
+  const vector = { x: projected.x - anchor.x, y: projected.y - anchor.y };
   const length = Math.hypot(vector.x, vector.y);
   if (!length) return { delta, guides: [] };
-  const factor = (delta.x * vector.x + delta.y * vector.y) / (length * length);
   let best: { distance: number; scale: number; guide?: Guide } | undefined;
   for (const axis of ['x', 'y'] as const) {
     if (Math.abs(vector[axis]) < .0001) continue;
-    const at = held[axis] + vector[axis] * factor;
+    const at = projected[axis];
     const scaleAxis = axes?.[axis];
     const candidate = index && closest(index[axis].edges, at);
     const line = candidate && Math.abs(candidate.value - at) * length / Math.abs(vector[axis]) <= tolerance ? candidate : undefined;
     const fixed = scaleAxis && (nearestGuide(scaleAxis, at) ?? (!line && scaleAxis.step ? gridPosition(scaleAxis, at) : undefined));
     const value = fixed ?? line?.value;
     if (value === undefined) continue;
-    const scale = (value - held[axis]) / vector[axis];
-    const distance = Math.abs(scale - factor) * length;
-    if (scale < -.99 || (best && best.distance <= distance) || (!scaleAxis?.step && distance > tolerance)) continue;
+    const scale = (value - anchor[axis]) / vector[axis];
+    const distance = Math.abs(scale - 1) * length;
+    if (scale <= 0 || (best && best.distance <= distance) || (!scaleAxis?.step && distance > tolerance)) continue;
     const other = axis === 'x' ? 'y' : 'x';
-    const cross = held[other] + vector[other] * scale;
+    const cross = anchor[other] + vector[other] * scale;
     best = { distance, scale, guide: fixed === undefined && line ? { axis, value,
       from: Math.min(line.from, cross), to: Math.max(line.to, cross) } : undefined };
   }
-  return best ? { delta: { x: vector.x * best.scale, y: vector.y * best.scale }, guides: best.guide ? [best.guide] : [] }
+  return best ? { delta: { x: anchor.x + vector.x * best.scale - held.x, y: anchor.y + vector.y * best.scale - held.y },
+    guides: best.guide ? [best.guide] : [] }
     : { delta, guides: [] };
 }
 
 export function snapDrag(index: Index | undefined, bounds: Bounds, mode: TransformMode, delta: Point, locked: boolean,
   axes?: Axes, turn?: Matrix) {
-  if (turn && mode !== 'move' && mode !== 'rotate') return snapRotated(index, bounds, mode, delta, turn, axes);
+  if (mode !== 'move' && mode !== 'rotate' && (turn || (mode.includes('e') && delta.x < -bounds.width) ||
+      (mode.includes('w') && delta.x > bounds.width) || (mode.includes('s') && delta.y < -bounds.height) ||
+      (mode.includes('n') && delta.y > bounds.height))) {
+    return snapRotated(index, bounds, mode, delta, turn ?? new Matrix(), axes);
+  }
   const origin = { x: 0, y: 0 };
   const preview = (d: Point) => mapBounds(bounds, gestureMatrix(mode, bounds, origin, d, false, locked));
   const proposed = preview(delta);
