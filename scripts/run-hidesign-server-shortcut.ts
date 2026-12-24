@@ -85,7 +85,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
     retryDelaySeconds: 10,
     shortcutName: null,
     successMarker: DEFAULT_SUCCESS_MARKER,
-    timeoutMinutes: 60,
+    timeoutMinutes: 180,
     version: "",
   };
 
@@ -131,7 +131,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
         options.successMarker = value;
         break;
       case "--timeout-minutes":
-        options.timeoutMinutes = parseInteger(value, name, 1, 240);
+        options.timeoutMinutes = parseInteger(value, name, 1, 180);
         break;
       case "--version":
         options.version = value.trim();
