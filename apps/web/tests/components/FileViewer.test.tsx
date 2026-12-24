@@ -8687,7 +8687,7 @@ describe('FileViewer tweaks toolbar', () => {
     }
   });
 
-  it('keeps live edit styles on the replacement frame and replays them when its bridge becomes ready', async () => {
+  it.each(['preview', 'committed'] as const)('replays the %s background on the replacement frame when its bridge becomes ready', async (phase) => {
     vi.useFakeTimers();
     let navigationFailureListener: OpenDesignHostPreviewNavigationFailureListener | null = null;
     const restoreHost = installMockOpenDesignHost({
@@ -8733,19 +8733,25 @@ describe('FileViewer tweaks toolbar', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Pick Background' }));
       fireEvent.click(screen.getByRole('button', { name: '#3b82f6' }));
-      // The swatch previews paint. Closing the picker commits it for replay.
-      fireEvent.click(screen.getByRole('button', { name: 'Pick Background' }));
-      const expectedStyleMessage = expect.objectContaining({
+      const background = {
         type: 'od-edit-preview-style',
         id: '__body__',
-        paint: true,
         styles: { backgroundColor: '#3b82f6' },
-      });
-      expect(replacementPostMessage).toHaveBeenCalledWith(expectedStyleMessage, '*');
+      };
+      expect(replacementPostMessage).toHaveBeenCalledWith({ ...background, paint: true }, '*');
+      if (phase === 'committed') {
+        fireEvent.click(screen.getByRole('button', { name: 'Pick Background' }));
+      }
 
       replacementPostMessage.mockClear();
       fireEvent.load(replacementFrame);
-      expect(replacementPostMessage).toHaveBeenCalledWith(expectedStyleMessage, '*');
+      // A stale draft replayed after the commit would override the saved color.
+      const replay = replacementPostMessage.mock.calls.filter(([message]) =>
+        message?.type === background.type && message.id === background.id);
+      expect(replay).toEqual([[
+        phase === 'preview' ? { ...background, paint: true } : { ...background, version: expect.any(Number) },
+        '*',
+      ]]);
     } finally {
       restoreHost();
       vi.useRealTimers();
