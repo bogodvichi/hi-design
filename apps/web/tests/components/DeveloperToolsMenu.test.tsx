@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsResponse, type DeveloperToolsStatus } from '@open-design/contracts';
-import { DeveloperToolsMenu } from '../../src/components/DeveloperToolsMenu';
+import { DeveloperToolsMenu, type PreviewCommand } from '../../src/components/DeveloperToolsMenu';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
@@ -28,6 +29,23 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
 const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled} disabled={disabled}
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
+
+it('routes explicit chat starts through the preview action while leaving ambiguous requests in chat', async () => {
+  const command = createRef<PreviewCommand>();
+  render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false}
+    previewCommandRef={command} onPrompt={onPrompt} onOpenPreview={onOpenPreview}
+    onOpenBuild={onOpenBuild} onError={onError} />);
+  await settle();
+  vi.mocked(requestDeveloperTools).mockClear();
+  for (const text of ['看看效果', '怎么启动本地服务？', '不用启动本地服务', '取消', '为什么之前不行']) {
+    expect(command.current!(text)).toBeNull();
+  }
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+  await act(async () => { await command.current!('启动本地服务'); });
+  expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'conversation', undefined,
+    { action: 'prompt-preview' }, expect.any(AbortSignal));
+  expect(onPrompt).toHaveBeenCalledExactlyOnceWith('AI:prompt-preview', 'preview');
+});
 
 function taskFilesView(names: string[], config = '{"static":true}', html = '<h1>Table</h1>') {
   state.capabilities ??= { preview: true, build: false, service: false, checkoutPending: false };

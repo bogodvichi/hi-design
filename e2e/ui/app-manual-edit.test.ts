@@ -1399,6 +1399,7 @@ test('[P1] manual edit preserves disclosure layers and styles the selected wrapp
 });
 
 test('[P1] manual edit picks covered layers and persists live CSS bindings and JSON fixed values', async ({ page }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem('hidesign:vue-guide:v1:manual-edit-test', 'shown'));
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Manual edit variables');
   const conversationId = await latestConversationId(page, projectId);
@@ -1423,6 +1424,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
     </head><body><main data-od-label="Cards"><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
     <article data-od-label="Top card">Monthly overview</article></main></body></html>`);
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await expect(page.getByTestId('manual-edit-mode-toggle')).toBeEnabled({ timeout: T.long });
   await openDesignFile(page, file);
   const frame = artifactPreviewFrame(page);
   await expect(frame.locator('article')).toBeVisible();
@@ -1459,7 +1461,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(color).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(heading).not.toHaveAttribute('style', /var\(/);
   const actions = page.locator('.manual-edit-footer-actions button');
-  await expect(actions).toHaveCount(3);
+  await expect(actions).toHaveCount(2);
   await expect(page.locator('.manual-edit-scroll').getByRole('button', { name: 'Delete element' })).toHaveText('Delete element');
   for (const action of await actions.all()) {
     await expect(action).toHaveCSS('width', '32px');
@@ -1551,6 +1553,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expectFileSource(page, projectId, file, ['var(--brand)']);
   await page.reload();
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  await expect(frame.locator('article')).toBeVisible({ timeout: T.long });
   await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
@@ -1630,16 +1633,10 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expectFileSource(page, projectId, 'globals.css', ['--brand: var(--accent)']);
   await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');
-  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
-    configurable: true,
-    value: { writeText: async (text: string) => { document.body.dataset.copiedHistory = text; } },
-  }));
-  const copy = panel.getByRole('button', { name: 'Copy edit history' });
-  await copy.click();
-  await expect(page.locator('body')).toHaveAttribute('data-copied-history', /globals.css.*var\(--primary\).*→.*var\(--accent\)/);
+  await expect(actions).toHaveCount(2);
   await panel.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
-  await expect(copy).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
   await panel.getByRole('button', { name: 'Redo', exact: true }).click();
   await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');
   await panel.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -1655,9 +1652,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await picker.getByText('colors.ocean').click();
   await expect(heading).toHaveCSS('color', 'rgb(20, 125, 131)');
   await expectFileSource(page, projectId, file, ['20, 125, 131']);
-  await copy.click();
-  await expect(page.locator('body')).toHaveAttribute('data-copied-history', /Saved edits.*layers.html[\s\S]*heading.*color.*→/);
-  await expect(page.locator('body')).not.toHaveAttribute('data-copied-history', /var\(--accent\)/);
+  await expectFileSource(page, projectId, 'globals.css', ['--brand: var(--primary)']);
 });
 
 test('[P0] manual edit inspector previews and persists page and selected element styles', async ({ page }, testInfo) => {

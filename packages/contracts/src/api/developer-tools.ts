@@ -57,6 +57,23 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
+
+/** Only standalone commands may bypass preview confirmation. Keep quoted,
+ * negative, conditional and explanatory messages in the conversation. */
+export function isExplicitPreviewStartRequest(text: string): boolean {
+  const request = text.trim().replace(/[。！!.]+$/, '').trim();
+  if (!request || /[\r\n]/.test(request)) return false;
+  if (/^(?:please +)?(?:start|launch|run) +(?:the +|a +)?(?:local(?: +(?:dev|development|preview))?|dev|development|preview) +server(?: +please)?$/i.test(request)) return true;
+
+  const command = request.replace(/\s/g, '')
+    .replace(/^(?:请|麻烦你?)?(?:帮我|给我)?(?:直接|现在)?/, '')
+    .replace(/(?:吧|一下)$/, '');
+  const target = /^(?:(?:这个|当前|本|此)项目的?)?(?:本地(?:开发|预览)?|开发|预览|本地dev)服务器?$/i;
+  const start = /^(?:启动|开启|运行|打开)(?:一下|下)?/;
+  if (start.test(command)) return target.test(command.replace(start, ''));
+  const object = /^(?:把|将)?(.+?)(?:启动|开启|运行|跑)起来$/.exec(command);
+  return !!object && target.test(object[1]!);
+}
 export type TaskBrowserTarget =
   | { kind: 'preview' }
   | { kind: 'file' | 'iframe'; file: string }
@@ -193,11 +210,16 @@ export const RUN_STOPPED_BUILD_ERROR = 'Run ended before the build completed';
 /** Allocated using the calling Agent's active Run token. */
 export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
 export interface TaskCommandLogScope {
-  /** Task root that owns `.od-process`, which sits beside `.worktree` for Git-backed tasks. */
+  /** Directory that authorizes command execution. */
   taskRoot: string;
+  /**
+   * Platform storage root owning `.od-process`, when it is intentionally
+   * outside the task directory (for example imported-folder projects).
+   */
+  processRoot?: string;
   /** Git-linked tasks execute builds from this repository runtime directory. */
   runtimeRoot?: string;
-  /** Unique directory for this command's output, relative to `taskRoot`. */
+  /** Unique directory for this command's output, relative to `processRoot ?? taskRoot`. */
   logDirectory: string;
 }
 

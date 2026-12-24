@@ -466,7 +466,7 @@ export function extractUserAuthoredSignalText(
   return (latestOnly ? sections.slice(-1) : sections).map(narrowFormAnswerSignalText).join('\n\n');
 }
 
-function userTurnBodies(message: string | null | undefined): string[] {
+export function userTurnBodies(message: string | null | undefined): string[] {
   if (typeof message !== 'string' || !message) return [];
   // Marker lines are compared with any trailing CR stripped so CRLF
   // transcripts parse identically to the LF ones the web builder emits.

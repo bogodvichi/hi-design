@@ -1,7 +1,8 @@
 import { ActionMenu, Button } from '@open-design/components';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  isExplicitPreviewStartRequest,
   type DevelopmentAction,
   type DeveloperToolsAction,
   type DeveloperToolsStatus,
@@ -21,7 +22,11 @@ import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import styles from './DeveloperToolsMenu.module.css';
 
+/** Null keeps the message on the normal chat path. */
+export type PreviewCommand = (text: string) => Promise<void | 'restore-draft'> | null;
+
 export interface DeveloperToolsMenuProps {
+  previewCommandRef?: Ref<PreviewCommand>;
   /** A self-contained lesson supplies all state and owns the action boundary. */
   example?: { status: DeveloperToolsStatus; portalHost: HTMLElement; onBuild: () => void };
   taskId: string;
@@ -225,7 +230,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     if (!props.example && props.refreshKey) refreshDeveloperToolsStatus(statusInput);
   }, [props.refreshKey]);
 
-  async function run(action: DeveloperToolsAction) {
+  async function run(action: DeveloperToolsAction): Promise<void | 'restore-draft'> {
     if (props.example) {
       if (action.action === 'prompt-build') props.example.onBuild();
       return;
@@ -233,12 +238,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const controller = lifecycle.current;
     const kind: DevelopmentAction = action.action === 'prompt-build' || action.action === 'stop-build' ? 'build' : 'preview';
     const prepares = action.action === 'prompt-preview' || action.action === 'prompt-build';
-    if (!controller || controller.signal.aborted || busy[kind] || props.disabled) return;
+    if (!controller || controller.signal.aborted || busy[kind] || props.disabled) return 'restore-draft';
     // One preparation at a time: chat stays locked until the prompt has been
     // handed to the agent, so a second preparation must not overtake it. A
     // preview start the daemon can serve without the agent never locks the
     // chat, but its request still counts as busy so nothing else starts.
-    if (releasePreparation.current || busy.preview || busy.build) return;
+    if (releasePreparation.current || busy.preview || busy.build) return 'restore-draft';
     agentPreview.current = null;
     setBusy(value => kind === 'build' ? { ...value, build: true } : { ...value, preview: action.action });
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
@@ -275,14 +280,14 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (prepares) timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
       clearTimeout(timer);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return 'restore-draft';
       request.signal.throwIfAborted();
       adoptDeveloperToolsStatus(statusInput, result.status);
       acceptStatus.current(result.status);
       if (result.prompt) {
         if (props.aiDisabled && action.action === 'prompt-preview') {
           props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.previewNeedsAgent'));
-          return;
+          return 'restore-draft';
         }
         pending.current.set(kind, { since: Date.now(), generation: result.status.preview.generation, buildId: result.status.build?.id });
         if (kind === 'preview') lockChat();
@@ -291,11 +296,13 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         if (!controller.signal.aborted && outcome === 'restore-draft') {
           pending.current.delete(kind);
           if (kind === 'preview') setPreparingPreview(false);
+          return 'restore-draft';
         }
       } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
         else {
           props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.failed'));
+          return 'restore-draft';
         }
       }
     } catch (error) {
@@ -308,6 +315,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
         }
       }
+      return 'restore-draft';
     } finally {
       controller.signal.removeEventListener('abort', abortRequest);
       clearTimeout(timer);
@@ -381,12 +389,21 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   useEffect(() => {
     if (!hasActions || detecting) setOpen(false);
   }, [detecting, hasActions]);
-  if (!hasActions && !capabilities?.checkoutPending) return null;
-
   const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
     && (canStart || preview?.canRestart);
   const actionDisabledReason = writeReason ?? locked;
   const previewWritesDisabled = writesDisabled || Boolean(busy.preview || locked);
+  useImperativeHandle(props.previewCommandRef, () => (text: string) => {
+    if (props.example || props.streaming || props.aiDisabled || !isExplicitPreviewStartRequest(text)) return null;
+    if (previewUrl) {
+      props.onOpenPreview(previewUrl);
+      return Promise.resolve();
+    }
+    if (!canStartNow || previewWritesDisabled) return null;
+    return run({ action: 'prompt-preview' });
+  });
+  if (!hasActions && !capabilities?.checkoutPending) return null;
+
   const buildWritesDisabled = writesDisabled || busy.build || Boolean(locked);
   const previewEntries = showPreview ? [{
     id: 'preview-group', label: previewHeading,

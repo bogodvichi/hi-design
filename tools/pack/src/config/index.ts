@@ -137,6 +137,7 @@ export type ToolPackConfig = {
   signed: boolean;
   productName: string;
   displayName: string;
+  preferredDataRoot?: string;
   amrProfile?: ToolPackAmrProfile;
   telemetryRelayUrl?: string;
   /**
@@ -412,6 +413,13 @@ function resolveToolPackUpdateMetadataUrl(value: string | undefined): string | u
   return normalized;
 }
 
+function resolveWinPreferredDataRoot(platform: ToolPackPlatform, namespace: string): string | undefined {
+  if (platform !== "win") return undefined;
+  if (namespace === "release-stable-win") return "D:\\Hi Design Team Data";
+  if (namespace === "release-beta-win") return "D:\\Hi Design Team Beta Data";
+  return undefined;
+}
+
 function resolveElectronVersion(workspaceRoot: string): string {
   const require = createRequire(join(workspaceRoot, "apps/desktop/package.json"));
   const desktopPackage = require(join(workspaceRoot, "apps/desktop/package.json")) as {
@@ -491,6 +499,7 @@ export function resolveToolPackConfig(
     signed: options.signed === true,
     productName: releaseIdentity?.productName ?? process.env.OD_PRODUCT_NAME ?? OPEN_DESIGN_PRODUCT_NAME,
     displayName: releaseIdentity?.displayName ?? OPEN_DESIGN_DISPLAY_NAME,
+    preferredDataRoot: resolveWinPreferredDataRoot(platform, namespace),
    amrProfile: resolveToolPackAmrProfile(process.env.OPEN_DESIGN_AMR_PROFILE),
     telemetryRelayUrl: resolveToolPackTelemetryRelayUrl(process.env.OPEN_DESIGN_TELEMETRY_RELAY_URL),
     updateMetadataUrl: resolveToolPackUpdateMetadataUrl(process.env.OD_UPDATE_METADATA_URL),

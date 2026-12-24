@@ -855,10 +855,11 @@ describe('ManualEditPanel', () => {
     expect(host.querySelector('button[aria-label="Retry"]')).toBeTruthy();
   });
 
-  it('keeps the copy action on ordinary files', () => {
+  it('shows only undo and redo beside the save status on static HTML pages', () => {
     renderPanel();
     expect(host.querySelector('[data-testid="manual-edit-source-sync-notice"]')).toBeNull();
-    expect(host.querySelector('button[aria-label="Copy edit history"]')).not.toBeNull();
+    const actions = host.querySelectorAll('.manual-edit-footer button');
+    expect(Array.from(actions, button => button.getAttribute('aria-label'))).toEqual(['Undo', 'Redo']);
   });
 
   function tokenSuggestion(
@@ -1012,8 +1013,7 @@ describe('ManualEditPanel', () => {
           tokenSuggestionsLoading={tokenSuggestionsLoading}
           onApplyTokenSuggestion={onApplyTokenSuggestion}
           onInspectValueSelect={onInspectValueSelect}
-          draftSourceSync={draftSourceSync}
-          onUseHistory={async () => true}
+          onAddToChat={draftSourceSync ? async () => true : undefined}
         />,
       );
     });

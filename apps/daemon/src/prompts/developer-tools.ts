@@ -27,7 +27,7 @@ const previewEntryRule = '仓库里有多个目录都能启动服务时（例如
 // so starting one costs a dependency install. When two or more such candidates
 // exist the ranking only produces a recommendation: the user picks the entry
 // before anything is installed, written, or started.
-const previewEntryConfirmRule = '候选里有多个非静态服务时，先让用户确认预览入口，再动手。非静态服务指 daemon 内置静态服务无法提供、需要安装依赖并启动进程才能预览的工程（前端框架工程、带启动脚本的服务等；纯静态目录和已有构建产物不算）。这类候选有两个及以上时，不要只凭上面的优先级替用户决定：先只读核实每个候选的目录、框架和启动脚本，不安装依赖、不启动任何服务、不写 preview.config.json；然后在同一条回复里按本轮的结构化提问协议发出一个 <question-form>（id 用 preview-entry，标题说明是在选择预览入口；每个候选一个选项，选项写明目录和启动脚本），把按优先级选出的入口排在最前并标注推荐。发出表单后立即结束本轮，等待用户回答；推荐项不等于已确认，不要替用户作答。用户回答后的下一轮，再按确认的入口写 preview.config.json、安装依赖并启动预览。同一服务的不同启动方式（根脚本与它拉起的子工程、同一工程的 dev/start/serve 等脚本）只算一个候选；所选入口运行所需的 mock 或后端依赖服务不算候选，按后面的规则统一托管。只有一个非静态候选，或候选全部是静态目录/已有构建产物时，不需要确认，直接按优先级继续。这条确认只针对预览入口的选择；预览动作已由用户触发或当前 ACTION_ORIGIN 提示授权，不要再确认是否执行，也不要借它确认其他事项。';
+const previewEntryConfirmRule = '候选里有多个非静态服务时，先让用户确认预览入口，再动手。非静态服务指 daemon 内置静态服务无法提供、需要安装依赖并启动进程才能预览的工程（前端框架工程、带启动脚本的服务等；纯静态目录和已有构建产物不算）。这类候选有两个及以上时，不要只凭上面的优先级替用户决定：先只读核实每个候选的目录、框架和启动脚本，不安装依赖、不启动任何服务、不写 preview.config.json；然后在同一条回复里按本轮的结构化提问协议发出一个 <question-form>（id 用 preview-entry，标题说明是在选择预览入口；每个候选一个选项，label 写明目录和启动脚本，value 依次用 preview-entry-1、preview-entry-2 等），把按优先级选出的入口排在最前并标注推荐。发出表单后立即结束本轮，等待用户回答；推荐项不等于已确认，不要替用户作答。用户回答后的下一轮，再按确认的入口写 preview.config.json、安装依赖并启动预览。同一服务的不同启动方式（根脚本与它拉起的子工程、同一工程的 dev/start/serve 等脚本）只算一个候选；所选入口运行所需的 mock 或后端依赖服务不算候选，按后面的规则统一托管。只有一个非静态候选，或候选全部是静态目录/已有构建产物时，不需要确认，直接按优先级继续。这条确认只针对预览入口的选择；预览动作已由用户触发或当前 ACTION_ORIGIN 提示授权，不要再确认是否执行，也不要借它确认其他事项。';
 
 // Agents kept wrapping PowerShell cmdlets in `bash.exe -c` (and calling tools
 // Git Bash does not ship), or pointing a command at a misspelled working

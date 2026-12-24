@@ -186,6 +186,26 @@ describe("resolveToolPackConfig telemetry relay", () => {
   });
 });
 
+describe("resolveToolPackConfig preferred data root", () => {
+  it("bakes preferred roots only for the official Windows namespaces", () => {
+    expect(resolveToolPackConfig("win", { namespace: "release-stable-win" }).preferredDataRoot).toBe(
+      "D:\\Hi Design Team Data",
+    );
+    expect(resolveToolPackConfig("win", { namespace: "release-beta-win" }).preferredDataRoot).toBe(
+      "D:\\Hi Design Team Beta Data",
+    );
+    expect(resolveToolPackConfig("win", { namespace: "release-prerelease-win" }).preferredDataRoot).toBeUndefined();
+    expect(resolveToolPackConfig("win", { namespace: "default" }).preferredDataRoot).toBeUndefined();
+    expect(resolveToolPackConfig("mac", { namespace: "release-stable-win" }).preferredDataRoot).toBeUndefined();
+  });
+
+  it("uses namespace-derived defaults for stable and beta Windows releases", () => {
+    expect(resolveToolPackConfig("win", { appVersion: "0.8.0-beta.4" }).preferredDataRoot).toBe(
+      "D:\\Hi Design Team Beta Data",
+    );
+  });
+});
+
 describe("resolveToolPackConfig PostHog analytics", () => {
   it("bakes POSTHOG_KEY into packaged config when set at build time", () => {
     process.env.POSTHOG_KEY = "phc_test_abc123";

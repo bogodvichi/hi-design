@@ -25,6 +25,8 @@ function fakeConfig(root: string, appVersion = "1.2.3-beta.4"): PackagedConfig {
     daemonSidecarEntry: null,
     namespace: "release-beta",
     namespaceBaseRoot: join(root, "namespaces"),
+    legacyDataRoot: null,
+    preferredDataRoot: null,
     nodeCommand: null,
     productName: "Hi Design Team",
     displayName: "Hi Design Team",

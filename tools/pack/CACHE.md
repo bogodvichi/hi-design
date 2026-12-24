@@ -107,8 +107,10 @@ Current materialization-time parameters:
 - **Namespace / channel and runtime endpoints.**
   `win.electron-builder-dir` omits them. `open-design-config.json` — which
   carries `namespace`, `amrProfile`, `telemetryRelayUrl`, `updateMetadataUrl`,
-  `posthogKey`/`posthogHost`, `webOutputMode`, and `namespaceBaseRoot` — is
-  regenerated on the materialization path by `writePackagedConfig`.
+  `posthogKey`/`posthogHost`, `webOutputMode`, `namespaceBaseRoot`, and
+  `preferredDataRoot` — is regenerated on the materialization path by
+  `writePackagedConfig`. The namespace-specific NSIS include is also
+  regenerated on that path.
 
 The downstream `win.nsis-payload-overlay`, `win.nsis-installer`,
 `win.portable-zip`, and `win.launcher-payload` nodes carry `namespace` and the
@@ -135,8 +137,8 @@ Adding a materialization-time parameter without (2) is not permitted.
 > Known asymmetry: app version satisfies (2). The other regenerated config
 > fields — `namespace`, `amrProfile`, `telemetryRelayUrl`,
 > `updateMetadataUrl`, `posthogKey`, `posthogHost`, `webOutputMode`,
-> `namespaceBaseRoot`, and the packaged entrypoint fields — currently satisfy
-> only (1): they are rewritten but not asserted.
+> `namespaceBaseRoot`, `preferredDataRoot`, and the packaged entrypoint
+> fields — currently satisfy only (1): they are rewritten but not asserted.
 
 ## Signing boundary
 

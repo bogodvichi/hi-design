@@ -5159,11 +5159,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.variableRuntime': string;
   'manualEdit.variableMismatch': string;
   'manualEdit.variableScope': string;
-  'manualEdit.copyHistory': string;
-  'manualEdit.historyCopied': string;
-  'manualEdit.historyCopyFailed': string;
   'manualEdit.variableConflict': string;
-  'manualEdit.emptyHistory': string;
   'manualEdit.nearbyLayers': string;
   'manualEdit.interactHint': string;
   'manualEdit.bindVariable': string;

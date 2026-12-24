@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { ToolPackConfig } from "@/config/index.js";
 import { buildCustomWinNsisInstaller } from "@/win/custom-installer.js";
 import { resolveWinPaths } from "@/win/paths.js";
+import { copyWinIcon } from "@/win/resources.js";
 
 const BUILD_HOST_NSIS_LOG_PATH = "D:\\a\\_temp\\tools-pack\\logs\\nsis.log";
 const PORTABLE_NSIS_LOG_DIR = "$TEMP\\Hi Design Team\\test-namespace";
@@ -88,15 +89,23 @@ test -n "$output" || exit 2
   await chmod(command, 0o755);
 }
 
-async function generateInstallerScript(root: string, portable: boolean): Promise<string> {
+async function generateInstallerScript(
+  root: string,
+  portable: boolean,
+  preferredDataRoot?: string,
+): Promise<string> {
   await writeFakeMakensis(root);
-  const config = createConfig(root, portable);
+  const config = { ...createConfig(root, portable), preferredDataRoot };
   const paths = { ...resolveWinPaths(config), nsisLogPath: BUILD_HOST_NSIS_LOG_PATH };
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
   if (platformDescriptor == null) throw new Error("process.platform descriptor is unavailable");
 
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: "win32" });
   try {
+    await copyWinIcon(paths, config);
+    await mkdir(dirname(paths.installerBasePayloadPath), { recursive: true });
+    await writeFile(paths.installerBasePayloadPath, "payload-base");
+    await writeFile(paths.installerOverlayPayloadPath, "payload-overlay");
     await buildCustomWinNsisInstaller(config, paths);
   } finally {
     Object.defineProperty(process, "platform", platformDescriptor);
@@ -129,6 +138,50 @@ describe("buildCustomWinNsisInstaller logging", () => {
 
       expect(nsisFunction(script, "LogInstallerEvent")).toContain(`FileOpen $1 "${BUILD_HOST_NSIS_LOG_PATH}" a`);
       expect(nsisFunction(script, "un.LogInstallerEvent")).toContain(`FileOpen $1 "${BUILD_HOST_NSIS_LOG_PATH}" a`);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("removes both preferred and legacy namespace roots", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-custom-installer-"));
+    try {
+      const script = await generateInstallerScript(root, true, "D:\\Hi Design Team Data");
+      const removeLocalData = nsisFunction(script, "un.RemoveLocalDataRoot");
+      const removeCacheData = nsisFunction(script, "un.RemoveCacheDataRoots");
+      const preferredRoot = "D:\\Hi Design Team Data\\namespaces\\test-namespace";
+      const legacyRoot = "$APPDATA\\Hi Design Team\\namespaces\\test-namespace";
+
+      expect(removeLocalData).toContain(`"${preferredRoot}"`);
+      expect(removeLocalData).toContain(`if exist "${preferredRoot}" rmdir /s /q`);
+      expect(removeLocalData).toContain(`"${legacyRoot}"`);
+      expect(removeLocalData).toContain(`if exist "${legacyRoot}" rmdir /s /q`);
+      expect(removeLocalData.indexOf(preferredRoot)).toBeLessThan(removeLocalData.indexOf(legacyRoot));
+
+      for (const namespaceRoot of [preferredRoot, legacyRoot]) {
+        expect(removeCacheData).toContain(`if exist "${namespaceRoot}\\cache" rmdir /s /q`);
+        expect(removeCacheData).toContain(`if exist "${namespaceRoot}\\updates\\downloads" rmdir /s /q`);
+        expect(removeCacheData).toContain(`if exist "${namespaceRoot}\\updates\\releases" rmdir /s /q`);
+        expect(removeCacheData).toContain(`if exist "${namespaceRoot}\\updates\\staging" rmdir /s /q`);
+      }
+      expect(script).not.toContain("un.SelectLocalDataRoot");
+      expect(script).not.toContain("$SelectedLocalDataRoot");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("removes only the legacy namespace root without a preferred root", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-custom-installer-"));
+    try {
+      const script = await generateInstallerScript(root, false);
+      const removeLocalData = nsisFunction(script, "un.RemoveLocalDataRoot");
+      const removeCacheData = nsisFunction(script, "un.RemoveCacheDataRoots");
+
+      expect(removeLocalData).toContain('if exist "$APPDATA\\Hi Design Team\\namespaces\\test-namespace" rmdir /s /q');
+      expect(removeLocalData).not.toContain("preferred_local_data");
+      expect(removeCacheData).toContain('if exist "$APPDATA\\Hi Design Team\\namespaces\\test-namespace\\cache" rmdir /s /q');
+      expect(removeCacheData).not.toContain("preferred_local_data");
     } finally {
       await rm(root, { force: true, recursive: true });
     }

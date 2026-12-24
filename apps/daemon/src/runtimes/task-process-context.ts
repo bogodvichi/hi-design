@@ -28,15 +28,34 @@ export function taskProcessRelativeRoot(runId: string): string {
 
 /** Per-turn fact, kept after the request rather than in the cached instructions.
  * Also works for transports whose persistent manager cannot inherit run env. */
-export function taskProcessRuntimeFact(cwd: string, runId: string): string {
+export function taskProcessRuntimeFact(commandRoot: string, runId: string, processRoot?: string): string {
   const relativeRoot = taskProcessRelativeRoot(runId);
-  return `<platform_process_storage>\n${JSON.stringify({ relativeRoot, absoluteRoot: path.join(taskProcessRoot(cwd), relativeRoot) })}\n</platform_process_storage>`;
+  const storageRoot = processRoot ?? taskProcessRoot(commandRoot);
+  const hasRelativeRoot = processRoot ? path.relative(commandRoot, storageRoot) === '' : true;
+  return `<platform_process_storage>\n${JSON.stringify({
+    absoluteRoot: path.join(storageRoot, relativeRoot),
+    ...(hasRelativeRoot ? { relativeRoot } : {}),
+  })}\n</platform_process_storage>`;
 }
 
 /** Inside the authorized task root, outside its business file namespace.
  * Retained with the task for diagnosis; each run gets a separate directory. */
-export async function prepareTaskProcessDirectory(cwd: string, runId: string): Promise<string> {
-  const root = await realpath(taskProcessRoot(await realpath(cwd)));
+export async function prepareTaskProcessDirectory(
+  commandRoot: string,
+  runId: string,
+  processRoot?: string,
+): Promise<string> {
+  let root: string;
+  if (processRoot) {
+    await mkdir(processRoot, { recursive: true });
+    const stat = await lstat(processRoot);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error('Platform process storage must be a real directory');
+    }
+    root = await realpath(processRoot);
+  } else {
+    root = await realpath(taskProcessRoot(await realpath(commandRoot)));
+  }
   const relative = taskProcessRelativeRoot(runId);
   let directory = root;
   for (const segment of relative.split('/')) {
@@ -51,18 +70,23 @@ export async function prepareTaskProcessDirectory(cwd: string, runId: string): P
 }
 
 export async function allocateTaskCommandLogs(
-  cwd: string,
+  commandRoot: string,
   runId: string,
   runtimeRoot?: string,
+  processStorageRoot?: string,
 ): Promise<TaskCommandLogScope> {
-  const taskRoot = await realpath(taskProcessRoot(await realpath(cwd)));
-  const processRoot = await prepareTaskProcessDirectory(taskRoot, runId);
-  if (await realpath(processRoot) !== processRoot) throw new Error('Invalid task process directory');
+  const authorizedRoot = await realpath(commandRoot);
+  const taskRoot = processStorageRoot
+    ? authorizedRoot
+    : await realpath(taskProcessRoot(authorizedRoot));
+  const processRoot = await prepareTaskProcessDirectory(taskRoot, runId, processStorageRoot);
+  const storageRoot = await realpath(processStorageRoot ?? taskRoot);
   const directory = await mkdtemp(path.join(processRoot, 'command-'));
   if (await realpath(directory) !== directory) throw new Error('Invalid command log directory');
   return {
     taskRoot,
-    logDirectory: path.relative(taskRoot, directory).split(path.sep).join('/'),
+    ...(storageRoot === taskRoot ? {} : { processRoot: storageRoot }),
+    logDirectory: path.relative(storageRoot, directory).split(path.sep).join('/'),
     ...(runtimeRoot ? { runtimeRoot } : {}),
   };
 }
@@ -72,10 +96,10 @@ export function taskProcessPrompt(): string {
     '## Platform file destinations',
     '',
     'The platform has prepared a separate directory for this run\'s process materials.',
-    'The final `<platform_process_storage>` fact supplies its absoluteRoot and relativeRoot. Use those paths directly with existing file tools; no separate server or tool installation is needed. Native tool shells also expose `OD_PROCESS_DIR` and `OD_PROCESS_RELATIVE_DIR` as aliases.',
+    'The final `<platform_process_storage>` fact supplies its absoluteRoot and, when it is task-relative, its relativeRoot. Use those paths directly with existing file tools; no separate server or tool installation is needed. Native tool shells also expose `OD_PROCESS_DIR` and `OD_PROCESS_RELATIVE_DIR` as aliases when a task-relative root is available.',
     'Keep the page, its editable business source, runtime assets, and reports explicitly requested by the user in ordinary task files.',
     'Put work-only verification scripts/results, generation manifests, evidence/read ledgers, pending trackers, debug captures and logs under `OD_PROCESS_DIR`. This platform destination also applies when a Skill specifies logical filenames such as generation-manifest.json, pending.json or evidence/verify.cjs: retain those names below the process directory. Do not write a second copy into business folders.',
-    'Use `"$OD_PROCESS_DIR/report.json"` in shell commands or `"$OD_PROCESS_RELATIVE_DIR/report.json"` with the existing `od files write` wrapper. For tools without shell expansion, use the supplied absoluteRoot instead. Do not dump environment variables or print tokens to discover these paths.',
+    'Use `"$OD_PROCESS_DIR/report.json"` in shell commands; use `"$OD_PROCESS_RELATIVE_DIR/report.json"` with the existing `od files write` wrapper only when the fact supplies relativeRoot. For tools without shell expansion, use the supplied absoluteRoot instead. Do not dump environment variables or print tokens to discover these paths.',
     'For temporary command input/output, prefer stdin/stdout. If a temporary file is needed, use `OD_PROCESS_DIR` or the runtime `TMPDIR`/`TEMP` directory. Do not hardcode system-wide `/tmp` or `/var/tmp` paths; those are outside the authorized task.',
     'For disposable browser profiles and similar working directories, use the injected OD_NODE_BIN + OD_BIN wrapper with `dev-tools scratch-allocate --json`, then use the returned directory. After closing the browser or subprocess, use `dev-tools scratch-release --scratch-id <returned id> --json`. Keep logs and evidence outside that disposable directory. Leave any older unregistered profiles in place and allocate a fresh one. Do not use shell deletion for cleanup.',
     'If deleting an individual business file is necessary, use the same wrapper with `dev-tools request-file-delete --file <task-relative path> --json`. The call waits for a real user decision. Continue based on its outcome. Do not retry a denial or use shell deletion as a fallback. Do not create a question form to approve a file deletion.',
