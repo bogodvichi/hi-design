@@ -44,7 +44,7 @@ export function ManualEditPanel({
   pageName = '',
   history,
   onSaveVariable,
-  onUseHistory,
+  onAddToChat,
   draft,
   error,
   canUndo,
@@ -69,17 +69,15 @@ export function ManualEditPanel({
   onApplyTokenSuggestion,
   onInspectValueSelect,
   pageStylesEnabled = true,
-  draftSourceSync = false,
   draftedEditId,
 }: {
   targets: ManualEditTarget[];
   frame?: React.RefObject<HTMLIFrameElement | null>;
-  draftSourceSync?: boolean;
   draftedEditId?: string | null;
   fileVariables?: EditVariable[];
   pageName?: string;
   onSaveVariable?: SaveVariable;
-  onUseHistory?: () => Promise<boolean | 'empty'>;
+  onAddToChat?: () => Promise<boolean | 'empty'>;
   selectedTarget: ManualEditTarget | null;
   draft: ManualEditDraft;
   history: ManualEditHistoryEntry[];
@@ -112,12 +110,12 @@ export function ManualEditPanel({
   const t = useT();
   const [historyFeedback, setHistoryFeedback] = useState<boolean | 'empty' | null>(null);
   const [preparingHistory, setPreparingHistory] = useState(false);
-  const historyAction = draftSourceSync ? 'manualEdit.sourceSync.draft' : 'manualEdit.copyHistory';
+  const draftSourceSync = Boolean(onAddToChat);
   async function handleHistory() {
-    if (!onUseHistory || preparingHistory) return;
+    if (!onAddToChat || preparingHistory) return;
     setPreparingHistory(true);
     try {
-      setHistoryFeedback(await onUseHistory());
+      setHistoryFeedback(await onAddToChat());
     } catch {
       setHistoryFeedback(false);
     } finally {
@@ -129,10 +127,9 @@ export function ManualEditPanel({
     const timer = setTimeout(() => setHistoryFeedback(null), 2200);
     return () => clearTimeout(timer);
   }, [historyFeedback]);
-  const feedback = historyFeedback === null ? null
+  const feedback = !draftSourceSync || historyFeedback === null ? null
     : historyFeedback === 'empty' ? t('manualEdit.sourceSync.empty')
-    : draftSourceSync ? (historyFeedback ? null : t('manualEdit.sourceSync.failed'))
-    : t(historyFeedback ? 'manualEdit.historyCopied' : 'manualEdit.historyCopyFailed');
+    : historyFeedback ? null : t('manualEdit.sourceSync.failed');
   const saveStatus = error || saveState === 'error' ? 'error' : busy ? 'saving' : saveState;
   const saveLabel = draftSourceSync && saveStatus === 'saved'
     ? (history.length ? t('manualEdit.sourceSync.saved') : '')
@@ -412,15 +409,15 @@ export function ManualEditPanel({
                 aria-label={t('manualEdit.redo')} title={t('manualEdit.redo')}>
                 <RemixIcon name="arrow-go-forward-line" size={16} />
               </Button>
-              {onUseHistory && <Button
-                variant={draftSourceSync ? 'primary' : 'ghost'}
-                size={draftSourceSync ? 'default' : 'icon'}
-                className={draftSourceSync ? toolbarStyles.primary : 'viewer-action viewer-action-icon'}
+              {onAddToChat && <Button
+                variant="primary"
+                className={toolbarStyles.primary}
                 disabled={busy || preparingHistory || (!history.length && saveState === 'saved')}
-                aria-label={t(historyAction)} title={t(history.length || saveState !== 'saved' ? historyAction : 'manualEdit.emptyHistory')}
+                aria-label={t('manualEdit.sourceSync.draft')}
+                title={t(history.length || saveState !== 'saved' ? 'manualEdit.sourceSync.draft' : 'manualEdit.sourceSync.empty')}
                 onClick={() => { void handleHistory(); }}>
-                <Icon name={historyFeedback === true ? 'check' : draftSourceSync ? 'chat-ai' : 'copy'} size={16} />
-                {draftSourceSync && t(historyAction)}
+                <Icon name={historyFeedback === true ? 'check' : 'chat-ai'} size={16} />
+                {t('manualEdit.sourceSync.draft')}
               </Button>}
             </div>
           </div>
