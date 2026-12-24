@@ -1,6 +1,6 @@
 .workspaceWithPanel:global(.manual-edit-workspace):global(.preview-viewport) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) min(320px, 42%);
+  grid-template-columns: minmax(0, 1fr) 320px;
   grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
   justify-content: stretch;
@@ -339,3 +339,15 @@
 }
 
 .stateSelect:hover { color: var(--text); }
+
+.workspaceWithPanel.stacked:global(.manual-edit-workspace):global(.preview-viewport) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 220px;
+}
+
+.workspaceWithPanel.stacked:global(.manual-edit-workspace) > .panel:global(.manual-edit-right) {
+  grid-column: 1;
+  grid-row: 2;
+  border-left: 0;
+  border-top: 1px solid var(--content-divider);
+}

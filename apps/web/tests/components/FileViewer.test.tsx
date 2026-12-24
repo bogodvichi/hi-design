@@ -8695,6 +8695,8 @@ describe('FileViewer tweaks toolbar', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Pick Background' }));
       fireEvent.click(screen.getByRole('button', { name: '#3b82f6' }));
+      // The swatch previews paint. Closing the picker commits it for replay.
+      fireEvent.click(screen.getByRole('button', { name: 'Pick Background' }));
       const expectedStyleMessage = expect.objectContaining({
         type: 'od-edit-preview-style',
         id: '__body__',
@@ -10207,6 +10209,62 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
+  it('keeps manual zoom and reset choices after leaving edit mode and reopening the file', async () => {
+    const file = htmlPreviewFile({ name: 'edit-zoom.html', path: 'edit-zoom.html' });
+    const open = () => render(
+      <FileViewer projectId="edit-zoom" projectKind="prototype" file={file}
+        liveHtml="<html><body><main>Preview</main></body></html>" />,
+    );
+    async function toggleEdit(active: boolean) {
+      const toggle = () => agentTool('manual-edit-mode-toggle');
+      fireEvent.click(toggle());
+      await waitFor(() => {
+        expect(toggle().getAttribute('aria-pressed')).toBe(String(active));
+        if (active) {
+          expect(screen.getByTestId('artifact-preview-frame').getAttribute('data-od-render-mode')).toBe('srcdoc');
+        }
+      });
+    }
+
+    const first = open();
+    await toggleEdit(true);
+    changeZoom(75);
+    await toggleEdit(false);
+    expect(zoomControl().value).toBe('75%');
+    first.unmount();
+
+    const second = open();
+    expect(zoomControl().value).toBe('75%');
+    await toggleEdit(true);
+    zoomControl();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom', hidden: true }));
+    await toggleEdit(false);
+    expect(zoomControl().value).toBe('100%');
+    second.unmount();
+
+    open();
+    expect(zoomControl().value).toBe('100%');
+  });
+
+  it('fits a page that only overflows beside the comments panel on reset', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return testRect(0, 0, this.classList.contains('viewer-body') ? 900 : 580, 700);
+    });
+    render(<FileViewer projectId="dock-fit" projectKind="prototype"
+      file={htmlPreviewFile({ name: 'dock-fit.html', path: 'dock-fit.html' })}
+      liveHtml='<html><body><main style="min-width:800px">Page</main></body></html>' />);
+    fireEvent.click(agentTool('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const previewWindow = installSandboxedPreviewWindow(frame);
+    Object.defineProperty(frame, 'clientWidth', { configurable: true, value: 580 });
+    fireEvent.load(frame);
+    act(() => postPreviewContentWidth(previewWindow, 800, 580));
+    expect(zoomControl().value).toBe('100%');
+    changeZoom(50);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom', hidden: true }));
+    expect(zoomControl().value).toBe('73%');
+  });
+
   it('resumes auto-fit at the current width after resetting manual desktop zoom', async () => {
     let viewerBodyWidth = 900;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
@@ -10527,7 +10585,7 @@ describe('FileViewer tweaks toolbar', () => {
     ['Comment', 'chrome-comment-panel-toggle'],
     ['Draw', 'draw-overlay-toggle'],
     ['Edit', 'manual-edit-mode-toggle'],
-  ])('keeps fixed-width auto-fit stable while %s freezes an older revision', async (mode, toggleTestId) => {
+  ])('keeps fixed-width auto-fit stable while %s freezes an older revision', async (_mode, toggleTestId) => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function getBoundingClientRectMock(this: HTMLElement) {
         if (
@@ -10564,7 +10622,7 @@ describe('FileViewer tweaks toolbar', () => {
     await waitFor(() => {
       expect(agentTool(toggleTestId).getAttribute('aria-pressed')).toBe('true');
     });
-    const frozenZoom = mode === 'Comment' ? '40%' : '63%';
+    const frozenZoom = '63%';
     expect(zoomControl(frozenZoom)).toBeTruthy();
     view.rerender(
       <FileViewer
@@ -10578,6 +10636,12 @@ describe('FileViewer tweaks toolbar', () => {
     await Promise.resolve();
 
     expect(zoomControl(frozenZoom)).toBeTruthy();
+    if (toggleTestId !== 'draw-overlay-toggle') {
+      changeZoom(100);
+      fireEvent.click(screen.getByRole('button', { name: 'Reset zoom', hidden: true }));
+      // Only 580 of the 900 pixels remain beside the inspector or comments.
+      expect(zoomControl().value).toBe('40%');
+    }
     fireEvent.click(agentTool(toggleTestId));
     await waitFor(() => {
       expect(zoomControl('100%')).toBeTruthy();

@@ -39,6 +39,7 @@ describe('FileViewer manual edit regressions', () => {
     const postMessageSpy = vi.spyOn(initialFrame.contentWindow!, 'postMessage');
 
     clickManualTool('manual-edit-mode-toggle');
+    expect(document.querySelector('.manual-edit-right')).not.toBeNull();
 
     const captureRequest = postMessageSpy.mock.calls
       .map(([value]) => value)
@@ -386,7 +387,7 @@ describe('FileViewer manual edit regressions', () => {
     expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('opens the inspector immediately and selects the first visible target once targets arrive', async () => {
+  it('opens the inspector immediately and keeps page properties until explicit selection', async () => {
     const source = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1><p data-od-id="other">Other</p></body></html>';
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(source, { status: 200, headers: { 'Content-Type': 'text/html' } }),
@@ -421,10 +422,10 @@ describe('FileViewer manual edit regressions', () => {
     broadcastTargets([{ ...first, id: 'hidden', isHidden: true }]);
     expect(screen.queryByLabelText('Text')).toBeNull();
     broadcastTargets([{ ...first, id: 'hidden', isHidden: true }, first, other]);
-    await waitFor(() => expect((screen.getByLabelText('Text') as HTMLTextAreaElement).value).toBe('Hero'));
-    expect(post).toHaveBeenCalledWith({ type: 'od-edit-selected-target', id: 'hero' }, '*');
+    expect(screen.queryByLabelText('Text')).toBeNull();
+    expect(post).not.toHaveBeenCalledWith({ type: 'od-edit-selected-target', id: 'hero' }, '*');
     expect(document.querySelector('.manual-edit-right')).toBe(panel);
-    expect(screen.queryByText('PAGE')).toBeNull();
+    expect(screen.getByText('PAGE')).toBeTruthy();
 
     await selectManualEditTarget(other);
     broadcastTargets([first, other]);
@@ -439,7 +440,7 @@ describe('FileViewer manual edit regressions', () => {
     await waitFor(() => expect(document.querySelector('.manual-edit-right')).toBeNull());
     await enterManualEditMode();
     broadcastTargets([first, other]);
-    await waitFor(() => expect((screen.getByLabelText('Text') as HTMLTextAreaElement).value).toBe('Hero'));
+    expect(screen.queryByLabelText('Text')).toBeNull();
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 
