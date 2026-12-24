@@ -146,6 +146,15 @@ function staticLaunchConfig(value: StaticPreviewLaunchConfig): StaticPreviewLaun
     ...(value.spa === undefined ? {} : { spa: value.spa }) };
 }
 
+function isViteDevServerInvocation(command: string, args: readonly string[]): boolean {
+  const commandBase = path.basename(command).toLowerCase();
+  if (/^vite(?:\.(?:cmd|bat|ps1|exe))?$/.test(commandBase)) return !args.includes('build');
+  if (!['node', 'node.exe'].includes(commandBase)) return false;
+  const vitePath = args[0]?.replaceAll('\\', '/').replace(/^\.\//, '');
+  return vitePath !== undefined && (vitePath === viteEntry || vitePath.endsWith(`/${viteEntry}`))
+    && !args.includes('build');
+}
+
 function isStaticLaunchConfig(value: PreviewLaunchConfig): value is StaticPreviewLaunchConfig {
   return typeof value === 'object' && value !== null && 'static' in value;
 }
@@ -690,6 +699,9 @@ export function createDeveloperToolsService(
         const currentBuild = await resolveCompiledArtifactStatus(root, key, runtimeRoot);
         if (currentBuild?.id !== buildId || currentBuild.status !== 'building') {
           throw new Error('No matching pending build; run prompt-build before compiling');
+        }
+        if (isViteDevServerInvocation(command, args)) {
+          throw new Error('Vite without build starts the dev server; use run-logged -- <vite entry> build ...');
         }
       }
       let tracked: TrackedBuildProcess | undefined;

@@ -914,10 +914,11 @@ export async function completeCompiledArtifact(
     if (live && !verification) throw new Error('Run verification is required');
     if (verification) {
       if (!runnerRoot || receipt.sourceRoots?.[buildId] !== runnerRoot || live?.attempt !== verification.attempt
-        || live.digest !== verification.digest || Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS) {
+        || Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS) {
         throw new Error('Build verification was superseded');
       }
-      if (!(await syncCompiledArtifactOutputs(runnerRoot, root, verification.digest)).length) {
+      if (live.digest !== verification.digest
+        || !(await syncCompiledArtifactOutputs(runnerRoot, root, verification.digest)).length) {
         throw new Error('Runner output is missing');
       }
       if (receipt.runnerChecks) delete receipt.runnerChecks[buildId];

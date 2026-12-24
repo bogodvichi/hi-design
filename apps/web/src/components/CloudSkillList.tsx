@@ -959,7 +959,7 @@ useEffect(() => {
               <img className={styles.cardCover} src={skill.iconUrl!} alt="" loading="lazy"
                 onError={() => setFailedIconIds((current) => new Set(current).add(skill.resourceId))} />
             ) : isSkillLogoKey(skill.logoKey) ? (
-              <SkillLogo logoKey={skill.logoKey} size={48} className={styles.cardCover} />
+              <SkillLogo logoKey={skill.logoKey} size={36} className={styles.cardCover} />
             ) : <img className={styles.cardCover} src="/community/default-skill-logo.svg" alt="" />}
             meta={[meta, updateAvailable && canUpdateInstallation ? t('personalScope.skillUpdateAvailable') : ''].filter(Boolean).join(' · ')}
             source={source}
