@@ -11,6 +11,23 @@ import { createCollabRuntime, type CollabRuntime } from '../src/collab/runtime.j
 // shorter than that poll interval, so a blind 5s poll will usually observe
 // 'synced' on both sides of the edit and never catch 'pending_upload'.
 describe('collab runtime — owner upload-badge transient window', () => {
+  it('keeps a skipped initial scan out of the pending upload state', async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn().mockResolvedValue(null);
+    const runtime = createCollabRuntime({ adapter: { publish } });
+    try {
+      const principal = { teamId: 'team', memberId: 'owner', role: 'owner', lifecycleState: 'active' } as const;
+      runtime.rememberTeamShare('task', principal, 'synced');
+      runtime.scheduler.notifyChanged('task', 'watch-start', principal);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(publish).toHaveBeenCalledOnce();
+      expect(runtime.projectSyncState('task', principal)).toBe('synced');
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('flips pending_upload -> synced well inside the web client\'s 5s status-poll cadence', async () => {
     const runtime: CollabRuntime = createCollabRuntime({
       adapter: { publish: async () => ({ version: 2 }) },

@@ -28,6 +28,50 @@ const incompleteGitMetadata = {
 };
 
 describe('HDW resource blob uploads', () => {
+  it('protects published files on watcher startup but syncs edits and deletion of the last file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hdw-watch-start-'));
+    const principal = { teamId: 'team', memberId: 'owner', role: 'owner', lifecycleState: 'active' } as const;
+    const publishResource = vi.fn(async (_workspace: string, _resource: string, { manifest }: { manifest: HdwManifest }) => ({
+      version: manifest.entries.length ? 9 : 10, missingBlobs: [],
+    }));
+    const getPublishedHead = vi.fn<HdwCloudClient['getPublishedHead']>().mockResolvedValue({ version: 8, versionId: 'v8' });
+    const adapter = createHdwHttpResourceAdapter({
+      resolveProjectDir: () => dir,
+      resourceIdFor: () => 'resource',
+      hasTeamIdentity: () => true,
+      describeProject: () => ({ metadata: incompleteGitMetadata }),
+      client: { publishResource, getPublishedHead } as unknown as HdwCloudClient,
+    });
+    const publish = (reason: string) => adapter.publish({ projectId: 'task', principal, reason });
+    try {
+      await mkdir(join(dir, '.git'));
+      await writeFile(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main');
+      await publish('watch-start');
+      expect(publishResource).not.toHaveBeenCalled();
+      expect(getPublishedHead).toHaveBeenCalledWith('team', 'resource', 'published');
+
+      const file = join(dir, 'app.ts');
+      await writeFile(file, 'initial');
+      await publish('watch-start');
+      await writeFile(file, 'updated');
+      await publish('file-change');
+      await rm(file);
+      await publish('file-change');
+      expect(publishResource.mock.calls.map(([, , body]) => body.manifest.entries.map(entry => entry.path)))
+        .toEqual([['app.ts'], ['app.ts'], []]);
+      expect(getPublishedHead).toHaveBeenCalledOnce();
+
+      getPublishedHead.mockRejectedValueOnce(new Error('unreachable'));
+      await expect(publish('watch-start')).rejects.toThrow('unreachable');
+      expect(publishResource).toHaveBeenCalledTimes(3);
+      getPublishedHead.mockResolvedValueOnce(null);
+      await publish('watch-start');
+      expect(publishResource).toHaveBeenCalledTimes(4);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('publishes only generated overview HTML with embedded styles, keeping runtime files and private metadata out', async () => {
     const root = await mkdtemp(join(tmpdir(), 'hdw-overview-publish-'));
     const dir = join(root, 'task');
