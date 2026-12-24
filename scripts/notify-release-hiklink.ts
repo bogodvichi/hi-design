@@ -4,20 +4,15 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
+import {
+  buildReleaseNotificationMessage,
+  parseReleaseNotificationOptions,
+  type ReleaseNotificationConfig,
+  type ReleaseNotificationOptions,
+} from "./lib/release-notifications.ts";
+
 type HiklinkResult = { ok: boolean; status: number };
-type ReleaseChannel = "beta" | "stable";
-type ReleaseLinkConfig = {
-  repo: string;
-  urlBase: string;
-  recipients: string[];
-};
-type ParseOptions = {
-  channel: ReleaseChannel;
-  version: string;
-  step: 1 | 2;
-  configPath: string;
-  dryRun: boolean;
-};
+type ReleaseLinkConfig = ReleaseNotificationConfig & { recipients: string[] };
 
 const { sendHiklinkMessage } = createRequire(import.meta.url)(
   "../hidesign-web/app/utils/hiklink.js",
@@ -25,7 +20,6 @@ const { sendHiklinkMessage } = createRequire(import.meta.url)(
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_ATTEMPTS = 3;
-const VALUE_FLAGS = new Set(["--channel", "--config", "--version", "--step"]);
 
 async function readReleaseLinkConfig(configPath: string): Promise<ReleaseLinkConfig> {
   const resolvedPath = path.resolve(configPath);
@@ -60,80 +54,6 @@ async function readReleaseLinkConfig(configPath: string): Promise<ReleaseLinkCon
   return { repo, urlBase, recipients };
 }
 
-function parseOptions(argv: string[]): ParseOptions {
-  const options: Omit<ParseOptions, "step"> & { step: 0 | 1 | 2 } = {
-    channel: "beta",
-    version: "",
-    step: 0,
-    configPath: process.env.HIDESIGN_RELEASE_CONFIG
-      ?? path.resolve(import.meta.dirname, "..", ".config.json"),
-    dryRun: false,
-  };
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (argument === undefined) {
-      throw new Error("invalid arguments");
-    }
-
-    const [name, inlineValue] = argument.includes("=")
-      ? [argument.slice(0, argument.indexOf("=")), argument.slice(argument.indexOf("=") + 1)]
-      : [argument, ""];
-
-    if (name === "--dry-run") {
-      if (inlineValue) {
-        throw new Error("--dry-run does not accept a value");
-      }
-      options.dryRun = true;
-      continue;
-    }
-
-    if (!VALUE_FLAGS.has(name)) {
-      throw new Error(`unknown option: ${name}`);
-    }
-
-    const value = inlineValue || argv[++index];
-    if (value == null || value.length === 0) {
-      throw new Error(`${name} requires a value`);
-    }
-
-    switch (name) {
-      case "--channel":
-        if (value !== "beta" && value !== "stable") {
-          throw new Error(`unsupported channel: ${value}`);
-        }
-        options.channel = value;
-        break;
-      case "--version":
-        options.version = value.trim();
-        if (!options.version || /[\r\n]/.test(options.version)) {
-          throw new Error("version must be one non-empty line");
-        }
-        break;
-      case "--config":
-        options.configPath = value;
-        break;
-      case "--step":
-        if (value !== "1" && value !== "2") {
-          throw new Error(`unsupported step: ${value}; expected 1 or 2`);
-        }
-        options.step = Number(value) as 1 | 2;
-        break;
-      default:
-        throw new Error(`unsupported value for ${name}`);
-    }
-  }
-
-  if (!options.version) {
-    throw new Error("--version is required");
-  }
-  if (options.step !== 1 && options.step !== 2) {
-    throw new Error("--step is required and must be 1 or 2");
-  }
-
-  return { ...options, step: options.step as 1 | 2 };
-}
-
 function releaseTag(version: string): string {
   return `v${version.replace(/^v/, "")}`;
 }
@@ -142,25 +62,15 @@ function githubReleaseUrl(repo: string, version: string): string {
   return `https://github.com/${repo}/releases/tag/${releaseTag(version)}`;
 }
 
-function serverDownloadUrl(urlBase: string, channel: ReleaseChannel, version: string): string {
+function serverDownloadUrl(urlBase: string, channel: ReleaseNotificationOptions["channel"], version: string): string {
   return `${urlBase}/${channel}/versions/${releaseTag(version)}/index.html`;
 }
 
 function buildMessage(
-  { channel, step, version }: Pick<ParseOptions, "channel" | "step" | "version">,
+  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend">,
   config: Pick<ReleaseLinkConfig, "repo" | "urlBase">,
 ) {
-  const channelLabel = channel === "beta" ? "Beta" : "Stable";
-  const releaseVersion = version.replace(/^v/, "");
-  const stage = step === 1 ? "GitHub 构建成功" : "服务器同步成功";
-  const link = step === 1
-    ? githubReleaseUrl(config.repo, releaseVersion)
-    : serverDownloadUrl(config.urlBase, channel, releaseVersion);
-
-  return [
-    `【Hi Design发布通知】${step}/2 ${stage}：${channelLabel} ${releaseVersion}`,
-    link,
-  ].join("\n");
+  return buildReleaseNotificationMessage(options, config);
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -206,13 +116,14 @@ async function notifyRecipient(
   throw lastError;
 }
 
-async function notify(options: ParseOptions): Promise<void> {
+async function notify(options: ReleaseNotificationOptions): Promise<void> {
   const config = await readReleaseLinkConfig(options.configPath);
   const message = buildMessage(options, config);
 
   if (options.dryRun) {
     console.log(JSON.stringify({
       dryRun: true,
+      previewSend: options.previewSend,
       recipients: config.recipients,
       message,
       githubReleaseUrl: githubReleaseUrl(config.repo, options.version.replace(/^v/, "")),
@@ -236,7 +147,11 @@ async function notify(options: ParseOptions): Promise<void> {
 }
 
 try {
-  await notify(parseOptions(process.argv.slice(2)));
+  await notify(parseReleaseNotificationOptions(
+    process.argv.slice(2),
+    process.env.HIDESIGN_RELEASE_CONFIG
+      ?? path.resolve(import.meta.dirname, "..", ".config.json"),
+  ));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
