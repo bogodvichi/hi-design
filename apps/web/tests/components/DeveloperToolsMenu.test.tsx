@@ -29,16 +29,16 @@ const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMen
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
 
-function previewOnlyView(names: string[], config = '{"static":true}', html = '<h1>Table</h1>', gitLinked = false) {
-  state.capabilities = { preview: true, build: false, service: false, checkoutPending: false };
+function taskFilesView(names: string[], config = '{"static":true}', html = '<h1>Table</h1>') {
+  state.capabilities ??= { preview: true, build: false, service: false, checkoutPending: false };
   return render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false}
-    gitLinked={gitLinked} fileNames={new Set(names)} readProjectText={async name => name === 'preview.config.json' ? config : html}
+    fileNames={new Set(names)} readProjectText={async name => name === 'preview.config.json' ? config : html}
     onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 }
 
 it('hides plain local HTML even with a stopped static launch, but keeps a running service manageable', async () => {
   state.preview.canRestart = true;
-  previewOnlyView(['index.html', 'index.html.artifact.json', 'preview.config.json']);
+  taskFilesView(['index.html', 'index.html.artifact.json', 'preview.config.json']);
   await settle();
   expect(screen.queryByRole('button')).toBeNull();
   state.preview.state = 'running';
@@ -49,15 +49,18 @@ it('hides plain local HTML even with a stopped static launch, but keeps a runnin
   expect(screen.queryByRole('button')).toBeNull();
 });
 
-it('only hides an idle static page when it is unlinked', async () => {
-  const files = ['index.html', 'assets/site.css', 'app.js'];
-  const local = previewOnlyView(files);
+it('hides idle static HTML based on files and capabilities regardless of Git linkage', async () => {
+  taskFilesView(['index.html', 'assets/site.css', 'app.js']);
   await settle();
   expect(screen.queryByRole('button')).toBeNull();
-  local.unmount();
-  previewOnlyView(files, undefined, undefined, true);
+});
+
+it('keeps a backend service startable when the task only contains index.html', async () => {
+  state.capabilities = { preview: true, build: false, service: true, checkoutPending: false };
+  taskFilesView(['index.html']);
   await settle(); menu();
-  expect(screen.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
 });
 
 it.each([
@@ -66,14 +69,14 @@ it.each([
   ['browser module', ['index.html', 'app.js'], '', '<script type="module" src="./app.js"></script>'],
   ['compiled output', ['dist/index.html'], '', ''],
 ] as const)('keeps preview-only %s projects visible', async (_, names, config, html) => {
-  previewOnlyView([...names], config, html); await settle(); menu();
+  taskFilesView([...names], config, html); await settle(); menu();
   expect(screen.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
 });
 
 it('keeps existing compiled output accessible for a local HTML task', async () => {
   state.artifactPresent = true;
   state.artifactFile = 'preview-dist/previous.html';
-  previewOnlyView(['index.html']); await settle(); menu();
+  taskFilesView(['index.html']); await settle(); menu();
   expect(screen.getByRole('menuitem', { name: 'Compiled artifact' })).toBeEnabled();
 });
 

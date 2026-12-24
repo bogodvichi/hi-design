@@ -28,7 +28,6 @@ export interface DeveloperToolsMenuProps {
   conversationId: string;
   /** Confirmed Vue projects are treated as preview/build capable without waiting for discovery. */
   assumedCapabilities?: boolean;
-  gitLinked?: boolean;
   fileNames?: ReadonlySet<string>;
   readProjectText?: (name: string) => Promise<string | null>;
   workspaceContext?: WorkspaceCollabContext | null;
@@ -365,7 +364,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
   const showBuild = canBuild || building || Boolean(artifactFile);
   const { readProjectText } = props;
-  const localFiles = props.gitLinked === false ? props.fileNames : undefined;
+  const localFiles = props.fileNames;
   const previewOnly = !assumed && capabilities?.preview && !capabilities.build && !capabilities.service && !detecting;
   const [staticFiles, setStaticFiles] = useState<ReadonlySet<string>>();
   useEffect(() => {
