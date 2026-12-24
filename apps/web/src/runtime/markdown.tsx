@@ -572,13 +572,14 @@ function renderInline(text: string, options?: RenderMarkdownOptions): ReactNode 
   //     link with `!` stranded as a sibling text node and the user would
   //     see the link copy but never the image.
   //  3. explicit `[text](url)` markdown links before bare URL autolink so the
-  //     autolink does not greedily swallow the closing paren.
+  //     autolink does not greedily swallow the closing paren. Angle-bracketed
+  //     destinations can include spaces and parentheses in local file paths.
   //  4. bare http(s) URL autolink BEFORE italic markers — chat output often
   //     contains OAuth-style links with `_type=` / `_id=` query params, and
   //     leaving italic to win turns the URL into an italic-fragmented mess.
   //  5. bold (**a** / __a__) before italic (*a* / _a_).
   const inline =
-    /(`[^`]+`)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s)<>]+)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)/g;
+    /(`[^`]+`)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((<[^<>\r\n]+>|[^)\s<>]+)\)|(https?:\/\/[^\s)<>]+)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)/g;
   const re = options?.resolveFileLink ? new RegExp(`${inline.source}|(${CHAT_FILE_PATH.source})`, 'g') : inline;
   let lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -624,8 +625,10 @@ function renderInline(text: string, options?: RenderMarkdownOptions): ReactNode 
         pushText(out, alt, key++, options);
       }
     } else if (m[4] && m[5]) {
-      const href = m[5];
-      out.push(
+      const href = m[5].startsWith('<') ? m[5].slice(1, -1) : m[5];
+      // Browsers ignore tabs and leading control characters when parsing schemes.
+      const unsafe = /^(?:javascript|vbscript|data):/i.test(href.replace(/^[\x00-\x20]+|\t/g, ''));
+      out.push(unsafe ? m[4] :
         <a
           key={key++}
           className="md-link"

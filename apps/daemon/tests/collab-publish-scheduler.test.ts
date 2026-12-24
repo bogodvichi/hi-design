@@ -6,6 +6,19 @@ afterEach(() => {
 });
 
 describe('CollabPublishScheduler', () => {
+  it.each([
+    ['watch-start', 'file-change'],
+    ['file-change', 'watch-start'],
+  ])('preserves a real edit when coalescing %s then %s', async (first, second) => {
+    vi.useFakeTimers();
+    const publish = vi.fn().mockResolvedValue({ version: 9 });
+    const scheduler = new CollabPublishScheduler({ adapter: { publish }, debounceMs: 100 });
+    scheduler.notifyChanged('task', first);
+    scheduler.notifyChanged('task', second);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ projectId: 'task', reason: 'file-change' });
+  });
+
   it('coalesces rapid changes into a single publish', async () => {
     vi.useFakeTimers();
     const publish = vi.fn().mockResolvedValue({ version: 1 });

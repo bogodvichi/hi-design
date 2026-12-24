@@ -4924,7 +4924,8 @@ export async function startServer({
         reconcileOwnerContent(projectId, principal);
         return;
       }
-      collab.scheduler.notifyChanged(projectId, 'file-change', principal);
+      // A new subscription hasn't observed an edit or a deletion yet.
+      collab.scheduler.notifyChanged(projectId, 'watch-start', principal);
     },
     listProjectIds: () => listProjects(db).map((project: { id: string }) => project.id),
     shouldPublish: async (projectId) => {

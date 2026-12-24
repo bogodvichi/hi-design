@@ -167,6 +167,9 @@ export class CollabPublishScheduler {
   /** An author-side change to a project. Publishes are coalesced within the window. */
   notifyChanged(projectId: string, reason = 'change'): void {
     const state = this.ensure(projectId);
+    // Re-subscribing must not downgrade a queued edit (including a deletion)
+    // to an initial scan. The pending publish already reads the latest files.
+    if (reason === 'watch-start' && (state.timer || state.retryTimer || state.publishing)) return;
     state.reason = reason;
     // A fresh author change supersedes any in-progress failure recovery: it
     // publishes on its own debounce window with the full retry budget.

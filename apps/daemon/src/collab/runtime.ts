@@ -849,7 +849,8 @@ export function createCollabRuntime(options: CreateCollabRuntimeOptions = {}): C
   const schedulerFacade: CollabRuntimeScheduler = {
     notifyChanged(projectId, reason, principal) {
       if (wasTransferred(projectId, principal)) return;
-      markLocalChangePending(projectId, principal);
+      // The initial scan may intentionally skip publishing an empty directory.
+      if (reason !== 'watch-start') markLocalChangePending(projectId, principal);
       scheduler.notifyChanged(
         principal ? scopedProjectKey(projectId, principal) : projectId,
         reason,

@@ -23,12 +23,9 @@
 }
 
 @media (hover: hover) {
+  /* Keep the button's space so wrapping cannot move the link out from under the pointer. */
   .fileLink:not(:hover):not(:has(:focus-visible)) > button {
     opacity: 0;
     pointer-events: none;
-  }
-
-  :global(.prose-block) .fileLink:not(:hover):not(:has(:focus-visible)) > button {
-    margin-inline-end: calc(-1 * var(--copy-size));
   }
 }

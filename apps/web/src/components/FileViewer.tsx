@@ -14135,7 +14135,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return { ok: false, message: t('designFiles.gitContext.saveFailed') };
   }
 
-  async function prepareManualEditRecords(): Promise<boolean | 'empty'> {
+  async function addManualEditsToChat(): Promise<boolean | 'empty'> {
+    if (!appendSourceSyncDraft) return false;
     if (!(await historyControls.flush())) return false;
     if (!(await settlePendingManualEditCommit()) || !(await flushManualEditStyleSave())) return false;
     await manualEditWriteQueueRef.current;
@@ -14143,8 +14144,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (manualEditIdentityRef.current !== currentSourceIdentity || !manualEditHistoryRef.current.length) return false;
     const records = formatEditHistory(file.path || file.name, manualEditHistoryRef.current, [
       ...fileVariables(file.name, sourceRef.current ?? ''), ...editFileVariables,
-    ], locale, { omitEmpty: Boolean(appendSourceSyncDraft) });
-    if (!appendSourceSyncDraft) return copyTextToClipboard(records);
+    ], locale, { omitEmpty: true });
     if (!records) return 'empty';
     appendSourceSyncDraft([t('manualEdit.sourceSync.prompt'), records].join('\n\n'));
     setDraftedEditId(manualEditHistoryRef.current[0]!.id);
@@ -16634,7 +16634,6 @@ async function openReviewListModal() {
     <ManualEditPanel
       targets={manualEditTargets}
       frame={iframeRef}
-      draftSourceSync={Boolean(appendSourceSyncDraft)}
       draftedEditId={draftedEditId}
       fileVariables={editFileVariables}
       pageName={file.name}
@@ -16643,7 +16642,7 @@ async function openReviewListModal() {
         return applyManualEdit({ kind: 'set-token', token: definition.name, definition, value },
           t('manualEdit.configureVariables') + ' · ' + definition.name);
       }}
-      onUseHistory={prepareManualEditRecords}
+      onAddToChat={appendSourceSyncDraft ? addManualEditsToChat : undefined}
       selectedTarget={selectedManualEditTarget}
       draft={manualEditDraft}
       history={manualEditHistory}
