@@ -302,6 +302,7 @@ export function TooltipLayer() {
       className="od-tooltip-layer"
       role="tooltip"
       style={{
+        maxWidth: state.target.dataset.tooltipSize === 'compact' ? 'min(150px, calc(100vw - 16px))' : undefined,
         transform: `translate3d(${state.style.x}px, ${state.style.y}px, 0)`,
         visibility: state.style.visibility,
       }}

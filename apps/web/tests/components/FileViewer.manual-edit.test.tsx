@@ -246,8 +246,10 @@ describe('FileViewer manual edit regressions', () => {
     render(<FileViewer projectId="draft-sync" projectKind="prototype" file={file} liveHtml={initial}
       onAppendEditPrompt={append} />);
     const edit = screen.getByTestId('manual-edit-mode-toggle');
-    expect(edit.getAttribute('data-tooltip')).toBe('Edit this page. Changes won’t sync to the source code automatically.');
+    expect(edit.getAttribute('data-tooltip')).toBe('Edits affect only this page. Send them in chat to update the source code.');
+    expect(edit.dataset.tooltipSize).toBe('compact');
     await enterManualEditMode();
+    expect(edit.dataset.tooltipSize).toBeUndefined();
     expect(edit.getAttribute('data-tooltip')).toBe('Exit editing');
     await selectManualEditTarget();
     const footer = document.querySelector('.manual-edit-footer')!;
@@ -259,7 +261,7 @@ describe('FileViewer manual edit regressions', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(520); });
     expect(saved).toContain('Intermediate');
     const notice = screen.getByTestId('manual-edit-source-sync-notice');
-    expect(notice.textContent).toContain('Rebuilding may overwrite');
+    expect(notice.textContent).toBe('Rebuilding may overwrite edits. Add them to chat.');
     expect(footer.textContent).toContain('Saved to this page');
     expect(append).not.toHaveBeenCalled();
     fireEvent.change(textarea, { target: { value: 'Final title' } });
@@ -273,7 +275,7 @@ describe('FileViewer manual edit regressions', () => {
     expect(prompt).toContain('`Hero` → `Final title`');
     expect(prompt).not.toContain('Intermediate');
     expect(sends).toEqual([]);
-    expect(notice.textContent).toBe('Edits added to the chat draft. Review and send it.');
+    expect(notice.textContent).toBe('Added to chat. Review and send.');
   });
 
   it('retains both element drafts and newer input while an earlier save is in flight', async () => {

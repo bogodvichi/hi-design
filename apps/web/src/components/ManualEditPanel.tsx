@@ -137,7 +137,8 @@ export function ManualEditPanel({
   const saveLabel = draftSourceSync && saveStatus === 'saved'
     ? (history.length ? t('manualEdit.sourceSync.saved') : '')
     : t(`manualEdit.autosave.${saveStatus}`);
-  const notice = !history.length || saveStatus === 'error' ? 'notice'
+  const notice = saveState === 'error' ? 'saveFailed'
+    : !history.length || error ? 'notice'
     : saveStatus === 'saved' && history[0]?.id === draftedEditId ? 'drafted' : 'edited';
   const [uploadingImage, setUploadingImage] = useState(false);
   const selectedTargetRef = useRef<ManualEditTarget | null>(selectedTarget);
@@ -269,7 +270,7 @@ export function ManualEditPanel({
         {draftSourceSync && (
           <div className={panelStyles.sourceSyncNotice} data-testid="manual-edit-source-sync-notice"
             data-state={notice} role="status">
-            <Icon name={notice === 'edited' ? 'alert-triangle' : 'info'} size={14} />
+            <Icon name={notice === 'edited' || notice === 'saveFailed' ? 'alert-triangle' : 'info'} size={14} />
             <span>{t(`manualEdit.sourceSync.${notice}`)}</span>
           </div>
         )}

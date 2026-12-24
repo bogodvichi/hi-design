@@ -16613,6 +16613,7 @@ async function openReviewListModal() {
     : workspaceHtmlToolbar && initialPreviewLoading ? t('fileViewer.editLoading')
     : undefined;
   const editHint = compiledOutputUpdateAvailable ? t('fileViewer.compiledOutputUpdated')
+    : appendSourceSyncDraft ? t('fileViewer.editCompiledPageWithChat')
     : compiledOutputFile ? t('fileViewer.editCompiledPage') : undefined;
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
@@ -17200,6 +17201,7 @@ async function openReviewListModal() {
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
+            compactTooltip: Boolean(appendSourceSyncDraft && !compiledOutputUpdateAvailable && !editBlockedReason && !manualEditMode),
             hoverDisabled: Boolean(editBlockedReason),
             title: editBlockedReason ?? editHint,
             onClick: activateManualEditTool } : undefined}

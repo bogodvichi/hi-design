@@ -71,7 +71,8 @@
   text-wrap: balance;
 }
 
-.sourceSyncNotice[data-state="edited"] {
+.sourceSyncNotice[data-state="edited"],
+.sourceSyncNotice[data-state="saveFailed"] {
   background: color-mix(in srgb, var(--amber) 11%, var(--comment-panel-bg));
   color: color-mix(in srgb, var(--amber) 48%, var(--text-strong));
 }

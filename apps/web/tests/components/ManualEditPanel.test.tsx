@@ -820,7 +820,7 @@ describe('ManualEditPanel', () => {
   it('explains manual sync and leaves the request disabled until there is an edit', () => {
     renderPanel({ draftSourceSync: true });
     const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]');
-    expect(notice?.textContent).toBe('Edits here won’t change the source code directly.');
+    expect(notice?.textContent).toBe('Edits affect only this page. Choose “Add to chat” to update the source code.');
     expect(notice?.querySelector('svg')).toBeTruthy();
     expect(host.querySelector('.manual-edit-footer [role="status"]')?.textContent).toBe('');
     const button = host.querySelector<HTMLButtonElement>('.manual-edit-footer button.primary');
@@ -843,8 +843,16 @@ describe('ManualEditPanel', () => {
     renderPanel({ ...props, history: [{ ...entry, id: 'second' }, entry] });
     expect(notice.textContent).toContain('Rebuilding may overwrite');
     renderPanel({ ...props, history: [] });
-    expect(notice.textContent).toBe('Edits here won’t change the source code directly.');
+    expect(notice.textContent).toBe('Edits affect only this page. Choose “Add to chat” to update the source code.');
     expect(host.querySelector('.manual-edit-footer [role="status"]')?.textContent).toBe('');
+  });
+
+  it('shows a retry warning even when the first edit fails to save', () => {
+    renderPanel({ draftSourceSync: true, saveState: 'error' });
+    const notice = host.querySelector('[data-testid="manual-edit-source-sync-notice"]');
+    expect(notice?.getAttribute('data-state')).toBe('saveFailed');
+    expect(notice?.textContent).toBe('Edits weren’t saved. Please retry.');
+    expect(host.querySelector('button[aria-label="Retry"]')).toBeTruthy();
   });
 
   it('keeps the copy action on ordinary files', () => {

@@ -281,6 +281,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.autosave.error': string;
   'manualEdit.autosave.retry': string;
   'manualEdit.sourceSync.notice': string;
+  'manualEdit.sourceSync.saveFailed': string;
   'manualEdit.sourceSync.edited': string;
   'manualEdit.sourceSync.saved': string;
   'manualEdit.sourceSync.draft': string;
@@ -5034,6 +5035,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.editLoading': string;
   'fileViewer.editOtherPage': string;
   'fileViewer.editCompiledPage': string;
+  'fileViewer.editCompiledPageWithChat': string;
   /** Source moved ahead of the deliverable; compiling is the user's call. */
   'fileViewer.compiledOutputUpdated': string;
   'fileViewer.draw': string;

@@ -10,6 +10,18 @@ import { DesignFilesToggle } from '../../src/components/DesignFilesToggle';
 afterEach(() => cleanup());
 
 describe('TooltipLayer', () => {
+  it('limits width only for triggers requesting a compact tooltip', () => {
+    render(<>
+      <button className="od-tooltip" data-tooltip="Edit page" data-tooltip-size="compact">Edit</button>
+      <button className="od-tooltip" data-tooltip="Share page">Share</button>
+      <TooltipLayer />
+    </>);
+    fireEvent.pointerOver(screen.getByText('Edit'));
+    expect(screen.getByRole('tooltip').style.maxWidth).toContain('150px');
+    fireEvent.pointerOver(screen.getByText('Share'));
+    expect(screen.getByRole('tooltip').style.maxWidth).toBe('');
+  });
+
   it('renders a tooltip inside the native fullscreen surface containing its trigger', () => {
     const { container } = render(<><section><button className="od-tooltip" data-tooltip="Complete file name">File</button></section><TooltipLayer /></>);
     const surface = container.querySelector('section')!;
