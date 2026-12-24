@@ -38,6 +38,24 @@ describe('renderMarkdown — onLinkClick option', () => {
     expect(onLinkClick.mock.calls[0]?.[0]).toBe('template.html');
   });
 
+  it('opens an angle-bracketed artifact path with spaces and parentheses using the link title', () => {
+    const path = '/Library/Application Support/Hi Design Team/demo (1)/.worktree/index.html';
+    const onLinkClick = vi.fn((_href: string, event: { preventDefault(): void }) => event.preventDefault());
+    const { getByRole } = render(
+      <div>{renderMarkdown(`已生成[综合安防设备详情页](<${path}>)，可预览。`, { onLinkClick })}</div>,
+    );
+
+    const link = getByRole('link', { name: '综合安防设备详情页' });
+    expect(link.getAttribute('href')).toBe(path);
+    fireEvent.click(link);
+    expect(onLinkClick).toHaveBeenCalledWith(path, expect.anything());
+  });
+
+  it('does not turn an angle-bracketed script into a clickable destination', () => {
+    const { queryByRole } = render(<div>{renderMarkdown('[preview](<javascript:alert(1)>)')}</div>);
+    expect(queryByRole('link')).toBeNull();
+  });
+
   it('fires onLinkClick on autolinked bare https URLs found inline', () => {
     // The bare-URL branch in `renderInline` (`m[6]`) — separate code
     // path from the explicit `[text](url)` branch, must wire onClick
