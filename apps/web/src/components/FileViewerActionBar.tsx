@@ -24,7 +24,7 @@ interface ToolbarAction {
 }
 
 export interface FileViewerActionBarProps {
-  edit?: ToolbarAction;
+  edit?: ToolbarAction & { compactTooltip?: boolean };
   present?: ToolbarAction;
   comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
   share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
@@ -77,6 +77,7 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       aria-disabled={edit.hoverDisabled ? true : undefined}
       aria-description={edit.hoverDisabled ? edit.title : undefined}
       data-tooltip={edit.active && !edit.hoverDisabled ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')}
+      data-tooltip-size={edit.compactTooltip ? 'compact' : undefined}
       data-tooltip-placement="bottom"
       onClick={event => {
         if (edit.hoverDisabled) return;

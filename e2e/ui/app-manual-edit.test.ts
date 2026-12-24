@@ -20,6 +20,7 @@ function artifactPreviewFrame(page: Page) {
 }
 
 test.describe.configure({ timeout: T.xlong });
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
 test('[P1] an unannotated HTML comment restores and removes its runtime mark without editing the file', async ({ page }) => {
   await routeMockAgents(page);
@@ -486,6 +487,9 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
 
 test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
+  await page.addInitScript(() => {
+    if (window === window.top) localStorage.setItem('hidesign:vue-guide:v1:manual-edit-test', 'shown');
+  });
   await page.route('**/api/auth/valid', (route) => route.fulfill({
     json: { ok: true, username: 'manual-edit-test' },
   }));
@@ -593,6 +597,226 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await expect(headingPin).toBeVisible();
 });
 
+async function swipePreview(page: Page, area: Locator) {
+  const box = (await area.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(72, 0);
+  await expect.poll(() => area.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  await page.mouse.wheel(-72, 0);
+  await expect.poll(() => area.evaluate(el => el.scrollLeft)).toBe(0);
+}
+
+async function dragPreviewScrollbar(page: Page, clip: Locator) {
+  const bar = await clip.evaluate((el: HTMLDivElement) => {
+    const rect = el.getBoundingClientRect();
+    const height = el.offsetHeight - el.clientHeight;
+    // Stay on the thumb even when zooming the fixed page to 150%.
+    return { height, x: rect.left + el.clientWidth * 0.1, y: rect.bottom - height / 2 };
+  });
+  expect(bar.height).toBeGreaterThan(0);
+  await page.mouse.move(bar.x, bar.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(bar.x + 35, bar.y, { steps: 8 });
+  } finally {
+    await page.mouse.up();
+  }
+  await expect.poll(() => clip.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  return clip.evaluate(el => el.scrollLeft);
+}
+
+test('[P1] opening comments keeps desktop auto-fit scale and fills the canvas height', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const projectId = await createProjectViaApi(page, 'Comment auto fit');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'dashboard.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><body style="margin:0;overflow:hidden">
+    <main style="min-width:1800px;height:100vh;display:grid;grid-template-rows:80px 1fr 80px;font:32px system-ui">
+      <header>Dashboard</header>
+      <section style="overflow:auto;background:#eef2f8"><div style="height:300vh">Revenue</div></section>
+      <footer style="background:#adc8f6">End of dashboard</footer>
+    </main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const preview = artifactPreview(page);
+  const clip = page.locator('.comment-frame-clip');
+  const width = () => preview.evaluate(el => el.clientWidth);
+  await expect.poll(width).toBeGreaterThanOrEqual(1799);
+  const original = await width();
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => clip.evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(300);
+  await expect.poll(async () => Math.abs((await preview.boundingBox())!.height - await clip.evaluate(el => el.clientHeight))).toBeLessThan(2);
+  await expect.poll(async () => Math.abs((await preview.boundingBox())!.width - (await page.getByTestId('comment-preview-layout').boundingBox())!.width)).toBeLessThan(2);
+  const nativeStyle = (area: Locator) => area.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.scrollbarWidth, css.scrollbarColor];
+  });
+  const sidebarStyle = await nativeStyle(page.locator('.studio-comment-list').first());
+  expect(await nativeStyle(clip)).toEqual(sidebarStyle);
+  await dragPreviewScrollbar(page, clip);
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const zoom = page.getByRole('textbox', { name: 'Zoom', exact: true });
+  await zoom.fill('50');
+  await zoom.press('Enter');
+  await expect(zoom).toHaveValue('50%');
+  await page.keyboard.press('Escape');
+  async function expectFullHeight(area: Locator) {
+    await expect.poll(async () => Math.abs((await preview.boundingBox())!.height
+      - await area.evaluate(el => el.clientHeight))).toBeLessThan(2);
+    await expect.poll(() => artifactPreviewFrame(page).locator('footer').evaluate(el =>
+      Math.abs(el.getBoundingClientRect().bottom - window.innerHeight))).toBeLessThan(2);
+    expect(await nativeStyle(area)).toEqual(sidebarStyle);
+    expect(await area.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    await area.evaluate(el => el.scrollLeft = 0);
+    await swipePreview(page, area);
+    await dragPreviewScrollbar(page, area);
+    await page.mouse.move(20, 20);
+    await area.evaluate(el => el.scrollLeft = 0);
+  }
+  await expectFullHeight(clip);
+  await page.screenshot({ path: testInfo.outputPath('comment-fixed-width.png') });
+  const edit = page.getByTestId('manual-edit-mode-toggle');
+  await edit.click();
+  await expect(artifactPreviewFrame(page).locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await expectFullHeight(page.locator('.manual-edit-canvas > div').first());
+  await page.screenshot({ path: testInfo.outputPath('edit-fixed-width.png') });
+  await comments.click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await zoom.fill('100');
+  await zoom.press('Enter');
+  await expect(zoom).toHaveValue('100%');
+  await page.keyboard.press('Escape');
+  await expectFullHeight(clip);
+  await comments.click();
+  await expect.poll(() => clip.evaluate(el => el.scrollLeft)).toBe(0);
+  await expect.poll(width).toBeLessThan(original);
+});
+
+test('[P1] a page that only overflows with a dock keeps horizontal scrolling after reopening', async ({ page }) => {
+  await routeMockAgents(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const projectId = await createProjectViaApi(page, 'Dock overflow');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'fixed.html';
+  await seedHtmlArtifact(page, projectId, file, '<!doctype html><html style="overflow:hidden"><body style="margin:0"><main style="min-width:820px;height:100vh">Summary</main></body></html>');
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  const preview = artifactPreview(page);
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  const edit = page.getByTestId('manual-edit-mode-toggle');
+  for (const toggle of [comments, edit, comments]) {
+    await expect.poll(() => preview.evaluate(el => el.clientWidth)).toBeGreaterThan(820);
+    await toggle.click();
+    const area = toggle === comments ? page.locator('.comment-frame-clip') : page.locator('.manual-edit-canvas > div').first();
+    await expect.poll(() => area.evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(90);
+    await swipePreview(page, area);
+    await dragPreviewScrollbar(page, area);
+    await toggle.click();
+  }
+});
+
+test('[P1] fixed desktop edit scrolls horizontally and saved comment pins follow horizontal panning', async ({ page }) => {
+  await routeMockAgents(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const projectId = await createProjectViaApi(page, 'Wide preview');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'wide.html';
+  await seedHtmlArtifact(page, projectId, file, '<!doctype html><html style="overflow:hidden"><body style="margin:0;width:1800px"><div id="row" style="width:420px;overflow-x:auto"><div style="width:900px"><h1 id="hero" style="margin:60px 0 0 180px;width:180px">Revenue</h1></div></div></body></html>');
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const frame = artifactPreviewFrame(page);
+  const target = frame.locator('#hero');
+  await expect(target).toBeVisible();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const zoom = page.getByRole('textbox', { name: 'Zoom', exact: true });
+  await zoom.fill('150');
+  await zoom.press('Enter');
+  await expect(zoom).toHaveValue('150%');
+  await page.keyboard.press('Escape');
+  const edit = page.getByTestId('manual-edit-mode-toggle');
+  await edit.click();
+  const root = frame.locator('html[data-od-edit-mode]');
+  await expect(root).toHaveCSS('overflow-x', 'auto');
+  const editClip = page.locator('.manual-edit-canvas > div').first();
+  await expect.poll(() => editClip.evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(120);
+  await swipePreview(page, editClip);
+  await editClip.evaluate(el => el.scrollLeft = 120);
+  await expect.poll(() => editClip.evaluate(el => el.scrollLeft)).toBe(120);
+  const dock = page.locator('.comment-side-dock');
+  const dockNode = await dock.elementHandle();
+  const dimensions = () => artifactPreview(page).evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  const editBounds = await dimensions();
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => target.evaluate(el => el.ownerDocument.documentElement.scrollLeft)).toBe(0);
+  // Chromium reports iframe-local element boxes without the parent CSS zoom.
+  const clip = page.locator('.comment-frame-clip');
+  await expect.poll(() => clip.evaluate(el => el.scrollLeft)).toBe(120);
+  expect(await dimensions()).toEqual(editBounds);
+  expect(await dockNode!.evaluate(el => el.isConnected)).toBe(true);
+  await clip.evaluate(el => el.scrollLeft = 0);
+  const frameBox = await artifactPreview(page).boundingBox();
+  const hero = await target.evaluate(el => el.getBoundingClientRect().toJSON());
+  await page.keyboard.down('Alt');
+  try {
+    await page.mouse.click(frameBox!.x + (hero.x + 40) * 1.5, frameBox!.y + (hero.y + 16) * 1.5);
+  } finally {
+    await page.keyboard.up('Alt');
+  }
+  await page.getByTestId('comment-popover-input').fill('Review revenue');
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/comments'));
+  await page.getByTestId('comment-popover-save').click();
+  expect((await saved).ok()).toBeTruthy();
+  await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+  const pin = frame.locator('od-comment-pins button.pin');
+  await expect(pin).toBeVisible();
+  const left = async (locator: Locator) => (await artifactPreview(page).boundingBox())!.x
+    + await locator.evaluate(el => el.getBoundingClientRect().left) * 1.5;
+  const pinX = await left(pin);
+  const targetX = await left(target);
+  const box = (await clip.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(72, 0);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX + 72)).toBeLessThan(1);
+  await page.mouse.wheel(-72, 0);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX)).toBeLessThan(1);
+  const pan = await dragPreviewScrollbar(page, clip);
+  await expect.poll(async () => Math.abs(await left(target) - targetX + pan)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX + pan)).toBeLessThan(1);
+  await frame.locator('#row').evaluate(el => el.scrollLeft = 60);
+  await expect.poll(async () => Math.abs(await left(target) - targetX + pan + 90)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX + pan + 90)).toBeLessThan(1);
+  await clip.evaluate(el => el.scrollTop = 42);
+  await expect.poll(() => clip.evaluate(el => el.scrollTop)).toBe(42);
+  const pannedBounds = await dimensions();
+  const pinTop = () => pin.evaluate(el => el.getBoundingClientRect().top);
+  const beforeSwitch = await pinTop();
+  await edit.click();
+  await expect(edit).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(dimensions).toEqual(pannedBounds);
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(dimensions).toEqual(pannedBounds);
+  expect(await dockNode!.evaluate(el => el.isConnected)).toBe(true);
+  await expect.poll(pinTop).toBe(beforeSwitch);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX + pan + 90)).toBeLessThan(1);
+});
+
+async function selectEditMain(page: Page) {
+  const frame = artifactPreviewFrame(page);
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await frame.locator('main').dispatchEvent('click');
+}
+
 async function expectCanvasFit(page: Page) {
   const canvas = page.locator('.manual-edit-canvas');
   await expect.poll(async () => {
@@ -697,6 +921,17 @@ test('[P1] manual edit adapts to window resizing and full view without resetting
   const pair = frame.locator('.responsive-pair');
   await expect(pair).toHaveCSS('flex-direction', 'row');
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await expect(page.locator('.manual-edit-modal')).toContainText('PAGE');
+  const responsiveBounds = await artifactPreview(page).boundingBox();
+  await page.getByTestId('chrome-comment-panel-toggle').click();
+  await expect(page.locator('.comment-side-panel')).toBeVisible();
+  await expect.poll(() => artifactPreview(page).boundingBox()).toEqual(responsiveBounds);
+  await expect(pair).toHaveCSS('flex-direction', 'column');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await expect.poll(() => artifactPreview(page).boundingBox()).toEqual(responsiveBounds);
+  await frame.locator('main').click({ position: { x: 16, y: 16 } });
   const selected = frame.locator('main[data-od-edit-selected]');
   await expect(selected).toBeVisible();
   await selected.evaluate(el => { el.dataset.sessionMarker = 'same-page'; });
@@ -745,6 +980,7 @@ test('[P1] manual edit reorders flow children and moves them between containers 
   const frame = artifactPreviewFrame(page);
   await expect(frame.locator('#one')).toBeVisible();
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   await page.getByRole('button', { name: 'Nearby layers' }).click();
   await page.getByRole('dialog', { name: 'Nearby layers' }).getByText('One', { exact: true }).click();
@@ -934,6 +1170,7 @@ test('[P1] manual edit previews and saves independent button states', async ({ p
   const next = frame.getByRole('button', { name: 'Next' });
   const state = page.getByRole('combobox', { name: 'Element state' });
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   await expect(state).toHaveCount(0);
   await send.click();
@@ -992,6 +1229,7 @@ test('[P1] manual edit writes a page variable back to its materialized styleshee
   const main = artifactPreviewFrame(page).locator('main');
   await expect(main).toHaveCSS('background-color', 'rgb(247, 128, 32)');
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await page.locator('[data-variable-field="color"]').click();
   const tone = page.getByRole('dialog', { name: 'Bind variable' }).getByRole('button').filter({ hasText: '--tone' });
   await expect(tone).toContainText('#EE636A');
@@ -1081,6 +1319,7 @@ test('[P1] manual edit preserves gradient bindings and changes individual stops 
   const frame = artifactPreviewFrame(page);
   const action = frame.getByRole('link', { name: 'Explore' });
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   await action.click();
   const panel = page.locator('.manual-edit-right');
@@ -1209,6 +1448,7 @@ test('[P1] manual edit resolves a gradient variable and reuses the color control
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
   await page.getByTestId('manual-edit-mode-toggle').click();
   const main = artifactPreviewFrame(page).locator('main');
+  await selectEditMain(page);
   await expect(main).toHaveAttribute('data-od-edit-selected', /.*/);
   const panel = page.locator('.manual-edit-right');
   const bg = panel.getByRole('button', { name: 'Pick Background' });
@@ -1253,6 +1493,7 @@ test('[P1] manual edit binds entire gradient variables and edits their reference
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
   await page.getByTestId('manual-edit-mode-toggle').click();
   const main = artifactPreviewFrame(page).locator('main');
+  await selectEditMain(page);
   const panel = page.locator('.manual-edit-right');
   const binding = panel.locator('[data-variable-field^=background]');
   const options = page.getByRole('dialog', { name: 'Bind variable' });
@@ -1321,6 +1562,7 @@ test('[P1] manual edit traces the active theme through imported stylesheets and 
   const main = frame.locator('main');
   await expect(main).toHaveCSS('color', 'rgb(35, 85, 153)');
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   const color = page.locator('[data-variable-field="color"]');
   await expect(color).toHaveAttribute('title', /--ink/);
   await color.click();
@@ -1430,6 +1672,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(frame.locator('article')).toBeVisible();
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   const color = page.locator('[data-variable-field="color"]');
   await expect(color).toHaveAttribute('title', /--accent/);
@@ -1556,6 +1799,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(frame.locator('article')).toBeVisible({ timeout: T.long });
   await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
   await page.getByTestId('manual-edit-mode-toggle').click();
+  await selectEditMain(page);
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   await page.getByRole('button', { name: 'Nearby layers' }).click();
   await tree.getByText('Covered title', { exact: true }).click();
@@ -1670,6 +1914,9 @@ test('[P0] manual edit inspector previews and persists page and selected element
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
   await expect(page.locator('.manual-edit-right')).toBeVisible();
+  await expect(frame.locator('[data-od-edit-selected]')).toHaveCount(0);
+  await expect(page.locator('.manual-edit-modal')).toContainText('PAGE');
+  await frame.locator('main').dispatchEvent('click');
   await expect(frame.locator('main[data-od-edit-selected="true"]')).toHaveCount(1);
   await expect(page.locator('.manual-edit-modal')).toContainText('Parameters');
   await page.screenshot({ path: testInfo.outputPath('manual-edit-default-selection.png') });

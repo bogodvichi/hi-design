@@ -330,35 +330,15 @@ test('[P0] @critical AMR model catalog invalid-key failures return to sign-in wi
   expect(loginRequested).toBe(false);
 });
 
-test('[P0] @critical non-AMR model failures stay recoverable while Cloud is signed out', async ({ page }) => {
+test('[P0] @critical Codex sign-in failure keeps manual retry on the original runtime', async ({ page }) => {
   await stubCatalogsEmpty(page);
   await stubRuntimeAgents(page);
-  let loggedIn = false;
   let loginRequested = false;
   await page.route('**/api/integrations/vela/status', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(
-        loggedIn
-          ? {
-              loggedIn: true,
-              profile: 'local',
-              configPath: '/tmp/.amr/config.json',
-              user: { id: 'switch-user', email: 'switch-amr@example.com', plan: 'free' },
-            }
-          : {
-              loggedIn: false,
-              profile: 'local',
-              configPath: '/tmp/.amr/config.json',
-              user: null,
-            },
-      ),
-    });
+    await route.fulfill({ json: { loggedIn: false, profile: 'local', user: null } });
   });
   await page.route('**/api/integrations/vela/login', async (route) => {
     loginRequested = true;
-    loggedIn = true;
     await route.fulfill({
       status: 202,
       contentType: 'application/json',
@@ -366,19 +346,30 @@ test('[P0] @critical non-AMR model failures stay recoverable while Cloud is sign
     });
   });
 
-  const amr = await setupAmrWorkspace(page, {
-    assistantText: 'AMR promotion retry recovered.',
-    requireLoginConfig: false,
-    selectedAgentId: 'codex',
+  const guide = page.getByRole('dialog', { name: 'Explore Vue design' });
+  await page.addLocatorHandler(guide, () => guide.getByRole('button', { name: 'Maybe later' }).click());
+  const config = {
+    mode: 'daemon',
+    agentId: 'codex',
+    onboardingCompleted: true,
+    privacyDecisionAt: 1,
+    agentModels: { codex: { model: 'default', reasoning: 'default' } },
+    agentCliEnv: { codex: codexRuntime.env },
+  };
+  await seedBrowserConfig(page, config);
+  await putAppConfig(page, config);
+  const projectId = `codex-retry-${Date.now()}`;
+  const created = await page.request.post('/api/projects', {
+    data: { id: projectId, name: 'Codex retry', metadata: { kind: 'prototype' } },
   });
-  const { conversationId, projectId } = amr;
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { conversationId } = await created.json() as { conversationId: string };
   const runRequests = trackRunRequests(page);
 
   const userMsgId = `u-switch-${projectId}`;
   const userMsgRes = await page.request.put(
     `/api/projects/${projectId}/conversations/${conversationId}/messages/${userMsgId}`,
     {
-      headers: { ...AMR_PERSONAL_WORKSPACE_HEADERS },
       data: {
         role: 'user',
         content: 'please recover this failed non-AMR model run',
@@ -392,7 +383,6 @@ test('[P0] @critical non-AMR model failures stay recoverable while Cloud is sign
   const assistantMsgRes = await page.request.put(
     `/api/projects/${projectId}/conversations/${conversationId}/messages/${assistantMsgId}`,
     {
-      headers: { ...AMR_PERSONAL_WORKSPACE_HEADERS },
       data: {
         role: 'assistant',
         content: '',
@@ -406,8 +396,8 @@ test('[P0] @critical non-AMR model failures stay recoverable while Cloud is sign
           {
             kind: 'status',
             label: 'error',
-            detail: 'The selected model quota is exhausted for this provider.',
-            code: 'RATE_LIMITED',
+            detail: 'Codex authorization expired.',
+            code: 'AGENT_AUTH_REQUIRED',
           },
         ],
       },
@@ -415,22 +405,24 @@ test('[P0] @critical non-AMR model failures stay recoverable while Cloud is sign
   );
   expect(assistantMsgRes.ok(), `upsert assistant msg: ${await assistantMsgRes.text()}`).toBeTruthy();
 
-  await gotoProject(page, projectId);
+  await page.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
 
-  const switchAndRetry = page.getByRole('button', { name: /Switch to HiDesign Cloud & retry/i }).first();
-  await expect(switchAndRetry).toBeVisible({ timeout: T.long });
-  await switchAndRetry.click();
-
-  await expect
-    .poll(() => new URL(page.url()).pathname, { timeout: T.medium })
-    .toBe('/onboarding');
-  await expect(page.getByRole('heading', { name: /Sign in to HiDesign|登录 HiDesign/i })).toBeVisible();
+  const card = runErrorCard(page);
+  await card.getByRole('button', { name: /View details|查看详情/ }).click();
+  await expect(card.locator('.run-error__description')).toContainText(/Codex/i);
+  await expect(card).not.toContainText(/HiDesign Cloud/i);
+  await expect(page.getByTestId('amr-guidance')).toHaveCount(0);
+  const retry = card.getByRole('button', { name: /^Retry$|^重试$|^重試$/i });
+  await expect(retry).toBeVisible();
+  expect(runRequests.bodies).toHaveLength(0);
+  await retry.click();
+  await expect.poll(() => runRequests.bodies[0]?.agentId, { timeout: T.long }).toBe('codex');
   await expect
     .poll(async () => {
       const raw = await page.evaluate((key) => window.localStorage.getItem(key), STORAGE_KEY);
       return raw ? JSON.parse(raw).agentId : null;
     })
-    .toBe('amr');
+    .toBe('codex');
   expect(loginRequested).toBe(false);
   expect(runRequests.bodies.filter((body) => body.agentId === 'amr')).toHaveLength(0);
   runRequests.dispose?.();

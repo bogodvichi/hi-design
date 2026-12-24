@@ -5021,119 +5021,13 @@ export function computeReorderedSortKey(
   return commentEffectiveSortKey(dragged);
 }
 
-function CommentSideDock({
-  comments,
-  projectId,
-  selectedIds,
-  activeCommentId,
-  collapsed,
-  onCollapsedChange,
-  onDismiss,
-  onToggleSelect,
-  onSelectAll,
-  onClearSelection,
-  onReorder,
-  onReply,
-  onSendSelected,
-  onSendComment,
-  onCreateComment,
-  canSendComment,
-  currentUser,
-  sending,
-  queueOnSend = false,
-  sendDisabled = false,
-  sendDisabledReason,
-  allowSendToChat = true,
-  renderCreateForm = true,
-  t,
-  onDeleteComment,
-  onChangeCommentStatus,
-  canChangeCommentStatus,
-  canDeleteComment,
-  replyComments,
-  currentFilePath,
-  commentPagePaths,
-  onVisibleCommentIdsChange,
-  hoveredCommentId,
-  onCommentHover,
-}: CommentHoverProps & {
-  comments: PreviewComment[];
-  projectId?: string;
-  replyComments?: PreviewComment[];
-  currentFilePath?: string;
-  commentPagePaths?: ReadonlySet<string>;
-  onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
-  selectedIds: Set<string>;
-  activeCommentId: string | null;
-  collapsed: boolean;
-  onCollapsedChange: (collapsed: boolean) => void;
-  onDismiss?: () => void;
-  onToggleSelect: (commentId: string) => void;
-  onSelectAll: (commentIds: string[]) => void;
-  onClearSelection: () => void;
-  onReorder?: (orderedIds: string[], draggedId: string) => void;
-  onReply: (comment: PreviewComment) => void;
-  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
-  onSendComment?: (comment: PreviewComment) => void | Promise<void>;
-  onCreateComment?: (note: string) => boolean | Promise<boolean>;
-  /** Team-collab gate: which comments the viewer may send to the agent (author
-   * OR project owner). Defaults to all-sendable when absent (single-user). */
-  canSendComment?: (comment: PreviewComment) => boolean;
-  /** The viewer's own directory entry — see `CommentSidePanel`. */
-  currentUser?: CollabCloudMemberDirectoryEntry | null;
-  sending: boolean;
-  queueOnSend?: boolean;
-  sendDisabled?: boolean;
-  sendDisabledReason?: string;
-  allowSendToChat?: boolean;
-  renderCreateForm?: boolean;
-  t: TranslateFn;
-  onDeleteComment?: (commentId: string) => void | Promise<void>;
-  onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
-  canChangeCommentStatus?: (comment: PreviewComment) => boolean;
-  canDeleteComment?: (comment: PreviewComment) => boolean;
-}) {
+function PreviewSideDock({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   return (
     <div
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
-      <CommentSidePanel
-       comments={comments}
-       replyComments={replyComments}
-       projectId={projectId}
-        currentFilePath={currentFilePath}
-        commentPagePaths={commentPagePaths}
-        onVisibleCommentIdsChange={onVisibleCommentIdsChange}
-        hoveredCommentId={hoveredCommentId}
-        onCommentHover={onCommentHover}
-       selectedIds={selectedIds}
-        activeCommentId={activeCommentId}
-        collapsed={collapsed}
-        onCollapsedChange={onCollapsedChange}
-        onDismiss={onDismiss}
-        onToggleSelect={onToggleSelect}
-        onSelectAll={onSelectAll}
-        onClearSelection={onClearSelection}
-        onReorder={onReorder}
-        onReply={onReply}
-        onSendSelected={onSendSelected}
-        onSendComment={onSendComment}
-        onCreateComment={onCreateComment}
-        canSendComment={canSendComment}
-        currentUser={currentUser}
-        sending={sending}
-        queueOnSend={queueOnSend}
-        sendDisabled={sendDisabled}
-        sendDisabledReason={sendDisabledReason}
-        allowSendToChat={allowSendToChat}
-        renderCreateForm={renderCreateForm}
-        t={t}
-        onDeleteComment={onDeleteComment}
-        onChangeCommentStatus={onChangeCommentStatus}
-        canChangeCommentStatus={canChangeCommentStatus}
-        canDeleteComment={canDeleteComment}
-      />
+      {children}
     </div>
   );
 }
@@ -8476,10 +8370,24 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
+  const [manualEditOpening, setManualEditOpening] = useState(false);
+  const manualEditPanelActive = manualEditMode || manualEditOpening;
+  const manualEditActivationRef = useRef(0);
+  function cancelManualEditOpening() {
+    manualEditActivationRef.current++;
+    setManualEditOpening(false);
+  }
+  useEffect(() => {
+    setManualEditOpening(false);
+    return () => { manualEditActivationRef.current++; };
+  }, [workspaceActive, mode, viewerOnly, file.name, projectId]);
   const manualEditLiveStylesRef = useRef<Map<string, {
     styles: Partial<ManualEditStyles>;
     version: number;
   }>>(new Map());
+  // Picker drafts overlay saved styles until the picker closes. Replaying
+  // them as ordinary styles would commit a transient color to the document.
+  const paintPreviewRef = useRef<{ id: string; styles: Partial<ManualEditStyles> } | null>(null);
   useEffect(() => {
     onRetainActivityChange?.(file.name, manualEditMode);
     return () => onRetainActivityChange?.(file.name, false);
@@ -8517,7 +8425,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // Seed from the cache instead of a cold `null` — see htmlPreviewContentWidthState
   // above. A stale seed still self-corrects once a fresh measurement lands.
   const previewMeasurementInteractionActive =
-    drawOverlayOpen || boardMode || inspectMode || manualEditMode;
+    drawOverlayOpen || boardMode || inspectMode || manualEditPanelActive;
   const frozenPreviewContentWidthCacheKeyRef = useRef({
     fileViewportKey,
     key: nextPreviewContentWidthCacheKey,
@@ -8614,10 +8522,12 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const latestPreviewContentMeasurementRef = useRef<{
     request: PreviewContentMeasurementRequest;
     source: Window;
+    dockKey: string | null;
   } | null>(null);
   const previewContentMeasurementContextRef = useRef({
     canvasWidth: 0,
     previewScale: 1,
+    dockKey: null as string | null,
     eligible: false,
   });
   const desktopPreviewContentWidthRef = useRef(desktopPreviewContentWidth);
@@ -8633,7 +8543,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   }
   const previewRuntimeStateRef = useRef<PreviewRuntimeState | null>(null);
   const previewRuntimeStateRequestSequenceRef = useRef(0);
-  const manualEditActivationPendingRef = useRef(false);
   const previewFileIdentityRef = useRef(`${projectId}\u0000${file.name}`);
   previewFileIdentityRef.current = `${projectId}\u0000${file.name}`;
   const activatedSrcDocTransportHtmlRef = useRef<string | null>(null);
@@ -8756,7 +8665,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     observer?.observe(canvas);
     return () => observer?.disconnect();
-  }, [commentPreviewCanvasNode, commentPanelOpen, commentSidePanelCollapsed]);
+  }, [commentPreviewCanvasNode, commentPanelOpen, commentSidePanelCollapsed, manualEditPanelActive]);
   const requestDesktopPreviewContentMeasure = useCallback((target: HTMLIFrameElement | null = iframeRef.current) => {
     if (!workspaceActive) return;
     const source = target?.contentWindow;
@@ -8799,7 +8708,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
       canvasWidth,
       previewScale: requestedPreviewScale,
     };
-    latestPreviewContentMeasurementRef.current = { request, source };
+    latestPreviewContentMeasurementRef.current = { request, source, dockKey: previewContentMeasurementContextRef.current.dockKey };
     source.postMessage({
       type: 'od:preview-content-size-request',
       ...request,
@@ -8849,7 +8758,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     canvasLeft: number;
     canvasTop: number;
     expiresAt: number;
+    returningFromEdit?: boolean;
   } | null>(null);
+  const editEntryScrollRef = useRef<typeof previewScrollRestoreRef.current>(null);
   const previewScrollPositionRef = useRef({
     frameLeft: 0,
     frameTop: 0,
@@ -9013,6 +8924,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
       // response overwrite that newer restore intent.
       if (!exactPosition || previewScrollRestoreRef.current !== snapshot) return;
       previewScrollPositionRef.current = exactPosition;
+      if (editEntryScrollRef.current === snapshot) editEntryScrollRef.current = { ...snapshot, ...exactPosition };
       previewScrollRestoreRef.current = {
         ...snapshot,
         ...exactPosition,
@@ -9060,6 +8972,11 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
         const frameDocument = iframeRef.current?.contentWindow?.document;
         frameDocument?.scrollingElement?.scrollTo(snapshot.frameLeft, snapshot.frameTop);
         frameDocument?.querySelector<HTMLElement>('.design-canvas')?.scrollTo(snapshot.canvasLeft, snapshot.canvasTop);
+      } catch {
+        // Only override opaque-frame scroll on edit exit. Comment replay owns its own position.
+        if (!snapshot.returningFromEdit) return;
+      }
+      try {
         iframeRef.current?.contentWindow?.postMessage({
           type: 'od:preview-scroll-restore',
           frameLeft: snapshot.frameLeft,
@@ -9084,7 +9001,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [manualEditTargets, setManualEditTargets] = useState<ManualEditTarget[]>([]);
   const [selectedManualEditTarget, setSelectedManualEditTarget] = useState<ManualEditTarget | null>(null);
   const [manualEditHoverTarget, setManualEditHoverTarget] = useState<ManualEditTarget | null>(null);
-  const manualEditInitialSelectionPendingRef = useRef(false);
   const selectedManualEditTargetIdRef = useRef<string | null>(null);
   // Tracks the iframe's in-flight inline text edit. `finishManualEditTextSession`
   // posts the explicit finish and resolves only after the iframe acks AND the
@@ -9960,7 +9876,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // Independent of the rail's lazy per-slide documents so a collapsed rail
   // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
   const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
-  const localCommentSideDockActive = commentPanelOpen;
+  const localCommentSideDockActive = commentPanelOpen || manualEditPanelActive;
+  const dockCollapsed = !manualEditPanelActive && commentSidePanelCollapsed;
   const commentThumbnailRailWidth = !inTabPresent && showDeckThumbnailRail && !deckThumbnailsCollapsed
     ? (previewViewport === 'desktop' ? 194 : 56)
     : 0;
@@ -9970,17 +9887,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // Keep the CSS grid track and the preview's scale calculations in sync.
   const commentLayout = {
     boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
+    sidePanelCollapsed: dockCollapsed,
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
   const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
-  // The desktop frame reflows in its grid track at the current zoom. Device
-  // presets and edit guides also need the available area beside the inspector.
-  const frameCanvasSize = manualEditMode && previewBodySize
-    ? { ...previewBodySize, width: Math.max(1, previewBodySize.width - Math.min(320, previewBodySize.width * 0.42)) }
-    : boardPreviewCanvasSize;
-  const frameScaleOptions = localCommentSideDockActive || manualEditMode ? { canvasPadding: 0 } : undefined;
+  const frameCanvasSize = boardPreviewCanvasSize;
+  const frameScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -10029,10 +9942,35 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const wideDesktopPreviewWidth = desktopPreviewContentWidthEntry?.overflow
     ? desktopPreviewContentWidth
     : null;
-  const desktopCommentCanvasSize = commentCreateMode && !inTabPresent && !effectiveDeck
-    && !manualEditMode && previewViewport === 'desktop' && previewCanvasSize
+  // A document that fits before opening a dock can overflow after it opens.
+  // Keep its measurements separate from the undocked preview.
+  const dockKey = previewViewport === 'desktop' && !effectiveDeck && !inTabPresent
+    && (manualEditPanelActive || commentCreateMode) ? previewContentMeasurementRevision : null;
+  const [dockExtent, setDockExtent] = useState<{ key: string; width: number } | null>(null);
+  const [fitDockKey, setFitDockKey] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!dockKey) setDockExtent(null);
+    if (!dockKey || zoomMode === 'manual') setFitDockKey(null);
+  }, [dockKey, zoomMode]);
+  const dockContentWidth = Math.max(wideDesktopPreviewWidth ?? 0,
+    dockExtent?.key === dockKey ? dockExtent.width : 0);
+  // Opening a tool preserves the zoom. An explicit reset fits the visible area.
+  const fitDock = dockKey !== null && fitDockKey === dockKey;
+  const previewZoomPercent = resolveDesktopPreviewZoomPercent({
+    zoomMode,
+    viewport: previewViewport,
+    isDeck: effectiveDeck,
+    manualZoomPercent: zoom,
+    canvasSize: fitDock ? frameCanvasSize : previewBodySize,
+    contentWidth: fitDock ? dockContentWidth : wideDesktopPreviewWidth,
+  });
+  const previewScale = previewZoomPercent / 100;
+  // A measured fixed page needs the same unscaled width in both tools. Keep
+  // the scroll container outside the zoomed iframe so its native bar stays
+  // the same size as the sidebar's, even at fractional zoom.
+  const dockCanvasSize = dockKey && previewCanvasSize
     ? {
-        width: Math.max(previewCanvasSize.width, wideDesktopPreviewWidth ?? 0),
+        width: Math.max(previewCanvasSize.width, dockContentWidth),
         height: previewCanvasSize.height,
       }
     : null;
@@ -10042,14 +9980,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     isFreePreviewCommentId(activeCommentTarget.elementId)
     || (activeCommentTarget.position.contentPoint && isHtmlCommentLayoutElement(activeCommentTarget.label))
   ));
-  const holdCommentViewport = workspaceActive && mode === 'preview' && desktopCommentCanvasSize !== null
+  const holdCommentViewport = workspaceActive && mode === 'preview' && commentCreateMode && dockCanvasSize !== null
     && (coordinateComment || (!activeCommentTarget && commentFocus !== null));
   const [commentReviewViewport, setCommentReviewViewport] = useState<{
     fileKey: string;
     size: DeckThumbnailViewport;
   } | null>(null);
-  const layoutWidth = desktopCommentCanvasSize?.width;
-  const layoutHeight = desktopCommentCanvasSize?.height;
+  const layoutWidth = dockCanvasSize?.width;
+  const layoutHeight = dockCanvasSize?.height;
   useLayoutEffect(() => {
     if (!holdCommentViewport) {
       setCommentReviewViewport(null);
@@ -10060,20 +9998,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         ? current : { fileKey: fileViewportKey, size: { width: layoutWidth, height: layoutHeight } });
     }
   }, [coordinateComment, fileViewportKey, holdCommentViewport, layoutHeight, layoutWidth]);
-  // A fixed HTML point is only meaningful in the layout being reviewed.
-  // Resize the painted preview while an open coordinate comment holds that layout.
+  // Keep the reviewed layout stable while a coordinate comment is active.
   const heldCommentCanvasSize = holdCommentViewport && commentReviewViewport?.fileKey === fileViewportKey
     ? commentReviewViewport.size
     : null;
-  const previewZoomPercent = resolveDesktopPreviewZoomPercent({
-    zoomMode,
-    viewport: previewViewport,
-    isDeck: effectiveDeck,
-    manualZoomPercent: zoom,
-    canvasSize: heldCommentCanvasSize ? (previewCanvasSize ?? boardPreviewCanvasSize) : boardPreviewCanvasSize,
-    contentWidth: heldCommentCanvasSize?.width ?? wideDesktopPreviewWidth,
-  });
-  const previewScale = previewZoomPercent / 100;
   const deckThumbnailRenderViewport = useMemo(() => {
     const preset = PREVIEW_VIEWPORT_PRESETS.find((item) => item.id === previewViewport);
     if (preset?.width && preset.height) {
@@ -10087,25 +10015,28 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [previewCanvasSize, previewScale, previewViewport]);
   previewContentMeasurementContextRef.current = {
-    canvasWidth: boardPreviewCanvasSize?.width ?? 0,
+    canvasWidth: frameCanvasSize?.width ?? 0,
     previewScale,
-    eligible: mode === 'preview' &&
+    dockKey,
+    eligible: mode === 'preview' && (dockKey !== null || (
       previewViewport === 'desktop' &&
       zoomMode === 'auto' &&
       !effectiveDeck &&
-      !manualEditMode &&
+      !manualEditPanelActive &&
       !boardMode &&
       !drawOverlayOpen &&
       !inspectMode &&
-      annotationFrozenSource == null,
+      annotationFrozenSource == null)),
   };
   if (!previewContentMeasurementContextRef.current.eligible) {
     latestPreviewContentMeasurementRef.current = null;
   }
   useEffect(() => {
-    if (previewViewport !== 'desktop' || zoomMode !== 'auto') return;
+    if (previewViewport !== 'desktop' || (!dockKey && zoomMode !== 'auto')) return;
     scheduleDesktopPreviewContentMeasure();
   }, [
+    dockKey,
+    frameCanvasSize?.width,
     previewScale,
     previewViewport,
     scheduleDesktopPreviewContentMeasure,
@@ -10124,8 +10055,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     offsetX: 0,
     offsetY: 0,
   };
-  const commentZoomCanvasSize = heldCommentCanvasSize ?? desktopCommentCanvasSize;
-  const commentCanvasPanEnabled = commentZoomCanvasSize !== null;
+  const dockZoomCanvasSize = heldCommentCanvasSize ?? dockCanvasSize;
+  const commentCanvasPanEnabled = dockZoomCanvasSize !== null;
   useLayoutEffect(() => {
     const clip = commentFrameClipRef.current;
     if (clip && (clip.scrollLeft !== 0 || clip.scrollTop !== 0)) {
@@ -11583,6 +11514,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           version: preview.version,
         }, '*');
       }
+      if (paintPreviewRef.current) {
+        win.postMessage({ type: 'od-edit-preview-style', paint: true, ...paintPreviewRef.current }, '*');
+      }
     }
     win.postMessage({ type: 'od:inspect-mode', enabled: inspectMode }, '*');
   }, [
@@ -11985,7 +11919,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // location.reload(). Its fresh bootstrap shell posts `ready` again, but
       // the host still holds the prior activation's dedupe value. Clear it so
       // the same generation can be rewritten into the restored shell.
-      if (activatedSrcDocTransportHtmlRef.current !== null) {
+      // A recovery shell can announce ready AFTER onLoad already activated it.
+      // Its reset key is the React key, so bumping it here would replace the
+      // iframe on every handshake before the document can paint.
+      if (usesPersistentSrcDocTransport && activatedSrcDocTransportHtmlRef.current !== null) {
         activatedSrcDocTransportHtmlRef.current = null;
         activatedSrcDocTransportGenerationRef.current = null;
         setSrcDocTransportResetKey((key) => key + 1);
@@ -11993,7 +11930,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, workspaceActive]);
+  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, usesPersistentSrcDocTransport, workspaceActive]);
   // A frame `load` only proves that some document finished loading. It cannot
   // distinguish the lazy shell from the real artifact written into that shell,
   // and a prewarmed real artifact may have loaded before Edit is activated.
@@ -12661,6 +12598,23 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         scrollWidth: typeof data.scrollWidth === 'number' ? data.scrollWidth : null,
         clientWidth: typeof data.clientWidth === 'number' ? data.clientWidth : null,
       };
+      const context = previewContentMeasurementContextRef.current;
+      if (latest.dockKey !== context.dockKey) return;
+      if (context.dockKey) {
+        const { request } = latest;
+        const width = response.scrollWidth;
+        if (response.measurementId !== request.measurementId || response.generation !== request.generation
+          || response.documentEpoch !== request.documentEpoch || request.generation !== previewContentMeasurementGenerationRef.current
+          || request.canvasWidth !== context.canvasWidth || request.previewScale !== context.previewScale
+          || !width || !Number.isFinite(width) || !frame.clientWidth || width <= frame.clientWidth + PREVIEW_CONTENT_WIDTH_EPSILON) return;
+        // Expanding the frame makes scrollWidth equal clientWidth. Keep the
+        // witnessed overflow until the dock closes, otherwise the bar flickers.
+        const key = context.dockKey;
+        // Re-measuring an expanded frame can also grow vw-based content indefinitely.
+        setDockExtent(previous => previous?.key === key
+          ? previous : { key, width: Math.ceil(width) });
+        return;
+      }
       const resolution = resolveDesktopPreviewContentMeasurement({
         request: latest.request,
         response,
@@ -12932,7 +12886,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setManualEditFrozenSource(null);
     setManualEditTargets([]);
     setSelectedManualEditTarget(null);
-    manualEditInitialSelectionPendingRef.current = false;
     selectedManualEditTargetIdRef.current = null;
     setManualEditDraft(emptyManualEditDraft());
     manualEditHistoryRef.current = [];
@@ -13470,12 +13423,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     workspaceActive,
   ]);
 
-  useEffect(() => {
+  // Subscribe before the newly visible frame can send its first selection.
+  useLayoutEffect(() => {
     if (!manualEditMode) {
       setManualEditTargets([]);
       setSelectedManualEditTarget(null);
       setManualEditHoverTarget(null);
-      manualEditInitialSelectionPendingRef.current = false;
       selectedManualEditTargetIdRef.current = null;
       manualEditTextSessionIdRef.current = null;
       manualEditTextSessionStartSequenceRef.current = null;
@@ -13516,13 +13469,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (data.type === 'od-edit-targets' && Array.isArray(data.targets)) {
         setManualEditTargets(data.targets);
-        // Select once on entry; later broadcasts must preserve element/page
-        // selections made by the user, including while the preview is loading.
-        const firstTarget = data.targets.find((target) => !target.isHidden);
-        if (manualEditInitialSelectionPendingRef.current && firstTarget) {
-          void selectManualEditTarget(firstTarget);
-          return;
-        }
         // Target broadcasts can be briefly empty while the iframe/save path is
         // settling; keep the user's inspector selection unless a fresh copy is
         // available to update its metadata.
@@ -13826,7 +13772,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return manualEditTextFailedSessionIdsRef.current.size === 0;
   }
 
-  async function exitManualEditModeAfterFlush(): Promise<boolean> {
+  async function exitManualEditModeAfterFlush(openComments?: () => void): Promise<boolean> {
     if (!(await historyControls.flush())) return false;
     // A failed text commit must keep edit mode open with its error visible,
     // rather than tearing down (which would clear the error) and looking saved.
@@ -13839,7 +13785,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (manualEditTextFailedSessionIdsRef.current.size > 0) return false;
     const ok = await flushManualEditStyleSave();
     if (!ok) return false;
+    const entry = editEntryScrollRef.current;
+    if (entry && !openComments) {
+      previewScrollRestoreRef.current = { ...entry, returningFromEdit: true, expiresAt: Date.now() + 5000 };
+      previewScrollPositionRef.current = entry;
+    }
+    editEntryScrollRef.current = null;
+    // Switch in one React update so the undocked layout never paints in between.
     setManualEditMode(false);
+    openComments?.();
     return true;
   }
 
@@ -13883,7 +13837,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   async function selectManualEditTarget(target: ManualEditTarget) {
-    manualEditInitialSelectionPendingRef.current = false;
     const base = sourceRef.current ?? '';
     const nextDraft = manualEditDraftForTarget(target, base);
     const pendingContent = manualEditAutosave.contentFor(target.id);
@@ -13916,7 +13869,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   async function clearManualEditTargetSelection(lostId?: string) {
-    manualEditInitialSelectionPendingRef.current = false;
     // If an inline edit is still live (e.g. clearing the selection from the
     // panel mid-edit), commit it first so it is not lost. Keep the selection
     // and the error if that commit fails.
@@ -14210,6 +14162,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         await capturePreviewScrollPosition();
       }
       if (manualEditIdentityRef.current !== identity) return false;
+      // Content commits can rebuild the document. Preserve the last reading
+      // position across that rebuild, but never carry edit-only horizontal pan.
+      const savedScroll = previewScrollRestoreRef.current;
+      if (patch.kind !== 'set-style' && savedScroll && editEntryScrollRef.current) {
+        editEntryScrollRef.current = {
+          ...editEntryScrollRef.current,
+          frameTop: savedScroll.frameTop,
+          canvasTop: savedScroll.canvasTop,
+        };
+      }
       if (runnerOwned) {
         const outcome = await saveRunnerSource(targetFile, result.source);
         if (manualEditIdentityRef.current !== identity) return false;
@@ -15463,6 +15425,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function toggleCommentMode(returnFocusTarget?: HTMLElement | null) {
+    if (manualEditOpening) cancelManualEditOpening();
     if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
     fireArtifactToolbarClick('comment');
     void capturePreviewScrollPosition();
@@ -15500,9 +15463,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       closeArtifactToolMenus();
     };
     if (manualEditMode) {
-      void exitManualEditModeAfterFlush().then((ok) => {
-        if (ok) activateCommentCreate();
-      });
+      void exitManualEditModeAfterFlush(activateCommentCreate);
       return;
     }
     activateCommentCreate();
@@ -15532,16 +15493,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function activateManualEditTool() {
     if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
-    void capturePreviewScrollPosition();
+    if (manualEditOpening) return cancelManualEditOpening();
     if (!manualEditMode) {
-      if (manualEditActivationPendingRef.current) return;
+      void capturePreviewScrollPosition();
+      editEntryScrollRef.current = previewScrollRestoreRef.current;
       const enterManualEditMode = () => {
         closeCommentMode();
         setInspectMode(false);
         setDrawOverlayOpen(false);
         setMode('preview');
         setManualEditSrcDocActive(true);
-        manualEditInitialSelectionPendingRef.current = true;
         setManualEditMode(true);
         closeArtifactToolMenus();
       };
@@ -15555,15 +15516,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         return;
       }
       const activationFileIdentity = previewFileIdentityRef.current;
-      manualEditActivationPendingRef.current = true;
+      const activation = ++manualEditActivationRef.current;
+      setManualEditOpening(true);
       void capturePreviewRuntimeState(urlPreviewIframeRef.current)
         .then((state) => {
-          if (previewFileIdentityRef.current !== activationFileIdentity) return;
+          if (activation !== manualEditActivationRef.current || previewFileIdentityRef.current !== activationFileIdentity) return;
           if (state) previewRuntimeStateRef.current = state;
           enterManualEditMode();
         })
         .finally(() => {
-          manualEditActivationPendingRef.current = false;
+          if (activation === manualEditActivationRef.current) setManualEditOpening(false);
         });
       return;
     }
@@ -16613,6 +16575,7 @@ async function openReviewListModal() {
     : workspaceHtmlToolbar && initialPreviewLoading ? t('fileViewer.editLoading')
     : undefined;
   const editHint = compiledOutputUpdateAvailable ? t('fileViewer.compiledOutputUpdated')
+    : appendSourceSyncDraft ? t('fileViewer.editCompiledPageWithChat')
     : compiledOutputFile ? t('fileViewer.editCompiledPage') : undefined;
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
@@ -16623,13 +16586,12 @@ async function openReviewListModal() {
   const commentPreviewLayoutClass = [
     'comment-preview-layer',
     localCommentSideDockActive ? 'comment-preview-layer-with-side-dock' : '',
-    localCommentSideDockActive && commentSidePanelCollapsed ? 'comment-preview-layer-dock-collapsed' : '',
+    localCommentSideDockActive && dockCollapsed ? 'comment-preview-layer-dock-collapsed' : '',
     boardSideDockStacked ? 'comment-preview-layer-side-dock-stacked' : '',
     showDeckThumbnailRail ? 'comment-preview-layer-with-deck-rail' : '',
     showDeckThumbnailRail && deckThumbnailsCollapsed ? 'comment-preview-layer-deck-rail-collapsed' : '',
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
-  const manualEditPanelActive = manualEditMode;
   const manualEditPanel = manualEditPanelActive ? (
     <ManualEditPanel
       targets={manualEditTargets}
@@ -16650,7 +16612,7 @@ async function openReviewListModal() {
       canUndo={historyControls.canUndo}
       canRedo={historyControls.canRedo}
       historyPending={historyControls.pending}
-      busy={manualEditSaving || historyControls.pending}
+      busy={manualEditOpening || manualEditSaving || historyControls.pending}
       pageStylesEnabled={manualEditPageStylesEnabled}
       onSelectTarget={(target) => {
         void selectManualEditTarget(target);
@@ -16661,6 +16623,9 @@ async function openReviewListModal() {
         void handleManualEditStyleChange(id, styles, label);
       }}
       onFlushPaint={() => { void flushManualEditStyleSave(); }}
+      onPaintPreviewChange={(id, styles) => {
+        paintPreviewRef.current = styles ? { id, styles } : null;
+      }}
       onInteractionStyle={(patch, label) => manualEditAutosave.schedule(patch, label)}
       onInvalidStyle={cancelManualEditPendingStyles}
       onApplyPatch={(patch, label) => {
@@ -16671,7 +16636,8 @@ async function openReviewListModal() {
         void clearManualEditTargetSelection();
       }}
       onExit={() => {
-        void requestManualEditSafeExitRef.current();
+        if (manualEditOpening) cancelManualEditOpening();
+        else void requestManualEditSafeExitRef.current();
       }}
       onRetrySave={() => {
         void retryManualEditAutosave();
@@ -16704,7 +16670,7 @@ async function openReviewListModal() {
           manualEditHoverTarget,
           overlayPreviewScale,
           frameCanvasSize,
-          commentFrameClipRef.current?.parentElement?.scrollLeft ?? 0,
+          commentFrameClipRef.current?.scrollLeft ?? 0,
         )}
         onClick={() => {
           const target = manualEditHoverTarget;
@@ -16958,8 +16924,8 @@ async function openReviewListModal() {
   const commentComposer = workspaceActive && commentComposerNode && commentComposerPortalMetrics
     ? createPortal(commentComposerNode, commentComposerPortalMetrics.host)
     : workspaceActive ? commentComposerNode : null;
- const commentSidePanel = workspaceActive && commentPanelOpen ? (
-  <CommentSideDock
+  const commentSidePanel = workspaceActive && commentPanelOpen ? (
+    <CommentSidePanel
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
@@ -17039,6 +17005,11 @@ async function openReviewListModal() {
       canChangeCommentStatus={canChangeCommentStatus}
       canDeleteComment={canDeleteComment}
     />
+  ) : null;
+  const previewSideDock = manualEditPanel || commentSidePanel ? (
+    <PreviewSideDock collapsed={dockCollapsed}>
+      {manualEditPanel ?? commentSidePanel}
+    </PreviewSideDock>
   ) : null;
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
@@ -17198,7 +17169,8 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
-          edit={showPreviewToolbarControls ? { active: manualEditMode,
+          edit={showPreviewToolbarControls ? { active: manualEditPanelActive,
+            compactTooltip: Boolean(appendSourceSyncDraft && !compiledOutputUpdateAvailable && !editBlockedReason && !manualEditMode),
             hoverDisabled: Boolean(editBlockedReason),
             title: editBlockedReason ?? editHint,
             onClick: activateManualEditTool } : undefined}
@@ -17417,9 +17389,16 @@ async function openReviewListModal() {
                     {previewViewport === preset.id ? <Icon name="check" size={14} /> : null}</button>)}
                 </> },
               ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
-                value={previewZoomPercent} label={previewZoomText} onChange={value => {
+                value={previewZoomPercent} label={previewZoomText}
+                onChange={value => {
                   setPreviewZoomCached(fileViewportKey, value, 'manual'); setZoomMode('manual'); setZoom(value);
-                }} /> }] : []),
+                }}
+                onReset={zoomMode === 'manual' || (dockKey && !fitDock) ? () => {
+                  htmlPreviewZoomState.delete(fileViewportKey);
+                  setFitDockKey(dockKey);
+                  setZoomMode('auto');
+                  setZoom(100);
+                } : undefined} /> }] : []),
             ] : [],
             [
               ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={16} />, submenu: <>
@@ -17456,9 +17435,9 @@ async function openReviewListModal() {
             <div
             hidden={mode !== 'preview'}
             aria-hidden={mode !== 'preview' ? true : undefined}
-            className={`${manualEditMode ? `manual-edit-workspace ${manualEditPanelActive ? manualEditStyles.workspaceWithPanel : ''}` : commentPreviewLayoutClass} preview-viewport preview-viewport-${previewViewport}${drawOverlayOpen ? ' preview-draw-active' : ''}`}
-            data-testid={manualEditMode ? undefined : 'comment-preview-layout'}
-            ref={manualEditMode ? undefined : setCommentComposerHostRef}
+            className={`${commentPreviewLayoutClass}${manualEditPanelActive ? ' manual-edit-workspace' : ''} preview-viewport preview-viewport-${previewViewport}${drawOverlayOpen ? ' preview-draw-active' : ''}`}
+            data-testid={manualEditPanelActive ? undefined : 'comment-preview-layout'}
+            ref={manualEditPanelActive ? undefined : setCommentComposerHostRef}
             style={{
               ...(localCommentSideDockActive ? {
                 '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
@@ -17471,9 +17450,8 @@ async function openReviewListModal() {
               ),
               ...(mode !== 'preview' ? { display: 'none' } : {}),
             }}
-            onMouseLeave={manualEditMode ? clearManualEditHover : undefined}
+            onMouseLeave={manualEditPanelActive ? clearManualEditHover : undefined}
           >
-            {manualEditPanel}
             {manualEditHoverAffordance}
             {showDeckThumbnailRail && !deckThumbnailsCollapsed ? (
               <DeckThumbnailRail
@@ -17493,25 +17471,34 @@ async function openReviewListModal() {
               />
             ) : null}
             <div
-              className={manualEditMode ? `manual-edit-canvas ${manualEditStyles.canvas}` : 'comment-preview-canvas'}
-              data-testid={manualEditMode ? undefined : 'comment-preview-canvas'}
-              ref={manualEditMode ? undefined : setCommentPreviewCanvasRef}
-              onScroll={manualEditMode ? clearManualEditHover : undefined}
+              className={manualEditPanelActive ? `manual-edit-canvas ${manualEditStyles.canvas}` : 'comment-preview-canvas'}
+              data-testid={manualEditPanelActive ? undefined : 'comment-preview-canvas'}
+              ref={setCommentPreviewCanvasRef}
+              onScroll={manualEditPanelActive ? clearManualEditHover : undefined}
             >
               <div
-                className={manualEditMode ? undefined : 'comment-frame-clip'}
+                className="comment-frame-clip"
                 ref={commentFrameClipRef}
-                style={manualEditMode ? { height: '100%' } : commentCanvasPanEnabled ? { overflow: 'auto' } : undefined}
+                style={commentCanvasPanEnabled ? { overflow: 'auto' } : undefined}
                 onScroll={commentCanvasPanEnabled ? (event) => {
+                  if (manualEditPanelActive) clearManualEditHover();
                   const { scrollLeft: x, scrollTop: y } = event.currentTarget;
                   setCommentFramePan((current) => current.x === x && current.y === y ? current : { x, y });
                 } : undefined}
               >
                 <div
                   style={
-                    commentZoomCanvasSize
-                      ? { ...commentZoomCanvasSize, position: 'relative', zoom: previewScale }
-                      : previewScaleShellStyle(previewViewport, previewScale)
+                    dockZoomCanvasSize
+                        ? {
+                            ...dockZoomCanvasSize,
+                            // Percentages fill the visible scrollport after CSS zoom and
+                            // native scrollbar layout. A scaled pixel height leaves a gap.
+                            ...(previewScale < 1 || (previewScale === 1 && dockContentWidth > 0)
+                              ? { height: '100%', minWidth: '100%' } : {}),
+                            position: 'relative',
+                            zoom: previewScale,
+                          }
+                        : previewScaleShellStyle(previewViewport, previewScale)
                   }
                 >
                   <PreviewDrawOverlay
@@ -17910,7 +17897,7 @@ async function openReviewListModal() {
                 </div>
               ) : null}
             </div>
-           {!manualEditMode && !inTabPresent ? commentSidePanel : null}
+           {!inTabPresent ? previewSideDock : null}
             {inspectMode && activeInspectTarget ? (
               <InspectPanel
                 target={activeInspectTarget}
@@ -18090,7 +18077,7 @@ async function openReviewListModal() {
               {t('fileViewer.presentEscHint')}
             </div>
           ) : null}
-          {inTabPresent && !manualEditMode ? commentSidePanel : null}
+          {inTabPresent && !manualEditMode ? previewSideDock : null}
         </div>,
         presentation?.host ?? document.body,
       ) : null}

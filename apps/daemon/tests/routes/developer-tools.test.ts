@@ -133,7 +133,7 @@ it('registers a user-started build on the originating Run and invalidates change
     expect((await fetch(url).then(read)).status.build).toBeNull();
     const pending = await requestBuild();
     expect(pending.status.build?.status).toBe('building');
-    expect(pending.prompt).toContain('本次输出位置："preview-dist/index.html"');
+    expect(pending.prompt).toContain('本次输出位置固定为 preview-dist/index.html。');
     expect((await post({ action: 'set-build-output', buildId: 'different-build', file: 'preview-dist/review.html' })).status).toBe(400);
     const located = await post({ action: 'set-build-output', buildId: pending.status.build!.id, file: 'preview-dist/review.html' }).then(read);
     expect(located.status.build?.outputFile).toBe('preview-dist/review.html');
@@ -209,7 +209,7 @@ it('keeps prompt-build on preview-dist when the project already has dist or buil
     const pending = await requestBuild();
     expect(pending.status.build?.status).toBe('building');
     expect(pending.status.build?.outputFile).toBe('preview-dist/index.html');
-    expect(pending.prompt).toContain('本次输出位置："preview-dist/index.html"');
+    expect(pending.prompt).toContain('本次输出位置固定为 preview-dist/index.html。');
     expect(pending.prompt).toContain(
       `begin-build --build-id ${JSON.stringify(pending.status.build!.id)} --file <实际输出HTML路径> --source-file <实际源码入口>`,
     );

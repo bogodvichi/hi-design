@@ -39,6 +39,7 @@ describe('FileViewer manual edit regressions', () => {
     const postMessageSpy = vi.spyOn(initialFrame.contentWindow!, 'postMessage');
 
     clickManualTool('manual-edit-mode-toggle');
+    expect(document.querySelector('.manual-edit-right')).not.toBeNull();
 
     const captureRequest = postMessageSpy.mock.calls
       .map(([value]) => value)
@@ -135,12 +136,13 @@ describe('FileViewer manual edit regressions', () => {
 
   it('uses a flush canvas and inspector without card borders', () => {
     const css = readFileSync('src/components/ManualEditPanel.module.css', 'utf-8');
-    expect(css).toMatch(/padding: 0;\s+gap: 0;/);
-    for (const selector of ['.canvas:global', '.panel:global']) {
+    const layout = readFileSync('src/styles/viewer/core.css', 'utf-8');
+    expect(layout).toMatch(/\.comment-preview-layer-with-side-dock \{[^}]*gap: 0;\s+padding: 0;/);
+    expect(layout).toMatch(/\.comment-side-dock \{[^}]*border-inline-start: 1px solid var\(--content-divider\);/);
+    for (const selector of ['.canvas:global', '.panel .surface']) {
       const rule = css.split(selector)[1]?.split('}')[0];
       expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
       expect(rule).toContain('box-shadow: none;');
-      if (selector === '.panel:global') expect(rule).toContain('border-left: 1px solid var(--content-divider);');
     }
   });
 
@@ -172,8 +174,9 @@ describe('FileViewer manual edit regressions', () => {
     await selectManualEditTarget();
     const panel = workspace.querySelector<HTMLElement>('.manual-edit-right')!;
     const canvas = workspace.querySelector<HTMLElement>('.manual-edit-canvas')!;
-    expect(workspace.className).toContain('workspaceWithPanel');
-    expect(panel.parentElement).toBe(workspace);
+    expect(workspace.classList.contains('comment-preview-layer-with-side-dock')).toBe(true);
+    expect(panel.parentElement).toBe(screen.getByTestId('comment-side-dock'));
+    expect(panel.parentElement?.parentElement).toBe(workspace);
     expect(canvas.parentElement).toBe(workspace);
     expect(shell.style.width).toBe('100%');
     expect(shell.style.height).toBe('100%');
@@ -246,8 +249,10 @@ describe('FileViewer manual edit regressions', () => {
     render(<FileViewer projectId="draft-sync" projectKind="prototype" file={file} liveHtml={initial}
       onAppendEditPrompt={append} />);
     const edit = screen.getByTestId('manual-edit-mode-toggle');
-    expect(edit.getAttribute('data-tooltip')).toBe('Edit this page. Changes won’t sync to the source code automatically.');
+    expect(edit.getAttribute('data-tooltip')).toBe('Edits affect only this page. Send them in chat to update the source code.');
+    expect(edit.dataset.tooltipSize).toBe('compact');
     await enterManualEditMode();
+    expect(edit.dataset.tooltipSize).toBeUndefined();
     expect(edit.getAttribute('data-tooltip')).toBe('Exit editing');
     await selectManualEditTarget();
     const footer = document.querySelector('.manual-edit-footer')!;
@@ -259,7 +264,7 @@ describe('FileViewer manual edit regressions', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(520); });
     expect(saved).toContain('Intermediate');
     const notice = screen.getByTestId('manual-edit-source-sync-notice');
-    expect(notice.textContent).toContain('Rebuilding may overwrite');
+    expect(notice.textContent).toBe('Rebuilding may overwrite edits. Add them to chat.');
     expect(footer.textContent).toContain('Saved to this page');
     expect(append).not.toHaveBeenCalled();
     fireEvent.change(textarea, { target: { value: 'Final title' } });
@@ -273,7 +278,7 @@ describe('FileViewer manual edit regressions', () => {
     expect(prompt).toContain('`Hero` → `Final title`');
     expect(prompt).not.toContain('Intermediate');
     expect(sends).toEqual([]);
-    expect(notice.textContent).toBe('Edits added to the chat draft. Review and send it.');
+    expect(notice.textContent).toBe('Added to chat. Review and send.');
   });
 
   it('retains both element drafts and newer input while an earlier save is in flight', async () => {
@@ -384,7 +389,7 @@ describe('FileViewer manual edit regressions', () => {
     expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('opens the inspector immediately and selects the first visible target once targets arrive', async () => {
+  it('opens the inspector immediately and keeps page properties until explicit selection', async () => {
     const source = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1><p data-od-id="other">Other</p></body></html>';
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(source, { status: 200, headers: { 'Content-Type': 'text/html' } }),
@@ -419,10 +424,10 @@ describe('FileViewer manual edit regressions', () => {
     broadcastTargets([{ ...first, id: 'hidden', isHidden: true }]);
     expect(screen.queryByLabelText('Text')).toBeNull();
     broadcastTargets([{ ...first, id: 'hidden', isHidden: true }, first, other]);
-    await waitFor(() => expect((screen.getByLabelText('Text') as HTMLTextAreaElement).value).toBe('Hero'));
-    expect(post).toHaveBeenCalledWith({ type: 'od-edit-selected-target', id: 'hero' }, '*');
+    expect(screen.queryByLabelText('Text')).toBeNull();
+    expect(post).not.toHaveBeenCalledWith({ type: 'od-edit-selected-target', id: 'hero' }, '*');
     expect(document.querySelector('.manual-edit-right')).toBe(panel);
-    expect(screen.queryByText('PAGE')).toBeNull();
+    expect(screen.getByText('PAGE')).toBeTruthy();
 
     await selectManualEditTarget(other);
     broadcastTargets([first, other]);
@@ -437,7 +442,7 @@ describe('FileViewer manual edit regressions', () => {
     await waitFor(() => expect(document.querySelector('.manual-edit-right')).toBeNull());
     await enterManualEditMode();
     broadcastTargets([first, other]);
-    await waitFor(() => expect((screen.getByLabelText('Text') as HTMLTextAreaElement).value).toBe('Hero'));
+    expect(screen.queryByLabelText('Text')).toBeNull();
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 

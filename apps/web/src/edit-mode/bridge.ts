@@ -1560,6 +1560,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
 export function buildManualEditBridgeStyle(): string {
   return `<style data-od-edit-bridge-style>
 html[data-od-edit-interacting] [data-od-edit-guides-layer] { display: none !important; }
+/* Keep fixed-width documents reachable inside the reduced edit viewport. */
+html[data-od-edit-mode] { overflow-x: auto !important; }
 html[data-od-edit-mode] [data-od-edit-state] { transition: none !important; }
 html[data-od-edit-mode] [data-od-edit-selected] {
   outline: none !important;

@@ -57,6 +57,7 @@ export function ManualEditPanel({
   onStyleChange,
   onInteractionStyle,
   onFlushPaint,
+  onPaintPreviewChange,
   onInvalidStyle,
   onError,
   onRetrySave,
@@ -91,6 +92,7 @@ export function ManualEditPanel({
   onDraftChange: (draft: ManualEditDraft) => void;
   onStyleChange?: (id: string, styles: Partial<ManualEditStyles>, label: string) => void;
   onFlushPaint?: () => void;
+  onPaintPreviewChange?: (id: string, styles: Partial<ManualEditStyles> | null) => void;
   onInteractionStyle?: (patch: Extract<ManualEditPatch, { kind: 'set-style' }>, label: string) => void;
   onInvalidStyle?: (id: string, keys: Array<keyof ManualEditStyles>, state?: InteractionState) => void;
   onApplyPatch: (patch: ManualEditPatch, label: string) => void;
@@ -134,7 +136,8 @@ export function ManualEditPanel({
   const saveLabel = draftSourceSync && saveStatus === 'saved'
     ? (history.length ? t('manualEdit.sourceSync.saved') : '')
     : t(`manualEdit.autosave.${saveStatus}`);
-  const notice = !history.length || saveStatus === 'error' ? 'notice'
+  const notice = saveState === 'error' ? 'saveFailed'
+    : !history.length || error ? 'notice'
     : saveStatus === 'saved' && history[0]?.id === draftedEditId ? 'drafted' : 'edited';
   const [uploadingImage, setUploadingImage] = useState(false);
   const selectedTargetRef = useRef<ManualEditTarget | null>(selectedTarget);
@@ -245,9 +248,13 @@ export function ManualEditPanel({
       <PaintPreview.Provider value={{
         key: JSON.stringify([targetId, active?.interaction.state]),
         flush: onFlushPaint,
-        preview: styles => frame?.current?.contentWindow?.postMessage({
-          type: 'od-edit-preview-style', id: targetId ?? '__body__', paint: true, styles,
-        }, '*'),
+        preview: styles => {
+          const id = targetId ?? '__body__';
+          onPaintPreviewChange?.(id, styles);
+          frame?.current?.contentWindow?.postMessage({
+            type: 'od-edit-preview-style', id, paint: true, styles,
+          }, '*');
+        },
       }}>
       <ManualEditControls frame={frame} id={selectedTarget?.id ?? ''} files={fileVariables} styles={fieldStyles}
         pageName={pageName} source={draft.fullSource} onSave={onSaveVariable} busy={busy}
@@ -266,7 +273,7 @@ export function ManualEditPanel({
         {draftSourceSync && (
           <div className={panelStyles.sourceSyncNotice} data-testid="manual-edit-source-sync-notice"
             data-state={notice} role="status">
-            <Icon name={notice === 'edited' ? 'alert-triangle' : 'info'} size={14} />
+            <Icon name={notice === 'edited' || notice === 'saveFailed' ? 'alert-triangle' : 'info'} size={14} />
             <span>{t(`manualEdit.sourceSync.${notice}`)}</span>
           </div>
         )}

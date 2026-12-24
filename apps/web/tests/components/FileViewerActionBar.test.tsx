@@ -52,7 +52,8 @@ it('keeps available opening methods accessible when export is not offered', () =
 
 it('preserves automatic zoom when an unchanged percentage field loses focus', () => {
   const onChange = vi.fn();
-  render(<I18nProvider initial="en"><FileViewerZoomControls value={63} label="63%" onChange={onChange} /></I18nProvider>);
+  render(<I18nProvider initial="en"><FileViewerZoomControls value={63} label="63%" onChange={onChange} onReset={undefined} /></I18nProvider>);
+  expect(screen.getByRole('button', { name: 'Reset zoom' })).toBeDisabled();
   const input = screen.getByRole('textbox', { name: 'Zoom' });
   fireEvent.focus(input);
   fireEvent.blur(input);

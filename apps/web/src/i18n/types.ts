@@ -281,6 +281,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.autosave.error': string;
   'manualEdit.autosave.retry': string;
   'manualEdit.sourceSync.notice': string;
+  'manualEdit.sourceSync.saveFailed': string;
   'manualEdit.sourceSync.edited': string;
   'manualEdit.sourceSync.saved': string;
   'manualEdit.sourceSync.draft': string;
@@ -3687,12 +3688,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'project.missing': string;
   'project.resizeChatPanel': string;
   'chat.tabChat': string;
-  'chat.amrCard.switchTitle': string;
-  'chat.amrCard.switchBody': string;
-  'chat.amrCard.chipOfficial': string;
-  'chat.amrCard.chipNoKey': string;
-  'chat.amrCard.chipAutoRetry': string;
-  'chat.amrCard.switchCta': string;
   'chat.amrError.authMessage': string;
   'chat.amrError.balanceMessage': string;
   'chat.amrError.authorizeCta': string;
@@ -5034,6 +5029,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.editLoading': string;
   'fileViewer.editOtherPage': string;
   'fileViewer.editCompiledPage': string;
+  'fileViewer.editCompiledPageWithChat': string;
   /** Source moved ahead of the deliverable; compiling is the user's call. */
   'fileViewer.compiledOutputUpdated': string;
   'fileViewer.draw': string;
