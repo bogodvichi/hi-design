@@ -3,9 +3,21 @@ import { describe, expect, it } from 'vitest';
 import {
   deriveGitRepositoryUrl,
   parseGitRepository,
+  projectGitRepositoryKey,
   resolveGitRepositoryUrlEdit,
   toAutoAppendedGitSuffix,
 } from '../../src/lib/git-repository';
+
+describe('projectGitRepositoryKey', () => {
+  it('matches SSH and HTTPS aliases while keeping hosts, namespaces and custom ports distinct', () => {
+    const key = projectGitRepositoryKey('https://example.com/group/sub/repo.git');
+    expect(projectGitRepositoryKey('git@EXAMPLE.com:group/sub/repo')).toBe(key);
+    expect(projectGitRepositoryKey('ssh://git@example.com:22/group/sub/repo.git/')).toBe(key);
+    expect(projectGitRepositoryKey('https://other.com/group/sub/repo.git')).not.toBe(key);
+    expect(projectGitRepositoryKey('https://example.com/other/sub/repo.git')).not.toBe(key);
+    expect(projectGitRepositoryKey('ssh://git@example.com:2222/group/sub/repo.git')).not.toBe(key);
+  });
+});
 
 describe('parseGitRepository', () => {
   it('reads owner and name from https, ssh and scp-like addresses', () => {
