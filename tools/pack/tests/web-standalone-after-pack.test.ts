@@ -1,4 +1,4 @@
-import { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
@@ -202,6 +202,11 @@ async function writeStandaloneFixture(
     await writePackage(join(hoistRoot, "styled-jsx"), "styled-jsx");
     if (options.includeWebNext) {
       await writePackage(join(sourceWebRoot, "node_modules", "next"), "next");
+      const pnpmRoot = join(standaloneRoot, "node_modules", ".pnpm");
+      await writePackage(join(pnpmRoot, "next@0.0.0_peer", "node_modules", "next"), "next");
+      const differentNext = join(pnpmRoot, "next@0.0.0_other", "node_modules", "next");
+      await writePackage(differentNext, "next");
+      await writeFile(join(differentNext, "index.js"), "module.exports = { other: true };\n");
     }
   }
 
@@ -411,12 +416,32 @@ describe("web standalone afterPack hook", () => {
     })).rejects.toThrow(/unsupported platform: linux/);
   });
 
+  darwinSymlinkIt("keeps one physical copy of identical Next trees on macOS and preserves distinct builds", async () => {
+    const fixture = await runFixture({ includeWebNext: true, platformName: "darwin" });
+    try {
+      const modules = join(fixture.destinationRoot, "node_modules");
+      const pnpm = join(modules, ".pnpm");
+      const web = join(fixture.destinationRoot, "apps", "web");
+      const retained = createRequire(join(web, "server.js")).resolve("next/package.json");
+      for (const root of [modules, join(pnpm, "node_modules"), join(pnpm, "next@0.0.0_peer", "node_modules")]) {
+        expect(await realpath(join(root, "next", "package.json"))).toBe(retained);
+      }
+      expect(await readFile(join(pnpm, "next@0.0.0_other", "node_modules", "next", "index.js"), "utf8"))
+        .toContain("other: true");
+    } finally {
+      await rm(fixture.root, { force: true, recursive: true });
+    }
+  });
+
   it("deduplicates win32 copied standalone Next while retaining the app-local Next package", async () => {
     const fixture = await runFixture({ includeWebNext: true });
 
     try {
       expect(await pathExists(join(fixture.destinationRoot, "node_modules", "next"))).toBe(false);
       expect(await pathExists(join(fixture.destinationRoot, "node_modules", ".pnpm", "node_modules", "next"))).toBe(false);
+      const pnpm = join(fixture.destinationRoot, "node_modules", ".pnpm");
+      expect(await pathExists(join(pnpm, "next@0.0.0_peer", "node_modules", "next"))).toBe(false);
+      expect(await pathExists(join(pnpm, "next@0.0.0_other", "node_modules", "next"))).toBe(true);
       expect(await pathExists(join(fixture.destinationRoot, "apps", "web", "node_modules", "next", "package.json"))).toBe(true);
 
       const report = JSON.parse(await readFile(fixture.auditReportPath, "utf8")) as {
@@ -429,6 +454,7 @@ describe("web standalone afterPack hook", () => {
       expect(report.copiedNextDedupe.removedPaths.map((entry) => entry.reason)).toEqual([
         "copied standalone root next public-hoist duplicate",
         "copied standalone pnpm-hoisted next duplicate",
+        "copied standalone pnpm store next duplicate",
       ]);
       expect(report.copiedNextDedupe.retainedPath.split(path.sep).join("/")).toMatch(
         /apps\/web\/node_modules\/next$/,

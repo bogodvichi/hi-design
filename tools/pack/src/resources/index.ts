@@ -100,7 +100,6 @@ const BUNDLED_RESOURCE_TREES = [
   // first-class resource so packaged builds carry the full template set.
   { from: "design-templates", to: "design-templates" },
   { from: "craft", to: "craft" },
-  { from: join("plugins", "_official"), to: join("plugins", "_official") },
   { from: join("plugins", "registry"), to: join("plugins", "registry") },
   { from: join("assets", "frames"), to: "frames" },
   { from: "prompt-templates", to: "prompt-templates" },
@@ -112,6 +111,15 @@ const BUNDLED_RESOURCE_TREES = [
   { from: join("data", "plugin-previews"), to: join("data", "plugin-previews") },
 ] as const;
 
+export async function bundledOfficialPluginPaths(workspaceRoot: string): Promise<string[]> {
+  const root = join("plugins", "_official");
+  const excluded = new Set(["examples", "image-templates", "video-templates"]);
+  return (await readdir(join(workspaceRoot, root)))
+    .filter((name) => !excluded.has(name))
+    .sort()
+    .map((name) => join(root, name));
+}
+
 export async function copyBundledResourceTrees({
   workspaceRoot,
   resourceRoot,
@@ -119,7 +127,8 @@ export async function copyBundledResourceTrees({
   workspaceRoot: string;
   resourceRoot: string;
 }): Promise<void> {
-  for (const entry of BUNDLED_RESOURCE_TREES) {
+  const official = await bundledOfficialPluginPaths(workspaceRoot);
+  for (const entry of [...BUNDLED_RESOURCE_TREES, ...official.map((from) => ({ from, to: from }))]) {
     await cp(join(workspaceRoot, entry.from), join(resourceRoot, entry.to), {
       recursive: true,
     });

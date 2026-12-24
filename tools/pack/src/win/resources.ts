@@ -7,6 +7,7 @@ import {
   PACKAGED_RESOURCE_DIR_NAME,
 } from "../config/index.js";
 import {
+  bundledOfficialPluginPaths,
   copyBundledResourceTrees,
   packBundledDshRuntime,
   winIconResource,
@@ -25,7 +26,7 @@ import {
 } from "../vela-cli.js";
 import type { WinPaths, ResourceTreeCacheMetadata } from "./types.js";
 
-const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 11;
+const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 12;
 
 async function createResourceTreeCacheKey(
   config: ToolPackConfig,
@@ -48,7 +49,8 @@ async function createResourceTreeCacheKey(
     // The official Node binary under bin/ is part of this node's output; its
     // version and pinned archive digest must therefore be key inputs (R1).
     nodeRuntime: await nodeRuntimeCacheIdentity(nodeRuntime),
-    pluginOfficial: await hashPath(join(config.workspaceRoot, "plugins", "_official")),
+    pluginOfficial: await Promise.all((await bundledOfficialPluginPaths(config.workspaceRoot))
+      .map((path) => hashPath(join(config.workspaceRoot, path)))),
     pluginPreviews: await hashPath(join(config.workspaceRoot, "data", "plugin-previews")),
     pluginRegistry: await hashPath(join(config.workspaceRoot, "plugins", "registry")),
     promptTemplates: await hashPath(join(config.workspaceRoot, "prompt-templates")),

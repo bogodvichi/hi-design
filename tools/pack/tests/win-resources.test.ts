@@ -119,6 +119,36 @@ async function createDshRuntimeFixture(workspaceRoot: string): Promise<void> {
 }
 
 describe("prepareResourceTree", () => {
+  it("omits official examples and templates from packaged resources and the cache key", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-official-"));
+    const workspaceRoot = join(root, "workspace");
+    const resourceRoot = join(root, "resources");
+    const cache = new ToolPackCache(join(root, "cache"));
+    const prepare = () => prepareResourceTree(
+      { workspaceRoot } as ToolPackConfig, { resourceRoot } as WinPaths, cache, { materialize: true },
+    );
+    try {
+      await createWorkspaceFixture(workspaceRoot);
+      const official = join("plugins", "_official");
+      const excluded = ["examples", "image-templates", "video-templates"];
+      for (const name of [...excluded, "atoms", "scenarios"]) {
+        await mkdir(join(workspaceRoot, official, name));
+        await writeFile(join(workspaceRoot, official, name, "SKILL.md"), name);
+      }
+      const first = await prepare();
+      expect((await readdir(join(resourceRoot, official))).sort()).toEqual(["atoms", "sample", "scenarios"]);
+      for (const name of excluded) {
+        await writeFile(join(workspaceRoot, official, name, "SKILL.md"), "changed");
+      }
+      expect((await prepare()).key).toBe(first.key);
+      await writeFile(join(workspaceRoot, official, "atoms", "SKILL.md"), "updated");
+      expect((await prepare()).key).not.toBe(first.key);
+      expect(await readFile(join(resourceRoot, official, "atoms", "SKILL.md"), "utf8")).toBe("updated");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("bundles the official Node runtime and invalidates the cache when it changes", async () => {
     const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-node-"));
     const workspaceRoot = join(root, "workspace");

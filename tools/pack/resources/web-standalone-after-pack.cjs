@@ -1,4 +1,5 @@
 const { execFile } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { access, chmod, cp, lstat, mkdir, readFile, readlink, readdir, realpath, rm, stat, symlink, writeFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const path = require("node:path");
@@ -413,12 +414,29 @@ async function pruneCopiedSharp(destinationRoot, destinationWebRoot) {
   return removedPaths;
 }
 
-async function dedupeCopiedStandaloneNext(destinationRoot, destinationWebRoot, platformName) {
-  if (platformName !== "win32") return null;
+// The workspace cache can expand pnpm links into independent copies. Different
+// traces of the same Next version need not contain the same runtime files.
+async function nextTreeDigest(root) {
+  const digest = createHash("sha256");
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    if (entry.isDirectory()) continue;
+    if (!entry.isFile()) return null;
+    files.push(path.relative(root, path.join(entry.parentPath, entry.name)));
+  }
+  for (const file of files.sort()) {
+    const bytes = await readFile(path.join(root, file));
+    digest.update(JSON.stringify([file, bytes.length])).update(bytes);
+  }
+  return digest.digest("hex");
+}
 
+async function dedupeCopiedStandaloneNext(destinationRoot, destinationWebRoot, platformName) {
   const nodeModulesRoot = path.join(destinationRoot, "node_modules");
   const rootNextRoot = path.join(nodeModulesRoot, "next");
-  const pnpmHoistedNextRoot = path.join(nodeModulesRoot, ".pnpm", "node_modules", "next");
+  const pnpmRoot = path.join(nodeModulesRoot, ".pnpm");
+  const pnpmHoistedNextRoot = path.join(pnpmRoot, "node_modules", "next");
   const webNextRoot = path.join(destinationWebRoot, "node_modules", "next");
   const removedPaths = [];
   const webNextPackagePath = path.join(webNextRoot, "package.json");
@@ -431,18 +449,25 @@ async function dedupeCopiedStandaloneNext(destinationRoot, destinationWebRoot, p
   }
 
   const retainedNextRoot = hasWebNext ? webNextRoot : rootNextRoot;
-  if (hasWebNext) {
-    await removePathAndRecord(
-      rootNextRoot,
-      "copied standalone root next public-hoist duplicate",
-      removedPaths,
-    );
+  await assertResolvedInside(destinationRoot, "next", retainedNextRoot);
+  const retainedTarget = await realpath(retainedNextRoot);
+  const candidates = [
+    [rootNextRoot, "copied standalone root next public-hoist duplicate"],
+    [pnpmHoistedNextRoot, "copied standalone pnpm-hoisted next duplicate"],
+  ];
+  for (const entry of await readdir(pnpmRoot, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory() && entry.name.startsWith("next@")) {
+      candidates.push([path.join(pnpmRoot, entry.name, "node_modules", "next"), "copied standalone pnpm store next duplicate"]);
+    }
   }
-  await removePathAndRecord(
-    pnpmHoistedNextRoot,
-    "copied standalone pnpm-hoisted next duplicate",
-    removedPaths,
-  );
+  const retainedDigest = await nextTreeDigest(retainedTarget);
+  for (const [candidate, reason] of candidates) {
+    if (!retainedDigest || !(await pathExists(candidate)) || !(await lstat(candidate)).isDirectory()) continue;
+    await assertResolvedInside(destinationRoot, "next", candidate);
+    if ((await realpath(candidate)) === retainedTarget || (await nextTreeDigest(candidate)) !== retainedDigest) continue;
+    await removePathAndRecord(candidate, reason, removedPaths);
+    if (platformName === "darwin") await linkRelative(retainedNextRoot, candidate);
+  }
 
   return {
     removedPaths,
@@ -787,26 +812,18 @@ async function auditCopiedStandalone(config, installResult, platformName) {
 }
 
 async function auditCopiedStandaloneNextDedupe(installResult, platformName, copiedNextDedupe) {
-  if (platformName !== "win32" || copiedNextDedupe == null) return null;
-
   const serverPath = path.join(installResult.destinationWebRoot, "server.js");
   const retainedNextRoot = copiedNextDedupe.retainedPath;
   const retainedNextPackagePath = path.join(retainedNextRoot, "package.json");
-  const rootNextRoot = path.join(installResult.destinationRoot, "node_modules", "next");
-  const pnpmHoistedNextRoot = path.join(
-    installResult.destinationRoot,
-    "node_modules",
-    ".pnpm",
-    "node_modules",
-    "next",
-  );
-  const checkedPaths = retainedNextRoot === rootNextRoot
-    ? [pnpmHoistedNextRoot]
-    : [rootNextRoot, pnpmHoistedNextRoot];
+  const checkedPaths = copiedNextDedupe.removedPaths.map((entry) => entry.path);
   const remainingPaths = [];
 
   for (const checkedPath of checkedPaths) {
-    if (await pathExists(checkedPath)) remainingPaths.push(checkedPath);
+    if (platformName === "darwin") {
+      if ((await realpath(checkedPath)) !== (await realpath(retainedNextRoot))) remainingPaths.push(checkedPath);
+    } else if (await pathLstatExists(checkedPath)) {
+      remainingPaths.push(checkedPath);
+    }
   }
   if (remainingPaths.length > 0) {
     throw new Error(
