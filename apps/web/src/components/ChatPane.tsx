@@ -88,7 +88,6 @@ import { commentTargetDisplayName, commentsToAttachments, simplePositionLabel } 
 import { AssistantMessage, hasDeliveredProjectFiles, type QuestionFormSubmitHandler } from './AssistantMessage';
 import { TodoCard } from './ToolCard';
 import { ContextRecoveryActions } from './ContextRecoveryActions';
-import { AmrGuidance } from './AmrGuidance';
 import { AmrLoginPill } from './AmrLoginPill';
 import { CenteredLoader } from './Loading';
 import { Toast } from './Toast';
@@ -451,8 +450,6 @@ interface Props {
   onSwitchToLocalCli?: () => void;
   showByokPermissionRecoveryAction?: boolean;
   onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
-  onOpenAmrSettings?: () => void;
-  onSwitchToAmrAndRetry?: (failedAssistant: ChatMessage) => void;
   // PR #3157: Antigravity's `agy -p` can't complete OAuth on its own,
   // so the auth banner offers a "Sign in via terminal" button that
   // POSTs to /api/agents/antigravity/oauth-launch. Handler resolves
@@ -786,8 +783,6 @@ export function ChatPane({
   onSwitchToLocalCli,
   showByokPermissionRecoveryAction = false,
   onSwitchToByokForPermissionRecovery,
-  onOpenAmrSettings,
-  onSwitchToAmrAndRetry,
   onLaunchAntigravityOauth,
   onOpenMcpSettings,
   onBrowsePlugins,
@@ -1078,9 +1073,7 @@ export function ChatPane({
     || (latestMessage.runStatus == null && Boolean(latestMessage.content.trim()))
   );
   const retryAssistant = retryableAssistantMessage(displayMessages, lastAssistantId, streaming);
-  // The failed run's error event lives on the (persisted) assistant message, so
-  // the error card + AMR card survive a reload — unlike the ephemeral global
-  // `error` state. Drive both off this event.
+  // Read the persisted error event so recovery actions survive a reload.
   const failedRunErrorEvent = (() => {
     const evs = retryAssistant?.events ?? [];
     for (let i = evs.length - 1; i >= 0; i--) {
@@ -1089,8 +1082,6 @@ export function ChatPane({
     }
     return null;
   })();
-  // Per-case failure UI (button + copy + whether to promote AMR). Only
-  // meaningful for a failed run (retryAssistant present).
   const runFailureUi = retryAssistant
     ? resolveRunFailureUi(
         failedRunErrorEvent?.code,
@@ -1124,6 +1115,7 @@ export function ChatPane({
     const mismatched =
       amrAuthRetryContinuation.projectId !== projectId
       || amrAuthRetryContinuation.conversationId !== activeConversationId
+      || retryAssistant?.agentId !== 'amr'
       || amrAuthRetryContinuation.assistantId !== retryAssistant?.id
       || (
         amrAuthRetryWorkspaceIdentityKey !== undefined
@@ -1145,6 +1137,7 @@ export function ChatPane({
     onDiscardAmrAuthRetryContinuation,
     projectId,
     retryAssistant?.id,
+    retryAssistant?.agentId,
   ]);
   const consumeAmrAuthRetryIfAuthorized = useCallback((status: VelaLoginStatus | null) => {
     if (!isAmrSessionAuthenticated(status)) {
@@ -1165,7 +1158,7 @@ export function ChatPane({
       || !amrAuthRetryWorkspaceIdentityKey
       || !projectId
       || !activeConversationId
-      || !retryAssistant
+      || retryAssistant?.agentId !== 'amr'
       || !onRetry
       || !onConsumeAmrAuthRetryContinuation
     ) {
@@ -1192,12 +1185,7 @@ export function ChatPane({
     }
     if (onConsumeAmrAuthRetryContinuation(amrAuthRetryContinuation)) {
       amrAuthRetrySignedOutWitnessRef.current = null;
-      onRetry(
-        retryAssistant,
-        retryAssistant.agentId === 'amr'
-          ? 'authorize_and_retry'
-          : 'switch_runtime_retry',
-      );
+      onRetry(retryAssistant, 'authorize_and_retry');
     }
   }, [
     activeConversationId,
@@ -1365,21 +1353,6 @@ export function ChatPane({
   // this no longer the last assistant — keep their pill so the error survives.
   const errorCardOwnerId =
     retryAssistant && failedRunErrorEvent ? retryAssistant.id : null;
-  // AMR promotion card payload for eligible non-AMR failures.
-  const amrSwitchPayload =
-    runFailureUi?.showSwitchCard
-    && failedRunErrorEvent?.code !== 'UPSTREAM_UNAVAILABLE'
-    && retryAssistant
-    && failedRunErrorEvent?.code
-      ? {
-          errorCode: failedRunErrorEvent.code,
-          projectId: projectId ?? '',
-          projectKind: projectKindForTracking,
-          conversationId: activeConversationId,
-          assistantMessageId: retryAssistant.id,
-          runId: retryAssistant.runId ?? null,
-        }
-      : null;
   // A `primaryAction: 'none'` failure (e.g. a hard quota where retrying is
   // futile) contributes no button of its own. Only claim the actions row when
   // a real control will render, so a no-action card doesn't leave an empty flex
@@ -1392,13 +1365,10 @@ export function ChatPane({
         runFailureUi.secondaryRetry ||
         canResumeFailedRun),
   );
-  // The generic local-CLI escape hatch is only used when the failure card has
-  // no direct recovery action. AMR guidance remains visible whenever the
-  // classifier asks for it, alongside a case-specific retry when applicable.
+  // Offer local CLI recovery only when the failed run has no direct action.
   const showByokRecoveryCta =
     showByokRecoveryAction && Boolean(onSwitchToLocalCli) && !runFailureHasAction && !requestBodyTooLarge;
   const showErrorActions = showByokRecoveryCta || runFailureHasAction;
-  const showAmrGuidance = Boolean(amrSwitchPayload);
   const visibleRecoveryActionTypes = useMemo(() => {
     const actions: TrackingRunRecoveryActionType[] = [];
     if (!retryAssistant || !onRetry || !runFailureUi) return actions;
@@ -1407,15 +1377,12 @@ export function ChatPane({
     else if (runFailureUi.primaryAction === 'retry' || runFailureUi.secondaryRetry) {
       actions.push('manual_retry');
     }
-    if (showAmrGuidance && onSwitchToAmrAndRetry) actions.push('switch_runtime_retry');
     return actions;
   }, [
     canResumeFailedRun,
     onRetry,
-    onSwitchToAmrAndRetry,
     retryAssistant,
     runFailureUi,
-    showAmrGuidance,
   ]);
   const recoveryAnalyticsProps = useCallback((
     assistantMessage: ChatMessage,
@@ -1456,27 +1423,16 @@ export function ChatPane({
   const trackRecoveryClick = useCallback((
     assistantMessage: ChatMessage,
     actionType: TrackingRunRecoveryActionType,
-    target?: { agentProviderId?: string; modelId?: string },
   ) => {
     trackRunRecoveryActionClick(analytics.track, {
       page_name: 'chat_panel',
       area: 'chat_panel',
       element: 'run_recovery_action',
       ...recoveryAnalyticsProps(assistantMessage, actionType),
-      ...(target?.agentProviderId
-        ? { target_agent_provider_id: target.agentProviderId }
-        : {}),
-      ...(target?.modelId ? { target_model_id: target.modelId } : {}),
     });
   }, [analytics.track, recoveryAnalyticsProps]);
   useEffect(() => {
     if (!displayError || !failedRunErrorEvent?.code || !retryAssistant) return;
-    // The hosted-AMR nudge owns this same surface_view when it renders below
-    // the error card. For all other failed-run guidance (AMR auth/balance,
-    // Antigravity auth/quota, upstream outage, generic retry), the chat error
-    // card itself is the visible run_failed_toast surface.
-    if (showAmrGuidance) return;
-
     const key = [
       projectId ?? '',
       activeConversationId ?? '',
@@ -1501,7 +1457,6 @@ export function ChatPane({
   }, [
     activeConversationId,
     analytics.track,
-    showAmrGuidance,
     displayError,
     failedRunErrorEvent?.code,
     projectId,
@@ -2834,24 +2789,6 @@ export function ChatPane({
                       ) : null}
                     </>
                   ) : undefined}
-                />
-              ) : null}
-              {showAmrGuidance && amrSwitchPayload ? (
-                <AmrGuidance
-                  {...amrSwitchPayload}
-                  sourceDetail="chat_error_switch_retry_card"
-                  metricsConsent={config?.telemetry?.metrics === true}
-                  onActivate={() => {
-                    if (retryAssistant && onSwitchToAmrAndRetry) {
-                      trackRecoveryClick(retryAssistant, 'switch_runtime_retry', {
-                        agentProviderId: 'amr',
-                        modelId: config?.agentModels?.amr?.model?.trim() || 'default',
-                      });
-                      onSwitchToAmrAndRetry(retryAssistant);
-                    } else {
-                      onOpenAmrSettings?.();
-                    }
-                  }}
                 />
               ) : null}
               {displayError && !viewerOnly && contextLimitExceeded ? (

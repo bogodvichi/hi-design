@@ -67,7 +67,6 @@ import type {
   ComposerSessionModeClickProps,
   ComposerBarClickProps,
   QuestionsFormClickProps,
-  RunFailedToastClickProps,
   RunRecoveryActionClickProps,
   AmrAuthResultProps,
   AmrAuthStageProps,
@@ -366,13 +365,6 @@ export function trackQuestionsFormSurfaceView(
   props: QuestionsFormSurfaceViewProps,
 ): void {
   send(track, 'surface_view', props);
-}
-
-export function trackRunFailedToastGoAmrClick(
-  track: Track,
-  props: RunFailedToastClickProps,
-): void {
-  send(track, 'ui_click', props);
 }
 
 export function trackRunRecoveryActionClick(

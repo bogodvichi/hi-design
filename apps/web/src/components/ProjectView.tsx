@@ -5417,9 +5417,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     [updateMessageById, activeConversationId, projectRunWorkspaceContext],
   );
 
-  // `code` is the structured API error code (e.g. AGENT_AUTH_REQUIRED); it
-  // rides along on the error status event so AssistantMessage can render the
-  // hosted-AMR nudge for model/auth/quota failures on non-AMR agents.
+  // Preserve the structured code so the error card can offer the appropriate recovery action.
   const appendAssistantErrorEvent = useCallback(
     (
       messageId: string,
@@ -9565,13 +9563,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
     handleRetry,
   ]);
 
-  // "Switch to AMR & retry" crosses the Settings route, which intentionally
-  // unmounts this ProjectView. Arm the exact failed turn in App before any
-  // config or navigation write; a fresh ProjectView may consume it only after
-  // re-proving the same project, conversation and Workspace authority.
-  const handleSwitchToAmrAndRetry = useCallback(
+  // Only a run that already used AMR can resume after AMR authorization.
+  const handleAmrAuthorizationRetry = useCallback(
     (failedAssistant: ChatMessage) => {
-      if (currentConversationActionDisabled) return;
+      if (currentConversationActionDisabled || failedAssistant.agentId !== 'amr') return;
       if (
         activeConversationId
         && amrAuthRetryMountIdRef.current
@@ -11732,8 +11727,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 config.mode === 'daemon' && daemonLive
               }
               onSwitchToByokForPermissionRecovery={handleSwitchToByokForPermissionRecovery}
-              onOpenAmrSettings={onOpenAmrSettings}
-              onSwitchToAmrAndRetry={handleSwitchToAmrAndRetry}
               onLaunchAntigravityOauth={handleLaunchAntigravityOauth}
               onOpenMcpSettings={onOpenMcpSettings}
               onBrowsePlugins={onBrowsePlugins}
@@ -11993,7 +11986,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           messages={messages}
           artifactHtml={artifact?.html}
           conversationError={error}
-          onAuthorizeAndRetry={handleSwitchToAmrAndRetry}
+          onAuthorizeAndRetry={handleAmrAuthorizationRetry}
           onLaunchTerminalAuth={handleLaunchAntigravityOauth}
           conversationId={activeConversationId}
         />}

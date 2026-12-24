@@ -338,13 +338,6 @@ export const zhCN: Dict = {
   "workspaceInvite.errorNoWorkspace": "当前还没有可邀请成员的项目。",
   "workspaceInvite.errorUnreachable": "邀请未能送达，请稍后重试。",
   "personPicker.placeholder": "请输入名字",
-  "chat.amrCard.switchTitle": "模型调用失败，当前任务已暂停",
-  "chat.amrCard.switchBody":
-    "可切换到 HiDesign Cloud 官方模型服务，无需配置 API Key。完成登录、授权和充值后，将自动重试当前任务。",
-  "chat.amrCard.chipOfficial": "官方托管",
-  "chat.amrCard.chipNoKey": "无需 API Key",
-  "chat.amrCard.chipAutoRetry": "授权后自动重试",
-  "chat.amrCard.switchCta": "切换到 HiDesign Cloud 并重试",
   "chat.amrError.authMessage":
     "HiDesign Cloud 账号尚未授权。完成授权后将自动重试当前任务。",
   "chat.amrError.balanceMessage":
@@ -399,7 +392,7 @@ export const zhCN: Dict = {
   "chat.runError.signInMessage.amr":
     "HiDesign Cloud 智能体尚未登录，前往登录即可正常使用",
   "chat.runError.signInMessage.other":
-    "{agent}尚未登录，请本地检查登录状态。推荐使用 HiDesign Cloud 智能体，更稳定划算",
+    "请检查 {agent} 的登录状态和凭据，重新登录后重试。",
   "chat.runError.agentFallback": "智能体",
   "chat.runError.sourceLabel": "查看错误详情",
   "chat.runError.sourceExpandAria": "展开报错源码",

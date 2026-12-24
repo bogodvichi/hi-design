@@ -160,22 +160,26 @@ describe('formatModelWindowRetryAt', () => {
 });
 
 describe('resolveRunFailureUi', () => {
+  it.each([['en', en], ['zh-CN', zhCN]] as const)('keeps %s sign-in guidance specific to the failed agent', (_, locale) => {
+    const copy = locale['chat.runError.signInMessage.other'];
+    expect(copy).toContain('{agent}');
+    expect(copy).not.toMatch(/cloud|\bamr\b|vela/i);
+  });
+
   it('guides rate-limit recovery without changing upstream or auth recovery', () => {
     const rate = resolveRunFailureUi('RATE_LIMITED', null, 'claude');
     expect(rate).toMatchObject({
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
       messageKey: 'chat.runError.rateLimitedMessage',
-      showSwitchCard: false,
     });
     const upstream = resolveRunFailureUi('UPSTREAM_UNAVAILABLE', null, 'claude');
     expect(upstream).toMatchObject({
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.upstreamUnavailable',
       messageKey: 'chat.runError.upstreamUnavailableMessage',
-      showSwitchCard: true,
     });
-    expect(resolveRunFailureUi('UNAUTHORIZED', null, null).showSwitchCard).toBe(true);
+    expect(resolveRunFailureUi('UNAUTHORIZED', null, null).primaryAction).toBe('retry');
   });
 
   // #895 follow-up: the daemon's fine-grained failure_detail can refine — and
@@ -190,14 +194,12 @@ describe('resolveRunFailureUi', () => {
       titleKey: 'chat.runError.title.quotaExhausted',
       messageKey: 'chat.runError.quotaExhaustedMessage',
       secondaryRetry: false,
-      showSwitchCard: false,
     });
     const workspace = resolveRunFailureUi('RATE_LIMITED', 'workspace_credits_exhausted', 'claude');
     expect(workspace).toMatchObject({
       primaryAction: 'none',
       titleKey: 'chat.runError.title.quotaExhausted',
       messageKey: 'chat.runError.workspaceCreditsMessage',
-      showSwitchCard: false,
     });
   });
 
@@ -208,7 +210,6 @@ describe('resolveRunFailureUi', () => {
     expect(transient).toMatchObject({
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
-      showSwitchCard: false,
     });
   });
 
@@ -218,7 +219,7 @@ describe('resolveRunFailureUi', () => {
     ['RATE_LIMITED', 'rate_limit_429'],
   ])('prompts LanzAPI model selection for %s / %s without a Cloud shortcut', (code, detail) => {
     const ui = resolveRunFailureUi(code, detail, 'byok-opencode');
-    expect(ui.showSwitchCard).toBe(false);
+    expect(ui.primaryAction).toBe(detail === 'rate_limit_429' ? 'retry' : 'none');
     expect(ui.messageKey).not.toBeNull();
     for (const locale of [en, zhCN]) {
       expect(locale[ui.messageKey!]).toContain('LanzAPI');
@@ -234,7 +235,6 @@ describe('resolveRunFailureUi', () => {
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.cliMissing',
       messageKey: 'chat.runError.cliMissingMessage',
-      showSwitchCard: false,
     });
   });
 
@@ -251,7 +251,6 @@ describe('resolveRunFailureUi', () => {
         titleKey: 'chat.runError.title.strategyTaskHalted',
         messageKey: 'chat.runError.strategyTaskStateMismatchMessage',
         secondaryRetry: false,
-        showSwitchCard: false,
       });
     }
   });
@@ -282,7 +281,6 @@ describe('resolveRunFailureUi', () => {
           titleKey,
           messageKey,
           secondaryRetry: false,
-          showSwitchCard: false,
         });
       }
     }
@@ -299,14 +297,12 @@ describe('resolveRunFailureUi', () => {
         titleKey: 'chat.runError.title.cpuUnsupported',
         messageKey: 'chat.runError.cpuUnsupportedMessage',
         secondaryRetry: false,
-        showSwitchCard: false,
       });
     }
   });
 
   // Agent-agnostic root-cause codes (#895): each carries a named failure type +
-  // actionable fix, resolved the same way for any agent, with a plain Retry and
-  // no AMR promotion (these aren't "switch to hosted model" cases).
+  // actionable fix, resolved the same way for any agent, with a plain Retry.
   it('maps agent-agnostic root-cause codes to a named type + guidance for any agent', () => {
     const cases: Array<[string, string, string | null]> = [
       ['ARTIFACT_NOT_FOUND', 'chat.runError.title.artifactMissing', null],
@@ -325,7 +321,6 @@ describe('resolveRunFailureUi', () => {
           titleKey,
           messageKey,
           secondaryRetry: false,
-          showSwitchCard: false,
         });
       }
     }
@@ -333,8 +328,8 @@ describe('resolveRunFailureUi', () => {
 
   it('shows plain retry (no card) for generic non-AMR failures', () => {
     const ui = resolveRunFailureUi('AGENT_EXECUTION_FAILED', null, 'claude');
-    expect(ui).toMatchObject({ primaryAction: 'retry', showSwitchCard: false, messageKey: null });
-    expect(resolveRunFailureUi('AGENT_UNAVAILABLE', null, 'codex').showSwitchCard).toBe(false);
+    expect(ui).toMatchObject({ primaryAction: 'retry', messageKey: null });
+    expect(resolveRunFailureUi('AGENT_UNAVAILABLE', null, 'codex').primaryAction).toBe('retry');
   });
 
   it('localizes a mid-stream connection drop for any agent, no AMR promotion', () => {
@@ -344,7 +339,6 @@ describe('resolveRunFailureUi', () => {
         primaryAction: 'retry',
         messageKey: 'chat.connectionDropped',
         secondaryRetry: false,
-        showSwitchCard: false,
       });
     }
   });
@@ -357,14 +351,10 @@ describe('resolveRunFailureUi', () => {
       // AMR-specific sign-in copy; single CTA, no AMR promotion card.
       messageKey: 'chat.runError.signInMessage.amr',
       secondaryRetry: false,
-      showSwitchCard: false,
     });
   });
 
-  // PRD "需要登录" — non-AMR agents. HiDesign can't sign in for them (their
-  // login lives in the user's own terminal), so the card shows the {agent}
-  // sign-in copy, a plain Retry primary, and promotes AMR via the switch card.
-  it('shows sign-in copy + retry + AMR promotion for non-AMR AGENT_AUTH_REQUIRED / UNAUTHORIZED', () => {
+  it('offers local sign-in guidance and manual retry for authentication failures', () => {
     for (const code of ['AGENT_AUTH_REQUIRED', 'UNAUTHORIZED']) {
       for (const agent of ['claude', 'codex', 'cursor-agent', 'deepseek']) {
         const ui = resolveRunFailureUi(code, null, agent);
@@ -373,7 +363,6 @@ describe('resolveRunFailureUi', () => {
           titleKey: 'chat.runError.title.signInRequired',
           messageKey: 'chat.runError.signInMessage.other',
           secondaryRetry: false,
-          showSwitchCard: true,
         });
       }
     }
@@ -392,7 +381,6 @@ describe('resolveRunFailureUi', () => {
       primaryAction: 'recharge',
       messageKey: 'chat.amrError.balanceMessage',
       secondaryRetry: true,
-      showSwitchCard: false,
     });
   });
 
@@ -403,13 +391,12 @@ describe('resolveRunFailureUi', () => {
       titleKey: 'chat.amrBalanceGate.title',
       messageKey: null,
       secondaryRetry: true,
-      showSwitchCard: false,
     });
   });
 
   it('falls back to plain retry for other AMR failures', () => {
     const ui = resolveRunFailureUi('AGENT_EXECUTION_FAILED', null, 'amr');
-    expect(ui).toMatchObject({ primaryAction: 'retry', showSwitchCard: false });
+    expect(ui).toMatchObject({ primaryAction: 'retry' });
   });
 
   // vela's rolling 5-hour model window resets on its own, so the card must name
@@ -427,7 +414,6 @@ describe('resolveRunFailureUi', () => {
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.modelWindowLimit',
       messageKey: 'chat.runError.modelWindowLimitMessage',
-      showSwitchCard: false,
     });
     expect(ui.messageVars?.retryAt).toBe('2026-08-12T06:34:47Z');
   });
@@ -476,7 +462,6 @@ describe('resolveRunFailureUi', () => {
       primaryAction: 'launch-terminal-auth',
       messageKey: null,
       secondaryRetry: true,
-      showSwitchCard: false,
     });
   });
 
@@ -494,7 +479,6 @@ describe('resolveRunFailureUi', () => {
       primaryAction: 'launch-terminal-switch-model',
       messageKey: null,
       secondaryRetry: true,
-      showSwitchCard: false,
     });
   });
 

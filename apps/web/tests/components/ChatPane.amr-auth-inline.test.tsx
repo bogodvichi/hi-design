@@ -9,15 +9,22 @@
  * AmrLoginPill.test.tsx; here we only assert ChatPane's wiring.
  */
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { forwardRef, useEffect, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { trackRunFailedToastSurfaceView, trackRunRecoveryActionSurfaceView } from '../../src/analytics/events';
 import { ChatPane } from '../../src/components/ChatPane';
 import type { AppConfig, ChatMessage } from '../../src/types';
 import type { VelaLoginStatus } from '../../src/providers/daemon';
 
 const fetchVelaLoginStatusMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../../src/analytics/events', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/analytics/events')>(),
+  trackRunFailedToastSurfaceView: vi.fn(),
+  trackRunRecoveryActionSurfaceView: vi.fn(),
+}));
 
 const translate = (key: string) => key;
 
@@ -110,6 +117,7 @@ function localAgentAuthFailedMessage(): ChatMessage {
   return {
     ...amrAuthFailedMessage(),
     id: 'msg-local-auth',
+    content: '',
     runId: 'run-local-auth',
     agentId: 'codex',
     events: [
@@ -161,6 +169,42 @@ const signedIn: VelaLoginStatus = {
   user: { id: 'account-a', email: 'account-a@example.com', plan: 'free' },
   configPath: '',
 };
+
+describe('ChatPane local runtime failures', () => {
+  it.each([
+    ['claude', 'AGENT_AUTH_REQUIRED', 'chat.runError.signInMessage.other'],
+    ['codex', 'UNAUTHORIZED', 'chat.runError.signInMessage.other'],
+    ['codex', 'RATE_LIMITED', 'chat.runError.rateLimitedMessage'],
+    ['claude', 'UPSTREAM_UNAVAILABLE', 'chat.runError.upstreamUnavailableMessage'],
+  ] as const)('keeps %s on manual retry for %s', (agentId, code, messageKey) => {
+    const onRetry = vi.fn();
+    const failed: ChatMessage = {
+      ...localAgentAuthFailedMessage(),
+      agentId,
+      events: [{ kind: 'status', label: 'error', detail: code, code }],
+    };
+    const { container } = renderChat(onRetry, {
+      messages: [failed],
+      config: { mode: 'daemon', agentId } as AppConfig,
+    });
+
+    expect(screen.getByText(messageKey)).toBeTruthy();
+    expect(container.querySelector('[data-user-action-card="hosted-agent-suggestion"]')).toBeNull();
+    expect(screen.queryByTestId('amr-guidance')).toBeNull();
+    expect(trackRunFailedToastSurfaceView).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Function),
+      expect.objectContaining({ element: 'run_failed_toast', error_code: code }),
+    );
+    expect(trackRunRecoveryActionSurfaceView).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Function),
+      expect.objectContaining({ recovery_action_type: 'manual_retry' }),
+    );
+    expect(screen.queryByTestId('amr-login-pill')).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('promptTemplates.retry'));
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith(failed, 'manual_retry');
+  });
+});
 
 describe('ChatPane inline AMR auth', () => {
   it('renders the inline sign-in pill (not a Settings bounce) on AMR_AUTH_REQUIRED', () => {
@@ -262,17 +306,15 @@ describe('ChatPane inline AMR auth', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('consumes a Settings handoff on a fresh exact mount even without an inline AMR failure', async () => {
+  it('discards a stale Cloud switch request without retrying a local failure', async () => {
     fetchVelaLoginStatusMock.mockResolvedValue(signedIn);
     const onRetry = vi.fn();
-    let available = true;
-    const onConsume = vi.fn(() => {
-      if (!available) return false;
-      available = false;
-      return true;
-    });
+    const onConsume = vi.fn(() => true);
+    const onDiscard = vi.fn();
     renderChat(onRetry, {
       messages: [localAgentAuthFailedMessage()],
+      messagesConversationId: 'conv-1',
+      onDiscardAmrAuthRetryContinuation: onDiscard,
       amrAuthRetryContinuation: {
         projectId: 'project-1',
         conversationId: 'conv-1',
@@ -289,9 +331,9 @@ describe('ChatPane inline AMR auth', () => {
       onConsumeAmrAuthRetryContinuation: onConsume,
     });
 
-    await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
-    expect(onRetry.mock.calls[0]![0]).toMatchObject({ id: 'msg-local-auth' });
-    expect(onConsume).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1));
+    expect(onConsume).not.toHaveBeenCalled();
+    expect(onRetry).not.toHaveBeenCalled();
   });
 
   it('retries an unbound local project on the same mount only after signed-out -> signed-in', () => {
