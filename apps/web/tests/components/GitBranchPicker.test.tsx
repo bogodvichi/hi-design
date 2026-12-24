@@ -160,6 +160,7 @@ describe('GitBranchPicker', () => {
   });
 
   it('shows prompt actions for a locked active workspace without the more button', async () => {
+    const repositoryUrl = 'git@example.com:team/isc/nevms/NEVMS.git';
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
@@ -176,8 +177,8 @@ describe('GitBranchPicker', () => {
       <I18nProvider initial="zh-CN">
         <GitBranchPicker
           value={{
-            repositoryUrl: 'https://example.com/team/repo.git',
-            branch: 'release',
+            repositoryUrl,
+            branch: 'main',
             gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
           }}
           teamId="team-1"
@@ -197,7 +198,8 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
-    expect(actionsPanel).toBeTruthy();
+    expect(actionsPanel.firstElementChild?.textContent).toBe('NEVMS / main');
+    expect(actionsPanel.firstElementChild?.getAttribute('title')).toBe(`${repositoryUrl}\nmain`);
     expect(Array.from(actionsPanel.querySelectorAll('[role="menuitem"]')).map((item) => (
       item.getAttribute('data-testid')
     ))).toEqual([
@@ -237,6 +239,7 @@ describe('GitBranchPicker', () => {
   });
 
   it('disables managed actions while a Git prompt is in flight', async () => {
+    const branch = 'feature/long-branch-name-for-user-login';
     const fetchMock = vi.fn(async () => Response.json({
       code: 0,
       data: { git_refs: [] },
@@ -248,7 +251,7 @@ describe('GitBranchPicker', () => {
         <GitBranchPicker
           value={{
             repositoryUrl: 'https://example.com/team/repo.git',
-            branch: 'main',
+            branch,
           }}
           teamId="team-1"
           isTeamProject
@@ -263,6 +266,9 @@ describe('GitBranchPicker', () => {
     const { rerender } = render(renderPicker(false));
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     rerender(renderPicker(true));
+    const header = screen.getByTestId('git-branch-actions-panel').firstElementChild;
+    expect(header?.textContent).toBe(`repo / ${branch}`);
+    expect(header?.getAttribute('title')).toBe(`https://example.com/team/repo.git\n${branch}`);
 
     const actionIds = [
       'git-branch-commit',

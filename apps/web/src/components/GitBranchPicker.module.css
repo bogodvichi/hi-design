@@ -103,6 +103,41 @@
   animation: gbpFadeUp 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+.actionsHeader {
+  /* Bleed through the panel padding without letting long refs widen the menu. */
+  contain: inline-size;
+  margin: -6px -6px 6px;
+  padding: 0 15px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.actionsHeader > svg,
+.actionsBranch > :last-child {
+  flex: none;
+}
+.actionsRepo {
+  flex: 1 0 3.25em;
+  max-width: max-content;
+}
+.actionsRepo,
+.actionsBranch > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.actionsBranch {
+  display: flex;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
 .repoGroup {
   width: min(100%, calc(100cqi - 2 * var(--picker-content-padding)));
 }

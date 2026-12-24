@@ -78,6 +78,17 @@ interface GitBranchRepositoryGroup {
   branches: Map<string, ProjectDefaultGitBranch>;
 }
 
+function ActionBranchName({ branch }: { branch: string }) {
+  // Only the prefix can shrink, keeping the branch ending visible on overflow.
+  const chars = Array.from(branch);
+  return (
+    <strong className={styles.actionsBranch}>
+      <span>{chars.slice(0, -5).join('')}</span>
+      <span>{chars.slice(-5).join('')}</span>
+    </strong>
+  );
+}
+
 function GitActionHint({
   hint,
   testId,
@@ -384,7 +395,7 @@ export function GitBranchPicker({
         />
       </ComposerPickerTrigger>
 
-      {actionsPanelOpen ? (
+      {actionsPanelOpen && value ? (
         <div
           className={`${styles.actionsPanel}${placement === 'up' ? ` ${styles.actionsPanelUp}` : ''}`}
           role="menu"
@@ -392,6 +403,12 @@ export function GitBranchPicker({
           data-testid="git-branch-actions-panel"
           data-placement={placement}
         >
+          <div className={styles.actionsHeader} title={`${value.repositoryUrl}\n${value.branch}`}>
+            <Icon name="fork" size={13} />
+            <span className={styles.actionsRepo}>{selectedName}</span>
+            <span> / </span>
+            <ActionBranchName branch={value.branch} />
+          </div>
           <div className={styles.actionGroup}>
             <button
               type="button"
