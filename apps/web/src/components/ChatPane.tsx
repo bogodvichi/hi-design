@@ -46,10 +46,12 @@ import { useI18n, useT } from '../i18n';
 import { startersForProduct, type ProductType } from '../onboarding/recommendation';
 import { starterCopyFor } from '../onboarding/starter-copy';
 import { isRetryableAssistantTerminalFailure } from '../runtime/design-delivery';
+import { CHAT_FILE_PATH, chatFileLink } from '../runtime/in-project-link';
 import { isInternalStrategySnapshot } from '../runtime/strategy-turn-chrome';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { MessageCopyButton } from './MessageCopyButton';
+import { ChatFileLink } from './ChatFileLink';
 import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { useProjectCollabContext } from '../collab/collab-context';
@@ -3493,6 +3495,7 @@ function ChatRows({
           message={m}
           projectId={projectId}
           projectFileNames={projectFileNames}
+          projectResolvedDir={projectResolvedDir}
           onRequestOpenFile={onRequestOpenFile}
           onRequestPluginDetails={onRequestPluginDetails}
           onRequestDesignSystemDetails={onRequestDesignSystemDetails}
@@ -4620,6 +4623,7 @@ function UserMessageImpl({
   message,
   projectId,
   projectFileNames,
+  projectResolvedDir,
   onRequestOpenFile,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
@@ -4630,6 +4634,7 @@ function UserMessageImpl({
   message: ChatMessage;
   projectId: string | null;
   projectFileNames?: Set<string>;
+  projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
@@ -4647,6 +4652,30 @@ function UserMessageImpl({
   );
   const isDesignSystemWorkspaceRequest = isDesignSystemWorkspacePrompt(message.content);
   const actionKind = chatMessageActionKind(message);
+
+  function renderPrompt(text: string) {
+    if (!projectId || !projectFileNames?.size || !onRequestOpenFile) return text;
+    const parts: ReactNode[] = [];
+    let start = 0;
+    for (const match of text.matchAll(CHAT_FILE_PATH)) {
+      const link = chatFileLink(match[0], projectId, projectFileNames, projectResolvedDir);
+      if (!link) continue;
+      parts.push(text.slice(start, match.index), (
+        <ChatFileLink
+          key={match.index}
+          className={styles.promptFile}
+          path={link.fullPath}
+          href={link.href}
+          onClick={(event) => {
+            event.preventDefault();
+            onRequestOpenFile(link.fileName);
+          }}
+        />
+      ));
+      start = match.index + match[0].length;
+    }
+    return start ? [...parts, text.slice(start)] : text;
+  }
 
   return (
     <div
@@ -4739,7 +4768,7 @@ function UserMessageImpl({
         </div>
       ) : message.content ? (
         <div className="user-text-wrap">
-          <div className="user-text user-bubble">{message.content}</div>
+          <div className="user-text user-bubble">{renderPrompt(message.content)}</div>
           <div className="user-actions">
             <MessageCopyButton text={message.content} labelKey="chat.copyPrompt" testId="user-copy-prompt" />
           </div>

@@ -1,4 +1,4 @@
-import { parseRoute, type Route } from '../router';
+import { buildPath, parseRoute, type Route } from '../router';
 
 /**
  * Decide whether a markdown link href in chat output should resolve to
@@ -166,6 +166,35 @@ export function resolveChatFileLink(
   return null;
 }
 
+// Absolute paths can contain spaces. Bare names and relative paths with
+// spaces need backticks so neighbouring words aren't included in the link.
+const pathStart = /(?<=^|[\s`"'“‘(（\[【:：,，。;；、])/;
+const absolutePath = /(?:[A-Za-z]:)?[\\/](?![\s\\/])[^\r\n`<>"|*，。；、]*?/;
+const relativePath = /[^\s`<>"'“‘(（\[【|*:：,，。;；、]+?/;
+const extension = /\.[a-zA-Z0-9]+(?=$|[\s`"'”’）)\]】,，。！？!?;；、]|\.(?!\w))/;
+export const CHAT_FILE_PATH = new RegExp(
+  `${pathStart.source}(?:${absolutePath.source}|${relativePath.source})${extension.source}`, 'g',
+);
+
+// Plain text has no explicit link intent. Only link exact workspace files,
+// never an unrelated absolute path that happens to share a basename.
+export function chatFileLink(
+  path: string,
+  projectId: string,
+  fileNames: ReadonlySet<string>,
+  resolvedDir?: string | null,
+): { fileName: string; href: string; fullPath: string } | null {
+  const target = resolvedDir ? resolveDiskTarget(path, null, resolvedDir) : null;
+  const fileName = target?.filePath ?? path.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!fileNames.has(fileName)) return null;
+  let fullPath = path;
+  if (!target && resolvedDir) {
+    const separator = resolvedDir.includes('\\') ? '\\' : '/';
+    fullPath = [resolvedDir.replace(/[\\/]+$/, ''), ...fileName.split('/')].join(separator);
+  }
+  return { fileName, fullPath, href: buildPath({ kind: 'project', projectId, fileName }) };
+}
+
 /**
  * Classify an absolute disk href against the current project's daemon-
  * resolved working directory. See `resolveChatFileLink` for the ownership
@@ -193,6 +222,14 @@ function resolveAgainstResolvedDir(
   } catch {
     return null;
   }
+  return resolveDiskTarget(rawTarget, projectId, projectResolvedDir);
+}
+
+function resolveDiskTarget(
+  rawTarget: string,
+  projectId: string | null | undefined,
+  projectResolvedDir: string,
+): ChatFileLinkTarget | null {
   const decoded = normalizeDiskPath(rawTarget);
   if (!decoded) return null;
   if (decoded.split('/').some((segment) => segment === '..')) return null;
