@@ -12237,6 +12237,42 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
+  it.each(['od:comment-active-target-update', 'od:comment-targets'])(
+    'keeps an unmarked draft’s replay after geometry changes through %s',
+    async (type) => {
+      const onSavePreviewComment = vi.fn().mockResolvedValue(null);
+      render(
+        <>
+          <div role="separator" aria-valuenow={400} />
+          <FileViewer projectId="draft-replay" projectKind="prototype" file={htmlPreviewFile()}
+            liveHtml="<html><body><button>Show</button><p>Detail</p></body></html>"
+            onSavePreviewComment={onSavePreviewComment} />
+        </>,
+      );
+      clickAgentTool('chrome-comment-panel-toggle');
+      const source = installSandboxedPreviewWindow(screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement);
+      const node = { tag: 'p', path: '0'.repeat(16), identity: '1'.repeat(16) };
+      const replay = {
+        version: 1, sourceRevision: '100:abcd', kind: 'element', target: node, offset: { x: 0.5, y: 0.5 },
+        view: '2'.repeat(16), steps: [{ action: 'click', control: { ...node, tag: 'button' },
+          before: '3'.repeat(16), effect: '2'.repeat(16) }],
+      };
+      const target = { elementId: 'dom:body > p', selector: 'body > p', label: 'p', text: 'Detail' };
+      const position = { x: 180, y: 70, width: 100, height: 40 };
+      act(() => window.dispatchEvent(new MessageEvent('message', { source, data: {
+        ...target, type: 'od:comment-target', position: { ...position, replay }, hoverPoint: { x: 230, y: 90 },
+      } })));
+      fireEvent.change(await screen.findByTestId('comment-popover-input'), { target: { value: 'Check' } });
+      const refreshed = { ...target, position: { ...position, x: 80 } };
+      act(() => window.dispatchEvent(new MessageEvent('message', { source, data: type === 'od:comment-targets'
+        ? { type, targets: [refreshed], hiddenCommentIds: [] } : { ...refreshed, type } })));
+      fireEvent.click(screen.getByRole('separator', { value: { now: 400 } }));
+      expect(screen.queryByTestId('comment-popover-input')).toHaveValue('Check');
+      fireEvent.click(screen.getByTestId('comment-popover-save'));
+      expect(onSavePreviewComment.mock.calls[0]?.[0].position).toMatchObject({ x: 80, mx: 50, my: 20, replay });
+    },
+  );
+
   it('keeps the comment anchor at the mouse point when target geometry refreshes', async () => {
     const onSavePreviewComment = vi.fn().mockResolvedValue(null);
     render(

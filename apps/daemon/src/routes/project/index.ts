@@ -1865,117 +1865,80 @@ function wantsUrlPreviewRedirectGuard(value: unknown): boolean {
   return previewBridgeTokens(value).some((token) => token === 'redirect');
 }
 
-function injectBeforeBodyClose(html: string, marker: string, injection: string): string {
-  if (html.includes(marker)) return html;
-  const bodyCloseIndex = html.search(/<\/body\s*>/i);
-  if (bodyCloseIndex >= 0) {
-    return `${html.slice(0, bodyCloseIndex)}${injection}${html.slice(bodyCloseIndex)}`;
-  }
-  return `${html}${injection}`;
-}
-
-function injectAfterHeadOpen(html: string, marker: string, injection: string): string {
-  if (html.includes(marker)) return html;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (match) => `${match}${injection}`);
-  }
-  if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/<html[^>]*>/i, (match) => `${match}<head>${injection}</head>`);
-  }
-  return `${injection}${html}`;
-}
-
-function injectUrlPreviewBridge(
-  html: string,
-  bridge: 'scroll' | 'selection' | 'snapshot' | 'observability' | 'sandbox' | 'focus' | 'redirect',
-): string {
-  if (bridge === 'sandbox') {
-    return injectAfterHeadOpen(html, 'data-od-sandbox-shim', buildPreviewSandboxShim());
-  }
-  if (bridge === 'focus') {
-    return injectAfterHeadOpen(html, 'data-od-preview-focus-guard', buildPreviewFocusGuard());
-  }
-  if (bridge === 'redirect') {
-    return injectAfterHeadOpen(
-      html,
-      'data-od-preview-redirect-guard',
-      buildPreviewRedirectGuard({
-        blockLoadTimeScriptRedirect: previewHtmlHasLoadTimeLocationNavigation(html),
-      }),
-    );
-  }
-  if (bridge === 'observability') {
-    return injectAfterHeadOpen(
-      html,
-      PREVIEW_OBSERVABILITY_BRIDGE_MARKER,
-      buildPreviewObservabilityBridge(),
-    );
-  }
-  if (bridge === 'scroll') {
-    return injectBeforeBodyClose(html, 'data-od-url-scroll-bridge', URL_PREVIEW_SCROLL_BRIDGE);
-  }
-  if (bridge === 'selection') {
-    return injectBeforeBodyClose(html, 'data-od-url-selection-bridge', URL_PREVIEW_SELECTION_BRIDGE);
-  }
-  return injectBeforeBodyClose(html, 'data-od-url-snapshot-bridge', URL_PREVIEW_SNAPSHOT_BRIDGE);
-}
-
 function applyUrlPreviewBridgesToHtml(
   transformed: string | Buffer,
   mime: string,
   requestedBridge: unknown,
+  base?: { href: string; expiresAt: number },
 ): string | Buffer {
-  if (
-    !(
-      wantsUrlPreviewScrollBridge(requestedBridge) ||
-      wantsUrlPreviewScrollbars(requestedBridge) ||
-      wantsUrlPreviewSelectionBridge(requestedBridge) ||
-      wantsUrlPreviewSnapshotBridge(requestedBridge) ||
-      wantsUrlPreviewObservabilityBridge(requestedBridge) ||
-      wantsUrlPreviewSandboxGuard(requestedBridge) ||
-      wantsUrlPreviewFocusGuard(requestedBridge) ||
-      wantsUrlPreviewRedirectGuard(requestedBridge)
-    ) ||
-    !/^text\/html(?:;|$)/i.test(mime)
-  ) {
-    return transformed;
-  }
+  if (!/^text\/html(?:;|$)/i.test(mime)) return transformed;
+  const hasBridges = wantsUrlPreviewScrollBridge(requestedBridge)
+    || wantsUrlPreviewScrollbars(requestedBridge)
+    || wantsUrlPreviewSelectionBridge(requestedBridge)
+    || wantsUrlPreviewSnapshotBridge(requestedBridge)
+    || wantsUrlPreviewObservabilityBridge(requestedBridge)
+    || wantsUrlPreviewSandboxGuard(requestedBridge)
+    || wantsUrlPreviewFocusGuard(requestedBridge)
+    || wantsUrlPreviewRedirectGuard(requestedBridge);
+  if (!hasBridges && !base) return transformed;
 
   let html = Buffer.isBuffer(transformed) ? transformed.toString('utf8') : transformed;
   // Sanitize the <title> so Cmd+P -> "Save as PDF" produces a Teams-safe
   // filename. URL-load iframes cannot rely on the host rewriting the document
   // title after load, and powered previews are intentionally cross-origin.
-  html = daemonSanitizeTitleInDoc(html);
-  if (wantsUrlPreviewScrollbars(requestedBridge)) {
-    html = injectAfterHeadOpen(
-      html,
-      'data-od-preview-scrollbars',
-      `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`,
-    );
+  if (hasBridges) html = daemonSanitizeTitleInDoc(html);
+  // Locate real tags once. Splice the original string so inline bundles containing
+  // HTML literals (e.g. ECharts' "</body>") and authored markup stay intact.
+  const $ = load(html, { sourceCodeLocationInfo: true });
+  const root = $.root().children('html');
+  // Template contents live in a separate document fragment and are inert.
+  const scripts = $('html script');
+  let head = '';
+  let body = '';
+  if (base && !$('html base').length) {
+    head += `<base href="${base.href}" data-od-project-preview-base>` + buildPreviewBaseHrefBridge(base);
   }
-  // Guards must run before authored scripts. injectAfterHeadOpen prepends at
-  // the start of <head>; apply in reverse runtime order so the final document
-  // executes sandbox -> redirect -> observability -> focus.
-  if (wantsUrlPreviewFocusGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'focus');
+  // Guards must run in this order before authored scripts.
+  if (wantsUrlPreviewSandboxGuard(requestedBridge) && !scripts.is('[data-od-sandbox-shim]')) {
+    head += buildPreviewSandboxShim();
   }
-  if (wantsUrlPreviewObservabilityBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'observability');
+  if (wantsUrlPreviewRedirectGuard(requestedBridge) && !scripts.is('[data-od-preview-redirect-guard]')) {
+    head += buildPreviewRedirectGuard({
+      blockLoadTimeScriptRedirect: previewHtmlHasLoadTimeLocationNavigation(html),
+    });
   }
-  if (wantsUrlPreviewRedirectGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'redirect');
+  if (wantsUrlPreviewObservabilityBridge(requestedBridge) && !scripts.is(`[${PREVIEW_OBSERVABILITY_BRIDGE_MARKER}]`)) {
+    head += buildPreviewObservabilityBridge();
   }
-  if (wantsUrlPreviewSandboxGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'sandbox');
+  if (wantsUrlPreviewFocusGuard(requestedBridge) && !scripts.is('[data-od-preview-focus-guard]')) {
+    head += buildPreviewFocusGuard();
   }
-  if (wantsUrlPreviewScrollBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'scroll');
+  if (wantsUrlPreviewScrollbars(requestedBridge) && !scripts.is('[data-od-preview-scrollbars]')) {
+    head += `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`;
   }
-  if (wantsUrlPreviewSelectionBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'selection');
+  if (wantsUrlPreviewScrollBridge(requestedBridge) && !scripts.is('[data-od-url-scroll-bridge]')) {
+    body += URL_PREVIEW_SCROLL_BRIDGE;
   }
-  if (wantsUrlPreviewSnapshotBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'snapshot');
+  if (wantsUrlPreviewSelectionBridge(requestedBridge) && !scripts.is('[data-od-url-selection-bridge]')) {
+    body += URL_PREVIEW_SELECTION_BRIDGE;
+  }
+  if (wantsUrlPreviewSnapshotBridge(requestedBridge) && !scripts.is('[data-od-url-snapshot-bridge]')) {
+    body += URL_PREVIEW_SNAPSHOT_BRIDGE;
+  }
+
+  // Insert from right to left so both offsets still refer to the parsed source.
+  const htmlTag = root[0]?.sourceCodeLocation;
+  if (body) {
+    const offset = root.children('body')[0]?.sourceCodeLocation?.endTag?.startOffset
+      ?? htmlTag?.endTag?.startOffset ?? html.length;
+    html = html.slice(0, offset) + body + html.slice(offset);
+  }
+  if (head) {
+    const headTag = root.children('head')[0]?.sourceCodeLocation?.startTag;
+    const doctype = $.root().contents().toArray().find(node => node.type === 'directive' && node.name === '!doctype');
+    const offset = headTag?.endOffset ?? htmlTag?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
+    if (!headTag && htmlTag?.startTag) head = `<head>${head}</head>`;
+    html = html.slice(0, offset) + head + html.slice(offset);
   }
   return html;
 }
@@ -9301,31 +9264,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     return filePath.split('/').map((segment) => encodeURIComponent(segment)).join('/');
   }
 
-  function injectProjectPreviewBase(
-    html: string,
-    projectId: string,
-    ownerFilePath: string,
-    scope: string,
-    expiresAt: number,
-  ): string {
-    // Respect an artifact-authored base URL. Only generated documents without
-    // one need the containment base that keeps runtime-created relative URLs
-    // (for example `img.src = payload.logo`) on the minted preview scope.
-    if (/<base\b/i.test(html)) return html;
-    const ownerDir = path.posix.dirname(ownerFilePath);
-    const dirSuffix = ownerDir === '.'
-      ? ''
-      : `${encodeProjectPathForUrl(ownerDir)}/`;
-    const baseTag = `<base href="/api/projects/${encodeURIComponent(projectId)}`
-      + `/preview/${encodeURIComponent(scope)}/${dirSuffix}" data-od-project-preview-base>`;
-    const baseHref = `/api/projects/${encodeURIComponent(projectId)}`
-      + `/preview/${encodeURIComponent(scope)}/${dirSuffix}`;
-    const bridge = buildPreviewBaseHrefBridge({ href: baseHref, expiresAt });
-    const head = /<head\b[^>]*>/i;
-    if (head.test(html)) return html.replace(head, (tag) => `${tag}${baseTag}${bridge}`);
-    return `${baseTag}${bridge}${html}`;
-  }
-
   function rewriteWorkspaceScopedHtmlAssetUrls(
     html: string,
     projectId: string,
@@ -10692,21 +10630,14 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             projectsRoot: PROJECTS_DIR,
             readProjectFile,
           });
-          const bridged = applyUrlPreviewBridgesToHtml(
-            transformed,
-            file.mime,
-            req.query.odPreviewBridge,
-          );
+          if (!/^text\/html(?:;|$)/i.test(file.mime)) return transformed;
           const workspaceId = typeof req.query.workspaceId === 'string'
             ? req.query.workspaceId
             : null;
           const workspaceMemberId = typeof req.query.workspaceMemberId === 'string'
             ? req.query.workspaceMemberId
             : null;
-          if (!/^text\/html(?:;|$)/i.test(file.mime)) {
-            return bridged;
-          }
-          let html = Buffer.isBuffer(bridged) ? bridged.toString('utf8') : String(bridged);
+          let html = Buffer.isBuffer(transformed) ? transformed.toString('utf8') : transformed;
           if (workspaceId && workspaceMemberId) {
             html = rewriteWorkspaceScopedHtmlAssetUrls(
               html,
@@ -10731,13 +10662,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
               : null;
           const scope = projectPreviewScopes.mint(projectId, previewWorkspace);
           const expiresAt = projectPreviewScopes.expiresAt(projectId, scope);
-          if (expiresAt === undefined) return html;
-          return injectProjectPreviewBase(
-            html,
-            projectId,
-            relPath,
-            scope,
-            expiresAt,
+          const ownerDir = path.posix.dirname(relPath);
+          const dirSuffix = ownerDir === '.' ? '' : `${encodeProjectPathForUrl(ownerDir)}/`;
+          const href = `/api/projects/${encodeURIComponent(projectId)}/preview/${encodeURIComponent(scope)}/${dirSuffix}`;
+          return applyUrlPreviewBridgesToHtml(
+            html, file.mime, req.query.odPreviewBridge,
+            expiresAt === undefined ? undefined : { href, expiresAt },
           );
         },
         true, // revalidate: emit ETag/Last-Modified so covers/preview/export reuse cached assets

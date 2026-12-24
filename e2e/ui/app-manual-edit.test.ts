@@ -131,31 +131,33 @@ test('[P1] comments switch between a dropdown and a HUI confirmation without con
   await expect(option).toBeHidden();
   await expect(form).toBeHidden();
   await page.getByTestId('comment-side-item').filter({ hasText: 'Review station option' }).click();
-  await expect(option).toBeVisible();
-  await expect(option).toHaveAttribute('data-comment-anchor', menuAnchor);
-  await expect(option).not.toHaveAttribute('aria-selected', 'true');
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  const restoredOption = replay.getByRole('option', { name: 'Research station' });
+  await expect(restoredOption).toBeVisible();
+  await expect(restoredOption).toHaveAttribute('data-comment-anchor', menuAnchor);
+  await expect(restoredOption).not.toHaveAttribute('aria-selected', 'true');
   await page.getByTestId('comment-side-item').filter({ hasText: 'Review device form' }).click();
-  await expect(option).toBeHidden();
-  await expect(form).toBeVisible();
-  await expect(form).toHaveAttribute('data-comment-anchor', dialogAnchor);
-  await form.locator('input').fill('Unsaved value');
+  await expect(restoredOption).toBeHidden();
+  await expect(replay.locator('.form-region')).toBeVisible();
+  await expect(replay.locator('.form-region')).toHaveAttribute('data-comment-anchor', dialogAnchor);
+  await replay.owner().evaluate(el => el.setAttribute('data-test-dialog', 'true'));
+  const dialogFrame = page.frameLocator('[data-test-dialog]');
+  await replay.locator('.form-region input').fill('Unsaved value');
   await page.getByTestId('comment-side-item').filter({ hasText: 'Review station option' }).click();
   // The dialog exposes a business callback only. Leave its form intact and
   // verify that the isolated replay is the visible document.
-  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
-  await expect(replay.getByRole('option', { name: 'Research station' })).toHaveAttribute('data-comment-anchor', menuAnchor);
+  await expect(restoredOption).toHaveAttribute('data-comment-anchor', menuAnchor);
   await expect(replay.locator('.form-region')).toBeHidden();
-  await expect(frame.locator('.el-message-box__wrapper')).not.toHaveAttribute('data-action', /.+/);
-  await expect(form.locator('input')).toHaveValue('Unsaved value');
+  await expect(dialogFrame.locator('.el-message-box__wrapper')).not.toHaveAttribute('data-action', /.+/);
+  await expect(dialogFrame.locator('.form-region input')).toHaveValue('Unsaved value');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  const restoredOption = replay.getByRole('option', { name: 'Research station' });
   await restoredOption.click();
   await expect(restoredOption).toHaveAttribute('aria-selected', 'true');
-  await expect(form.locator('input')).toHaveValue('Unsaved value');
+  await expect(dialogFrame.locator('.form-region input')).toHaveValue('Unsaved value');
 });
 
-for (const compiled of [false, true]) test(`[P1] new comments restore views and homepage coordinates in ${compiled ? 'compiled HTML' : 'HTML'}`, async ({ page }, testInfo) => {
+for (const compiled of [false, true]) test(`[P1] new comments restore views and reference coordinates in ${compiled ? 'compiled HTML' : 'HTML'}`, async ({ page }, testInfo) => {
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Comment recovery across views');
   const conversationId = await latestConversationId(page, projectId);
@@ -203,6 +205,9 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
         const trigger = event.currentTarget;
         setTimeout(() => {
           list.hidden = !list.hidden;
+          // The two comments must require different views, even on the same tab.
+          const code = document.querySelector('#device-code');
+          if (code) code.hidden = !list.hidden;
           trigger.setAttribute('aria-expanded', String(!list.hidden));
         }, 750);
       };
@@ -273,13 +278,16 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
   if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
   await expect(frame.getByRole('heading', { name: 'Home overview' })).toBeVisible();
   await openComment('Camera station');
-  await expect(frame.getByRole('tab', { name: 'Cameras' })).toHaveAttribute('aria-selected', 'true');
-  const station = frame.getByRole('option', { name: 'Research station' });
+  await expect(activeDocument.getByRole('tab', { name: 'Cameras' })).toHaveAttribute('aria-selected', 'true');
+  const station = activeDocument.getByRole('option', { name: 'Research station' });
   await expect(station).toHaveAttribute('data-comment-anchor', dropdown.anchorId);
   await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera station');
-  await frame.getByRole('button', { name: 'Choose station' }).evaluate(button => (button as HTMLButtonElement).click());
+  await activeDocument.getByRole('button', { name: 'Choose station' }).evaluate(button => (button as HTMLButtonElement).click());
   await expect(station).toBeHidden();
   await expect(discussion).toBeHidden();
+  // Keep the draft on the original document, outside the replay cache.
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
   await frame.getByRole('button', { name: 'Edit draft' }).click();
   const draft = frame.getByRole('textbox', { name: 'Draft name' });
   await draft.fill('Keep this input');
@@ -297,19 +305,28 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
   await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
   const replayFrame = page.getByTestId('artifact-comment-replay-frame');
   await replayFrame.evaluate(frame => { frame.setAttribute('data-test-reused-frame', 'true'); });
+  await discussion.getByRole('button', { name: 'Close', exact: true }).click();
+  await openComment('Camera identity');
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
+  await expect(replayFrame).toHaveAttribute('data-test-reused-frame', 'true');
   await openComment('Camera station');
   await expect(replay.getByRole('option', { name: 'Research station' })).toHaveAttribute('data-comment-anchor', dropdown.anchorId);
-  await expect(replayFrame).toHaveAttribute('data-test-reused-frame', 'true');
   await openComment('Camera identity');
+  await expect(replay.locator('#device-code')).toHaveAttribute('data-comment-anchor', device.anchorId);
   await expect(replay.getByRole('option', { name: 'Research station' })).toBeHidden();
   await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
   await discussion.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(draft).toHaveValue('Keep this input');
-  await activeDocument.locator('#device-code').evaluate(node => node.remove());
+  // The target must also be absent in a fresh replay and retained documents.
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => document.getElementById('device-code')?.remove()));
+  for (const documentFrame of page.frames()) {
+    await documentFrame.evaluate(() => document.getElementById('device-code')?.remove());
+  }
   await openComment('Camera identity');
   await expect(page.locator('html')).toHaveAttribute('data-comment-reference-point',
     JSON.stringify({ x: device.homePoint.x, y: device.homePoint.y }));
-  await expect(activeDocument.getByRole('heading', { name: 'Home overview' })).toBeVisible();
+  await expect(activeDocument.getByRole('heading', { name: 'Devices' })).toBeVisible();
+  await expect(activeDocument.getByRole('tab', { name: 'Cameras' })).toHaveAttribute('aria-selected', 'true');
   await expect(activeDocument.getByTestId(`comment-saved-marker-${device.elementId}`)).toBeVisible();
   await discussion.getByRole('button', { name: 'Close', exact: true }).click();
 

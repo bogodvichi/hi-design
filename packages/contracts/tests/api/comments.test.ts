@@ -1,5 +1,21 @@
 import { expect, it } from 'vitest';
-import { mergePreviewCommentRecovery, normalizePreviewCommentMarker } from '../../src/api/comments.js';
+import { mergePreviewCommentRecovery, normalizePreviewCommentMarker, previewCommentSourceRevision } from '../../src/api/comments.js';
+
+it('keeps the replay revision across editor typography changes without ignoring application edits', () => {
+  const source = '<head><style>body{margin:0}</style></head><body><button>Next</button></body>';
+  const style = '<style data-od-manual-edit-runtime-overrides="">body > section:nth-of-type(2) {\n'
+    + '  font-size: 18px !important;\n  color: rgb(12, 34, 56) !important;\n}\n</style>';
+  const edited = source.replace('</head>', style + '</head>');
+  const original = previewCommentSourceRevision(source);
+  expect(previewCommentSourceRevision(edited)).not.toBe(original);
+  expect(previewCommentSourceRevision(edited, true)).toBe(original);
+  const secondRule = '[data-od-id="title"] {\n  line-height: 1.5 !important;\n}\n';
+  expect(previewCommentSourceRevision(edited.replace('</style></head>', secondRule + '</style></head>'), true)).toBe(original);
+  expect(previewCommentSourceRevision(edited.replace('}\n</style>', '</style>'), true)).not.toBe(original);
+  expect(previewCommentSourceRevision(edited.replace('Next', 'Delete'), true)).not.toBe(original);
+  expect(previewCommentSourceRevision(edited.replace('margin:0', 'margin:1em'), true)).not.toBe(original);
+  expect(previewCommentSourceRevision(edited.replace('font-size: 18px', 'pointer-events: none'), true)).not.toBe(original);
+});
 
 const choice = { kind: 'radio', group: 'Action', options: ['Work order', 'Reset'], value: 'Work order' };
 const view = { hash: '', choices: [choice] };

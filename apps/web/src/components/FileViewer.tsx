@@ -6041,7 +6041,14 @@ function retainCommentHoverPoint(
 }
 
 function refreshCommentSelection(current: PreviewCommentSnapshot, updated: PreviewCommentSnapshot): PreviewCommentSnapshot {
-  if (!current.position.anchorId) return retainCommentHoverPoint(current, updated);
+  if (!current.position.anchorId) {
+    // Geometry updates do not carry the interaction captured by the original click.
+    const refreshed = retainCommentHoverPoint(current, updated);
+    const replay = current.position.replay;
+    if (!replay || updated.position.anchorId || current.elementId !== updated.elementId
+      || current.position.pageId !== updated.position.pageId) return refreshed;
+    return { ...refreshed, position: { ...refreshed.position, replay } };
+  }
   if (updated.position.anchorId && updated.position.anchorId !== current.position.anchorId) return current;
   const refreshed = retainCommentHoverPoint(current, updated);
   return {
@@ -11148,6 +11155,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     usePoweredPreview,
   ]);
 
+  const hasScopedAssetBase = effectiveScopedSrcDocPreviewBase !== null;
   useEffect(() => {
     setInlinedSource(null);
     if (useUrlLoadPreview) return;
@@ -11196,6 +11204,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       file.name,
       projectFilePathSet,
       workspaceContext,
+      hasScopedAssetBase,
     ).then((next) => {
       if (!cancelled) setInlinedSource(next);
     });
@@ -11216,6 +11225,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     scopedRelativeAssetRefs,
     usesScopedModuleAssets,
     waitsForScopedModuleBase,
+    hasScopedAssetBase,
     projectFilePathSet,
     gitContextFile,
     runnerPreviewAssetAccess,
