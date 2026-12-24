@@ -7,7 +7,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogToolbar,
   Select,
 } from '@open-design/components';
 import type {
@@ -19,6 +18,8 @@ import { createPortal } from 'react-dom';
 import {
   deriveGitRepositoryUrl,
   parseGitRepository,
+  projectGitRepositoryKey,
+  projectGitTeamId,
   resolveGitRepositoryUrlEdit,
   toAutoAppendedGitSuffix,
   type AutoAppendedGitSuffix,
@@ -105,7 +106,6 @@ interface Props {
   example?: ExampleRepository;
   teamId: string | null;
   isTeamProject: boolean;
-  projectOnly?: boolean;
   workspaceName?: string | null;
   workspaceContext: WorkspaceCollabContext | null;
   onClose: () => void;
@@ -174,7 +174,6 @@ export function CreateGitRepositoryDialog({
   example,
   teamId,
   isTeamProject,
-  projectOnly = false,
   workspaceName,
   workspaceContext,
   onClose,
@@ -182,16 +181,10 @@ export function CreateGitRepositoryDialog({
 }: Props) {
   const t = useT();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const [selectedScope, setSelectedScope] = useState<GitRepositoryScope>('personal');
-  const supportsProjectScope = Boolean(teamId)
-    && (isTeamProject || projectOnly)
-    && workspaceContext?.isSharedSpace !== true
-    && workspaceContext?.isDefaultTeam !== true;
-  const showScopeTabs = supportsProjectScope && !projectOnly;
-  const activeScope = supportsProjectScope && (projectOnly || selectedScope === 'project')
+  const activeScope = projectGitTeamId(isTeamProject ? teamId : null, workspaceContext)
     ? 'project'
     : 'personal';
-  const { panel, isMutating, resetDraft } = useGitRepositoryConfig({
+  const { panel, isMutating } = useGitRepositoryConfig({
     example,
     activeScope,
     teamId,
@@ -208,12 +201,6 @@ export function CreateGitRepositoryDialog({
     };
   }, []);
 
-  function switchScope(scope: GitRepositoryScope) {
-    if (scope === activeScope || isMutating) return;
-    resetDraft();
-    setSelectedScope(scope);
-  }
-
   const dialog = (
     <Dialog
       className={styles.dialog}
@@ -229,11 +216,9 @@ export function CreateGitRepositoryDialog({
             {t('homeGitBranch.configure')}
           </DialogTitle>
           <DialogDescription id="create-git-repository-description">
-            {showScopeTabs
-              ? t('homeGitBranch.configureHint')
-              : activeScope === 'project'
-                ? t('homeGitBranch.configureHintProject')
-                : t('homeGitBranch.configureHintPersonal')}
+            {activeScope === 'project'
+              ? t('homeGitBranch.configureHintProject')
+              : t('homeGitBranch.configureHintPersonal')}
           </DialogDescription>
         </div>
         <Button
@@ -248,37 +233,6 @@ export function CreateGitRepositoryDialog({
           <Icon name="close" size={18} />
         </Button>
       </DialogHeader>
-      {showScopeTabs ? (
-        <DialogToolbar className={styles.toolbar}>
-          <div
-            className={styles.tabs}
-            role="tablist"
-            aria-label={t('homeGitBranch.tabsLabel')}
-            data-dialog-tabs=""
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeScope === 'personal'}
-              className={styles.tab}
-              onClick={() => switchScope('personal')}
-              disabled={isMutating}
-            >
-              {t('homeGitBranch.tabPersonal')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeScope === 'project'}
-              className={styles.tab}
-              onClick={() => switchScope('project')}
-              disabled={isMutating}
-            >
-              {t('homeGitBranch.tabProject')}
-            </button>
-          </div>
-        </DialogToolbar>
-      ) : null}
       <DialogBody>
         {activeScope === 'project' ? (
           <div className={styles.projectField} data-testid="git-repository-project-field">
@@ -363,6 +317,18 @@ export function useGitRepositoryConfig({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const scopeState = scopeStates[activeScope];
+  const repositoryKey = activeScope === 'project' ? projectGitRepositoryKey : normalizeGitRepositoryUrl;
+  // Keep every stored row intact. Only collapse aliases in the project view.
+  const visibleRepositories = useMemo(() => {
+    if (activeScope !== 'project') return scopeState.repositories;
+    const seen = new Set<string>();
+    return scopeState.repositories.filter(({ repositoryUrl, branch }) => {
+      const key = JSON.stringify([projectGitRepositoryKey(repositoryUrl), branch]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [activeScope, scopeState.repositories]);
   const draftOpen = draftMode !== 'idle';
   const trimmedBranch = draft.branch.trim();
   const draftRepositoryUrl = draft.repositoryUrl.trim();
@@ -371,7 +337,7 @@ export function useGitRepositoryConfig({
     [draftOpen, draftRepositoryUrl],
   );
   const draftRepositoryUrlKey = draftRepositoryUrl
-    ? normalizeGitRepositoryUrl(draftRepositoryUrl)
+    ? repositoryKey(draftRepositoryUrl)
     : '';
   const isScopeDuplicate = useMemo(() => Boolean(
     draftOpen
@@ -379,13 +345,14 @@ export function useGitRepositoryConfig({
     && trimmedBranch
     && scopeState.repositories.some((repository) => (
       repository.id !== draftId
-      && normalizeGitRepositoryUrl(repository.repositoryUrl) === draftRepositoryUrlKey
+      && repositoryKey(repository.repositoryUrl) === draftRepositoryUrlKey
       && repository.branch === trimmedBranch
     )),
   ), [
     draftId,
     draftOpen,
     draftRepositoryUrlKey,
+    repositoryKey,
     scopeState.repositories,
     trimmedBranch,
   ]);
@@ -829,7 +796,7 @@ export function useGitRepositoryConfig({
             <Icon name="fork" size={14} />
           </span>
           <span>
-            {t('projectConfig.gitCount', { count: scopeState.repositories.length })}
+            {t('projectConfig.gitCount', { count: visibleRepositories.length })}
           </span>
         </div>
         <button
@@ -844,7 +811,7 @@ export function useGitRepositoryConfig({
       </div>
 
       {draftMode === 'new' ? renderDraftCard(null) : null}
-      {scopeState.loading && scopeState.repositories.length === 0 ? (
+      {scopeState.loading && visibleRepositories.length === 0 ? (
         <div className={styles.listStatus}>
           {t('projectConfig.gitListLoading')}
         </div>
@@ -862,7 +829,7 @@ export function useGitRepositoryConfig({
           </button>
         </div>
       ) : null}
-      {scopeState.repositories.length === 0 && !draftOpen && !scopeState.loading && !scopeState.error ? (
+      {visibleRepositories.length === 0 && !draftOpen && !scopeState.loading && !scopeState.error ? (
         <div className={styles.empty} data-testid="git-repository-empty">
           <span className={styles.emptyIcon} aria-hidden>
             <Icon name="fork" size={28} />
@@ -877,7 +844,7 @@ export function useGitRepositoryConfig({
           </p>
         </div>
       ) : null}
-      {scopeState.repositories.map((repository) => (
+      {visibleRepositories.map((repository) => (
         <Fragment key={repository.id}>
           {renderRepositoryCard(repository)}
         </Fragment>

@@ -584,10 +584,9 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       gitBranchSelection
       && conversationStarted,
     );
-    const gitBranchPickerVisible = Boolean(
-      !conversationStarted
-      || gitBranchSelection,
-    );
+    const gitScopeReady = !workspaceContextLoading && !selectedProjectUnavailable
+      && projectResourceAuthority !== 'pending' && projectResourceAuthority !== 'denied';
+    const gitBranchPickerVisible = gitBranchLocked || (!conversationStarted && gitScopeReady);
     const gitActionsAvailable = Boolean(
       projectId
       && !selectedProjectUnavailable
@@ -3366,9 +3365,9 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
             {gitBranchPickerVisible ? (
               <GitBranchPicker
                 className="composer-git-branch-picker"
-                offline={offlineExample}
+                offline={offlineExample || !gitScopeReady}
                 value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
-                teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
+                teamId={workspaceContext?.workspaceId ?? null}
                 isTeamProject={workspaceContext?.workspaceType === 'team'}
                 workspaceName={workspaceContext?.workspaceName}
                 workspaceContext={workspaceContext}

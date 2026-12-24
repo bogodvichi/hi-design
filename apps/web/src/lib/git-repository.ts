@@ -1,3 +1,11 @@
+import { normalizeGitRepositoryUrl, type WorkspaceCollabContext } from '@open-design/contracts';
+
+export function projectGitTeamId(teamId: string | null, context?: WorkspaceCollabContext | null) {
+  return context?.isSharedSpace || context?.isDefaultTeam || context?.workspaceType === 'personal'
+    ? null
+    : teamId;
+}
+
 export interface ParsedGitRepository {
   name: string;
   provider: string;
@@ -60,6 +68,15 @@ function toHttpsRepositoryUrl(input: string): URL | null {
     return null;
   }
   return url.protocol === 'https:' ? url : null;
+}
+
+/** Compare transport aliases without rewriting the clone URL used for a branch. */
+export function projectGitRepositoryKey(value: string): string {
+  const input = value.trim();
+  const url = toHttpsRepositoryUrl(input);
+  if (!url) return normalizeGitRepositoryUrl(input);
+  if (input.startsWith('ssh://') && url.port === '22') url.port = '';
+  return normalizeGitRepositoryUrl(`https://${url.host}${url.pathname}`);
 }
 
 export function parseGitRepository(value: string): ParsedGitRepository | null {

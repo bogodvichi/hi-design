@@ -69,7 +69,7 @@ describe('GitBranchPicker', () => {
     expect(screen.getAllByTestId('git-branch-item')).toHaveLength(3);
   });
 
-  it('always shows the trigger and exposes shared options for a team project', async () => {
+  it('never falls back to personal options for an empty project', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/git/repository-options') {
@@ -103,10 +103,6 @@ describe('GitBranchPicker', () => {
     );
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/git/repository-options',
-      expect.anything(),
-    ));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/api/hdw/api/team/team-1/git-refs',
       expect.anything(),
     ));
@@ -116,7 +112,9 @@ describe('GitBranchPicker', () => {
     expect(screen.getAllByRole('separator')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
     expect(screen.queryByText('不在仓库中工作')).toBeNull();
-    expect(await screen.findByText('main')).toBeTruthy();
+    expect(await screen.findByText('暂无可选仓库')).toBeTruthy();
+    expect(screen.queryByText('main')).toBeNull();
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/git/repository-options');
     expect(screen.getByRole('button', { name: '添加 Git仓库' })).toBeTruthy();
   });
 
@@ -150,11 +148,10 @@ describe('GitBranchPicker', () => {
     );
 
     fireEvent.click(screen.getByText('release'));
-    const selectedOption = await screen.findByTestId('git-branch-item');
-    expect(selectedOption.textContent).toContain('release');
-    expect(selectedOption.getAttribute('aria-current')).toBe('true');
+    expect(await screen.findByText('暂无可选仓库')).toBeTruthy();
+    expect(screen.queryByTestId('git-branch-item')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
     expect(screen.getByRole('button', { name: '清除默认分支' })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: action }));
@@ -301,8 +298,13 @@ describe('GitBranchPicker', () => {
               },
               {
                 id: '8a637433-a2a7-4bbe-9602-ab25cb838967',
-                git_url: 'https://EXAMPLE.com/team/repo',
+                git_url: 'git@EXAMPLE.com:team/repo.git',
                 git_branch_name: 'release',
+              },
+              {
+                id: 'ac6a51a4-c647-4736-b668-4f77625e2709',
+                git_url: 'ssh://git@example.com:22/team/repo.git',
+                git_branch_name: 'main',
               },
             ],
           },
@@ -333,7 +335,7 @@ describe('GitBranchPicker', () => {
 
     fireEvent.click(screen.getByText('release'));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({
-      repositoryUrl: 'https://example.com/team/repo.git',
+      repositoryUrl: 'git@EXAMPLE.com:team/repo.git',
       branch: 'release',
       gitRefId: '8a637433-a2a7-4bbe-9602-ab25cb838967',
     }));
