@@ -28,6 +28,7 @@ type RunOptions = {
   dryRun: boolean;
   retryDelaySeconds: number;
   shortcutName: string | null;
+  status: boolean;
   successMarker: string;
   timeoutMinutes: number;
   version: string;
@@ -40,6 +41,8 @@ type ExpectedAsset = {
 };
 
 const DOWNLOAD_CHECK_FAILURE_MARKER = "DOWNLOAD_CHECK_FAILED:";
+const RESET_FAILURE_MARKER = "RELEASE_DIRECTORY_RESET_FAILED:";
+const DEFAULT_SERVER_SHORTCUT = "发布hidesign最新版本专用启动程序-no-metadata";
 
 const DEFAULT_SUCCESS_MARKER = "All requested files copied to target directory.";
 const SETUP_FAILURE_MARKER = "SHORTCUT_SETUP_FAILED:";
@@ -77,6 +80,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
     dryRun: false,
     retryDelaySeconds: 10,
     shortcutName: null,
+    status: false,
     successMarker: DEFAULT_SUCCESS_MARKER,
     timeoutMinutes: 60,
     version: "",
@@ -87,6 +91,10 @@ function parseOptions(argv: readonly string[]): RunOptions {
     if (argument == null) throw new Error("unexpected missing command-line argument");
     if (argument === "--dry-run") {
       options.dryRun = true;
+      continue;
+    }
+    if (argument === "--status") {
+      options.status = true;
       continue;
     }
 
@@ -170,7 +178,7 @@ async function readServerShortcutConfig(configPath: string, requestedShortcut: s
     : typeof raw.serverDesktopShortcuts === "string"
       ? [raw.serverDesktopShortcuts]
       : [];
-  const shortcutName = requestedShortcut ?? configuredShortcuts[0] ?? "";
+  const shortcutName = requestedShortcut ?? DEFAULT_SERVER_SHORTCUT;
   if (shortcutName.length === 0) {
     throw new Error(`serverDesktopShortcuts is empty: ${resolvedPath}`);
   }
@@ -288,6 +296,92 @@ function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" 
     "  exit 2",
     "}",
     `Write-Output ('Download verification passed for {0} assets.' -f $expected.Count)`,
+    "",
+  ].join("\n");
+}
+
+function buildResetReleaseDirectoryScript(
+  config: ServerShortcutConfig,
+  channel: "beta" | "stable",
+  version: string,
+): string {
+  const tag = releaseTag(version);
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$downloadRoot = [IO.Path]::GetFullPath(${quotePowerShellString(config.downloadBase)})`,
+    `$channelRoot = [IO.Path]::GetFullPath((Join-Path $downloadRoot ${quotePowerShellString(channel)}))`,
+    `$releaseDirectory = [IO.Path]::GetFullPath((Join-Path $channelRoot (Join-Path 'versions' ${quotePowerShellString(tag)})))`,
+    "$downloadPrefix = $downloadRoot.TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar",
+    "$channelPrefix = $channelRoot.TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar",
+    "if (-not $releaseDirectory.StartsWith($channelPrefix, [StringComparison]::OrdinalIgnoreCase)) {",
+    `  Write-Output ('${RESET_FAILURE_MARKER} release directory is outside the channel directory: {0}' -f $releaseDirectory)`,
+    "  exit 2",
+    "}",
+    "if (-not $channelRoot.StartsWith($downloadPrefix, [StringComparison]::OrdinalIgnoreCase)) {",
+    `  Write-Output ('${RESET_FAILURE_MARKER} channel directory is outside the download directory: {0}' -f $channelRoot)`,
+    "  exit 2",
+    "}",
+    "try {",
+    "  if (Test-Path -LiteralPath $releaseDirectory) {",
+    "    Remove-Item -LiteralPath $releaseDirectory -Recurse -Force",
+    "    Write-Output ('Removed existing release directory: {0}' -f $releaseDirectory)",
+    "  } else {",
+    "    Write-Output ('No existing release directory to remove: {0}' -f $releaseDirectory)",
+    "  }",
+    "  if (Test-Path -LiteralPath $releaseDirectory) {",
+    "    throw 'release directory still exists after removal'",
+    "  }",
+    "  Write-Output 'RELEASE_DIRECTORY_RESET_OK'",
+    "} catch {",
+    `  Write-Output ('${RESET_FAILURE_MARKER} {0}' -f $_.Exception.Message)`,
+    "  exit 2",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function buildStatusScript(config: ServerShortcutConfig, channel: "beta" | "stable", version: string, assets: ExpectedAsset[]): string {
+  const tag = releaseTag(version);
+  const expectedJson = Buffer.from(JSON.stringify(assets.map(asset => ({ name: asset.name, size: asset.size }))), "utf8").toString("base64");
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$downloadRoot = [IO.Path]::GetFullPath(${quotePowerShellString(config.downloadBase)})`,
+    `$releaseDirectory = [IO.Path]::GetFullPath((Join-Path $downloadRoot (Join-Path ${quotePowerShellString(channel)} (Join-Path 'versions' ${quotePowerShellString(tag)}))))`,
+    `$tempRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) (Join-Path 'hi-design-sync' ${quotePowerShellString(tag)})))`,
+    `$expectedJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${quotePowerShellString(expectedJson)}))`,
+    "$expected = @($expectedJson | ConvertFrom-Json)",
+    "$releaseFiles = @()",
+    "foreach ($asset in $expected) {",
+    "  $path = Join-Path $releaseDirectory $asset.name",
+    "  if (Test-Path -LiteralPath $path -PathType Leaf) {",
+    "    $item = Get-Item -LiteralPath $path",
+    "    $releaseFiles += [pscustomobject]@{ name = $asset.name; size = $item.Length; expectedSize = $asset.size; sizeMatches = ($item.Length -eq $asset.size) }",
+    "  }",
+    "}",
+    "$tempFiles = @()",
+    "if (Test-Path -LiteralPath $tempRoot -PathType Container) {",
+    "  foreach ($item in Get-ChildItem -LiteralPath $tempRoot -File -ErrorAction SilentlyContinue) {",
+    "    $tempFiles += [pscustomobject]@{ name = $item.Name; size = $item.Length; lastWriteUtc = $item.LastWriteTimeUtc.ToString('o') }",
+    "  }",
+    "}",
+    "$activeProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'aria2c.exe' -or $_.CommandLine -like '*download-latest-release-no-metadata*' } | ForEach-Object { $_.Name } | Group-Object | ForEach-Object { [pscustomobject]@{ name = $_.Name; count = $_.Count } })",
+    "$result = [pscustomobject]@{",
+    "  timestampUtc = [DateTime]::UtcNow.ToString('o')",
+    "  releaseDirectoryExists = (Test-Path -LiteralPath $releaseDirectory -PathType Container)",
+    "  releaseFileCount = $releaseFiles.Count",
+    "  expectedFileCount = $expected.Count",
+    "  releaseCompleteFileCount = @($releaseFiles | Where-Object sizeMatches).Count",
+    "  releaseFiles = $releaseFiles",
+    "  indexHtmlPresent = (Test-Path -LiteralPath (Join-Path $releaseDirectory 'index.html') -PathType Leaf)",
+    "  tempDirectoryExists = (Test-Path -LiteralPath $tempRoot -PathType Container)",
+    "  tempFiles = $tempFiles",
+    "  activeProcesses = $activeProcesses",
+    "}",
+    "$json = $result | ConvertTo-Json -Depth 6 -Compress",
+    "$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))",
+    "Write-Output ('DEPLOY_STATUS_JSON:' + $encoded)",
     "",
   ].join("\n");
 }
@@ -416,7 +510,7 @@ async function runRemoteCommand(
       "-o", "ServerAliveInterval=30",
       "-o", "ServerAliveCountMax=4",
       `${config.serverUser}@${config.serverIp}`,
-      "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedCommand,
+      "powershell.exe", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedCommand,
     ];
     const child = spawn("ssh", sshArguments, {
       env: {
@@ -482,9 +576,39 @@ async function runShortcut(options: RunOptions): Promise<void> {
   }
 
   const expectedAssets = await readExpectedReleaseAssets(config, options.version);
+  if (options.status) {
+    const status = await runRemoteCommand(
+      config,
+      buildStatusScript(config, options.channel, options.version, expectedAssets),
+      Math.max(options.timeoutMinutes, 30),
+    );
+    const output = sanitizeOutput(status.output, config.serverPwd);
+    const encoded = output.split(/\r?\n/)
+      .find(line => line.startsWith("DEPLOY_STATUS_JSON:"))
+      ?.slice("DEPLOY_STATUS_JSON:".length)
+      .trim();
+    if (status.status !== 0 || !encoded) {
+      const detail = output.replace(/\s+/g, " ").trim().slice(-800);
+      throw new Error(`could not read server deployment status: ${detail || "empty response"}`);
+    }
+    const result = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as Record<string, unknown>;
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   const downloadCheckScript = buildDownloadCheckScript(config, options.channel, options.version, expectedAssets);
+  const resetReleaseDirectoryScript = buildResetReleaseDirectoryScript(config, options.channel, options.version);
 
   for (let attempt = 1; attempt <= options.attempts; attempt += 1) {
+    const reset = await runRemoteCommand(config, resetReleaseDirectoryScript, Math.max(options.timeoutMinutes, 30));
+    const resetOutput = sanitizeOutput(reset.output, config.serverPwd);
+    if (resetOutput.trim().length > 0) console.log(resetOutput.trimEnd());
+    if (reset.status !== 0 || !resetOutput.includes("RELEASE_DIRECTORY_RESET_OK")) {
+      console.error(`Release directory reset failed before attempt ${attempt}.`);
+      throw new Error(resetOutput.includes(RESET_FAILURE_MARKER)
+        ? "Refusing to deploy because the existing release directory could not be removed"
+        : "Refusing to deploy because release directory reset could not be verified");
+    }
+
     const result = await runRemoteCommand(config, remoteScript, options.timeoutMinutes);
     const output = sanitizeOutput(result.output, config.serverPwd);
     if (output.trim().length > 0) console.log(output.trimEnd());
