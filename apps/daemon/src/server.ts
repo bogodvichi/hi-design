@@ -11,7 +11,7 @@ import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backo
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
 import { createTaskDependencyAccess } from './collab/task-dependency-authority.js';
 import { createEnterpriseGitResources } from './integrations/enterprise-git-resources.js';
-import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
+import { createStaticWebResources, normalizeStaticWebBaseUrl, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
 import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
 import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
 import { buildTurnReuseContext, FORM_ANSWERS_HEADER_RE, needsPreviousTurnReference } from './runtimes/turn-reuse-context.js';
@@ -9049,10 +9049,11 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
       let source = request.source;
       let files = request.files;
       if (source.provider === 'static-web' && !source.revision) {
+        const baseUrl = normalizeStaticWebBaseUrl(source.baseUrl);
         const previous = getProject(db, task.id)?.metadata?.runtimeDependencies?.find(item => item.source?.provider === 'static-web'
-          && item.source.baseUrl === source.baseUrl
+          && item.source.baseUrl === baseUrl
           && request.files.every(file => item.files.some(entry => entry.path === file)));
-        source = previous?.source ?? await staticWebResources.resolve(source, request.files, signal);
+        source = previous?.source ?? await staticWebResources.resolve({ baseUrl }, request.files, signal);
       }
       if (source.provider === 'static-web') files = source.manifest.map(file => file.path);
       if (source.provider === 'vela' && !source.authorityId) {

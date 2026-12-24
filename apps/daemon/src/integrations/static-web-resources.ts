@@ -7,12 +7,21 @@ import { TaskDependencyError, validateRuntimeDependencyFiles, withTaskDependency
 import { requestResourceBytes, type EnterpriseGitRequest } from './enterprise-git-resources.js';
 import { readSsoConfigFile } from '../http/hik_logins/hicoo.js';
 
-export const STATIC_WEB_RESOURCE_ORIGINS = ['https://pixso.hikvision.com.cn', 'https://cdn.jsdelivr.net', 'https://unpkg.com'] as const;
+export const STATIC_WEB_RESOURCE_ORIGINS = [
+  'https://pixso.hikvision.com.cn',
+  'https://af.hikvision.com.cn',
+  'https://cdn.jsdelivr.net',
+  'https://unpkg.com',
+] as const;
 const ORIGINS = new Set<string>(STATIC_WEB_RESOURCE_ORIGINS);
 const hash = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
-function baseUrl(value: string): string {
+export function normalizeStaticWebBaseUrl(value: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new TaskDependencyError('INVALID_DEPENDENCY_SOURCE', 'A public static resource URL is required'); }
+  // Artifactory advertises HTTP tarball URLs. Always pin and fetch them over HTTPS.
+  if (url.origin === 'http://af.hikvision.com.cn' && url.pathname.startsWith('/artifactory/api/npm/')) {
+    url.protocol = 'https:';
+  }
   if (!ORIGINS.has(url.origin) || url.username || url.password || url.search || url.hash) {
     throw new TaskDependencyError('INVALID_DEPENDENCY_SOURCE', 'Choose an approved public static origin without credentials or query parameters');
   }
@@ -21,7 +30,7 @@ function baseUrl(value: string): string {
 function fileUrl(base: string, file: string): string { return base + '/' + file.split('/').map(encodeURIComponent).join('/'); }
 
 export function validateStaticWebSource(source: StaticWebTaskDependencySource): StaticWebTaskDependencySource {
-  const url = baseUrl(source.baseUrl);
+  const url = normalizeStaticWebBaseUrl(source.baseUrl);
   if (!Array.isArray(source.manifest)) throw new TaskDependencyError('INVALID_DEPENDENCY_SOURCE', 'A fixed static file inventory is required');
   const files = validateRuntimeDependencyFiles(source.manifest.map(file => file.path));
   const inventory = new Map(source.manifest.map(file => [file.path, file]));
@@ -75,7 +84,7 @@ export function createStaticWebResources(dataDir: string, deps: { request?: Ente
     });
   }
   async function resolve(value: { baseUrl: string }, selection: readonly string[], signal?: AbortSignal): Promise<StaticWebTaskDependencySource> {
-    const url = baseUrl(value.baseUrl), files = validateRuntimeDependencyFiles(selection);
+    const url = normalizeStaticWebBaseUrl(value.baseUrl), files = validateRuntimeDependencyFiles(selection);
     let total = 0;
     const manifest: TaskDependencyFile[] = [];
     const selected = new Set(files);

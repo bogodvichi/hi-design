@@ -7,6 +7,7 @@ import type { EnterpriseGitRequest } from '../../src/integrations/enterprise-git
 
 vi.mock('../../src/http/hik_logins/hicoo.js', () => ({ readSsoConfigFile: () => ({ username: 'fixture', cookies: [{ name: 'session', value: 'not-sent' }] }) }));
 const roots: string[] = [];
+const cdnBaseUrl = 'https://cdn.jsdelivr.net/npm/fixture@1.0.0';
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), 'od-static-')); roots.push(root);
@@ -19,14 +20,18 @@ async function fixture() {
     return { status: 200, headers: { etag: state.etag }, body: state.bytes };
   });
   const client = createStaticWebResources(root, { request });
-  const input = { baseUrl: 'https://cdn.jsdelivr.net/npm/fixture@1.0.0' };
+  const input = { baseUrl: cdnBaseUrl };
   return { root, state, request, client, input };
 }
 
-it('pins exact bytes, reuses ETags across tasks, and keeps source credentials out of requests', async () => {
+it.each([
+  cdnBaseUrl,
+  'https://af.hikvision.com.cn/artifactory/api/npm/npm-down',
+])('pins exact bytes, reuses ETags across tasks, and keeps credentials out of requests to %s', async baseUrl => {
   const f = await fixture();
-  const source = await f.client.resolve(f.input, ['runtime.js']);
-  expect(await f.client.resolve(f.input, ['runtime.js'])).toEqual(source);
+  const source = await f.client.resolve({ baseUrl }, ['runtime.js']);
+  expect(f.request.mock.calls[0]![1]).toBe(`${baseUrl}/runtime.js`);
+  expect(await f.client.resolve({ baseUrl }, ['runtime.js'])).toEqual(source);
   expect(f.state.downloads).toBe(1);
   expect(f.request.mock.calls[1]![3]).toMatchObject({ 'If-None-Match': '"version-1"' });
   expect(f.request.mock.calls.every(call => !JSON.stringify(call[3]).includes('not-sent'))).toBe(true);
@@ -36,6 +41,19 @@ it('pins exact bytes, reuses ETags across tasks, and keeps source credentials ou
   expect(f.state.downloads).toBe(1);
   f.state.allowed = false;
   expect(await f.client.authorize(source)).toBe(false);
+});
+
+it('uses HTTPS for the HTTP tarball URLs advertised by the company npm registry', async () => {
+  const f = await fixture();
+  const baseUrl = 'https://af.hikvision.com.cn/artifactory/api/npm/npm-down/hui-vue-next/-';
+  const file = 'hui-vue-next-1.2.3.tgz';
+  const source = await f.client.resolve({ baseUrl: baseUrl.replace('https:', 'http:') }, [file]);
+  expect(source.baseUrl).toBe(baseUrl);
+  expect(await f.client.authorize(source)).toBe(true);
+  expect(f.request.mock.calls.map(([method, url]) => [method, url])).toEqual([
+    ['GET', `${baseUrl}/${file}`],
+    ['HEAD', `${baseUrl}/${file}`],
+  ]);
 });
 
 it('includes only executable stylesheet dependencies, preserving relative font paths and ignoring data URLs and comments', async () => {
@@ -63,7 +81,19 @@ it('restores missing cache only at the pinned content version and leaves changed
   await expect(readFile(path.join(target, 'runtime.js'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it.each(['http://cdn.jsdelivr.net/libs', 'https://127.0.0.1/libs', 'https://cdn.jsdelivr.net@evil.example/libs', 'https://user:password@cdn.jsdelivr.net/libs', 'https://cdn.jsdelivr.net/libs?token=private'])('rejects an unapproved or credential-bearing source before network access: %s', async baseUrl => {
+it.each([
+  'http://cdn.jsdelivr.net/libs',
+  'https://127.0.0.1/libs',
+  'https://cdn.jsdelivr.net@evil.example/libs',
+  'https://user:password@cdn.jsdelivr.net/libs',
+  'https://cdn.jsdelivr.net/libs?token=private',
+  'http://af.hikvision.com.cn/libs',
+  'http://af.hikvision.com.cn:8080/artifactory/api/npm/npm-down',
+  'http://user:password@af.hikvision.com.cn/artifactory/api/npm/npm-down',
+  'https://af.hikvision.com.cn:8443/libs',
+  'https://af.hikvision.com.cn.example.org/libs',
+  'https://af.hikvision.com.cn/libs?token=private',
+])('rejects an unapproved or credential-bearing source before network access: %s', async baseUrl => {
   const f = await fixture();
   await expect(f.client.resolve({ baseUrl }, ['runtime.js'])).rejects.toMatchObject({ code: 'INVALID_DEPENDENCY_SOURCE' });
   expect(f.request).not.toHaveBeenCalled();
