@@ -21,13 +21,13 @@ const previewOnlyRule = '预览流程只负责启动、复用或接入预览服�
 // the front-end framework project with a package.json, or the project with an
 // explicit service start script; a bare static directory at the root is the
 // fallback, not the default.
-const previewEntryRule = '仓库里有多个目录都能启动服务时（例如 monorepo 根目录与 apps/*、packages/* 各自带 package.json，或前端工程、后端服务和静态页面并存），先列出候选目录，再按优先级选出唯一的预览入口：① 含 package.json 的前端框架工程（依赖或同目录配置表明使用 Vite、Next.js、Nuxt、Angular、SvelteKit、Astro 等前端框架）；② 有明确服务启动脚本的工程（package.json 的 scripts 中有 dev、start、serve 等启动服务的命令，或 Makefile、compose、启动脚本等显式入口）；③ 没有任何可启动工程时，才按纯静态目录或已有构建产物处理。预览入口的 cwd 必须指向选中的实际工程目录；不要因为仓库根目录只有 index.html 或根 package.json 没有启动脚本就退回静态预览。根脚本会同时拉起多个服务时，改为直接启动选中的前端工程目录；该入口需要的 mock 或后端服务按后面的规则统一托管，不单独登记为预览。';
+const previewEntryRule = '多目录都能启动服务时，只读列出候选并按优先级选唯一预览入口：① 有 package.json 的前端框架工程（Vite、Next.js、Nuxt、Angular、SvelteKit、Astro 等）；② 有 dev/start/serve 或 Makefile/compose 等显式服务入口；③ 都没有时才用静态目录/产物。cwd 指向实际工程目录；根目录只有 index.html 或根 package.json 没有启动脚本不代表选静态。根脚本拉起多个服务时，直接启动选中的前端工程；其 mock/后端按后面规则托管，不单独登记为预览。';
 
 // Built-in static preview cannot serve a project that needs its own process,
 // so starting one costs a dependency install. When two or more such candidates
 // exist the ranking only produces a recommendation: the user picks the entry
 // before anything is installed, written, or started.
-const previewEntryConfirmRule = '候选里有多个非静态服务时，先让用户确认预览入口，再动手。非静态服务指 daemon 内置静态服务无法提供、需要安装依赖并启动进程才能预览的工程（前端框架工程、带启动脚本的服务等；纯静态目录和已有构建产物不算）。这类候选有两个及以上时，不要只凭上面的优先级替用户决定：先只读核实每个候选的目录、框架和启动脚本，不安装依赖、不启动任何服务、不写 preview.config.json；然后在同一条回复里按本轮的结构化提问协议发出一个 <question-form>（id 用 preview-entry，标题说明是在选择预览入口；每个候选一个选项，label 写明目录和启动脚本，value 依次用 preview-entry-1、preview-entry-2 等），把按优先级选出的入口排在最前并标注推荐。发出表单后立即结束本轮，等待用户回答；推荐项不等于已确认，不要替用户作答。用户回答后的下一轮，再按确认的入口写 preview.config.json、安装依赖并启动预览。同一服务的不同启动方式（根脚本与它拉起的子工程、同一工程的 dev/start/serve 等脚本）只算一个候选；所选入口运行所需的 mock 或后端依赖服务不算候选，按后面的规则统一托管。只有一个非静态候选，或候选全部是静态目录/已有构建产物时，不需要确认，直接按优先级继续。这条确认只针对预览入口的选择；预览动作已由用户触发或当前 ACTION_ORIGIN 提示授权，不要再确认是否执行，也不要借它确认其他事项。';
+const previewEntryConfirmRule = '有多个非静态候选（需安装并启动进程才能预览；静态目录/产物不算）时，先只读核实目录、框架和启动脚本，不装依赖、不启服务、不写 preview.config.json；同一条回复发出一个 <question-form id="preview-entry">，每个候选一个选项，label 写目录+启动脚本，value 用 preview-entry-1/2，推荐项排最前并标注。发送后结束本轮等待回答，推荐不等于确认。下一轮按确认入口写配置、安装并启动。同一服务的不同启动方式只算一个候选；其 mock/后端不算候选。只有一个非静态候选或全是静态时直接按优先级继续；这只是入口选择确认，不确认是否执行或借机问其他事项。';
 
 // Agents kept wrapping PowerShell cmdlets in `bash.exe -c` (and calling tools
 // Git Bash does not ship), or pointing a command at a misspelled working
@@ -89,11 +89,11 @@ export function developerToolsPrompt(input: {
     '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。登记前直接验证运行目录里的产物，无需等待任务目录出现该文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
     '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并按需把任务改动同步到该副本后在其中运行（平台只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
-  const runnerCheck = runtimeRoot ? `在 begin-build 后，使用 ${shortCli} browser --config-file -，通过标准输入发送 ${JSON.stringify({
+  const runnerCheck = runtimeRoot ? `在 build-complete 前，使用 ${shortCli} browser --config-file -，通过标准输入发送 ${JSON.stringify({
     operation: 'open', target: { kind: 'runner-file', buildId: input.buildId,
       file: input.existingBuildFile && isCompiledOutputFile(input.existingBuildFile) ? input.existingBuildFile : COMPILED_OUTPUT_FILE },
   })}。file 必须与 begin-build 的实际输出相对路径一致。直接检查运行目录的 preview-dist，不要用 file 打开任务目录旧文件。修改产物后重新打开并验证，通过后再执行 build-complete。` : '';
-  const validate = runnerCheck + `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
+  const validate = runnerCheck + `用宿主浏览器实际以 file:// 打开最终 HTML（不可用时才用无头浏览器辅助），逐页检查主要功能模块的内容、布局、页面初始化和资源加载；不允许空白页、明显残缺、控制台渲染错误或资源缺失。发现问题立即修复并重新验证，不要登记未验证或明显残缺的产物。截图只用于诊断，不做业务交互、sandbox iframe 或额外权限复现。平台静态检查是兜底，不能替代渲染验证。`;
   const manifestPath = taskTempFilesManifestPath(input.cwd);
   const sharedTaskTempFilesRule = taskTempFilesRule(manifestPath, runtimeRoot);
   const taskTempFilesGuidance = runtimeRoot
@@ -102,28 +102,27 @@ export function developerToolsPrompt(input: {
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   const installRule = `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录内的实际工程目录（实际包含 package.json 的目录）' : '实际包含 package.json 的工程目录'}，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`;
-  const runLoggedRule = `通过本轮提供的宿主浏览器检查控制台和网络错误，验证主要页面及至少一个业务交互。需保留编译或测试命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`;
-  const buildRenderLoggedRule = `通过本轮提供的宿主浏览器检查控制台和网络错误，验证最终 HTML 在 file:// 下正确渲染；不需要验证业务交互。需保留编译或测试命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`;
+  const loggedCommandRule = `需保留命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试。`;
+  const buildRenderLoggedRule = `通过宿主或无头浏览器检查控制台和网络错误，验证最终 HTML 在 file:// 下正确渲染；不需要业务交互。${loggedCommandRule}`;
+  const nodeEntry = input.platform === 'win32' ? '$env:OD_NODE_BIN' : '"$OD_NODE_BIN"';
   const buildRunLoggedRule = input.buildId
-    ? `编译任务的实际编译和验证命令必须在${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录中执行：${cliEntry} run-logged --build-id ${JSON.stringify(input.buildId)} --json -- <可执行文件> [参数...]。daemon 托管这些进程后，会话停止不会中断已启动的编译。停止编译时，请在开发工具的「编译交付」中点击「停止」。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。不要改用 Shell 后台命令、直接构建命令或脱离托管的方式。`
+    ? `实际编译和验证命令必须在${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录执行：${cliEntry} run-logged --build-id ${JSON.stringify(input.buildId)} --json -- <可执行文件> [参数...]，真实编译命令放最后一个 -- 后。没有 dev-tools build 子命令；例如 Vite 用 ${nodeEntry} node_modules/vite/bin/vite.js build，单独运行 vite 只启动 dev server。由 daemon 托管进程，会话停止不中断编译；停止在开发工具的「编译交付」中点击。不要改用 Shell 后台、直接构建或脱离托管方式；平台分别保存 stdout/stderr，并返回退出码、日志路径和末尾摘要。`
     : buildRenderLoggedRule;
   const mockRules = [
-    '先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置；已有能力满足预览时不要另外模拟。只有确认缺少必要能力时才补充 mock。',
-    '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独的启动/导出配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。优先从外部配置接入。确有最小接入点时保持默认行为不变并记录该接入点。覆盖主要页面、空态和必要交互；不得调用生产写接口或复制真实凭据。',
-    '交付时列出复用/新增的模拟能力、独立文件目录、启停开关，以及移除 mock 的具体步骤；停用模拟后应能直接恢复原有真实接口链路。',
+    '先复用已有 mock、演示数据、离线模式或开发环境配置；已满足就不要另模拟，确认缺能力才新增。新增 mock 集中在独立目录，通过接口拦截、可替换适配层、独立入口或单独启动/导出配置显式启用；不改业务逻辑、不散落生产配置，优先外部配置，最小接入点保持默认并记录。覆盖主要页面、空态和必要交互；不调生产写接口或复制真实凭据。',
+    '交付时列出复用/新增模拟能力、目录、启停开关和移除 mock 的步骤；停用后能恢复真实接口链路。',
   ];
   const previewMockRules = [
-    '预览启动后主界面必须有可看数据。先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置；已有能力满足预览时不要另外模拟。纯静态目录或已有构建产物直接服务，不需要 mock。',
-    '只有主界面数据因接口不可用或数据缺失而空/报错时才补充必要 mock。新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独启动配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。确保入口页的主要列表、卡片或概览区域有合理示例数据；不要求空态和交互全覆盖，不调用生产写接口或复制真实凭据。',
-    '交付时简要说明复用/新增模拟能力和移除 mock 的具体步骤；不要展开无关信息。',
+    '预览主界面必须有可看数据。先复用已有 mock、演示数据、离线模式或开发环境配置；已满足就不另模拟，纯静态/已有产物直接服务。',
+    '仅主界面因接口不可用或数据缺失而空/报错时补必要 mock：集中在独立目录，通过接口拦截、适配层、独立入口或单独启动配置显式启用；不改业务逻辑、不散落生产配置。保证首页列表/卡片/概览有示例数据；不要求全交互，不调生产写接口或复制凭据。',
+    '交付简要说明模拟能力和移除 mock 的步骤。',
   ];
   const finishPreviewRule = '完成启动验证后立即结束本轮：最终反馈“预览服务已启动”和预览地址即可；不要继续检查交互、复核资源、清理无关文件或补充建议。';
   const outputDirectory = runtimeRoot ? '运行目录' : '任务目录';
-  const outputRule = `编译成果物统一输出到${outputDirectory}根下的 ${COMPILED_OUTPUT_FILE}（入口文件不是 index.html 时也必须位于 preview-dist 内）。任务目录和运行目录中的 dist、build、output、.output 等目录只是普通文件，不是编译成果物位置，不要把成果物登记到这些目录。先根据构建配置（例如 vite.config.js 的 outDir、导出脚本或构建配置）确认实际产出目录：如果它不是${outputDirectory}根下的 preview-dist，必须通过修改构建配置、命令行参数或环境变量等方式，把输出重定向到${outputDirectory}根下的 preview-dist；产出目录层级很深时同样重定向到${outputDirectory}根的 preview-dist，不要使用嵌套的 preview-dist。`;
-  const declareOutputRule = `本次输出位置固定为 ${COMPILED_OUTPUT_FILE}。构建配置确认入口不是 index.html 时（例如 preview-dist/app.html），立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <preview-dist 内的实际入口HTML路径>，让「开发工具」面板显示实际输出位置。尽量在 begin-build 之前执行；begin-build 捕获输入后输出路径再变化时，必须重新执行 begin-build 捕获版本。`;
+  const outputRule = `编译成果物统一输出到${outputDirectory}根下的 ${COMPILED_OUTPUT_FILE}；入口不是 index.html 时也必须位于 preview-dist 内。dist、build、output、.output 等只是普通文件，不登记。按构建配置确认实际产出目录；若不是${outputDirectory}根下的 preview-dist，用配置、命令参数或环境变量重定向，不要嵌套 preview-dist。`;
+  const declareOutputRule = `本次输出位置固定为 ${COMPILED_OUTPUT_FILE}。入口不是 index.html 时（如 preview-dist/app.html）立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <preview-dist 内实际入口HTML路径>；尽量在 begin-build 前执行，begin-build 后输出变化须重新 begin-build。`;
   const outputContext = [
     outputRule,
-    `本次输出位置："${COMPILED_OUTPUT_FILE}"。`,
     declareOutputRule,
   ];
   // The panel withholds a failure while the agent Run is alive, so nobody
@@ -184,28 +183,21 @@ export function developerToolsPrompt(input: {
         ? '用户通过开发工具发起了「重新编译」，明确要求重新生成当前分支的离线 HTML 成果物并覆盖已有成果物。'
         : '用户通过开发工具发起了「编译成果物」，明确要求为当前分支生成可直接通过 file:// 打开的离线 HTML 成果物并登记。'),
       ...shared,
-      '本分支没有编译流水线：严禁执行任何编译、构建、打包或导出命令（vite build、npm/pnpm run build、tsc、生产打包、导出 HTML 等一律不要运行），也不要调用 use-build。共享规则中「只包含 dist/preview-dist/静态 HTML 等产出物的分支只能提供预览服务，不得编译」在本流程不适用：当前分支虽然不能编译，但能自启动本地服务，因此改为生成可离线访问的 HTML 成果物。共享规则里任务目录只接收产出物、命令只在运行目录执行、辅助文件只写入运行目录的要求继续有效。',
-      '适用范围自检：本流程只用于已关联 Git 分支、且该分支具备本地服务自启动能力的仓库。执行中发现当前分支已没有可启动的本地服务入口时立即停止并报告原因，不要生成或登记任何 preview-dist 成果物。',
+      '本分支没有编译流水线，因此严禁 vite build、npm/pnpm run build、tsc、生产打包、导出 HTML 和 use-build。本流程改为生成可离线访问的 HTML 成果物；执行中发现没有可启动的本地服务入口时立即停止并报告原因，不要登记任何 preview-dist 成果物。',
       goal,
-      '先分析页面来源，再在下面两条路径中只选一条执行。',
-      '路径一（存在静态模板）：public、views、static、templates、client 等目录或显式 HTML 入口中存在页面模板时，逐个模板生成离线 HTML，写入运行目录根下的 preview-dist/<页面名>.html，并完成接口 mock、路径修正和渲染正确性验证。这条路径不需要启动任何服务。',
-      `路径二（确实没有静态模板，页面靠服务运行时渲染）：先完成下面的功能串联和认证处理，再按 mock 策略准备数据，然后按页面结构执行 capture-offline-page 把托管预览服务渲染出的页面转换成离线 HTML。先用 ${shortCli} status 确认预览状态：预览服务已经启动时必须直接复用当前预览，不要写 preview.config.json，不要 prompt-preview/start/restart/stop，也不要为编译另起或替换预览服务。只有确认没有可用预览服务且路径二仍需要运行时页面时，才按下面的「编译内嵌启动预览服务」检测并启动；不要先让 capture-offline-page 盲目自动启动。`,
-      '功能串联（两条路径通用）：不要只产出一个页面就结束。先分析服务端路由定义（Express Router、路由注册文件、模板引擎 views/pages 目录）和前端路由表（React Router、Vue Router 配置），识别主要功能模块（首页、列表、详情、设置等），有登录页时也要包含。按页面结构选择产出方式：URL 路由的（每个模块是独立路由）就逐页执行 capture-offline-page，每个页面输出到 preview-dist/<页面名>.html（/ → index.html，/login → login.html，/dashboard → dashboard.html）；单页面内部切换视图的就捕获主要视图所在的入口路由，让一个离线 HTML 包含该页面的完整渲染结果。无论哪种方式，评审者打开成果物应该能看到多个功能模块的真实内容；有登录的服务还要能看到登录页。',
-      '登录模拟与业务页面获取（路径二，服务有登录/认证时必做）：登录页也是产出物的一部分，正常捕获 login.html 即可。登录页的账号、密码、验证码等输入框要预填 mock 要求的固定输入值；这些值可从仓库的 mock/dev 配置、fixtures、种子数据或测试脚本中查找。没有约定值时也预填任意非空值。预填必须写入表单控件的 value/defaultValue 或捕获前的 DOM 初始状态，不能只放在请求脚本或运行时变量里。登录用 mock 模拟绕过：优先用工程自带的 mock auth、开发/测试开关或环境变量（如 NODE_ENV=development、SKIP_AUTH、ALLOW_AUTH_BYPASS 等）让服务直接放行；没有现成开关时写临时 mock 中间件或启动脚本自动注入有效 session/token，使服务认为所有请求已登录。禁止把真实凭据或测试凭据写入 preview.config.json 或任何会被提交的文件。捕获业务页面时确认显示的是已登录后的真实内容而不是被重定向到登录页；如果仍然跳转到登录页，说明 mock 登录未生效，必须修复后重新捕获。完全无法绕过时如实报告原因，只产出能正常渲染的页面，不要产出空白或错误页的假成果物。',
-      `编译内嵌启动预览服务（仅路径二且确认无可用预览时执行）：本编译提示词已整合并授权「启动预览服务」的完整规范，不要在对话记录里另发一条预览提示词。先按预览入口规则只读检测仓库，候选为静态产物/纯静态目录时使用 daemon 内置静态服务；服务型工程确认唯一的可运行入口后安装缺失依赖，把可复用启动配置写入 ${JSON.stringify(serviceConfigPath)}，再执行 ${shortCli} prompt-preview 托管启动。不要使用 start --config-file、Shell 后台命令或脱离托管的方式；启动后用返回状态、${shortCli} status 或入口 URL 验证服务可用。capture-offline-page 只能作为兜底触发自动启动，同样使用 daemon 托管预览并登记在开发工具面板；无论是主动「启动预览服务」，还是编译流程自动启动，都必须通过这个面板状态体现，不要创建旁路服务。`,
+      '先分析服务端路由和前端路由，识别首页、列表、详情、设置和登录页等主要功能模块。URL 路由逐页产出到 preview-dist/<页面名>.html；SPA 捕获主要视图所在入口路由。评审者必须能看到多个功能模块的真实内容，有登录的服务还要包含登录页。',
+      '路径一（存在静态模板）：public、views、static、templates、client 或显式 HTML 入口可用时，逐个模板生成离线 HTML，不需要启动服务。',
+      `路径二（没有静态模板且页面靠服务渲染）：先用 ${shortCli} status 确认预览状态；已有托管预览必须直接复用，不要停止、重启或另起服务。确实没有可用预览时，按预览入口规则只读选择入口，把可复用启动配置写入 ${JSON.stringify(serviceConfigPath)}，执行 ${shortCli} prompt-preview 托管启动；多个非静态候选先让用户确认。再按路由用 capture-offline-page 把托管预览渲染页转换成离线 HTML，不要先让 capture-offline-page 盲目自动启动，也不要创建旁路服务。`,
       previewEntryRule,
       previewEntryConfirmRule,
-      '本流程有两类本地服务，必须严格区分：① 托管预览服务——由「启动预览服务」、编译内嵌预览启动或 capture-offline-page 兜底自动启动，由平台托管并登记在开发工具面板；路径二的离线页面只从它渲染出的页面转换而来。② 临时取数服务——只在本轮子进程里临时启动、只为拿到本地接口真实响应作为 mock 数据的独立服务；它与托管预览服务完全隔离，用完即关。',
-      '临时取数服务的隔离规则：不写 preview.config.json，不调用 prompt-preview、start、restart、stop 或 attach-preview，不复用托管预览服务的端口和地址，不登记为预览结果，不得停止、重启或替换托管预览服务。优先用一条前台命令完成「启动本地服务 → 请求需要的本地接口 → 把响应写成 mock 数据文件 → 进程自行退出」；确需后台启动时使用独立端口，并在本轮取完数据后结束该进程，不得留下残留进程。',
-      'mock 数据按以下顺序准备：① 先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置，已有能力满足离线页面时不要另外模拟。② 仍然缺数据且仓库自带本地接口时，优先用临时取数服务拿到本地接口的真实响应作为 mock 数据，不要凭空编造与接口结构不一致的假数据。③ 临时取数服务无法启动、接口不可用或拿不到数据时，才手写最小、可剥离的 mock 数据兜底。',
-      '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层或单独的启动/导出配置显式启用；不改写原有业务逻辑，不把模拟数据和条件分支散落到业务组件，不覆盖生产配置。落盘保存的 mock 数据必须脱敏，不得保留凭据、token、cookie、密码等敏感信息，也不得调用生产写接口。',
-      '路径一的产物必须自带数据：把 mock 数据直接写进最终 HTML（内联为页面可直接读取的静态数据，或在生成时渲染进 DOM），最终 HTML 不得依赖正在运行的服务、接口或预览地址。资源引用必须是 file:// 可用的相对路径（./assets/...）或 data: 内联；不得保留 /assets/...、/hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径，优先修路径而不是用内联掩盖。脚本使用浏览器可直接执行的 classic script，不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源；多页面导航使用兼容 file:// 的 hash 路由。',
-      '路径二的产物是渲染快照：capture-offline-page 会移除脚本、把 CSS/图片/字体等资源内联进页面，并让链接和表单不再跳转，页面因此没有交互能力。这是预期结果，不要为了恢复交互去改写快照、重新注入脚本或另起服务。返回的 capture.skipped 列出没能内联的资源：先修复这些资源（补齐路径、鉴权或让服务返回它们）后重新捕获，确认无法修复时如实说明。',
-      `输出位置固定为 ${JSON.stringify(outputFile)}，即运行目录根下的 preview-dist；build-complete 会把运行目录的 preview-dist 同步到任务目录。入口不是 ${COMPILED_OUTPUT_FILE} 时，先执行 ${shortCli} set-build-output --build-id ${buildId} --file ${JSON.stringify(outputFile)}，让面板显示实际输出位置。dist、build、output、.output 等目录只是普通文件，不要把成果物登记到这些目录，也不要使用嵌套的 preview-dist。`,
-      `执行顺序（保证成果物与当前源码版本一致）：① 分析页面来源，识别主要功能模块，路径二先确定要捕获的路由（URL 路由的逐页列出，SPA 的确定入口路由）和认证绕过准备 → ② 完成 mock 数据、临时取数服务（用完即关）和必要的认证准备；已有预览服务直接确认其可用，不要替换或重启；确实没有预览服务时才准备启动配置并让托管预览服务稳定运行 → ③ 执行 ${shortCli} begin-build --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <运行目录内实际存在、代表本次来源的入口文件相对路径：静态模板入口或服务入口脚本> 捕获输入 → ④ 逐页生成（路径一）或逐页捕获（路径二）离线页面到 preview-dist → ⑤ 逐页用 file:// 验证，确认每个功能模块都能看到真实内容、没有空白页或错误页 → ⑥ 登记。begin-build 之后不要再改动运行目录里的其他文件（写入运行目录的 preview-dist 除外）；需要改 mock、配置或模板时重新执行 begin-build。`,
-      `需要执行命令（渲染模板、拉取接口数据、生成离线 HTML）时，在运行目录内的实际工程目录执行 ${shortCli} run-logged --build-id ${buildId} --json -- <可执行文件> [参数...]，由平台托管进程并保留 stdout/stderr；同一时间只能有一条这样的命令，临时取数服务必须是一条能自行退出的前台命令。`,
+      '只区分两类本地服务：托管预览服务登记在面板并供捕获；临时取数服务只为本轮拿本地接口响应，不写 preview.config.json、不调用预览控制命令、不复用托管端口、不登记为预览结果，优先一条前台命令完成取数并自行退出。若临时后台启动，使用独立端口，取完立即结束，不留残留进程。',
+      'mock 数据按顺序准备：先复用工程已有 mock/演示/离线配置；缺数据且仓库自带本地接口时，优先用临时取数服务保存真实响应；仍不可用才手写最小、可剥离的 mock。新增 mock 集中在独立目录或适配层显式启用，不改业务逻辑，不散落生产配置，落盘数据脱敏，不调用生产写接口。',
+      '登录页也是产出物。登录输入框预填 mock 要求的固定值，没有约定值时预填任意非空值；优先用工程 mock auth、开发开关或环境变量绕过认证，必要时用临时 mock 中间件注入有效 session/token，不把真实/测试凭据写入提交文件。捕获后确认是已登录内容；仍跳转登录页就修复重捕，完全无法绕过时如实报告，不要产出空白或错误页。',
+      '路径一产物必须自带数据，不依赖运行服务。资源引用用 ./assets/... 或 data:，不得保留 /assets/...、/hido/assets/... 等依赖 HTTP 上下文的绝对路径；脚本用 classic script，不用 type=module、import() 或远程 CDN；多页面导航用兼容 file:// 的 hash 路由。',
+      '路径二产物是渲染快照：capture-offline-page 会内联资源、移除脚本并禁跳转，这是预期。skipped 列出的资源先补齐或让服务返回后重新捕获，不能修复时如实说明。',
+      `输出固定为 ${JSON.stringify(outputFile)}；入口不是 ${COMPILED_OUTPUT_FILE} 时先用 ${shortCli} set-build-output --build-id ${buildId} --file ${JSON.stringify(outputFile)} 登记实际入口。dist/build/output 等不是成果物位置，不要嵌套 preview-dist。`,
+      `准备完成后执行 ${shortCli} begin-build --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <运行目录内实际源码或服务入口>；逐页生成/捕获后逐页以 file:// 验证，再执行 ${shortCli} build-complete --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <与 begin-build 相同的源码入口>。本流程没有构建命令，build-complete 不要传 --recipe-file；失败执行 build-failed。`,
       validate,
-      `验证通过后执行 ${shortCli} build-complete --build-id ${buildId} --file ${JSON.stringify(outputFile)} --source-file <与 begin-build 相同的源码入口>；失败时执行 ${shortCli} build-failed --build-id ${buildId} --error <失败步骤及原因>。本流程没有构建命令，build-complete 不要传 --recipe-file。`,
       endAfterRegistration,
     ].join('\n\n');
   }
@@ -235,7 +227,7 @@ export function developerToolsPrompt(input: {
         : recompileGoal,
       '重新编译允许覆盖已有输出、清理构建中间产物；保留源码和配置。任务目录是代码状态的唯一权威；最终任务代码状态确定后，平台会及时把最新代码自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突；直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
-      '以不改业务源码为原则，沿用现有 mock；真实接口不可用或拿不到数据时，用现有或可剥离的 mock 数据兜底，确保页面能通过 file:// 打开并完成验证。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径；优先保留或改为 ./assets/... 相对路径引用，资源加载失败时先修复路径、base 和导出配置，不要用内联掩盖；只有确认相对引用确实无法修复时才用单文件打包或 data: 内联兜底。确实需要新增能力时，仅新增独立 mock/导出配置（如 Vite 导出配置）并在导出构建中启用；新增辅助文件必须放在任务专属运行目录内，不要写入任务目录。',
+      '以不改业务源码为原则，沿用现有 mock；真实接口不可用或拿不到数据时，用现有或可剥离的 mock 数据兜底，让产物满足平台静态检查。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径；优先保留或改为 ./assets/... 相对引用，资源加载失败时先修复路径、base 和导出配置，不要内联掩盖；只有确认相对引用确实无法修复时才单文件/data: 兜底。确实需要新增能力时，仅新增独立 mock/导出配置（如 Vite 导出配置）并在导出构建中启用；新增辅助文件必须放在任务专属运行目录内，不要写入任务目录。',
       ...outputContext,
       `准备完成后先执行 begin-build --build-id ${input.buildId} ${fileArgs} 捕获输入，再执行编译命令和验证命令。工作目录或导出位置有变化时使用当前实际路径。`,
       validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`,
@@ -249,15 +241,10 @@ export function developerToolsPrompt(input: {
       preferBuiltInPreview, previewOnlyRule, ...shared,
       previewEntryRule,
       previewEntryConfirmRule,
-      '启动工程预览。决策顺序：工程自带开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro）优先使用并保留热更新；纯静态目录或已有构建产物使用 daemon 内置静态服务；已有外部服务只验证后接入。不要为了预览额外引入打包器或开发服务器。',
-      runtimeRoot
-        ? `先确认当前关联的仓库分支只是普通静态仓库或静态产出物仓库；只有这个确认成立，才使用 daemon 内置静态服务。确认成立且关联仓库时，把一次性静态 JSON ${staticServeConfig} 作为 preview.config.json 写入运行目录根。cwd 相对于任务专属运行目录，必须指向运行目录内的实际工程目录；不得以任务目录或稀疏 .worktree 作为服务根。`
-        : `先确认当前工程只是普通静态目录或静态产出物；只有这个确认成立，才使用 daemon 内置静态服务。确认成立时，把一次性静态 JSON ${staticServeConfig} 作为 preview.config.json 写入当前任务目录。cwd 相对于当前任务目录，必须指向包含入口 HTML 的实际工程目录。`,
+      `启动工程预览：工程自带开发服务（Vite、Angular CLI、Next.js、Nuxt、SvelteKit、Astro）优先且保留热更新；已有外部服务只验证后接入；只有纯静态目录/产物才用 daemon 内置静态服务。静态时把 ${staticServeConfig} 写入 ${JSON.stringify(previewConfigPath)}，cwd 改为${runtimeRoot ? '运行' : '任务'}目录内实际工程目录；入口在子目录就填该目录，不暴露 .env/.git。path 填返回 200 的入口路由，需要 history 回退才加 "spa":true。静态预览没有独立进程。`,
       `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${shortCli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
-      '安装缺失的必要依赖并准备 mock 模式；纯静态预览不需要安装依赖。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
-      `工程化前端、需要开发服务、依赖安装或 mock 编排时，才将可复用的启动配置写入 ${JSON.stringify(previewConfigPath)}${runtimeRoot ? '（运行目录根；不要写入任务目录）' : ''}。开发服务示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。`,
-      `静态预览使用 daemon 内置静态服务，服务根指向${runtimeRoot ? '运行目录' : '当前任务目录'}内的实际工程目录：入口 HTML 在根目录时 cwd 填 "."；入口在子目录（如 dist 或 apps/web）时填该子目录，不要把整个仓库根目录暴露出去，避免 .env、.git 或其他任务文件被下载。path 填写返回 200 的入口路由（通常是 "/"）。仅在确实需要 history 路由回退时加 "spa":true，它会用 index.html 掩盖资源缺失。静态预览没有独立的静态服务器进程，由 daemon 直接提供文件服务。`,
-      `preview.config.json 准备好后执行 ${shortCli} prompt-preview，由平台分配端口并托管启动；prompt-preview 返回说明而非预览状态时，说明配置未被识别或没有配置。不要用 start --config-file 或其他 shell 命令启动预览。启动、停止和重启都作用于当前预览；静态预览由 daemon 内置静态服务提供，没有独立进程。同一会话同一时间只托管一个预览：运行中再次 prompt-preview 会复用现有服务，更换配置先 stop 再写配置。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${shortCli} status。启动失败时修复报错后重启。`,
+      `安装缺失依赖并准备 mock 模式；纯静态不需要安装。不要自行后台启动或使用 nohup/start 等脱离托管方式；mock 服务也需常驻时，用一个前台入口统一启动、监督并清理子进程。工程化前端、需要开发服务、依赖安装或 mock 编排时，才把可复用启动配置写入 ${JSON.stringify(previewConfigPath)}${runtimeRoot ? '（运行目录根；不要写入任务目录）' : ''}。示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}；cwd 是实际工程相对目录，args 必须含 {port}，自定义服务用真正可执行文件和分开参数。`,
+      `preview.config.json 准备好后执行 ${shortCli} prompt-preview，由平台分配端口并托管启动；prompt-preview 返回说明而非预览状态时，说明配置未被识别或没有配置。不要用 start --config-file 或其他 shell 命令启动预览。启动、停止和重启都作用于当前预览；静态预览由 daemon 内置静态服务提供，没有独立进程。同一会话同一时间只托管一个预览：运行中再次 prompt-preview 会复用现有服务，更换配置先 stop 再写配置。用返回的状态、representativePage 和 URL 验证服务可达；状态或页面显示异常时，打开浏览器或查看日志诊断并修复。不要为正常预览额外截图或做业务交互验证。启动失败时修复报错后重启。`,
       '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
       ...previewMockRules,
       finishPreviewRule,
@@ -270,9 +257,9 @@ export function developerToolsPrompt(input: {
       ? `目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，并把输出重定向到运行目录根下的 preview-dist，再通过 build-complete 把该目录发布到任务目录的 preview-dist。任务目录只接收编译产出物，不保留运行目录的整套工程源码；任务目录是代码状态的唯一权威，平台会在最终任务代码状态确定后及时把最新代码同步到运行目录。`
       : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，保留源代码。',
     ...outputContext,
-    runtimeRoot ? '在运行目录根下生成或核对本次 preview-dist 产物，不能用任务目录旧文件代替本次输出。' : `先检查任务目录 preview-dist 中已有的编译成果物。确认最终 HTML 在 file:// 下正确渲染，且资源路径、页面初始化、数据和接口展示都没有问题时，直接沿用该产出物，不需要做路径改写、内联或新增导出配置。dist、build、output 等目录只是普通文件，不能直接登记为成果物；没有可用的 preview-dist 成果物时必须重新编译并输出到 preview-dist。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。出现空白页、布局异常、缺失资源或数据/接口展示问题时，先定位并修复对应原因，再做验证。`,
-    '普通 vite build 的 ES module/chunk 目录不足以满足此要求。先用独立导出构建配置保证最终 HTML 可通过 file:// 打开，并优先保留工程已有的资源拆分形态：JS、CSS、字体和图片输出为独立 assets 文件，使用 ./assets/... 相对路径引用。file:// 下的资源加载错误优先按路径、base、CORS 和路由问题修复，不要用内联掩盖；只有确认相对引用确实无法修复，或成果物必须随单个 HTML 携带时，才用单文件打包/data: 内联兜底。脚本使用浏览器可直接执行的 classic script（必要时 IIFE），本地经典脚本可用相对路径引用；不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
-    '以不改业务源码为原则，先复用工程已有的离线 mock 数据和交互能力；真实接口不可用或拿不到数据时，用已有或可剥离的 mock 数据兜底，确保最终页面能通过 file:// 打开并完成验证。确实缺少必要能力时，可新增独立导出入口/适配层、mock 配置或 Vite 导出配置，并只在导出构建中启用；新增辅助文件必须放在任务专属运行目录内，不要写入任务目录。不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失原有交互。',
+    runtimeRoot ? '在运行目录根下生成或核对本次 preview-dist，不能用任务目录旧文件代替。' : '先检查任务目录 preview-dist 已有产物；来源版本匹配且 file:// 打开确认内容、初始化、数据和接口展示正常时直接沿用。dist/build/output 只是普通文件；没有可用或可靠版本信息时重新编译并输出到 preview-dist。发现问题先定位修复，再重验登记。',
+    '普通 vite build 的 ES module/chunk 目录不足以满足此要求。用独立导出构建配置保证最终 HTML 可 file:// 打开；优先保留工程已有资源拆分，JS/CSS/字体/图片用 ./assets/... 相对引用。资源加载失败先修路径、base、CORS 和路由，不要内联掩盖；相对引用确认修不了或必须单文件时才单文件/data: 兜底。脚本用浏览器可直接执行的 classic script（必要时 IIFE），本地经典脚本可相对引用；不用 type=module、import()、远程 CDN 或需 HTTP 的资源，不得保留 /assets/... 或 /hido/assets/... 绝对路径。多页面用 hash/内存路由，避免 history 服务端回退。',
+    `以不改业务源码为原则，复用已有离线 mock/交互；真实接口不可用或拿不到数据时，用可剥离 mock 兜底，满足 file:// 渲染验证和静态检查。缺能力时新增独立导出入口/适配层、mock 配置或 Vite 导出配置，且只在导出构建启用；辅助文件放${runtimeRoot ? '任务专属运行目录' : '任务目录'}内。不改造业务组件/生产逻辑；导出页不依赖运行中的预览或 mock 服务，不要只保存 DOM 截图或丢失交互。`,
     ...mockRules,
     validate,
     buildRunLoggedRule,

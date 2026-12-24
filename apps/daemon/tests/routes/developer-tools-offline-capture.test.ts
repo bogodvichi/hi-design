@@ -189,7 +189,7 @@ it('rejects output outside preview-dist, non-HTML files, and routes that leave t
   } finally { await harness.stop(); }
 });
 
-it('checks the current Run output before replacing a previous delivery', async () => {
+it('requires opening the current Run output before completing a build', async () => {
   const { root, runtime, token, otherToken, browser, post, stop } = await startHarness({ linked: true, service: true });
   try {
     const file = 'preview-dist/orders.html';
@@ -208,10 +208,10 @@ it('checks the current Run output before replacing a previous delivery', async (
     const complete = () => post({ action: 'build-complete', ...input }, token);
     expect((await post({ action: 'begin-build', ...input }, otherToken)).status).toBe(400);
     expect((await open(otherToken)).status).toBe(400);
-    expect((await open(token, 'preview-dist/other.html')).status).toBe(400);
-    expect((await open(token, 'preview-dist/../index.html')).status).toBe(400);
     expect(browser).not.toHaveBeenCalled();
     expect((await complete()).status).toBe(400);
+    expect((await open(token, 'preview-dist/other.html')).status).toBe(400);
+    expect((await open(token, 'preview-dist/../index.html')).status).toBe(400);
     expect((await open(token)).status).toBe(200);
     expect(browser).toHaveBeenCalledWith('run', runtime, expect.anything(), undefined);
     await writeFile(path.join(runtime, 'preview-dist/app.js'), 'changed');
@@ -221,7 +221,6 @@ it('checks the current Run output before replacing a previous delivery', async (
     const response = await complete();
     expect(response.status, await response.text()).toBe(200);
     expect(await readFile(path.join(root, file), 'utf8')).toBe(updated);
-    expect((await open(token)).status).toBe(400);
     expect((await post({ action: 'begin-build', ...input }, token)).status).toBe(400);
   } finally { await stop(); }
 });

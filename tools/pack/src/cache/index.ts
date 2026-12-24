@@ -86,6 +86,8 @@ function hashText(value: string): string {
 
 const TRANSIENT_RENAME_ERROR_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
 const RENAME_RETRY_DELAYS_MS = [100, 250];
+const TRANSIENT_COPY_ERROR_CODES = new Set(["EACCES", "EBUSY", "EPERM", "UNKNOWN"]);
+const COPY_RETRY_DELAYS_MS = [500, 1000, 2000];
 
 export async function renameWithRetry(
   sourcePath: string,
@@ -118,12 +120,39 @@ export async function renameWithRetry(
   // opens the freshly built tree. Preserve the expensive build by copying it
   // into place after the bounded rename retries are exhausted.
   await rm(targetPath, { force: true, recursive: true });
-  await cp(sourcePath, targetPath, { recursive: true, errorOnExist: true, force: false });
+  await copyWithRetry(sourcePath, targetPath, {
+    copy: (from, to) => cp(from, to, { recursive: true, errorOnExist: true, force: false }),
+  });
   await rm(sourcePath, { force: true, recursive: true });
 }
 
 function defaultSleep(delayMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+export async function copyWithRetry(
+  sourcePath: string,
+  targetPath: string,
+  options: {
+    copy?: (from: string, to: string) => Promise<void>;
+    sleep?: (delayMs: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const copy = options.copy ?? ((from, to) => cp(from, to, { recursive: true }));
+  const sleep = options.sleep ?? defaultSleep;
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await copy(sourcePath, targetPath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!TRANSIENT_COPY_ERROR_CODES.has(code ?? "") || attempt >= COPY_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      await sleep(COPY_RETRY_DELAYS_MS[attempt]);
+    }
+  }
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -239,7 +268,7 @@ export class ToolPackCache {
       const sourcePath = join(sourceEntryPath, target.from);
       await rm(target.to, { force: true, recursive: true });
       await mkdir(dirname(target.to), { recursive: true });
-      await cp(sourcePath, target.to, { recursive: true });
+      await copyWithRetry(sourcePath, target.to);
       if (options.markerKeyHash != null) {
         const markerPath = join(this.root, "materialized", hashText(target.to), "marker.json");
         await mkdir(dirname(markerPath), { recursive: true });
@@ -434,7 +463,7 @@ export class ToolPackCache {
       const sourcePath = join(entryPath, target.from);
       await rm(target.to, { force: true, recursive: true });
       await mkdir(dirname(target.to), { recursive: true });
-      await cp(sourcePath, target.to, { recursive: true });
+      await copyWithRetry(sourcePath, target.to);
       await mkdir(dirname(markerPath), { recursive: true });
       await writeFile(markerPath, `${JSON.stringify({
         from: normalizedFrom,
