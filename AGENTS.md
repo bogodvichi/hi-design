@@ -128,7 +128,28 @@ Agent workflow:
 4. Only after confirmation, run the matching `run` command with the confirmed version and `--ref dev --workflow-ref dev --yes`. The dispatcher requires `--version` whenever `--yes` is used; interactive TTY confirmation is the fallback for a human running the command directly.
 5. By default, watch the run and wait for release assets. Use `--no-watch` only when the user explicitly asks to dispatch without waiting.
 
-The dispatcher requires the ignored project-root `.config.json` and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; it does not fall back to another default config. Keep the existing release config shape, including `repo` and `token`, inside `.config.json`; never log or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch only a ref that exists remotely; for releases, use the dev SHA preflight above before dispatching.
+6. After the watched run succeeds and release assets are available, run the two-stage completion flow from this local machine. Do not send notifications from GitHub-hosted runners because they cannot reach Hiklink. For stage 1, render and send `1/2` to every recipient configured in `.config.json` `nofityUsers` with the GitHub release tag URL:
+
+```bash
+node --experimental-strip-types scripts/notify-release-hiklink.ts --step 1 --channel <channel> --version <confirmed-version> --dry-run
+node --experimental-strip-types scripts/notify-release-hiklink.ts --step 1 --channel <channel> --version <confirmed-version>
+```
+
+Then execute stage 2 with the configured server desktop shortcut. Render the command before running it, but execute it only after stage 1 has completed successfully:
+
+```bash
+node --experimental-strip-types scripts/run-hidesign-server-shortcut.ts --channel <channel> --version <confirmed-version> --shortcut "发布hidesign最新版本专用启动程序-no-metadata" --dry-run
+node --experimental-strip-types scripts/run-hidesign-server-shortcut.ts --channel <channel> --version <confirmed-version> --shortcut "发布hidesign最新版本专用启动程序-no-metadata"
+```
+
+The server script reads `serverIp`, `serverUser`, `serverPwd`, `downloadBase`, `repo`, `token`, and `serverDesktopShortcuts` from the ignored project-root `.config.json`; it executes the shortcut synchronously over SSH, then checks the release directory at `<downloadBase>/<channel>/versions/<tag>` against the GitHub Release assets by file name, byte size, and SHA256. GitHub's automatically generated `<tag>.zip`, `<tag>.tar.gz`, and `<version>.zip` / `<version>.tar.gz` source archives are intentionally not checked. If a transient SSH, download, copy, or asset-verification error occurs, rerun the server script as necessary; stop for a persistent shortcut/config error. Do not send `2/2` until the server run and asset verification both succeed. Then render and send `2/2` to every recipient configured in `.config.json` `nofityUsers` with the Pixso per-version download URL:
+
+```bash
+node --experimental-strip-types scripts/notify-release-hiklink.ts --step 2 --channel <channel> --version <confirmed-version> --dry-run
+node --experimental-strip-types scripts/notify-release-hiklink.ts --step 2 --channel <channel> --version <confirmed-version>
+```
+
+The notification scripts build the GitHub URL from `repo` and the Pixso URL from `urlBase`; pass `<confirmed-version>` without the leading `v`. The dispatcher requires the ignored project-root `.config.json` and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; it does not fall back to another default config. Keep the existing release config shape, including `repo` and `token`, inside `.config.json`; never log or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch only a ref that exists remotely; for releases, use the dev SHA preflight above before dispatching.
 
 ## Web conventions
 
