@@ -1,14 +1,12 @@
 .list {
   display: grid;
   gap: 8px;
-  /* Same box as the composer below it: full width, and the same centered
-     cap when the chat pane centers its column. `--chat-centered-content-width`
-     only exists in that layout, so an undefined value leaves max-width at
-     none. */
+  /* Match the visible input inside both the composer and its shell. */
   box-sizing: border-box;
   width: 100%;
   max-width: none;
   max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
+  padding-inline: calc(var(--project-composer-inset) + var(--project-composer-shell-inset));
   margin: 0 auto 8px;
 }
 

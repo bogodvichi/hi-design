@@ -85,6 +85,17 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   });
   expect(todoSnapshot.ok(), await todoSnapshot.text()).toBeTruthy();
 
+  const projectId = currentProjectId(page);
+  await page.route(`**/api/projects/${projectId}/linked-dir-access-requests`, (route) => route.fulfill({
+    json: {
+      requests: [{
+        requestId: 'resize-access', projectId, source: 'agent', status: 'pending',
+        dir: '/workspace/assets', canonicalDir: '/workspace/assets', reason: null,
+        requestedAt: Date.now(), expiresAt: Date.now() + 60_000,
+      }],
+    },
+  }));
+
   await page.evaluate((key) => {
     window.localStorage.removeItem(key);
   }, CHAT_PANEL_WIDTH_STORAGE_KEY);
@@ -122,6 +133,8 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
     return { top, bottom, height };
   });
   const verticalBounds = await readVerticalBounds();
+  const approval = page.getByTestId('linked-dir-access-request');
+  await expectAlignedWithComposer(approval);
   await page.getByTestId('design-files-toggle').click();
   await expect(page.getByTestId('file-workspace')).toBeHidden();
   await expect(page.getByRole('button', { name: /Expand design files|展开设计文件/ })).toBeVisible();
@@ -129,17 +142,8 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   await expect(page.locator('.chat-composer-fixed-layer')).toBeVisible();
   expect(await readVerticalBounds()).toEqual(verticalBounds);
   const todoHeader = page.locator('.chat-pinned-todo .op-todo-head');
-  await expect(todoHeader).toBeVisible();
-  await expect.poll(() => todoHeader.evaluate((element) => {
-    const input = element.ownerDocument.querySelector('.chat-composer-fixed-layer .composer-input-wrap');
-    if (!input) return Number.POSITIVE_INFINITY;
-    const todoBounds = element.getBoundingClientRect();
-    const inputBounds = input.getBoundingClientRect();
-    return Math.max(
-      Math.abs(todoBounds.left - inputBounds.left),
-      Math.abs(todoBounds.right - inputBounds.right),
-    );
-  }), { message: 'pinned todo header should align with both composer edges' }).toBeLessThanOrEqual(1);
+  await expectAlignedWithComposer(todoHeader);
+  await expectAlignedWithComposer(approval);
   await page.getByTestId('design-files-toggle').click();
   await expect(page.getByTestId('file-workspace')).toBeVisible();
   expect(await readChatPanelWidth(handle)).toBe(resizedWidth);
@@ -194,6 +198,20 @@ test('[P0] @critical project chat Enter sends while Shift+Enter inserts a newlin
     'true',
   );
 });
+
+async function expectAlignedWithComposer(target: Locator) {
+  await expect(target).toBeVisible();
+  await expect.poll(() => target.evaluate((element) => {
+    const input = element.ownerDocument.querySelector('.chat-composer-fixed-layer .composer-input-wrap');
+    if (!input) return Number.POSITIVE_INFINITY;
+    const bounds = element.getBoundingClientRect();
+    const inputBounds = input.getBoundingClientRect();
+    return Math.max(
+      Math.abs(bounds.left - inputBounds.left),
+      Math.abs(bounds.right - inputBounds.right),
+    );
+  }), { message: `${target} should align with both composer edges` }).toBeLessThanOrEqual(1);
+}
 
 async function createProject(
   page: Page,
