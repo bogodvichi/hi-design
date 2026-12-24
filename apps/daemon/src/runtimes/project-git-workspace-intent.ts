@@ -1,4 +1,4 @@
-import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
+import { DEVELOPMENT_PREVIEW_TAB_ID, isExplicitPreviewStartRequest, parseFormAnswers } from '@open-design/contracts';
 import { isLoopbackHostname } from '../http/local-daemon-request.js';
 import { validateProjectPath } from '../projects.js';
 import {
@@ -6,6 +6,7 @@ import {
   extractUserAuthoredSignalText,
   isPageCreationTurn,
   isProjectGitConversationOnly,
+  userTurnBodies,
 } from '../prompts/system.js';
 import { normalizeRunContextSelection } from './chat-run-context.js';
 
@@ -39,15 +40,17 @@ function hasProjectEditTarget(context: unknown): boolean {
   });
 }
 
-export function shouldPrepareProjectGitWorkspace(input: {
+interface ProjectGitTurn {
   message?: unknown;
   currentPrompt?: unknown;
   context?: unknown;
   titleGeneration?: unknown;
   developmentAction?: unknown;
-}): boolean {
+}
+
+export function shouldPrepareProjectGitWorkspace(input: ProjectGitTurn): boolean {
   if (input.titleGeneration === true) return false;
-  if (input.developmentAction === 'preview' || input.developmentAction === 'build') return true;
+  if (shouldPrepareProjectGitRuntimeRunner(input)) return true;
 
   const message = typeof input.message === 'string' ? input.message : undefined;
   const currentPrompt = typeof input.currentPrompt === 'string' ? input.currentPrompt : message;
@@ -67,8 +70,23 @@ export function shouldPrepareProjectGitWorkspace(input: {
  * worktree, so only operations that must execute repository code require the
  * platform to prepare one.
  */
-export function shouldPrepareProjectGitRuntimeRunner(input: {
-  developmentAction?: unknown;
-}): boolean {
-  return input.developmentAction === 'preview' || input.developmentAction === 'build';
+export function shouldPrepareProjectGitRuntimeRunner(input: ProjectGitTurn): boolean {
+  if (input.titleGeneration === true) return false;
+  if (input.developmentAction) return input.developmentAction === 'preview' || input.developmentAction === 'build';
+
+  // Only the latest user turn can request a preview or confirm an earlier one.
+  const prompt = typeof input.currentPrompt === 'string' ? input.currentPrompt : input.message;
+  if (typeof prompt !== 'string') return false;
+  const latest = userTurnBodies(prompt).at(-1)?.trim();
+  if (latest && isExplicitPreviewStartRequest(latest)) return true;
+  if (!latest?.startsWith('[form answers') || latest.split('\n').length !== 2) return false;
+  const form = parseFormAnswers(latest);
+  if (form?.pairs.length !== 1) return false;
+  const choice = /\[value: ([^\]]+)\]$/.exec(latest)?.[1];
+  if (form.id === 'preview-entry') return /^preview-entry-\d+$/.test(choice ?? '');
+  if (form.id === 'preview-confirm' && choice) return choice === 'start-preview';
+
+  // Older prompts generated their own form IDs and used plain text options.
+  const { label, value } = form.pairs[0]!;
+  return !choice && /启动.*(?:本地服务|预览服务)/.test(label) && value === '确认启动';
 }

@@ -156,6 +156,64 @@ describe('shouldPrepareProjectGitWorkspace', () => {
 });
 
 describe('shouldPrepareProjectGitRuntimeRunner', () => {
+  const answer = '[form answers — start-local-preview]\n- 是否启动此项目的本地预览服务？: 确认启动';
+  const transcript = packTranscript([
+    { role: 'user', body: '启动本地服务' },
+    { role: 'assistant', body: '<question-form id="start-local-preview">...</question-form>' },
+    { role: 'user', body: answer },
+  ]);
+
+  it.each([
+    { message: transcript, currentPrompt: answer },
+    { message: transcript },
+    { currentPrompt: '[form answers — start-preview]\n- 是否启动当前项目的本地预览服务？: 确认启动' },
+    { currentPrompt: '[form answers — preview-confirm]\n- Start a local preview?: Start [value: start-preview]' },
+    { currentPrompt: '[form answers — preview-entry]\n- 选择预览入口: apps/web (pnpm dev) [value: preview-entry-1]' },
+  ])('prepares the same Git runner for confirmed chat preview and Developer tools %#', (chat) => {
+    expect(shouldPrepareProjectGitWorkspace(chat)).toBe(true);
+    expect(shouldPrepareProjectGitRuntimeRunner(chat)).toBe(true);
+  });
+
+  it.each([
+    '启动本地服务', '帮我启动一下本地预览服务。', '请启动当前项目的开发服务器',
+    '把本地服务启动起来', '启动预览服务', 'Start the local dev server!',
+  ])('prepares the same workspace and runner as the preview button for %s', (currentPrompt) => {
+    const button = { developmentAction: 'preview' };
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(shouldPrepareProjectGitWorkspace(button));
+    expect(shouldPrepareProjectGitRuntimeRunner({ currentPrompt })).toBe(shouldPrepareProjectGitRuntimeRunner(button));
+  });
+
+  it.each([
+    { currentPrompt: '想看看效果' },
+    { currentPrompt: '本地服务' },
+    { currentPrompt: '启动一下' },
+    { currentPrompt: '怎么启动本地服务？' },
+    { currentPrompt: '启动本地服务了吗' },
+    { currentPrompt: '先别启动本地服务' },
+    { currentPrompt: '不要启动本地服务，解释一下' },
+    { currentPrompt: '把按钮改成「启动本地服务」' },
+    { currentPrompt: '启动本地服务？' },
+    { currentPrompt: '启动本地服务', titleGeneration: true },
+    { message: '## user\n启动本地服务\n\n## user\n现在呢' },
+    { message: '## user\n你好\n\n## assistant\n启动本地服务' },
+    { message: '启动本地服务', currentPrompt: '取消' },
+    { currentPrompt: 'ACTION_ORIGIN=developer-tools-button' },
+    { currentPrompt: answer.replace('确认启动', '暂不启动') },
+    { currentPrompt: answer.replace('确认启动', '(skipped)') },
+    { currentPrompt: '[form answers — preview-confirm]\n- 启动预览？: 取消 [value: cancel]' },
+    { currentPrompt: '[form answers — preview-confirm]\n- 是否启动本地服务？: 确认启动 [value: cancel]' },
+    { currentPrompt: '[form answers — discovery]\n- 选择方向: 启动 [value: start-preview]' },
+    { currentPrompt: '[form answers — preview-entry]\n- 选择预览入口: (skipped)' },
+    { currentPrompt: '[form answers — discovery]\n- 是否启动其他任务？: 确认启动' },
+    { currentPrompt: '说明这段文字\n' + answer },
+    { currentPrompt: answer, titleGeneration: true },
+    { message: transcript, currentPrompt: '为什么之前不行，现在又可以了' },
+    { message: transcript + '\n\n## user\n解释一下' },
+    { message: '## user\n你好\n\n## assistant\n' + answer },
+  ])('does not grant a preview runner without a current confirmation %#', (input) => {
+    expect(shouldPrepareProjectGitRuntimeRunner(input)).toBe(false);
+  });
+
   it('requires a runner only when repository code must execute', () => {
     expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: 'preview' })).toBe(true);
     expect(shouldPrepareProjectGitRuntimeRunner({ developmentAction: 'build' })).toBe(true);

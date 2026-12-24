@@ -1,5 +1,5 @@
 import { notifyToast } from './toast-context';
-import { DeveloperToolsMenu } from './DeveloperToolsMenu';
+import { DeveloperToolsMenu, type PreviewCommand } from './DeveloperToolsMenu';
 import { userFacingError } from '../utils/userFacingError';
 import {
   startTransition,
@@ -9214,6 +9214,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
+  const previewCommandRef = useRef<PreviewCommand>(null);
   const latestComposerSendRef = useRef({ config, handleSend });
   latestComposerSendRef.current = { config, handleSend };
   const handleComposerSend = useCallback(
@@ -9224,6 +9225,17 @@ const coalescedCoverRefresh = useCoalescedCallback(
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
       if (byokOpenCodeDetecting && !meta?.queueOnly) return 'restore-draft';
+      // Only standalone submissions can be consumed by Developer tools. Keep
+      // queued turns, explicit context and the menu's own AI handoff intact.
+      if (!currentConversationActionDisabled && !meta?.queueOnly && !meta?.developmentAction
+        && !meta?.actionCard && !meta?.research && !meta?.skillIds?.length
+        && !meta?.appliedPluginSnapshot && !meta?.appliedPluginSnapshotId
+        && !attachments.length && !commentAttachments.length
+        && !meta?.context?.workspaceItems?.some(item => !workspaceContextItemEqual(item, activeWorkspaceContext))
+        && !Object.keys(meta?.context ?? {}).some(key => key !== 'currentFile' && key !== 'workspaceItems')) {
+        const preview = previewCommandRef.current?.(prompt);
+        if (preview) return preview;
+      }
       if (config.mode === 'daemon' && restoredAgents && waitForModelCheck && !meta?.queueOnly) {
         const checked = await waitForModelCheck();
         if (activeAuthorizationLifetimeRef.current !== projectAuthorizationKey
@@ -9244,7 +9256,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       }
       void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [activeConversationId, byokOpenCodeDetecting, config, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
+    [activeConversationId, activeWorkspaceContext, byokOpenCodeDetecting, config, currentConversationActionDisabled, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
   );
 
   const handleDevelopmentPrompt = useCallback(
@@ -11774,6 +11786,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               composerWorkingDirRowAccessory={
                 activeConversationId ? (
                   <DeveloperToolsMenu
+                    previewCommandRef={previewCommandRef}
                     key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                     taskId={project.id}
                     conversationId={activeConversationId}

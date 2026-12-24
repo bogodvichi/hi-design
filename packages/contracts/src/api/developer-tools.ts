@@ -57,6 +57,23 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
+
+/** Only standalone commands may bypass preview confirmation. Keep quoted,
+ * negative, conditional and explanatory messages in the conversation. */
+export function isExplicitPreviewStartRequest(text: string): boolean {
+  const request = text.trim().replace(/[。！!.]+$/, '').trim();
+  if (!request || /[\r\n]/.test(request)) return false;
+  if (/^(?:please +)?(?:start|launch|run) +(?:the +|a +)?(?:local(?: +(?:dev|development|preview))?|dev|development|preview) +server(?: +please)?$/i.test(request)) return true;
+
+  const command = request.replace(/\s/g, '')
+    .replace(/^(?:请|麻烦你?)?(?:帮我|给我)?(?:直接|现在)?/, '')
+    .replace(/(?:吧|一下)$/, '');
+  const target = /^(?:(?:这个|当前|本|此)项目的?)?(?:本地(?:开发|预览)?|开发|预览|本地dev)服务器?$/i;
+  const start = /^(?:启动|开启|运行|打开)(?:一下|下)?/;
+  if (start.test(command)) return target.test(command.replace(start, ''));
+  const object = /^(?:把|将)?(.+?)(?:启动|开启|运行|跑)起来$/.exec(command);
+  return !!object && target.test(object[1]!);
+}
 export type TaskBrowserTarget =
   | { kind: 'preview' }
   | { kind: 'file' | 'iframe'; file: string }

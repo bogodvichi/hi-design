@@ -772,6 +772,32 @@ process.stdin.on('end', () => {
     );
   });
 
+  it('grants the agent the task runner on a confirmed chat preview turn', async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const runner = gitContextRunnerPath(process.env.OD_DATA_DIR!, repositoryUrl, 'main', projectId);
+    const currentPrompt = '[form answers — preview-confirm]\n- 是否启动此项目的本地预览服务？: 确认启动 [value: start-preview]';
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+  const allowed = config.permission?.external_directory ?? {};
+  const granted = allowed[${JSON.stringify(runner)}] === 'allow'
+    && allowed[${JSON.stringify(`${runner}${sep}**`)}] === 'allow'
+    && !allowed[${JSON.stringify(dirname(runner))}];
+  console.log(JSON.stringify({ type: 'step_start' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: granted ? 'preview-runner-granted' : 'unexpected-roots' } }));
+});
+`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'opencode', projectId, message: currentPrompt, currentPrompt }),
+      });
+      expect(await response.text()).toContain('preview-runner-granted');
+      expect(existsSync(join(runner, 'README.md'))).toBe(true);
+    });
+  });
+
   it('does not advertise a git runtime runner for repository reading', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for pending worktree runner permission tests');
