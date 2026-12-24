@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 
 import type { ToolPackConfig } from "../config/index.js";
 import {
@@ -91,12 +91,21 @@ export function resolveWinProductNamespaceRoot(config: ToolPackConfig): string {
   return join(resolveWinProductUserDataRoot(config), "namespaces", config.namespace);
 }
 
+export function resolveWinPreferredProductNamespaceRoot(
+  config: Pick<ToolPackConfig, "namespace" | "preferredDataRoot">,
+): string | null {
+  if (config.preferredDataRoot == null || config.preferredDataRoot.length === 0) return null;
+  return win32.join(config.preferredDataRoot, "namespaces", sanitizeNamespace(config.namespace));
+}
+
 export function resolveWinLocalDataRoot(config: ToolPackConfig): string {
   return resolveWinProductNamespaceRoot(config);
 }
 
 export async function createWinRemovalPlan(config: ToolPackConfig): Promise<WinRemovalTarget[]> {
   const runtimeRoot = config.roots.runtime.namespaceRoot;
+  const fallbackNamespaceRoot = resolveWinProductNamespaceRoot(config);
+  const preferredNamespaceRoot = resolveWinPreferredProductNamespaceRoot(config);
   const targets: Array<Omit<WinRemovalTarget, "exists">> = [
     { path: join(runtimeRoot, "cache"), scope: "cache", willRemove: config.removeCache === true },
     { path: join(runtimeRoot, "updates", "downloads"), scope: "cache", willRemove: config.removeCache === true },
@@ -105,11 +114,18 @@ export async function createWinRemovalPlan(config: ToolPackConfig): Promise<WinR
     { path: join(runtimeRoot, "data"), scope: "data", willRemove: config.removeData },
     { path: join(runtimeRoot, "logs"), scope: "logs", willRemove: config.removeLogs },
     { path: join(runtimeRoot, "runtime"), scope: "sidecars", willRemove: config.removeSidecars },
-    {
-      path: resolveWinLocalDataRoot(config),
-      scope: "product-user-data",
-      willRemove: config.removeProductUserData,
-    },
   ];
+  const productNamespaceRoots = [preferredNamespaceRoot, fallbackNamespaceRoot]
+    .filter((root): root is string => root != null)
+    .filter((root, index, roots) => roots.findIndex((candidate) => candidate === root) === index);
+  for (const namespaceRoot of productNamespaceRoots) {
+    targets.push(
+      { path: namespaceRoot, scope: "product-user-data", willRemove: config.removeProductUserData },
+      { path: join(namespaceRoot, "cache"), scope: "cache", willRemove: config.removeCache === true },
+      { path: join(namespaceRoot, "updates", "downloads"), scope: "cache", willRemove: config.removeCache === true },
+      { path: join(namespaceRoot, "updates", "releases"), scope: "cache", willRemove: config.removeCache === true },
+      { path: join(namespaceRoot, "updates", "staging"), scope: "cache", willRemove: config.removeCache === true },
+    );
+  }
   return await Promise.all(targets.map(async (target) => ({ ...target, exists: await pathExists(target.path) })));
 }

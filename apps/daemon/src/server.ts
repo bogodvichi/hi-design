@@ -288,7 +288,10 @@ import {
   fetchVelaPresetModels,
   fetchVelaRemoteModelsWithRetry,
 } from './runtimes/defs/amr.js';
-import { migrateLegacyDataDirSync } from './migration/index.js';
+import {
+  cleanupLegacyDataDirAfterSuccessfulStart,
+  migrateLegacyDataDirSync,
+} from './migration/index.js';
 import { autoImportInstalledProjects, drainPendingCoverTasks, enqueuePendingCoverTasks } from './migration/auto-import-installed.js';
 import {
   consumedImportNonces,
@@ -1830,21 +1833,26 @@ export function createOpenDesignToolEnv({
   projectDir,
   projectId,
   runId,
+  processRoot,
 }: {
   daemonUrl: string;
   projectDir?: string | null;
   projectId?: string | null;
   runId?: string | null;
+  processRoot?: string | null;
 }): NodeJS.ProcessEnv {
+  const hasProcessRoot = Boolean(processRoot);
   return {
     OD_BIN,
     OD_DATA_DIR: RUNTIME_DATA_DIR,
     OD_NODE_BIN,
     OD_DAEMON_URL: daemonUrl,
     OD_PROCESS_DIR: projectDir && projectId && runId
-      ? path.join(taskProcessRoot(projectDir), taskProcessRelativeRoot(runId))
+      ? path.join(processRoot ?? taskProcessRoot(projectDir), taskProcessRelativeRoot(runId))
       : '',
-    OD_PROCESS_RELATIVE_DIR: projectDir && projectId && runId ? taskProcessRelativeRoot(runId) : '',
+    OD_PROCESS_RELATIVE_DIR: projectDir && projectId && runId && !hasProcessRoot
+      ? taskProcessRelativeRoot(runId)
+      : '',
     ...(typeof projectId === 'string' && projectId && projectDir
       ? {
           OD_PROJECT_ID: projectId,
@@ -10055,6 +10063,10 @@ const projectRouteResult = registerProjectRoutes(app, {
         ? { projectId: run.projectId, conversationId: run.conversationId }
         : null;
     },
+    findTaskProcessScope: (runId) => {
+      const scope = activeChatRunHandles.get(runId)?.processScope;
+      return scope?.isActive() ? scope : undefined;
+    },
     onBuildCompleted: (projectId, build) => {
       void ensureProjectVueClassificationBeforePublication({
         db,
@@ -13261,9 +13273,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         + 'keep editable business code and overrides in ordinary task files. Do not curl/download unchanged libraries into business runtime/ or assets/ folders; acquire and reference them through this platform resource interface. Do not clone or copy reference projects into business folders. '
         + 'If authorization or the pinned version is unavailable, retain business source and report the dependency failure; do not substitute latest versions or local Git credentials.\n';
     }
-    const taskProcessEnabled = Boolean(cwd && typeof projectId === 'string' && projectId && !projectRecord?.metadata?.baseDir && !strategyTaskAtStart);
+    const importedFolderProcessRoot = cwd && typeof projectId === 'string' && projectId
+      && projectRecord?.metadata?.baseDir && isSafeId(projectId)
+      ? path.join(RUNTIME_DATA_DIR, 'task-process', projectId)
+      : null;
+    const taskProcessEnabled = Boolean(cwd && typeof projectId === 'string' && projectId && !strategyTaskAtStart
+      && (!projectRecord?.metadata?.baseDir || importedFolderProcessRoot));
     if (taskProcessEnabled) {
-      await prepareTaskProcessDirectory(cwd, run.id);
+      await prepareTaskProcessDirectory(cwd, run.id, importedFolderProcessRoot ?? undefined);
       daemonSystemPrompt += `\n\n${taskProcessPrompt()}\n`;
     }
     // Resolve the agent's effective working directory once and use it
@@ -14033,7 +14050,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
     }
     const requestWithProcessContext = [
-      userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id) : '', reuseContext,
+      userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id, importedFolderProcessRoot ?? undefined) : '', reuseContext,
     ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
       ? {
@@ -15977,6 +15994,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            ...(importedFolderProcessRoot ? { processRoot: importedFolderProcessRoot } : {}),
             ...(processRuntimeRoot ? { runtimeRoot: processRuntimeRoot } : {}),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
@@ -16044,6 +16062,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       projectDir: cwd,
       projectId: typeof projectId === 'string' ? projectId : null,
       runId: taskProcessEnabled ? run.id : null,
+      processRoot: importedFolderProcessRoot,
     });
     if (!sourceSyncScope) await registerArtifactBaselineBeforeAgentStart();
     if (run.cancelRequested || design.runs.isTerminal(run.status)) {
@@ -16207,14 +16226,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest,
             taskProcessEnabled
               ? { taskDirectory: effectiveCwd, currentUserRequest: message,
-                processDirectory: path.join(taskProcessRoot(effectiveCwd), TASK_PROCESS_DIRECTORY),
+                processDirectory: path.join(importedFolderProcessRoot ?? taskProcessRoot(effectiveCwd), TASK_PROCESS_DIRECTORY),
                 ...(managedOpenCode ? { projectsDirectory: PROJECTS_DIR, linkedDirectories: linkedDirs } : {}),
                 hostInstructions: [
                   'For interactive requests requiring user input, follow the host form protocol. Preserve any explicit unattended workflow.',
                   STRUCTURED_CLARIFICATION_PROMPT, developmentContract, taskContextPrompt(),
                   'Use only current task inputs and explicitly linked references. Derive design conformance expectations from the pinned rules.',
                 ].join('\n\n'),
-                processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
+                processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id, importedFolderProcessRoot ?? undefined)}`,
                 ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) }
               : undefined,
             def.id === 'byok-opencode',
@@ -19657,6 +19676,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           shutdown: shutdownDaemonRuns,
           routeInventory: getRouteRegistrationInventory(app),
         } : url);
+        // The daemon is confirmed running on the new data root. If a legacy
+        // migration ran at boot, the old directory is now redundant.
+        void cleanupLegacyDataDirAfterSuccessfulStart(
+          process.env.OD_LEGACY_DATA_DIR,
+          RUNTIME_DATA_DIR,
+        );
         communityCatalogReady = seedHdwCommunityMarketplace();
       });
     } catch (error) {

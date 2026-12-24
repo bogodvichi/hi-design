@@ -4,7 +4,7 @@ import { dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import type { ToolPackConfig } from "../config/index.js";
-import { resolveWinUninstallLocalDataRoot } from "./paths.js";
+import { resolveWinPreferredProductNamespaceRoot, resolveWinUninstallLocalDataRoot } from "./paths.js";
 import type { WinPaths } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -14,13 +14,14 @@ function escapeNsisString(value: string): string {
 }
 
 export async function writeNsisInclude(config: ToolPackConfig, paths: WinPaths): Promise<void> {
-  const localDataRoot = escapeNsisString(resolveWinUninstallLocalDataRoot(config));
+  const preferredLocalDataRoot = resolveWinPreferredProductNamespaceRoot(config);
   // Portable releases rely on Electron's normal userData root, which adds the
   // `namespaces/<namespace>` segment. Non-portable tools-pack installs already
   // receive a namespace root from their generated config.
   const runtimeNamespaceRoot = config.portable
     ? win32.join(resolveWinUninstallLocalDataRoot(config), "namespaces", config.namespace)
     : resolveWinUninstallLocalDataRoot(config);
+  const localDataRoot = escapeNsisString(runtimeNamespaceRoot);
   const installerObservationRoot = escapeNsisString(
     win32.join(runtimeNamespaceRoot, "data", "observations", "installer"),
   );
@@ -32,7 +33,6 @@ export async function writeNsisInclude(config: ToolPackConfig, paths: WinPaths):
 
 Var /GLOBAL odRemoveLocalData
 Var /GLOBAL odRemoveLocalDataCheckbox
-Var /GLOBAL odLocalDataRoot
 Var /GLOBAL odDownloadAttributionUrl
 
 LangString OD_REMOVE_LOCAL_DATA_TITLE 1033 "Remove local data"
@@ -98,7 +98,6 @@ FunctionEnd
 
 Function un.OpenDesignLocalDataPage
   StrCpy $odRemoveLocalData "1"
-  StrCpy $odLocalDataRoot "${localDataRoot}"
   nsDialogs::Create 1018
   Pop $0
   \${If} $0 == error
@@ -123,12 +122,12 @@ Function un.OpenDesignLocalDataPageLeave
 FunctionEnd
 
 !macro customUnInstall
-  \${If} $odLocalDataRoot == ""
-    StrCpy $odLocalDataRoot "${localDataRoot}"
-  \${EndIf}
   \${If} $odRemoveLocalData != "0"
-    DetailPrint "Removing local Hi Design data: $odLocalDataRoot"
-    RMDir /r "$odLocalDataRoot"
+${preferredLocalDataRoot == null ? "" : `    DetailPrint "Removing local Hi Design data: ${preferredLocalDataRoot}"
+    RMDir /r "${preferredLocalDataRoot}"
+`}
+    DetailPrint "Removing local Hi Design data: ${localDataRoot}"
+    RMDir /r "${localDataRoot}"
   \${EndIf}
 !macroend
 `,

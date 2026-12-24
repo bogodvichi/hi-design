@@ -41,9 +41,10 @@ export async function runTaskCommandWithLogs(input: {
   if (!roots.some(root => pathContains(root, cwd))) {
     throw new Error('Run the command from inside the current task directory or its Git runtime directory');
   }
-  const target = path.resolve(root, scope.logDirectory);
+  const storageRoot = await realpath(scope.processRoot ?? root);
+  const target = path.resolve(storageRoot, scope.logDirectory);
   const directory = await realpath(target);
-  if (directory !== target || !pathContains(root, directory)
+  if (directory !== target || !pathContains(storageRoot, directory)
       || !/^\.od-process\/[a-zA-Z0-9_-]{1,128}\/command-[a-zA-Z0-9]+$/.test(scope.logDirectory)) {
     throw new Error('Invalid allocated command log directory');
   }
@@ -101,11 +102,13 @@ export async function requestTaskCommandLogScope(): Promise<TaskCommandLogScope>
   const scope = await response.json() as Partial<TaskCommandLogScope> & { error?: { message?: string } };
   if (!response.ok) throw new Error(scope.error?.message ?? `Could not allocate command logs (HTTP ${response.status})`);
   if (typeof scope.taskRoot !== 'string' || typeof scope.logDirectory !== 'string'
+    || scope.processRoot !== undefined && typeof scope.processRoot !== 'string'
     || scope.runtimeRoot !== undefined && typeof scope.runtimeRoot !== 'string') {
     throw new Error('Invalid command log scope from daemon');
   }
   return {
     taskRoot: scope.taskRoot,
+    ...(scope.processRoot ? { processRoot: scope.processRoot } : {}),
     logDirectory: scope.logDirectory,
     ...(scope.runtimeRoot ? { runtimeRoot: scope.runtimeRoot } : {}),
   };

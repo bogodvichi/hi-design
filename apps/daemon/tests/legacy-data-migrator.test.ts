@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   LegacyMigrationError,
+  cleanupLegacyDataDirAfterSuccessfulStart,
   dataDirHasExistingPayload,
   dataDirIsEmptyOrFresh,
   legacyDirHasPayload,
@@ -71,6 +72,38 @@ function trySymlink(target: string, linkPath: string, type: 'dir' | 'file'): boo
     return false;
   }
 }
+
+const EXPANDED_PAYLOAD_ENTRIES = [
+  'app.sqlite',
+  'app.sqlite-shm',
+  'app.sqlite-wal',
+  'app-config.json',
+  'media-config.json',
+  'mcp-config.json',
+  'mcp-tokens.json',
+  'mcp-oauth-clients.json',
+  'config.sso.json',
+  'xai-tokens.json',
+  'model-connections.json',
+  'workspace-selection.json',
+  'od-plugin-lock.json',
+  'hdw-community-deletions.json',
+  'hdw-cover-digests.json',
+  'projects',
+  'artifacts',
+  'skills',
+  'design-systems',
+  'design-templates',
+  'brands',
+  'library',
+  'connectors',
+  'composio',
+  'plugins',
+  'memory',
+  'automation-source-packets',
+  'automation-proposals',
+  'automation-templates',
+] as const;
 
 describe('migrateLegacyDataDirSync', () => {
   let legacyDir: string;
@@ -531,5 +564,69 @@ describe('dataDirHasExistingPayload', () => {
       'media-config.json',
       'artifacts',
     ]);
+  });
+
+  it('detects the complete expanded payload list in declared order', () => {
+    for (const entry of EXPANDED_PAYLOAD_ENTRIES) {
+      if (entry.endsWith('.json') || entry.endsWith('.sqlite')) {
+        writeFile(path.join(dataDir, entry), entry);
+      } else {
+        fs.mkdirSync(path.join(dataDir, entry), { recursive: true });
+      }
+    }
+
+    expect(dataDirHasExistingPayload(dataDir)).toEqual(EXPANDED_PAYLOAD_ENTRIES);
+  });
+});
+
+describe('cleanupLegacyDataDirAfterSuccessfulStart', () => {
+  let dataDir: string;
+  let legacyDir: string;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(path.join(os.tmpdir(), 'od-cleanup-data-'));
+    legacyDir = mkdtempSync(path.join(os.tmpdir(), 'od-cleanup-legacy-'));
+  });
+
+  afterEach(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(legacyDir, { recursive: true, force: true });
+  });
+
+  it('removes the legacy dir when the migration marker and new app.sqlite exist', async () => {
+    fs.writeFileSync(path.join(dataDir, '.migrated-from'), JSON.stringify({ legacyDir }));
+    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
+    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
+
+    await cleanupLegacyDataDirAfterSuccessfulStart(legacyDir, dataDir);
+
+    expect(fs.existsSync(legacyDir)).toBe(false);
+  });
+
+  it('keeps the legacy dir when no migration marker is present', () => {
+    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
+    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
+
+    cleanupLegacyDataDirAfterSuccessfulStart(legacyDir, dataDir);
+
+    expect(fs.existsSync(legacyDir)).toBe(true);
+  });
+
+  it('reads the legacy dir from the migration marker on the next boot', async () => {
+    fs.writeFileSync(path.join(dataDir, '.migrated-from'), JSON.stringify({ legacyDir }));
+    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
+    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
+
+    await expect(cleanupLegacyDataDirAfterSuccessfulStart(undefined, dataDir)).resolves.toBeUndefined();
+    expect(fs.existsSync(legacyDir)).toBe(false);
+  });
+
+  it('keeps the legacy dir when the marker has no usable source path', async () => {
+    fs.writeFileSync(path.join(dataDir, '.migrated-from'), '{}');
+    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
+    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
+
+    await expect(cleanupLegacyDataDirAfterSuccessfulStart(undefined, dataDir)).resolves.toBeUndefined();
+    expect(fs.existsSync(legacyDir)).toBe(true);
   });
 });

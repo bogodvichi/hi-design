@@ -142,8 +142,33 @@ describe("writePackagedConfigFile", () => {
      const written = JSON.parse(await readFile(filePath, "utf8"));
      expect(written.productName).toBe("Hi Design Team");
      expect(written).not.toHaveProperty("namespaceBaseRoot");
+      expect(written).not.toHaveProperty("preferredDataRoot");
    } finally {
      await rm(root, { force: true, recursive: true });
    }
  });
+
+  it("bakes preferred roots for official Windows namespaces", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-config-"));
+    try {
+      const filePath = join(root, "config", "hi-design-team-config.json");
+      await writePackagedConfigFile(
+        filePath,
+        makeConfig({ namespace: "release-stable-win", preferredDataRoot: "D:\\Hi Design Team Data" }),
+        "1.2.3",
+      );
+      let written = JSON.parse(await readFile(filePath, "utf8"));
+      expect(written.preferredDataRoot).toBe("D:\\Hi Design Team Data");
+
+      await writePackagedConfigFile(
+        filePath,
+        makeConfig({ namespace: "release-beta-win", preferredDataRoot: "D:\\Hi Design Team Beta Data" }),
+        "1.2.3",
+      );
+      written = JSON.parse(await readFile(filePath, "utf8"));
+      expect(written.preferredDataRoot).toBe("D:\\Hi Design Team Beta Data");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
 });

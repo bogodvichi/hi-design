@@ -98,10 +98,30 @@ const PAYLOAD_ENTRIES: readonly string[] = [
   'app.sqlite-wal',
   'app-config.json',
   'media-config.json',
+  'mcp-config.json',
+  'mcp-tokens.json',
+  'mcp-oauth-clients.json',
+  'config.sso.json',
+  'xai-tokens.json',
+  'model-connections.json',
+  'workspace-selection.json',
+  'od-plugin-lock.json',
+  'hdw-community-deletions.json',
+  'hdw-cover-digests.json',
   'projects',
   'artifacts',
+  'skills',
+  'design-systems',
+  'design-templates',
+  'brands',
+  'library',
   'connectors',
   'composio',
+  'plugins',
+  'memory',
+  'automation-source-packets',
+  'automation-proposals',
+  'automation-templates',
 ];
 
 function isExistingDir(p: string): boolean {
@@ -394,4 +414,50 @@ export function migrateLegacyDataDirSync(
     `migration complete: copied ${copied.length} entr${copied.length === 1 ? 'y' : 'ies'} (${copied.join(', ')})`,
   );
   return { status: 'migrated', reason: 'copied legacy payload', copied };
+}
+
+/**
+ * Best-effort removal of the legacy data directory after the daemon has
+ * confirmed the new data root is working. Only runs when the `.migrated-from`
+ * marker is present (migration succeeded) and the new data root has its own
+ * `app.sqlite`. Never throws: cleanup is opportunistic, and a locked file
+ * (e.g. WAL from a previous process) is retried on the next boot.
+ */
+export async function cleanupLegacyDataDirAfterSuccessfulStart(
+  legacyDir: string | undefined,
+  dataDir: string,
+  logger?: { info(message: string): void; warn(message: string): void },
+): Promise<void> {
+  const log = logger ?? console;
+  const markerPath = path.join(dataDir, MARKER_FILE);
+  if (!fs.existsSync(markerPath)) return;
+  const markerLegacyDir = readMarkerLegacyDir(markerPath);
+  if (markerLegacyDir == null) return;
+  if (legacyDir != null && path.resolve(legacyDir) !== markerLegacyDir) return;
+  if (markerLegacyDir === path.resolve(dataDir)) return;
+  if (!fs.existsSync(path.join(dataDir, 'app.sqlite'))) return;
+  try {
+    await fs.promises.rm(markerLegacyDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
+    log.info(`legacy data dir removed: ${markerLegacyDir}`);
+  } catch (err) {
+    log.warn(`legacy data dir cleanup deferred: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function readMarkerLegacyDir(markerPath: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed == null) return null;
+    const legacyDir = (parsed as { legacyDir?: unknown }).legacyDir;
+    return typeof legacyDir === 'string' && legacyDir.length > 0
+      ? path.resolve(legacyDir)
+      : null;
+  } catch {
+    return null;
+  }
 }

@@ -62,4 +62,26 @@ describe("renameWithRetry", () => {
       await rm(root, { force: true, recursive: true });
     }
   });
+
+  it("falls back to copying when Windows still denies the rename", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-tools-pack-rename-copy-"));
+    const source = join(root, "staging");
+    const target = join(root, "entry");
+
+    try {
+      await mkdir(source, { recursive: true });
+      await writeFile(join(source, "value.txt"), "built\n", "utf8");
+
+      await renameWithRetry(source, target, {
+        rename: async () => {
+          throw transientRenameError("EPERM");
+        },
+        sleep: async () => undefined,
+      });
+
+      expect(await readFile(join(target, "value.txt"), "utf8")).toBe("built\n");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
 });

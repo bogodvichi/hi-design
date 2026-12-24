@@ -1,5 +1,6 @@
-import { access, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { access, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { dirname, join, parse, resolve } from "node:path";
 
 import { OPEN_DESIGN_PRODUCT_NAME, SIDECAR_DEFAULTS, normalizeNamespace } from "@open-design/sidecar-proto";
 import { OPEN_DESIGN_DISPLAY_NAME } from "@open-design/sidecar-proto";
@@ -31,6 +32,7 @@ export type RawPackagedConfig = {
   daemonSidecarEntryRelative?: string;
   namespace?: string;
   namespaceBaseRoot?: string;
+  preferredDataRoot?: string;
   nodeCommandRelative?: string;
   resourceRoot?: string;
   productName?: string;
@@ -72,6 +74,8 @@ export type PackagedConfig = {
   daemonSidecarEntry: string | null;
   namespace: string;
   namespaceBaseRoot: string;
+  preferredDataRoot: string | null;
+  legacyDataRoot: string | null;
   nodeCommand: string | null;
   productName: string;
   displayName: string;
@@ -126,14 +130,100 @@ function resolveOptionalPath(value: string | undefined): string | undefined {
   return value == null || value.length === 0 ? undefined : resolve(value);
 }
 
-export function resolvePackagedNamespaceBaseRoot(
+type PackagedNamespaceBaseRootOptions = {
+  namespace?: string;
+  preferredDataRoot?: string | null;
+};
+
+async function isRealDirectory(candidate: string): Promise<boolean> {
+  try {
+    const stats = await lstat(candidate);
+    if (!stats.isDirectory() || stats.isSymbolicLink()) return false;
+    return resolve(await realpath(candidate)) === resolve(candidate);
+  } catch {
+    return false;
+  }
+}
+
+async function probePreferredNamespaceBaseRoot(
+  preferredDataRoot: string,
+  namespace: string,
+): Promise<string | null> {
+  const preferredRoot = resolve(preferredDataRoot);
+  const namespacesRoot = join(preferredRoot, "namespaces");
+  const namespaceRoot = join(namespacesRoot, namespace);
+  const driveRoot = parse(preferredRoot).root;
+  try {
+    if (driveRoot.length === 0 || !(await isRealDirectory(driveRoot))) return null;
+    for (let candidate = namespaceRoot; ; candidate = dirname(candidate)) {
+      if (await pathExists(candidate)) {
+        if (!(await isRealDirectory(candidate))) return null;
+      }
+      if (resolve(candidate) === resolve(driveRoot)) break;
+      const parent = dirname(candidate);
+      if (parent === candidate) break;
+    }
+
+    // Creating the namespace path is safe only after its existing ancestors
+    // have been verified as plain directories.
+    await mkdir(namespaceRoot, { recursive: true });
+    if (!(await isRealDirectory(namespaceRoot))) return null;
+
+    const temporaryFile = join(namespaceRoot, `.od-write-probe-${randomUUID()}`);
+    await writeFile(temporaryFile, "", { flag: "wx" });
+    await rm(temporaryFile, { force: true });
+    return namespacesRoot;
+  } catch {
+    return null;
+  }
+}
+
+type PackagedLegacyDataRootOptions = {
+  namespace: string;
+  namespaceBaseRoot: string;
+  preferredDataRoot?: string | null;
+  platform: NodeJS.Platform;
+  userDataRoot: string;
+};
+
+export async function resolvePackagedLegacyDataRoot(
+  options: PackagedLegacyDataRootOptions,
+): Promise<string | null> {
+  const preferredDataRoot = resolveOptionalPath(options.preferredDataRoot ?? undefined);
+  if (options.platform !== "win32" || preferredDataRoot == null) return null;
+
+  const preferredNamespacesRoot = join(preferredDataRoot, "namespaces");
+  if (resolve(options.namespaceBaseRoot) !== resolve(preferredNamespacesRoot)) return null;
+
+  const legacyDataRoot = join(options.userDataRoot, "namespaces", options.namespace, "data");
+  const activeDataRoot = join(options.namespaceBaseRoot, options.namespace, "data");
+  if (await pathExists(join(legacyDataRoot, "app.sqlite"))
+    && !(await pathExists(join(activeDataRoot, "app.sqlite")))) {
+    return legacyDataRoot;
+  }
+  return null;
+}
+
+export async function resolvePackagedNamespaceBaseRoot(
   rawNamespaceBaseRoot: string | undefined,
   electronUserDataRoot: string,
   env: NodeJS.ProcessEnv = process.env,
-): string {
-  return resolveOptionalPath(env[PACKAGED_NAMESPACE_BASE_ROOT_ENV])
-    ?? resolveOptionalPath(rawNamespaceBaseRoot)
-    ?? join(electronUserDataRoot, "namespaces");
+  options: PackagedNamespaceBaseRootOptions = {},
+): Promise<string> {
+  const overridden = resolveOptionalPath(env[PACKAGED_NAMESPACE_BASE_ROOT_ENV])
+    ?? resolveOptionalPath(rawNamespaceBaseRoot);
+  if (overridden != null) return overridden;
+
+  const preferredDataRoot = resolveOptionalPath(options.preferredDataRoot ?? undefined);
+  const namespace = options.namespace == null || options.namespace.length === 0
+    ? undefined
+    : options.namespace;
+  if (process.platform === "win32" && namespace != null && preferredDataRoot != null) {
+    const preferredBaseRoot = await probePreferredNamespaceBaseRoot(preferredDataRoot, namespace);
+    if (preferredBaseRoot != null) return preferredBaseRoot;
+  }
+
+  return join(electronUserDataRoot, "namespaces");
 }
 
 // Config DTOs use null for optional scalar values consumed by runtime options;
@@ -215,10 +305,20 @@ export async function readPackagedConfig(): Promise<PackagedConfig> {
   // ("Hi Design Team"), not the package.json "name" field
   // (@open-design/packaged) baked into the Electron default.
   electronApp.setPath("userData", join(electronApp.getPath("appData"), productName));
-  const namespaceBaseRoot = resolvePackagedNamespaceBaseRoot(
+  const preferredDataRoot = cleanOptionalString(raw.preferredDataRoot);
+  const namespaceBaseRoot = await resolvePackagedNamespaceBaseRoot(
     raw.namespaceBaseRoot,
     electronApp.getPath("userData"),
+    process.env,
+    { namespace, preferredDataRoot },
   );
+  const legacyDataRoot = await resolvePackagedLegacyDataRoot({
+    namespace,
+    namespaceBaseRoot,
+    preferredDataRoot,
+    platform: process.platform,
+    userDataRoot: electronApp.getPath("userData"),
+  });
   const resourceRoot = resolveOptionalPath(raw.resourceRoot) ?? join(process.resourcesPath, "hi-design-team");
   const relativeNodeCommand =
     raw.nodeCommandRelative == null || raw.nodeCommandRelative.length === 0
@@ -249,6 +349,8 @@ export async function readPackagedConfig(): Promise<PackagedConfig> {
     daemonSidecarEntry,
     namespace,
     namespaceBaseRoot,
+    preferredDataRoot,
+    legacyDataRoot,
     nodeCommand,
     productName: cleanOptionalString(raw.productName) ?? OPEN_DESIGN_PRODUCT_NAME,
     displayName: cleanOptionalString(raw.displayName) ?? OPEN_DESIGN_DISPLAY_NAME,

@@ -97,6 +97,7 @@ export async function renameWithRetry(
 ): Promise<void> {
   const rename = options.rename ?? fsRename;
   const sleep = options.sleep ?? defaultSleep;
+  let useCopyFallback = false;
 
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -105,11 +106,20 @@ export async function renameWithRetry(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (!TRANSIENT_RENAME_ERROR_CODES.has(code ?? "") || attempt >= RENAME_RETRY_DELAYS_MS.length) {
-        throw error;
+        if (!TRANSIENT_RENAME_ERROR_CODES.has(code ?? "")) throw error;
+        useCopyFallback = true;
+        break;
       }
       await sleep(RENAME_RETRY_DELAYS_MS[attempt]);
     }
   }
+
+  // Windows can briefly deny a directory rename when an indexer or antivirus
+  // opens the freshly built tree. Preserve the expensive build by copying it
+  // into place after the bounded rename retries are exhausted.
+  await rm(targetPath, { force: true, recursive: true });
+  await cp(sourcePath, targetPath, { recursive: true, errorOnExist: true, force: false });
+  await rm(sourcePath, { force: true, recursive: true });
 }
 
 function defaultSleep(delayMs: number): Promise<void> {
