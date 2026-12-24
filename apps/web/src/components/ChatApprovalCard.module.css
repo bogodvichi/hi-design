@@ -18,3 +18,9 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

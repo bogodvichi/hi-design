@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, ConfigurationCard } from '@open-design/components';
 import {
   taskFileApprovalsApiPath, type TaskFileDeleteApproval as FileApproval, type TaskFileDeleteDecision,
   type TaskFileDeleteApprovalsResponse, type TaskFileDeleteResult,
@@ -7,7 +6,8 @@ import {
 import { useProjectCollabContext } from '../collab/collab-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
-import styles from './TaskFileDeleteApproval.module.css';
+import { ChatApprovalCard } from './ChatApprovalCard';
+import styles from './ChatApprovalCard.module.css';
 
 export function TaskFileDeleteApproval({ projectId, conversationId, onDeleted }: {
   projectId: string;
@@ -70,20 +70,23 @@ export function TaskFileDeleteApproval({ projectId, conversationId, onDeleted }:
   }
 
   if (requests.length === 0 && !failed) return null;
-  return <div className={styles.list}>
-    {requests.map(request => <ConfigurationCard key={request.id} className={styles.card}>
-      <strong>{t('fileApproval.title')}</strong>
-      <p>{t('fileApproval.description')}</p>
-      <code className={styles.path}>{request.file}</code>
-      <div className={styles.actions}>
-        <Button type="button" disabled={busy !== null} onClick={() => void decide(request.id, 'deny')}>
-          {t('fileApproval.deny')}
-        </Button>
-        <Button type="button" variant="primary" disabled={busy !== null} onClick={() => void decide(request.id, 'approve')}>
-          {t('fileApproval.approve')}
-        </Button>
-      </div>
-    </ConfigurationCard>)}
-    {failed ? <p role="alert">{t('fileApproval.failed')}</p> : null}
-  </div>;
+  return (
+    <div className={styles.list}>
+      {requests.map(request => (
+        <ChatApprovalCard
+          key={request.id}
+          testIdPrefix="task-file-delete"
+          title={t('fileApproval.title')}
+          path={request.file}
+          description={t('fileApproval.description')}
+          busy={busy !== null}
+          denyLabel={t('fileApproval.deny')}
+          approveLabel={t('fileApproval.approve')}
+          onDeny={() => void decide(request.id, 'deny')}
+          onApprove={() => void decide(request.id, 'approve')}
+        />
+      ))}
+      {failed ? <p role="alert">{t('fileApproval.failed')}</p> : null}
+    </div>
+  );
 }

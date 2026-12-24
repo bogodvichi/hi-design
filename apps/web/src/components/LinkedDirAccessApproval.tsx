@@ -1,9 +1,9 @@
-import { Button } from '@open-design/components';
 import type { LinkedDirAccessDecision } from '@open-design/contracts';
 import { useI18n } from '../i18n';
 import type { LinkedDirAccessRequestsState } from '../providers/linked-dir-access-requests';
 import { Icon } from './Icon';
-import styles from './LinkedDirAccessApproval.module.css';
+import { ChatApprovalCard } from './ChatApprovalCard';
+import styles from './ChatApprovalCard.module.css';
 import questionFormStyles from './QuestionForm.module.css';
 
 // The user's answer to "may the agent write in this folder?". An agent (or a
@@ -41,42 +41,18 @@ export function LinkedDirAccessApproval({ requests, busyId, failed, approve, den
   return (
     <div className={styles.list} data-testid="linked-dir-access-requests">
       {requests.map(request => (
-        <div key={request.requestId} className={`question-form ${questionFormStyles.form}`} data-testid="linked-dir-access-request">
-          <div className="question-form-head">
-            <span className="question-form-icon" aria-hidden>?</span>
-            <div className="question-form-titles">
-              <div className="question-form-title">
-                {t(request.source === 'agent' ? 'linkedDirAccess.agentRequest' : 'linkedDirAccess.cliRequest')}
-              </div>
-            </div>
-          </div>
-          <div className="question-form-body">
-            <code className={styles.path}>{request.dir}</code>
-            {request.reason ? <div className="question-form-desc">{t('linkedDirAccess.reason', { reason: request.reason })}</div> : null}
-          </div>
-          <div className="question-form-foot">
-            <span className="qf-submit-actions">
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={busyId !== null}
-                data-testid="linked-dir-access-deny"
-                onClick={() => deny(request.requestId)}
-              >
-                {t('homeWorkingDir.writeConfirmCancel')}
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                disabled={busyId !== null}
-                data-testid="linked-dir-access-approve"
-                onClick={() => approve(request.requestId)}
-              >
-                {t('homeWorkingDir.writeConfirmAllow')}
-              </Button>
-            </span>
-          </div>
-        </div>
+        <ChatApprovalCard
+          key={request.requestId}
+          testIdPrefix="linked-dir-access"
+          title={t(request.source === 'agent' ? 'linkedDirAccess.agentRequest' : 'linkedDirAccess.cliRequest')}
+          path={request.dir}
+          description={request.reason ? t('linkedDirAccess.reason', { reason: request.reason }) : undefined}
+          busy={busyId !== null}
+          denyLabel={t('homeWorkingDir.writeConfirmCancel')}
+          approveLabel={t('homeWorkingDir.writeConfirmAllow')}
+          onDeny={() => deny(request.requestId)}
+          onApprove={() => approve(request.requestId)}
+        />
       ))}
       {failed ? <p role="alert" data-testid="linked-dir-access-failed">{t('linkedDirAccess.failed')}</p> : null}
     </div>
