@@ -1266,6 +1266,23 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       }, '*');
       return;
     }
+    if (ev.data.type === 'od-edit-runtime-css' && ev.source === window.parent && !nestedEditFrame) {
+      if (typeof ev.data.css !== 'string') return;
+      var sheet = document.querySelector('style[data-od-manual-edit-runtime-overrides]');
+      if (!ev.data.css) {
+        if (sheet) sheet.remove();
+      } else {
+        if (!sheet) {
+          sheet = document.createElement('style');
+          sheet.setAttribute('data-od-manual-edit-runtime-overrides', '');
+          document.head.appendChild(sheet);
+        }
+        sheet.textContent = ev.data.css;
+      }
+      postTargets();
+      renderSelectedChromeForCurrent();
+      return;
+    }
     if (ev.data.type === 'od-edit-preview-style') {
       if (ev.data.paint) { previewPaint(ev.data.id, ev.data.styles); return; }
       applyPreviewStyles(ev.data.id, ev.data.styles || {}, ev.data.version);

@@ -1,5 +1,6 @@
 import { applyProjectFileTextEdits } from '@open-design/contracts';
 import { composeProjectFileTextEdits } from '../runtime/project-file-text-patch';
+import { manualEditRuntimeSelector } from './runtime-target';
 import type { ManualEditHistoryEntry, ManualEditPatch } from './types';
 import { tableName, variableGraph, type EditVariable } from './variables';
 
@@ -147,6 +148,11 @@ export function historyBatch(entries: ManualEditHistoryEntry[], offset: number, 
 export function historyPreviewPatches(group: ManualEditHistoryEntry[]) {
   const patches = new Map<string, ManualEditPatch>();
   for (const { patch } of group) {
+    if (patch.kind === 'remove-element' && manualEditRuntimeSelector(patch.id)?.startsWith('body > ')) {
+      // All top-level runtime deletions share one stylesheet in the final revision.
+      patches.set('runtime-css', patch);
+      continue;
+    }
     if (patch.kind !== 'set-text' && (patch.kind !== 'set-style' || patch.interaction)) return null;
     const key = patch.kind + ':' + patch.id;
     const previous = patches.get(key);

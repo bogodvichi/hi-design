@@ -276,6 +276,7 @@ import {
   readManualEditAttributes,
   readManualEditFields,
   readManualEditOuterHtml,
+  readManualEditRuntimeCss,
   readManualEditStyles,
 } from '../edit-mode/source-patches';
 import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../runtime/project-file-text-patch';
@@ -13983,6 +13984,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function liveManualEditMatches(savedSource: string, patch: ManualEditPatch | null): boolean {
+    // Removing a runtime node only changes the override sheet. Navigating the
+    // frame would discard the running app and require its bundle to load again.
+    if (patch?.kind === 'remove-element' && manualEditRuntimeSelector(patch.id)?.startsWith('body > ')) {
+      const win = iframeRef.current?.contentWindow;
+      if (!workspaceActive || !win) return false;
+      const css = readManualEditRuntimeCss(savedSource);
+      if (css === null) return false;
+      win.postMessage({ type: 'od-edit-runtime-css', css }, '*');
+      return true;
+    }
     let liveDocumentMatchesSavedSource = false;
     if (patch?.kind === 'set-text') {
       const savedText = readManualEditFields(savedSource, patch.id).text;

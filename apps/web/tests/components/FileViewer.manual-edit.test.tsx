@@ -1022,6 +1022,58 @@ describe('FileViewer manual edit regressions', () => {
     await waitFor(() => expect(visibleHero()).toBe(false));
   });
 
+  it('deletes, restores and re-deletes a runtime heading without restarting the compiled app', async () => {
+    const source = '<!doctype html><html><head></head><body><div id="app"></div><script src="./assets/app.js"></script></body></html>';
+    const name = 'preview-dist/index.html';
+    const file = { ...htmlPreviewFile(), name, path: name };
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        writes.push(projectFileWriteContent(init.body, writes.at(-1) ?? source));
+        return Response.json({ file });
+      }
+      if (String(input).includes('/raw/')) return new Response(writes.at(-1) ?? source);
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    // Only the initial boot mounts the app. A second load cannot rely on the bundle being available.
+    const dom = new JSDOM('<style>h2{display:flex}</style><div id="app"><h2>Hero</h2></div>' + buildManualEditBridge(true), { runScripts: 'dangerously' });
+    try {
+      render(<FileViewer projectId="project-1" projectKind="prototype" file={file} liveHtml={source} />);
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const win = dom.window;
+      const heading = win.document.querySelector('h2')!;
+      vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((data) => {
+        if (data.type === 'od:srcdoc-transport-ready-probe') {
+          window.dispatchEvent(new MessageEvent('message', {
+            source: frame.contentWindow,
+            data: { ...data, type: 'od:srcdoc-transport-activated', bodyComplete: true },
+          }));
+        } else if (data.type === 'od-edit-runtime-css') {
+          win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
+        }
+      });
+      fireEvent.load(frame);
+      await enterManualEditMode();
+      await selectManualEditTarget({ ...heroTarget(), id: 'runtime:body > div:nth-of-type(1) > h2:nth-of-type(1)', tagName: 'h2' });
+      const initial = frame.srcdoc;
+      expect(frame.dataset.odVerifiedPreviewGeneration).toBeTruthy();
+      for (const [index, action] of ['Delete element', 'Undo', 'Redo'].entries()) {
+        await waitFor(() => expect(screen.getByLabelText(action).hasAttribute('disabled')).toBe(false));
+        fireEvent.click(screen.getByLabelText(action));
+        await waitFor(() => expect(writes).toHaveLength(index + 1));
+        expect(frame.isConnected).toBe(true);
+        await waitFor(() => expect(win.getComputedStyle(heading).display).toBe(action === 'Undo' ? 'flex' : 'none'));
+        expect(await previewFrame()).toBe(frame);
+        expect(frame.srcdoc === initial).toBe(true);
+      }
+      expect(writes[0]).toContain('display: none !important');
+      expect(writes[1]).toBe(source);
+      expect(writes[2]).toBe(writes[0]);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('keeps the preview mounted and does not save when deleting the only rendered root', async () => {
     const source = '<!doctype html><html><body><main data-od-id="app-root">App</main><script>window.bootApp && window.bootApp();</script></body></html>';
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

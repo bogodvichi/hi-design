@@ -462,6 +462,11 @@ export function readManualEditFields(source: string, id: string): ManualEditFiel
   return { text: el.textContent?.trim() ?? '' };
 }
 
+export function readManualEditRuntimeCss(source: string): string | null {
+  const doc = readSourceDocument(source);
+  return doc ? doc.querySelector('style[data-od-manual-edit-runtime-overrides]')?.textContent ?? '' : null;
+}
+
 export function readManualEditStyles(source: string, id: string): ManualEditStyles {
   const doc = readSourceDocument(source);
   const el = doc ? findEditableElement(doc, id) : null;
