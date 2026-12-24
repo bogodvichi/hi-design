@@ -12716,7 +12716,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         // Expanding the frame makes scrollWidth equal clientWidth. Keep the
         // witnessed overflow until the dock closes, otherwise the bar flickers.
         const key = context.dockKey;
-        setDockExtent(previous => previous?.key === key && previous.width >= width
+        // Re-measuring an expanded frame can also grow vw-based content indefinitely.
+        setDockExtent(previous => previous?.key === key
           ? previous : { key, width: Math.ceil(width) });
         return;
       }

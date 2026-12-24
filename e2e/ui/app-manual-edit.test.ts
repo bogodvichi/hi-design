@@ -610,13 +610,14 @@ async function dragPreviewScrollbar(page: Page, clip: Locator) {
   const bar = await clip.evaluate((el: HTMLDivElement) => {
     const rect = el.getBoundingClientRect();
     const height = el.offsetHeight - el.clientHeight;
-    return { height, x: rect.left + el.clientWidth * 0.25, y: rect.bottom - height / 2 };
+    // Stay on the thumb even when zooming the fixed page to 150%.
+    return { height, x: rect.left + el.clientWidth * 0.1, y: rect.bottom - height / 2 };
   });
   expect(bar.height).toBeGreaterThan(0);
   await page.mouse.move(bar.x, bar.y);
   await page.mouse.down();
   try {
-    await page.mouse.move(bar.x + 90, bar.y, { steps: 8 });
+    await page.mouse.move(bar.x + 35, bar.y, { steps: 8 });
   } finally {
     await page.mouse.up();
   }
