@@ -6,7 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
+import {
+  DEFAULT_SERVER_SHORTCUT,
+  getOptionalStage2UpdateShortcut,
+} from "./lib/release-shortcut.ts";
+
 type ServerShortcutConfig = {
+  configuredShortcuts: string[];
   downloadBase: string;
   repo: string;
   serverIp: string;
@@ -28,7 +34,6 @@ type RunOptions = {
   dryRun: boolean;
   retryDelaySeconds: number;
   shortcutName: string | null;
-  status: boolean;
   successMarker: string;
   timeoutMinutes: number;
   version: string;
@@ -42,7 +47,6 @@ type ExpectedAsset = {
 
 const DOWNLOAD_CHECK_FAILURE_MARKER = "DOWNLOAD_CHECK_FAILED:";
 const RESET_FAILURE_MARKER = "RELEASE_DIRECTORY_RESET_FAILED:";
-const DEFAULT_SERVER_SHORTCUT = "发布hidesign最新版本专用启动程序-no-metadata";
 
 const DEFAULT_SUCCESS_MARKER = "All requested files copied to target directory.";
 const SETUP_FAILURE_MARKER = "SHORTCUT_SETUP_FAILED:";
@@ -80,7 +84,6 @@ function parseOptions(argv: readonly string[]): RunOptions {
     dryRun: false,
     retryDelaySeconds: 10,
     shortcutName: null,
-    status: false,
     successMarker: DEFAULT_SUCCESS_MARKER,
     timeoutMinutes: 60,
     version: "",
@@ -91,10 +94,6 @@ function parseOptions(argv: readonly string[]): RunOptions {
     if (argument == null) throw new Error("unexpected missing command-line argument");
     if (argument === "--dry-run") {
       options.dryRun = true;
-      continue;
-    }
-    if (argument === "--status") {
-      options.status = true;
       continue;
     }
 
@@ -119,7 +118,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
         options.configPath = value;
         break;
       case "--shortcut":
-        options.shortcutName = value.trim();
+        options.shortcutName = value;
         if (options.shortcutName.length === 0) throw new Error("--shortcut requires a non-empty value");
         break;
       case "--attempts":
@@ -186,7 +185,16 @@ async function readServerShortcutConfig(configPath: string, requestedShortcut: s
     throw new Error(`shortcut is not allowed by serverDesktopShortcuts: ${shortcutName}`);
   }
 
-  return { downloadBase, repo, serverIp, serverPwd, serverUser, shortcutName, token };
+  return {
+    configuredShortcuts,
+    downloadBase,
+    repo,
+    serverIp,
+    serverPwd,
+    serverUser,
+    shortcutName,
+    token,
+  };
 }
 
 function quotePowerShellString(value: string): string {
@@ -309,6 +317,7 @@ function buildResetReleaseDirectoryScript(
   return [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
     `$downloadRoot = [IO.Path]::GetFullPath(${quotePowerShellString(config.downloadBase)})`,
     `$channelRoot = [IO.Path]::GetFullPath((Join-Path $downloadRoot ${quotePowerShellString(channel)}))`,
     `$releaseDirectory = [IO.Path]::GetFullPath((Join-Path $channelRoot (Join-Path 'versions' ${quotePowerShellString(tag)})))`,
@@ -337,51 +346,6 @@ function buildResetReleaseDirectoryScript(
     `  Write-Output ('${RESET_FAILURE_MARKER} {0}' -f $_.Exception.Message)`,
     "  exit 2",
     "}",
-    "",
-  ].join("\n");
-}
-
-function buildStatusScript(config: ServerShortcutConfig, channel: "beta" | "stable", version: string, assets: ExpectedAsset[]): string {
-  const tag = releaseTag(version);
-  const expectedJson = Buffer.from(JSON.stringify(assets.map(asset => ({ name: asset.name, size: asset.size }))), "utf8").toString("base64");
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    "$ProgressPreference = 'SilentlyContinue'",
-    `$downloadRoot = [IO.Path]::GetFullPath(${quotePowerShellString(config.downloadBase)})`,
-    `$releaseDirectory = [IO.Path]::GetFullPath((Join-Path $downloadRoot (Join-Path ${quotePowerShellString(channel)} (Join-Path 'versions' ${quotePowerShellString(tag)}))))`,
-    `$tempRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) (Join-Path 'hi-design-sync' ${quotePowerShellString(tag)})))`,
-    `$expectedJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${quotePowerShellString(expectedJson)}))`,
-    "$expected = @($expectedJson | ConvertFrom-Json)",
-    "$releaseFiles = @()",
-    "foreach ($asset in $expected) {",
-    "  $path = Join-Path $releaseDirectory $asset.name",
-    "  if (Test-Path -LiteralPath $path -PathType Leaf) {",
-    "    $item = Get-Item -LiteralPath $path",
-    "    $releaseFiles += [pscustomobject]@{ name = $asset.name; size = $item.Length; expectedSize = $asset.size; sizeMatches = ($item.Length -eq $asset.size) }",
-    "  }",
-    "}",
-    "$tempFiles = @()",
-    "if (Test-Path -LiteralPath $tempRoot -PathType Container) {",
-    "  foreach ($item in Get-ChildItem -LiteralPath $tempRoot -File -ErrorAction SilentlyContinue) {",
-    "    $tempFiles += [pscustomobject]@{ name = $item.Name; size = $item.Length; lastWriteUtc = $item.LastWriteTimeUtc.ToString('o') }",
-    "  }",
-    "}",
-    "$activeProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'aria2c.exe' -or $_.CommandLine -like '*download-latest-release-no-metadata*' } | ForEach-Object { $_.Name } | Group-Object | ForEach-Object { [pscustomobject]@{ name = $_.Name; count = $_.Count } })",
-    "$result = [pscustomobject]@{",
-    "  timestampUtc = [DateTime]::UtcNow.ToString('o')",
-    "  releaseDirectoryExists = (Test-Path -LiteralPath $releaseDirectory -PathType Container)",
-    "  releaseFileCount = $releaseFiles.Count",
-    "  expectedFileCount = $expected.Count",
-    "  releaseCompleteFileCount = @($releaseFiles | Where-Object sizeMatches).Count",
-    "  releaseFiles = $releaseFiles",
-    "  indexHtmlPresent = (Test-Path -LiteralPath (Join-Path $releaseDirectory 'index.html') -PathType Leaf)",
-    "  tempDirectoryExists = (Test-Path -LiteralPath $tempRoot -PathType Container)",
-    "  tempFiles = $tempFiles",
-    "  activeProcesses = $activeProcesses",
-    "}",
-    "$json = $result | ConvertTo-Json -Depth 6 -Compress",
-    "$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))",
-    "Write-Output ('DEPLOY_STATUS_JSON:' + $encoded)",
     "",
   ].join("\n");
 }
@@ -556,6 +520,7 @@ function isRetryableResult(result: RemoteRunResult): boolean {
 async function runShortcut(options: RunOptions): Promise<void> {
   const config = await readServerShortcutConfig(options.configPath, options.shortcutName);
   const remoteScript = buildRemoteScript(config.shortcutName);
+  const optionalStage2UpdateShortcut = getOptionalStage2UpdateShortcut(config.shortcutName);
   const releaseDirectory = `${config.downloadBase}\\${options.channel}\\versions\\${releaseTag(options.version)}`;
 
   if (options.dryRun) {
@@ -564,6 +529,7 @@ async function runShortcut(options: RunOptions): Promise<void> {
       channel: options.channel,
       configPath: path.resolve(options.configPath),
       dryRun: true,
+      optionalStage2UpdateShortcut,
       releaseDirectory,
       remoteScript,
       server: config.serverIp,
@@ -575,26 +541,11 @@ async function runShortcut(options: RunOptions): Promise<void> {
     return;
   }
 
-  const expectedAssets = await readExpectedReleaseAssets(config, options.version);
-  if (options.status) {
-    const status = await runRemoteCommand(
-      config,
-      buildStatusScript(config, options.channel, options.version, expectedAssets),
-      Math.max(options.timeoutMinutes, 30),
-    );
-    const output = sanitizeOutput(status.output, config.serverPwd);
-    const encoded = output.split(/\r?\n/)
-      .find(line => line.startsWith("DEPLOY_STATUS_JSON:"))
-      ?.slice("DEPLOY_STATUS_JSON:".length)
-      .trim();
-    if (status.status !== 0 || !encoded) {
-      const detail = output.replace(/\s+/g, " ").trim().slice(-800);
-      throw new Error(`could not read server deployment status: ${detail || "empty response"}`);
-    }
-    const result = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as Record<string, unknown>;
-    console.log(JSON.stringify(result, null, 2));
-    return;
+  if (optionalStage2UpdateShortcut != null && !config.configuredShortcuts.includes(optionalStage2UpdateShortcut)) {
+    throw new Error(`optional stage-2 update shortcut is not allowed by serverDesktopShortcuts: ${optionalStage2UpdateShortcut}`);
   }
+
+  const expectedAssets = await readExpectedReleaseAssets(config, options.version);
   const downloadCheckScript = buildDownloadCheckScript(config, options.channel, options.version, expectedAssets);
   const resetReleaseDirectoryScript = buildResetReleaseDirectoryScript(config, options.channel, options.version);
 
@@ -619,6 +570,20 @@ async function runShortcut(options: RunOptions): Promise<void> {
       if (verificationOutput.trim().length > 0) console.log(verificationOutput.trimEnd());
       if (verification.status === 0 && !hasFailureMarker(verificationOutput) && verificationOutput.includes("Download verification passed for")) {
         console.log(`Server shortcut completed successfully on attempt ${attempt}.`);
+        if (optionalStage2UpdateShortcut != null) {
+          console.log(`Stage 2 deployment completed and verified; running its optional update action: ${optionalStage2UpdateShortcut}`);
+          const optionalUpdateResult = await runRemoteCommand(
+            config,
+            buildRemoteScript(optionalStage2UpdateShortcut),
+            options.timeoutMinutes,
+          );
+          const optionalUpdateOutput = sanitizeOutput(optionalUpdateResult.output, config.serverPwd);
+          if (optionalUpdateOutput.trim().length > 0) console.log(optionalUpdateOutput.trimEnd());
+          if (optionalUpdateResult.status !== 0 || hasFailureMarker(optionalUpdateOutput)) {
+            throw new Error("Optional stage-2 update action failed after deployment completed and verified");
+          }
+          console.log(`Optional stage-2 update action completed successfully: ${optionalStage2UpdateShortcut}`);
+        }
         return;
       }
       console.error(`Download verification failed on attempt ${attempt}.`);
