@@ -13,7 +13,7 @@ import { winResources } from "../resources/index.js";
 import { pathExists } from "./fs.js";
 import { resolveWinInstallIdentity } from "./identity.js";
 import { readPackagedVersion } from "./manifest.js";
-import { sanitizeNamespace } from "./paths.js";
+import { resolveWinPreferredProductNamespaceRoot, sanitizeNamespace } from "./paths.js";
 import { signAndVerifyWinFile } from "./sign.js";
 import type { WinBuiltAppManifest, WinPackTiming, WinPaths } from "./types.js";
 
@@ -99,6 +99,17 @@ function createNsisLangString(
       return `LangString ${key} \${${language.macro}} "${escapeNsisString(value)}"`;
     })
     .join("\n");
+}
+
+function createNsisRemoveDirectoryBlock(root: string, eventPrefix: string, exitLabel: string): string {
+  return `  !insertmacro UN_LOG_PATH_STATE "${eventPrefix}_before_remove" "${root}"
+  Push $0
+  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${root}" rmdir /s /q "\\\\?\\${root}"'
+  Pop $0
+  Push "${exitLabel} remove exit=$0"
+  Call un.LogInstallerEvent
+  Pop $0
+  !insertmacro UN_LOG_PATH_STATE "${eventPrefix}_after_remove" "${root}"`;
 }
 
 function createLauncherRuntimeSyncScript(
@@ -430,10 +441,19 @@ async function writeInstallerScript(config: ToolPackConfig, paths: WinPaths, pac
   const inviteProtocolExecutablePrefix = createNsisQuotedCommandLiteral([`$INSTDIR\\${exeName}`]);
   const namespace = escapeNsisString(config.namespace);
   const localDataRoot = `$APPDATA\\${escapeNsisString(config.productName)}\\namespaces\\${escapeNsisString(sanitizeNamespace(config.namespace))}`;
-  const localCacheRoot = `${localDataRoot}\\cache`;
-  const localUpdateDownloadsRoot = `${localDataRoot}\\updates\\downloads`;
-  const localUpdateReleasesRoot = `${localDataRoot}\\updates\\releases`;
-  const localUpdateStagingRoot = `${localDataRoot}\\updates\\staging`;
+  const preferredDataRoot = resolveWinPreferredProductNamespaceRoot(config);
+  const productDataRoots = [
+    preferredDataRoot == null ? null : {
+      eventPrefix: "preferred_local_data",
+      exitLabel: "preferred local data",
+      root: preferredDataRoot,
+    },
+    {
+      eventPrefix: "local_data",
+      exitLabel: "local data",
+      root: localDataRoot,
+    },
+  ].filter((root): root is { eventPrefix: string; exitLabel: string; root: string } => root != null);
   const nsisLogDirectory = config.portable
     ? `$TEMP\\${escapeNsisString(config.productName)}\\${escapeNsisString(sanitizeNamespace(config.namespace))}`
     : escapeNsisString(dirname(paths.nsisLogPath));
@@ -891,49 +911,16 @@ Function un.RemoveInstallDirContents
 FunctionEnd
 
 Function un.RemoveLocalDataRoot
-  !insertmacro UN_LOG_PATH_STATE "local_data_before_remove" "${localDataRoot}"
-  Push $0
-  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${localDataRoot}" rmdir /s /q "\\\\?\\${localDataRoot}"'
-  Pop $0
-  Push "local data remove exit=$0"
-  Call un.LogInstallerEvent
-  Pop $0
-  !insertmacro UN_LOG_PATH_STATE "local_data_after_remove" "${localDataRoot}"
+${productDataRoots.map((root) => createNsisRemoveDirectoryBlock(root.root, root.eventPrefix, root.exitLabel)).join("\n")}
 FunctionEnd
 
 Function un.RemoveCacheDataRoots
-  !insertmacro UN_LOG_PATH_STATE "cache_root_before_remove" "${localCacheRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_downloads_before_remove" "${localUpdateDownloadsRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_releases_before_remove" "${localUpdateReleasesRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_staging_before_remove" "${localUpdateStagingRoot}"
-  Push $0
-  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${localCacheRoot}" rmdir /s /q "\\\\?\\${localCacheRoot}"'
-  Pop $0
-  Push "cache root remove exit=$0"
-  Call un.LogInstallerEvent
-  Pop $0
-  Push $0
-  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${localUpdateDownloadsRoot}" rmdir /s /q "\\\\?\\${localUpdateDownloadsRoot}"'
-  Pop $0
-  Push "update downloads remove exit=$0"
-  Call un.LogInstallerEvent
-  Pop $0
-  Push $0
-  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${localUpdateReleasesRoot}" rmdir /s /q "\\\\?\\${localUpdateReleasesRoot}"'
-  Pop $0
-  Push "update releases remove exit=$0"
-  Call un.LogInstallerEvent
-  Pop $0
-  Push $0
-  nsExec::ExecToLog 'cmd.exe /d /s /c if exist "${localUpdateStagingRoot}" rmdir /s /q "\\\\?\\${localUpdateStagingRoot}"'
-  Pop $0
-  Push "update staging remove exit=$0"
-  Call un.LogInstallerEvent
-  Pop $0
-  !insertmacro UN_LOG_PATH_STATE "cache_root_after_remove" "${localCacheRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_downloads_after_remove" "${localUpdateDownloadsRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_releases_after_remove" "${localUpdateReleasesRoot}"
-  !insertmacro UN_LOG_PATH_STATE "update_staging_after_remove" "${localUpdateStagingRoot}"
+${productDataRoots.flatMap((root) => [
+  createNsisRemoveDirectoryBlock(`${root.root}\\cache`, `${root.eventPrefix}_cache`, `${root.exitLabel} cache`),
+  createNsisRemoveDirectoryBlock(`${root.root}\\updates\\downloads`, `${root.eventPrefix}_update_downloads`, `${root.exitLabel} update downloads`),
+  createNsisRemoveDirectoryBlock(`${root.root}\\updates\\releases`, `${root.eventPrefix}_update_releases`, `${root.exitLabel} update releases`),
+  createNsisRemoveDirectoryBlock(`${root.root}\\updates\\staging`, `${root.eventPrefix}_update_staging`, `${root.exitLabel} update staging`),
+]).join("\n")}
 FunctionEnd
 
 Section "Install"

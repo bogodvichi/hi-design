@@ -6,6 +6,8 @@ import { prepareTaskProcessDirectory, taskProcessRelativeRoot, taskProcessRoot }
 
 export interface TaskFileActionScope {
   cwd: string;
+  /** Present when process storage is intentionally outside the working directory. */
+  processRoot?: string;
   /** Present when the task runs against a Git repository runtime checkout. */
   runtimeRoot?: string;
   projectId: string;
@@ -56,7 +58,7 @@ export function createTaskFileActions() {
         scratch.set(scope, allocations);
       }
       if (!scope.isActive() || allocations.size >= 32) throw new Error('Scratch allocation is unavailable');
-      const root = await prepareTaskProcessDirectory(scope.cwd, runId);
+      const root = await prepareTaskProcessDirectory(scope.cwd, runId, scope.processRoot);
       if (!scope.isActive() || allocations.size >= 32) throw new Error('Scratch allocation is unavailable');
       const directory = await mkdtemp(path.join(root, 'scratch-'));
       const id = path.basename(directory);
@@ -71,7 +73,7 @@ export function createTaskFileActions() {
       const identity = allocations?.get(id);
       if (!identity || !/^scratch-[A-Za-z0-9]+$/.test(id)) throw new Error('Unknown scratch allocation');
       const root = path.join(
-        await realpath(taskProcessRoot(await realpath(scope.cwd))),
+        await realpath(scope.processRoot ?? taskProcessRoot(await realpath(scope.cwd))),
         taskProcessRelativeRoot(runId),
       );
       const target = path.join(root, id);

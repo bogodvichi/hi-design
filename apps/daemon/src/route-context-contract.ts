@@ -37,7 +37,7 @@ type AllRegisteredRouteDeps =
   & RegisterChatRoutesDeps
   & Omit<RegisterDeveloperToolsRoutesDeps,
     'developerTools' | 'taskBrowser' | 'authorizeProjectRequest' | 'findRunConversation'
-    | 'observePreviewPage' | 'capturePreviewPage' | 'captureOfflinePage'>
+    | 'findTaskProcessScope' | 'observePreviewPage' | 'capturePreviewPage' | 'captureOfflinePage'>
   & RegisterDeployRoutesDeps
   & RegisterDeploymentCheckRoutesDeps
   & RegisterFinalizeRoutesDeps

@@ -468,8 +468,9 @@ export function createWebSidecarSupervisor<
 export function resolveDaemonStatusTimeoutMs(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  legacyDataDir?: string | null,
 ): number {
-  const raw = env.OD_LEGACY_DATA_DIR;
+  const raw = env.OD_LEGACY_DATA_DIR ?? legacyDataDir;
   if (raw != null && raw.length > 0) return DAEMON_MIGRATION_STATUS_TIMEOUT_MS;
   return baseStatusTimeoutMs(platform);
 }
@@ -1119,6 +1120,7 @@ export async function startPackagedSidecars(
     velaWebUrl: string | null;
     velaWebUrls?: Record<string, string>;
     hdwPathPrefix: string | null;
+    legacyDataDir?: string | null;
     /**
      * PR #974 round-5 (lefarcen P2): caller asserts whether a desktop
      * runtime is being started in this packaged process group. The
@@ -1165,6 +1167,7 @@ export async function startPackagedSidecars(
   const launcherLog = (message: string): void => {
     void appendSidecarLifecycleLog(join(paths.logsRoot, "launcher", "latest.log"), message);
   };
+  const legacyDataDir = process.env.OD_LEGACY_DATA_DIR ?? options.legacyDataDir ?? null;
 
   try {
     // Finder/Dock launches may need the login-shell configuration. The
@@ -1183,7 +1186,7 @@ export async function startPackagedSidecars(
         amrProfile: options.amrProfile,
         daemonCliEntry: options.daemonCliEntry,
         desktopHandoffEnv: process.env,
-        legacyDataDir: process.env.OD_LEGACY_DATA_DIR ?? null,
+        legacyDataDir,
         mcpBootstrapArgs: options.mcpBootstrapArgs,
         mcpBootstrapCommand: options.mcpBootstrapCommand,
         nodeCommand: options.nodeCommand,
@@ -1205,7 +1208,7 @@ export async function startPackagedSidecars(
     const daemonStatus = await waitForStatus<DaemonStatusSnapshot>(
       daemon.ipcPath,
       (status) => status.url != null,
-      resolveDaemonStatusTimeoutMs(),
+      resolveDaemonStatusTimeoutMs(process.env, process.platform, legacyDataDir),
       // Race the IPC polling against the daemon child's exit. Without
       // this, a daemon that throws at startup (LegacyMigrationError on
       // invalid OD_LEGACY_DATA_DIR, existing target payload, symlink,

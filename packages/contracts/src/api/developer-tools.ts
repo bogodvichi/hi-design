@@ -193,11 +193,16 @@ export const RUN_STOPPED_BUILD_ERROR = 'Run ended before the build completed';
 /** Allocated using the calling Agent's active Run token. */
 export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
 export interface TaskCommandLogScope {
-  /** Task root that owns `.od-process`, which sits beside `.worktree` for Git-backed tasks. */
+  /** Directory that authorizes command execution. */
   taskRoot: string;
+  /**
+   * Platform storage root owning `.od-process`, when it is intentionally
+   * outside the task directory (for example imported-folder projects).
+   */
+  processRoot?: string;
   /** Git-linked tasks execute builds from this repository runtime directory. */
   runtimeRoot?: string;
-  /** Unique directory for this command's output, relative to `taskRoot`. */
+  /** Unique directory for this command's output, relative to `processRoot ?? taskRoot`. */
   logDirectory: string;
 }
 

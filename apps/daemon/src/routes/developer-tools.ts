@@ -23,6 +23,8 @@ import type {
   AuthorizeProjectToolRequest,
 } from '../collab/project-request-authority.js';
 import type { DeveloperToolsService } from '../services/developer-tools.js';
+import type { TaskFileActionScope } from '../services/task-file-actions.js';
+import { taskProcessRoot } from '../runtimes/task-process-context.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
@@ -160,7 +162,37 @@ function persistFrontendCapabilities(
 function validRunLoggedScope(scope: TaskCommandLogScope | undefined): scope is TaskCommandLogScope {
   return Boolean(scope && typeof scope.taskRoot === 'string' && scope.taskRoot
     && typeof scope.logDirectory === 'string' && scope.logDirectory
+    && (scope.processRoot === undefined || Boolean(scope.processRoot))
     && (scope.runtimeRoot === undefined || Boolean(scope.runtimeRoot)));
+}
+
+type ActiveTaskProcessScope = Pick<
+  TaskFileActionScope,
+  'cwd' | 'processRoot' | 'runtimeRoot' | 'isActive'
+>;
+
+async function sameDirectory(left?: string, right?: string): Promise<boolean> {
+  if (Boolean(left) !== Boolean(right)) return false;
+  if (!left || !right) return true;
+  try {
+    return path.relative(await realpath(left), await realpath(right)) === '';
+  } catch {
+    return false;
+  }
+}
+
+export async function isAuthorizedRunLoggedScope(
+  scope: TaskCommandLogScope | undefined,
+  activeScope: ActiveTaskProcessScope,
+): Promise<boolean> {
+  if (!validRunLoggedScope(scope) || !activeScope.isActive()) return false;
+  const authorizedTaskRoot = await realpath(
+    activeScope.processRoot ? activeScope.cwd : taskProcessRoot(activeScope.cwd),
+  ).catch(() => null);
+  if (!authorizedTaskRoot) return false;
+  return await sameDirectory(scope.taskRoot, authorizedTaskRoot)
+    && await sameDirectory(scope.processRoot, activeScope.processRoot)
+    && await sameDirectory(scope.runtimeRoot, activeScope.runtimeRoot);
 }
 
 export async function runLoggedWithBuildKeepAlive<T>(params: {
@@ -198,6 +230,11 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   authorizeProjectToolRequest: AuthorizeProjectToolRequest;
   /** Resolves the conversation a run belongs to, or null once the run is gone. */
   findRunConversation: (runId: string) => { projectId: string; conversationId: string } | null;
+  /** Returns the run's daemon-allocated process scope while the Run is active. */
+  findTaskProcessScope: (runId: string) => Pick<
+    TaskFileActionScope,
+    'cwd' | 'processRoot' | 'runtimeRoot' | 'isActive'
+  > | undefined;
   /** Refresh the named Run's inactivity watchdog without emitting agent output. */
   noteRunActivity?: (runId: string) => void;
   /**
@@ -833,6 +870,12 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             || !validRunLoggedScope(body.scope)) {
             return ctx.http.sendApiError(res, 400, 'BAD_REQUEST',
               'Expected command, args, cwd, and an allocated TaskCommandLogScope');
+          }
+          const taskProcessScope = ctx.findTaskProcessScope(toolGrant.runId);
+          if (!taskProcessScope?.isActive()
+            || !await isAuthorizedRunLoggedScope(body.scope, taskProcessScope)) {
+            return ctx.http.sendApiError(res, 403, 'TOOL_OPERATION_DENIED',
+              'Logged command storage must match the active Run allocation');
           }
           const { status, run } = await runLoggedWithBuildKeepAlive({
             runId: toolGrant.runId,

@@ -647,6 +647,7 @@ export async function runElectronBuilder(
     } else {
       await removeTree(paths.appBuilderOutputRoot);
     }
+    await writeNsisInclude(config, paths);
     await writePackagedConfig(config, paths, packagedVersion, packagedConfigEntrypoints);
   });
   await runSegment("electron-builder-dir:materialize-audit", async () => {

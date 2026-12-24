@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { allocateTaskCommandLogs, prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from '../../src/runtimes/task-process-context.js';
+import { createTaskFileActions } from '../../src/services/task-file-actions.js';
 import { runTaskCommandWithLogs } from '../../src/services/task-command-logs.js';
 
 const roots: string[] = [];
@@ -91,6 +92,38 @@ it('allows Git-linked command logging from the task runtime directory', async ()
   });
   expect(result.exitCode).toBe(0);
   expect(result.stdout.tail).toBe('runtime-ok');
+});
+
+it('stores imported-folder process materials under the daemon data root', async () => {
+  const cwd = await fixture();
+  const dataRoot = await fixture();
+  await writeFile(path.join(cwd, 'index.html'), '<main>imported</main>');
+  const scope = await allocateTaskCommandLogs(cwd, 'run-1', undefined, dataRoot);
+  expect(scope.taskRoot).toBe(await realpath(cwd));
+  expect(scope.processRoot).toBe(await realpath(dataRoot));
+  expect(scope.logDirectory).toMatch(/^\.od-process\/run-1\/command-[a-zA-Z0-9]+$/);
+
+  const result = await runTaskCommandWithLogs({
+    command: 'node', cwd, scope,
+    args: ['-e', "process.stdout.write('imported-ok')"],
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.file).toBe(path.join(dataRoot, ...scope.logDirectory.split('/'), 'stdout.log'));
+  expect(result.stdout.tail).toBe('imported-ok');
+  await expect(lstat(path.join(cwd, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await lstat(path.join(dataRoot, '.od-process', 'run-1'))).isDirectory()).toBe(true);
+
+  const actions = createTaskFileActions();
+  const scratchScope = {
+    cwd, processRoot: dataRoot, projectId: 'project', conversationId: 'conversation',
+    actorIdentity: null, isActive: () => true,
+  };
+  const scratch = await actions.allocateScratch(scratchScope, 'run-1');
+  await writeFile(path.join(scratch.directory, 'profile.txt'), 'scratch');
+  await expect(actions.releaseScratch(scratchScope, 'run-1', scratch.id)).resolves.toEqual({ released: true });
+  await expect(lstat(path.join(cwd, '.od-process'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(taskProcessRuntimeFact(cwd, 'run-1', dataRoot)).toContain('"absoluteRoot"');
+  expect(taskProcessRuntimeFact(cwd, 'run-1', dataRoot)).not.toContain('"relativeRoot"');
 });
 
 it('keeps process storage in the task root when the run works inside .worktree', async () => {

@@ -64,6 +64,7 @@ describe("writeNsisInclude", () => {
       expect(written).toContain('HostUrl=');
       expect(written).toContain('data\\observations\\installer');
       expect(written).toContain('download-attribution.json');
+      expect(written).not.toContain("odPreferredLocalDataRoot");
     } finally {
       await rm(root, { force: true, recursive: true });
     }
@@ -80,6 +81,34 @@ describe("writeNsisInclude", () => {
       const written = await readFile(includePath, "utf8");
 
       expect(written).toContain('$APPDATA\\Hi Design Team\\namespaces\\test-namespace\\data\\observations\\installer');
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("removes both namespace roots for portable official installs", async () => {
+    const root = await mkdtemp(join(tmpdir(), "open-design-win-nsis-"));
+    try {
+      const includePath = join(root, "include", "open-design.nsh");
+      const paths = { nsisIncludePath: includePath } as WinPaths;
+      const config = {
+        ...makeConfig("C:\\ignored"),
+        namespace: "release-beta-win",
+        portable: true,
+        preferredDataRoot: "D:\\Hi Design Team Beta Data",
+      };
+
+      await writeNsisInclude(config, paths);
+      const written = await readFile(includePath, "utf8");
+
+      const preferredRoot = "D:\\Hi Design Team Beta Data\\namespaces\\release-beta-win";
+      const legacyRoot = "$APPDATA\\Hi Design Team\\namespaces\\release-beta-win";
+
+      expect(written).toContain(`DetailPrint "Removing local Hi Design data: ${preferredRoot}"`);
+      expect(written).toContain(`RMDir /r "${preferredRoot}"`);
+      expect(written).toContain(`DetailPrint "Removing local Hi Design data: ${legacyRoot}"`);
+      expect(written).toContain(`RMDir /r "${legacyRoot}"`);
+      expect(written).not.toContain("SelectOpenDesignLocalDataRoot");
     } finally {
       await rm(root, { force: true, recursive: true });
     }

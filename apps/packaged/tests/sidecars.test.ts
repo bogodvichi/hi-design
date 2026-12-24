@@ -474,7 +474,7 @@ describe('packaged child Vite+ environment forwarding', () => {
   });
 
   it('prefers the standalone Codex directory over an older PATH CLI for subsequent Runs', () => {
-    const pathEntries = resolvePackagedPathEnv('/old/codex/bin:/usr/bin').split(delimiter);
+    const pathEntries = resolvePackagedPathEnv(['/old/codex/bin', '/usr/bin'].join(delimiter)).split(delimiter);
     expect(pathEntries[0]).toBe(codexStandaloneBinDir());
     expect(pathEntries).toContain('/old/codex/bin');
   });

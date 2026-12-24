@@ -72,6 +72,38 @@ function trySymlink(target: string, linkPath: string, type: 'dir' | 'file'): boo
   }
 }
 
+const EXPANDED_PAYLOAD_ENTRIES = [
+  'app.sqlite',
+  'app.sqlite-shm',
+  'app.sqlite-wal',
+  'app-config.json',
+  'media-config.json',
+  'mcp-config.json',
+  'mcp-tokens.json',
+  'mcp-oauth-clients.json',
+  'config.sso.json',
+  'xai-tokens.json',
+  'model-connections.json',
+  'workspace-selection.json',
+  'od-plugin-lock.json',
+  'hdw-community-deletions.json',
+  'hdw-cover-digests.json',
+  'projects',
+  'artifacts',
+  'skills',
+  'design-systems',
+  'design-templates',
+  'brands',
+  'library',
+  'connectors',
+  'composio',
+  'plugins',
+  'memory',
+  'automation-source-packets',
+  'automation-proposals',
+  'automation-templates',
+] as const;
+
 describe('migrateLegacyDataDirSync', () => {
   let legacyDir: string;
   let dataDir: string;
@@ -531,5 +563,17 @@ describe('dataDirHasExistingPayload', () => {
       'media-config.json',
       'artifacts',
     ]);
+  });
+
+  it('detects the complete expanded payload list in declared order', () => {
+    for (const entry of EXPANDED_PAYLOAD_ENTRIES) {
+      if (entry.endsWith('.json') || entry.endsWith('.sqlite')) {
+        writeFile(path.join(dataDir, entry), entry);
+      } else {
+        fs.mkdirSync(path.join(dataDir, entry), { recursive: true });
+      }
+    }
+
+    expect(dataDirHasExistingPayload(dataDir)).toEqual(EXPANDED_PAYLOAD_ENTRIES);
   });
 });
