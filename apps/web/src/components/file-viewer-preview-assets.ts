@@ -80,7 +80,11 @@ export function rootRelativeProjectAssetPath(
   return projectFilePaths.has(decoded) ? decoded : null;
 }
 
-function eachAssetRef(html: string, visit: (ref: string) => void): void {
+function eachAssetRef(
+  html: string,
+  visit: (ref: string) => void,
+  visitScriptUrl?: (ref: string) => void,
+): void {
   for (const match of html.matchAll(ASSET_ATTR)) visit(match[5] ?? '');
   for (const tagMatch of html.matchAll(LINK_TAG)) {
     const href = tagMatch[0].match(LINK_HREF);
@@ -91,7 +95,16 @@ function eachAssetRef(html: string, visit: (ref: string) => void): void {
       visit(candidate.trim().split(/\s+/)[0] ?? '');
     }
   }
-  for (const match of html.matchAll(CSS_URL)) visit(match[2] ?? '');
+  // Only the network preflight needs to distinguish JS calls from CSS URLs.
+  // Keep scanning markup (including HTML templates and script src) as before.
+  const scripts = visitScriptUrl ? html.matchAll(/<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi) : null;
+  let script = scripts?.next().value;
+  for (const match of html.matchAll(CSS_URL)) {
+    while (script && script.index + script[0].length <= match.index) script = scripts?.next().value;
+    const inScript = script && script.index <= match.index;
+    if (inScript && visitScriptUrl) visitScriptUrl(match[2] ?? '');
+    else visit(match[2] ?? '');
+  }
 }
 
 /**
@@ -151,6 +164,11 @@ export function collectPreviewAssetPaths(
     const relPath = resolveRelativeAssetPath(ownerFilePath, ref);
     const projectPath = rootPath ?? relPath;
     if (projectPath) paths.add(projectPath);
+  }, (ref) => {
+    // A script can generate real CSS, but url(i) and url('design') can also
+    // be ordinary function calls. Never send speculative arguments over HTTP.
+    const confirmed = projectFilePaths && confirmedProjectAssetPath(ownerFilePath, ref, projectFilePaths);
+    if (confirmed) paths.add(confirmed);
   });
   return [...paths];
 }

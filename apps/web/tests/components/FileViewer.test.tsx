@@ -8371,6 +8371,44 @@ describe('FileViewer tweaks toolbar', () => {
     }
   });
 
+  it('keeps a recovered dialog preview mounted when shell ready follows load', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('HiDesign/0.22 Electron/41.3.0');
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL() { return 'blob:od://app/preview'; }
+      });
+      render(<FileViewer
+        projectId="dialog-preview"
+        projectKind="prototype"
+        file={htmlPreviewFile({ name: 'index.html', path: 'index.html' })}
+        onManualEditExitHandlerChange={vi.fn()}
+        liveHtml={'<html><body><dialog id="detail"></dialog><main>Icons</main></body></html>'}
+        workspaceActive
+      />);
+      const preview = () => screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const initial = preview();
+      fireEvent.load(initial);
+      act(() => { vi.advanceTimersByTime(1_500); });
+      const recovered = preview();
+      expect(recovered).not.toBe(initial);
+      expect(recovered.srcdoc).toContain('data-od-lazy-srcdoc-transport');
+      const post = vi.spyOn(recovered.contentWindow!, 'postMessage');
+      fireEvent.load(recovered);
+      expect(srcDocActivationMessages(post.mock.calls)[0]?.html).toContain('Icons');
+      for (let i = 0; i < 2; i++) {
+        fireEvent(window, new MessageEvent('message', {
+          source: recovered.contentWindow,
+          data: { type: 'od:srcdoc-transport-ready' },
+        }));
+        expect(preview()).toBe(recovered);
+      }
+      expect(srcDocActivationMessages(post.mock.calls)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('allows one fresh recovery when an unverified generation is reactivated', () => {
     vi.useFakeTimers();
     try {
@@ -8698,6 +8736,7 @@ describe('FileViewer tweaks toolbar', () => {
       const expectedStyleMessage = expect.objectContaining({
         type: 'od-edit-preview-style',
         id: '__body__',
+        paint: true,
         styles: { backgroundColor: '#3b82f6' },
       });
       expect(replacementPostMessage).toHaveBeenCalledWith(expectedStyleMessage, '*');

@@ -131,9 +131,39 @@ describe('collectPreviewAssetPaths', () => {
     ]);
   });
 
+  it('does not preflight JavaScript url calls as CSS assets in a dynamic SVG gallery', () => {
+    const html = [
+      '<script src="icons.js"></script>',
+      '<script>',
+      "const url = i => 'icons/' + i + '.svg';",
+      "const icons = [url(i), url(r.icon), url('design')];",
+      'const logo = \'<img src="images/hero.png">\';',
+      '</script>',
+      '<style>@font-face { src: url(font.woff2) }</style>',
+      '<div style="background:url(nested/card.png)"></div>',
+    ].join('\n');
+    for (const paths of [null, files]) {
+      expect(collectPreviewAssetPaths(html, 'index.html', paths)).toEqual([
+        'icons.js', 'images/hero.png', 'font.woff2', 'nested/card.png',
+      ]);
+    }
+  });
+
   it('keeps unconfirmed root-relative candidates while the file list is loading', () => {
     expect(collectPreviewAssetPaths('<img src="/maybe-later.png">', 'index.html', null)).toEqual([
       'maybe-later.png',
+    ]);
+  });
+
+  it('keeps confirmed CSS assets in script templates without probing other call arguments', () => {
+    const html = [
+      '<script>url(i)</script>',
+      '<div style="background:url(first.png)"></div>',
+      '<SCRIPT>const css = "background:url(./images/hero.png)"; url(r.icon)</SCRIPT>',
+      '<style>body { background: url(second.png) }</style>',
+    ].join('\n');
+    expect(collectPreviewAssetPaths(html, 'index.html', files)).toEqual([
+      'first.png', 'images/hero.png', 'second.png',
     ]);
   });
 

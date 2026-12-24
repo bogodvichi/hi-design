@@ -8480,6 +8480,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     styles: Partial<ManualEditStyles>;
     version: number;
   }>>(new Map());
+  // Picker drafts overlay saved styles until the picker closes. Replaying
+  // them as ordinary styles would commit a transient color to the document.
+  const paintPreviewRef = useRef<{ id: string; styles: Partial<ManualEditStyles> } | null>(null);
   useEffect(() => {
     onRetainActivityChange?.(file.name, manualEditMode);
     return () => onRetainActivityChange?.(file.name, false);
@@ -11583,6 +11586,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           version: preview.version,
         }, '*');
       }
+      if (paintPreviewRef.current) {
+        win.postMessage({ type: 'od-edit-preview-style', paint: true, ...paintPreviewRef.current }, '*');
+      }
     }
     win.postMessage({ type: 'od:inspect-mode', enabled: inspectMode }, '*');
   }, [
@@ -11985,7 +11991,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // location.reload(). Its fresh bootstrap shell posts `ready` again, but
       // the host still holds the prior activation's dedupe value. Clear it so
       // the same generation can be rewritten into the restored shell.
-      if (activatedSrcDocTransportHtmlRef.current !== null) {
+      // A recovery shell can announce ready AFTER onLoad already activated it.
+      // Its reset key is the React key, so bumping it here would replace the
+      // iframe on every handshake before the document can paint.
+      if (usesPersistentSrcDocTransport && activatedSrcDocTransportHtmlRef.current !== null) {
         activatedSrcDocTransportHtmlRef.current = null;
         activatedSrcDocTransportGenerationRef.current = null;
         setSrcDocTransportResetKey((key) => key + 1);
@@ -11993,7 +12002,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, workspaceActive]);
+  }, [applicationPreview, lazySrcDocTransport, persistentSrcDocTransportUrl, srcDocTransportGeneration, usesPersistentSrcDocTransport, workspaceActive]);
   // A frame `load` only proves that some document finished loading. It cannot
   // distinguish the lazy shell from the real artifact written into that shell,
   // and a prewarmed real artifact may have loaded before Edit is activated.
@@ -16662,6 +16671,9 @@ async function openReviewListModal() {
         void handleManualEditStyleChange(id, styles, label);
       }}
       onFlushPaint={() => { void flushManualEditStyleSave(); }}
+      onPaintPreviewChange={(id, styles) => {
+        paintPreviewRef.current = styles ? { id, styles } : null;
+      }}
       onInteractionStyle={(patch, label) => manualEditAutosave.schedule(patch, label)}
       onInvalidStyle={cancelManualEditPendingStyles}
       onApplyPatch={(patch, label) => {
