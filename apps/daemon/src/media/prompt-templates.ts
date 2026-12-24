@@ -91,7 +91,7 @@ function isPromptTemplateSurface(surface: string): surface is PromptTemplateSurf
 }
 
 function validateTemplate(raw: unknown, expectedSurface: PromptTemplateSurface, fileName: string): PromptTemplate | null {
-  if (!isRecord(raw)) return null;
+  if (!isRecord(raw) || raw.model === 'hyperframes-html') return null;
   if (typeof raw.id !== 'string' || !raw.id) {
     console.warn(`prompt-templates: ${fileName} missing id`);
     return null;

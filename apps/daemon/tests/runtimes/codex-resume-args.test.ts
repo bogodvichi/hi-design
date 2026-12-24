@@ -172,7 +172,7 @@ describe('codex buildArgs session resume', () => {
     );
     expect(includeOnly).toContain('"PATH"');
     expect(includeOnly).toContain('"OD_NODE_BIN"');
-    expect(includeOnly).toContain('"OD_HYPERFRAMES_BIN"');
+    expect(includeOnly).not.toContain('"OD_HYPERFRAMES_BIN"');
     expect(includeOnly).toContain('"OD_BIN"');
     expect(includeOnly).toContain('"OD_DAEMON_URL"');
     expect(includeOnly).toContain('"OD_DEVTOOLS_CONTEXT"');

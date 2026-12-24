@@ -77,7 +77,6 @@ describe("win standalone prebundle policy", () => {
       "better-sqlite3",
       "blake3-wasm",
       "fsevents",
-      "hyperframes",
       "node-pty",
       "sharp",
     ]);
@@ -85,7 +84,6 @@ describe("win standalone prebundle policy", () => {
       "better-sqlite3",
       "blake3-wasm",
       "fsevents",
-      "hyperframes",
       "node-pty",
       "sharp",
     ]);
@@ -97,7 +95,6 @@ describe("win standalone prebundle policy", () => {
     expect(WIN_PREBUNDLE_RUNTIME_DEPENDENCIES).toEqual({
       "better-sqlite3": "12.10.0",
       "blake3-wasm": "2.1.5",
-      "hyperframes": "0.8.1",
       "koffi": "3.3.8",
       "node-pty": "1.1.0",
       "sharp": "0.35.3",

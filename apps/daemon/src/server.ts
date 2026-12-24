@@ -572,7 +572,6 @@ import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.
 import { writeProjectManifest } from './project-locations.js';
 import { buildDesktopArtifactExportInput, buildDesktopPdfExportInput } from './pdf-export.js';
 import { generateMedia } from './media/index.js';
-import { resolveHyperFramesCliPath } from './media/hyperframes-runtime.js';
 import { listElevenLabsVoiceOptions } from './integrations/elevenlabs-voices.js';
 import { searchResearch, ResearchError } from './research/index.js';
 import {
@@ -1819,7 +1818,6 @@ export function createAgentRuntimeToolPrompt(
     '',
     `- Daemon URL: \`${daemonUrl}\` (also available as \`OD_DAEMON_URL\`).`,
     '- `OD_NODE_BIN` is the absolute path to the Node-compatible runtime that started the daemon; packaged desktop installs provide this even when the user has no system `node` on PATH.',
-    '- `OD_HYPERFRAMES_BIN` is the absolute path to Hi Design\'s pinned HyperFrames CLI. Run lightweight commands through `OD_NODE_BIN`; use `"$OD_NODE_BIN" "$OD_BIN" media scaffold` for composition setup and never use a user-level `npx` cache.',
     '- `OD_BIN` is the absolute path to the HiDesign CLI script. On POSIX shells run wrappers with `"$OD_NODE_BIN" "$OD_BIN" tools ...`; do not call bare `od`, which may resolve to the system octal-dump command on Unix-like systems.',
     '- On PowerShell use `& $env:OD_NODE_BIN $env:OD_BIN tools ...`; on cmd.exe use `"%OD_NODE_BIN%" "%OD_BIN%" tools ...`.',
     tokenLine,
@@ -1829,14 +1827,12 @@ export function createAgentRuntimeToolPrompt(
 
 export function createOpenDesignToolEnv({
   daemonUrl,
-  hyperFramesBin = resolveHyperFramesCliPath(),
   projectDir,
   projectId,
   runId,
   processRoot,
 }: {
   daemonUrl: string;
-  hyperFramesBin?: string;
   projectDir?: string | null;
   projectId?: string | null;
   runId?: string | null;
@@ -1846,7 +1842,6 @@ export function createOpenDesignToolEnv({
   return {
     OD_BIN,
     OD_DATA_DIR: RUNTIME_DATA_DIR,
-    OD_HYPERFRAMES_BIN: hyperFramesBin,
     OD_NODE_BIN,
     OD_DAEMON_URL: daemonUrl,
     OD_PROCESS_DIR: projectDir && projectId && runId

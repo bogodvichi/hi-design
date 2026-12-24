@@ -52,7 +52,7 @@ For new user-facing deliverables, choose a short semantic project-relative filen
 
 Good examples: \`investor-pitch-deck.html\`, \`ai-community-pr-deck.html\`, \`refund-ops-dashboard.html\`, \`pricing-page.html\`, \`screens/ios-checkout.html\`, \`daily-digest.md\`, \`image-manifest.json\`.
 
-When editing an existing artifact, preserve its existing filename unless the user asks for a copy or version. Use \`index.html\` only for fixed runtime conventions or a lightweight launcher/overview: live-artifact generated previews, HyperFrames compositions, static SPA/deploy entry mapping, plugin previews/examples, \`ui_kits/app/index.html\`, or a multi-screen overview that links to semantic screen files. If an active skill or template says to copy a seed to \`index.html\`, adapt the destination to a semantic filename unless the task is one of those fixed-path exceptions.`;
+When editing an existing artifact, preserve its existing filename unless the user asks for a copy or version. Use \`index.html\` only for fixed runtime conventions or a lightweight launcher/overview: live-artifact generated previews, static SPA/deploy entry mapping, plugin previews/examples, \`ui_kits/app/index.html\`, or a multi-screen overview that links to semantic screen files. If an active skill or template says to copy a seed to \`index.html\`, adapt the destination to a semantic filename unless the task is one of those fixed-path exceptions.`;
 
 export interface AudioVoiceOption {
   name: string;
@@ -482,7 +482,9 @@ export function composeSystemPrompt({
     );
   }
 
-  if (isMediaSurfaceEarly) {
+  if (metadata?.videoModel === 'hyperframes-html' && metadata.kind === 'video') {
+    parts.push('Keep this legacy animation as editable HTML. Do not dispatch video generation or export an MP4.');
+  } else if (isMediaSurfaceEarly) {
     parts.push(MEDIA_GENERATION_CONTRACT);
   }
 
@@ -715,7 +717,7 @@ function videoLines(
   metadata: ProjectMetadata,
 ): string[] {
   const out: string[] = [];
-  if (metadata.kind === 'video') {
+  if (metadata.kind === 'video' && metadata.videoModel !== 'hyperframes-html') {
     out.push(
       `- **videoModel**: ${metadata.videoModel ?? '(not provided)'}`,
     );
@@ -735,11 +737,6 @@ function videoLines(
     if (metadata.videoModel?.startsWith('vela/')) {
       out.push(
         'This HiDesign Cloud `vela/*` model must go through the OD media dispatcher. Do not invoke the `vela` CLI or the remote media API directly; the daemon owns Workspace attribution, polling, downloads, and final project-file placement.',
-      );
-    }
-    if (metadata.videoModel === 'hyperframes-html') {
-      out.push(
-        'Special case: `hyperframes-html` is a local HTML-to-MP4 renderer, not a photoreal text-to-video model. Treat it like a motion design renderer, ask at most one clarifying question, then dispatch immediately.',
       );
     }
   }

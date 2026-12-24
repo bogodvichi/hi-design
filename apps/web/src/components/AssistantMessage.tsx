@@ -8,9 +8,11 @@ import { FileOpsSummary, type TurnFile } from "./FileOpsSummary";
 import {
   renderMarkdown,
   type MarkdownLinkClickHandler,
+  type RenderMarkdownOptions,
 } from "../runtime/markdown";
 import {
   asInProjectFilePath,
+  chatFileLink,
   isPathLikeChatHref,
   resolveChatFileLink,
   resolveChatPreviewLink,
@@ -786,7 +788,12 @@ function AssistantMessageImpl({
       projectId={projectId}
       conversationId={conversationId}
       runId={message.runId ?? null}
-      onLinkClick={onLinkClick}
+      markdownOptions={{
+        onLinkClick,
+        resolveFileLink: projectId && projectFileNames?.size && onRequestOpenFile
+          ? (path) => chatFileLink(path, projectId, projectFileNames, projectResolvedDir)
+          : undefined,
+      }}
     />
   );
 
@@ -2275,7 +2282,7 @@ function ProseBlock({
   projectId,
   conversationId,
   runId,
-  onLinkClick,
+  markdownOptions,
 }: {
   text: string;
   hideRecoveredHtmlFallback?: boolean;
@@ -2293,7 +2300,7 @@ function ProseBlock({
   /** Localized blocked-task notice; non-null terminates form interaction. */
   strategyBlockedNotice?: string | null;
   visualStyleContext?: VisualStyleContext;
-  onLinkClick: MarkdownLinkClickHandler;
+  markdownOptions: RenderMarkdownOptions;
 }) {
   const t = useT();
   const cleaned = useMemo(() => {
@@ -2367,7 +2374,7 @@ function ProseBlock({
         if (seg.kind === "text") {
           return (
             <Fragment key={seg.key}>
-              {renderMarkdown(seg.text, { onLinkClick })}
+              {renderMarkdown(seg.text, markdownOptions)}
             </Fragment>
           );
         }

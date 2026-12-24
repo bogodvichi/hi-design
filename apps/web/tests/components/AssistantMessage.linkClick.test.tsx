@@ -16,6 +16,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as host from '@open-design/host';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
+import { TooltipLayer } from '../../src/components/TooltipLayer';
 import { WorkspaceTabsBar } from '../../src/components/WorkspaceTabsBar';
 import { OPEN_WORKSPACE_TAB_EVENT } from '../../src/components/workspaceTabEvents';
 import * as registry from '../../src/providers/registry';
@@ -43,6 +44,82 @@ function messageWithText(text: string): ChatMessage {
 }
 
 describe('AssistantMessage — chat file-link routing (#1239)', () => {
+  it('shows only the video name, reveals its full path on hover and opens the matching file', () => {
+    const onRequestOpenFile = vi.fn();
+    const root = '/Users/me/Library/Application Support/Design Studio/projects/task-1';
+    const path = `${root}/成片/平安夜.mp4`;
+    render(<>
+      <AssistantMessage
+        message={messageWithText(`已生成：\`${path}\`。`)}
+        streaming={false}
+        projectId="task-1"
+        projectResolvedDir={root}
+        projectFileNames={new Set(['成片/平安夜.mp4'])}
+        onRequestOpenFile={onRequestOpenFile}
+      />
+      <TooltipLayer />
+    </>);
+
+    const link = screen.getByRole('link', { name: '平安夜.mp4' });
+    expect(link.closest('p')?.textContent).toBe('已生成：平安夜.mp4。');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.pointerOver(link);
+    expect(screen.getByRole('tooltip').textContent).toBe(path);
+    fireEvent.pointerOut(link);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(fireEvent.click(link)).toBe(false);
+    expect(onRequestOpenFile).toHaveBeenCalledExactlyOnceWith('成片/平安夜.mp4');
+  });
+
+  it('links plain Windows and relative paths without including surrounding punctuation', () => {
+    const onRequestOpenFile = vi.fn();
+    const root = 'C:\\Design Studio\\task-1';
+    const path = `${root}\\成片\\final_cut_1.mp4`;
+    const { container } = render(
+      <AssistantMessage
+        message={messageWithText(`成片：${path}，封面见（./images/封面.png）。`)}
+        streaming={false}
+        projectId="task-1"
+        projectResolvedDir={root}
+        projectFileNames={new Set(['成片/final_cut_1.mp4', 'images/封面.png'])}
+        onRequestOpenFile={onRequestOpenFile}
+      />,
+    );
+
+    const video = screen.getByRole('link', { name: 'final_cut_1.mp4' });
+    const cover = screen.getByRole('link', { name: '封面.png' });
+    expect(video.title).toBe(path);
+    expect(cover.title).toBe('C:\\Design Studio\\task-1\\images\\封面.png');
+    fireEvent.click(video);
+    fireEvent.click(cover);
+    expect(onRequestOpenFile.mock.calls).toEqual([['成片/final_cut_1.mp4'], ['images/封面.png']]);
+    expect(container.querySelector('.md-p')?.textContent).toBe('成片：final_cut_1.mp4，封面见（封面.png）。');
+  });
+
+  it('treats filenames literally and leaves missing, unrelated and fenced paths alone', () => {
+    const onRequestOpenFile = vi.fn();
+    render(
+      <AssistantMessage
+        message={messageWithText([
+          '查看 `/work/100% #1.png`，另有 `/work/missing.png`。',
+          '不要打开 /other/other.png 或 `../other.png`。',
+          '```sh',
+          '/work/other.png',
+          '```',
+        ].join('\n'))}
+        streaming={false}
+        projectId="task-1"
+        projectResolvedDir="/work"
+        projectFileNames={new Set(['100% #1.png', 'other.png'])}
+        onRequestOpenFile={onRequestOpenFile}
+      />,
+    );
+
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('link', { name: '100% #1.png' }));
+    expect(onRequestOpenFile).toHaveBeenCalledExactlyOnceWith('100% #1.png');
+  });
+
   it.each([
     ['/projects/linked-task', null, null],
     ['http://127.0.0.1:56321/projects/linked-task/conversations/linked-thread', 'linked-thread', null],

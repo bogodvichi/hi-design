@@ -90,6 +90,13 @@
   animation: none;
 }
 
+.promptFile {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
 .actionRequest {
   width: 100%;
   min-width: 0;

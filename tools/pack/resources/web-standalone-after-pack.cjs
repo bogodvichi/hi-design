@@ -1,3 +1,4 @@
+const { Arch } = require("electron-builder");
 const { execFile } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { access, chmod, cp, lstat, mkdir, readFile, readlink, readdir, realpath, rm, stat, symlink, writeFile } = require("node:fs/promises");
@@ -107,8 +108,9 @@ async function readHookConfig() {
 
   return {
     auditReportPath,
-    hyperframesRuntimeSourceRoot: requireAbsolutePath(raw, "hyperframesRuntimeSourceRoot"),
+    runtimeSourceRoot: requireAbsolutePath(raw, "runtimeSourceRoot"),
     macAdhocBundleSign: optionalBoolean(raw, "macAdhocBundleSign", false),
+    nativeOnly: optionalBoolean(raw, "nativeOnly", false),
     pruneCopiedSharp: requireBoolean(raw, "pruneCopiedSharp"),
     pruneRootNext: requireBoolean(raw, "pruneRootNext"),
     pruneRootSharp: requireBoolean(raw, "pruneRootSharp"),
@@ -701,10 +703,9 @@ async function collectMacAdhocSignTargets(appPath) {
 // them back here — inside afterPack, before signing — so the code signature
 // stays valid.  Doing this after signing (as the previous post-builder copy
 // did) invalidates the sealed resources and macOS reports "damaged".
-async function copyNodePtyPrebuilds(config, appNodeModulesRoot, platformName) {
-  const arch = platformName === "win32" ? "x64" : process.arch;
+async function copyNodePtyPrebuilds(config, appNodeModulesRoot, platformName, arch) {
   const prebuildsDir = `${platformName}-${arch}`;
-  const sourceRoot = path.join(config.hyperframesRuntimeSourceRoot, "node_modules", "node-pty", "prebuilds");
+  const sourceRoot = path.join(config.runtimeSourceRoot, "node_modules", "node-pty", "prebuilds");
   const destinationRoot = path.join(appNodeModulesRoot, "node-pty", "prebuilds");
 
   if (!(await pathExists(sourceRoot))) {
@@ -712,8 +713,11 @@ async function copyNodePtyPrebuilds(config, appNodeModulesRoot, platformName) {
   }
 
   await rm(destinationRoot, { force: true, recursive: true });
-  await mkdir(path.dirname(destinationRoot), { recursive: true });
-  await cp(sourceRoot, destinationRoot, { recursive: true, force: true });
+  await mkdir(destinationRoot, { recursive: true });
+  await cp(path.join(sourceRoot, prebuildsDir), path.join(destinationRoot, prebuildsDir), {
+    recursive: true,
+    filter: (file) => !file.toLowerCase().endsWith(".pdb"),
+  });
 
   // On darwin the spawn-helper must be executable; cp may not preserve the
   // executable bit depending on the source filesystem.
@@ -923,10 +927,9 @@ async function pruneRootSharp(appNodeModulesRoot) {
   return removedPaths;
 }
 
-function resolveHyperframesRuntimePackageNames(platformName) {
-  const arch = platformName === "win32" ? "x64" : process.arch;
+function resolveSharpRuntimePackageNames(platformName, arch) {
   if (arch !== "arm64" && arch !== "x64") {
-    throw new Error(`[tools-pack hyperframes] unsupported ${platformName} architecture: ${arch}`);
+    throw new Error(`[tools-pack sharp] unsupported ${platformName} architecture: ${arch}`);
   }
   if (platformName === "win32") {
     return [
@@ -943,17 +946,17 @@ function resolveHyperframesRuntimePackageNames(platformName) {
       `@img/sharp-libvips-darwin-${arch}`,
     ];
   }
-  throw new Error(`[tools-pack hyperframes] unsupported platform: ${platformName}`);
+  throw new Error(`[tools-pack sharp] unsupported platform: ${platformName}`);
 }
 
 function packagePath(nodeModulesRoot, packageName) {
   return path.join(nodeModulesRoot, ...packageName.split("/"));
 }
 
-async function copyHyperframesRuntimeDependencies(config, appNodeModulesRoot, platformName) {
-  const sourceNodeModulesRoot = path.join(config.hyperframesRuntimeSourceRoot, "node_modules");
+async function copySharpRuntimeDependencies(config, appNodeModulesRoot, platformName, arch) {
+  const sourceNodeModulesRoot = path.join(config.runtimeSourceRoot, "node_modules");
   const copied = [];
-  for (const packageName of resolveHyperframesRuntimePackageNames(platformName)) {
+  for (const packageName of resolveSharpRuntimePackageNames(platformName, arch)) {
     const sourcePath = packagePath(sourceNodeModulesRoot, packageName);
     const destinationPath = packagePath(appNodeModulesRoot, packageName);
     await copyRequired(sourcePath, destinationPath, { dereference: true });
@@ -967,38 +970,35 @@ async function copyHyperframesRuntimeDependencies(config, appNodeModulesRoot, pl
   return copied;
 }
 
-async function smokeHyperframesCli(
+async function smokeSharp(
   appPath,
   appNodeModulesRoot,
   platformName,
   productFilename,
   copiedPackages,
 ) {
-  const cliPath = path.join(appNodeModulesRoot, "hyperframes", "dist", "cli.js");
   const nodePath = platformName === "win32"
     ? path.join(appPath, `${productFilename}.exe`)
     : path.join(appPath, "Contents", "MacOS", productFilename);
   const requiredPaths = [
-    cliPath,
     nodePath,
     ...copiedPackages.map((entry) => path.join(entry.destinationPath, "package.json")),
   ];
   for (const requiredPath of requiredPaths) {
     if (!(await pathExists(requiredPath))) {
-      throw new Error(`[tools-pack hyperframes] final packaged runtime is missing: ${requiredPath}`);
+      throw new Error(`[tools-pack sharp] final packaged runtime is missing: ${requiredPath}`);
     }
   }
 
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_PATH: "" };
   delete env.NODE_OPTIONS;
-  const result = await execFileAsync(nodePath, [cliPath, "--version"], {
-    cwd: appPath,
+  const result = await execFileAsync(nodePath, ["-e", "require('sharp')"], {
+    cwd: path.dirname(appNodeModulesRoot),
     env,
     maxBuffer: 20 * 1024 * 1024,
     timeout: 30_000,
   });
   return {
-    cliPath,
     nodePath,
     stderr: result.stderr.trim(),
     stdout: result.stdout.trim(),
@@ -1054,6 +1054,10 @@ async function runWebStandaloneAfterPack(context) {
     throw new Error(`[tools-pack web-standalone] unsupported platform: ${context?.electronPlatformName ?? "unknown"}`);
   }
 
+  const arch = Arch[context.arch];
+  if (arch !== "x64" && !(context.electronPlatformName === "darwin" && arch === "arm64")) {
+    throw new Error(`Unsupported packaged architecture: ${context.electronPlatformName}-${arch ?? context.arch}`);
+  }
   const config = await readHookConfig();
   const appPath = resolveAppPath(context);
   const resourcesRoot = resolveResourcesRoot(context, appPath);
@@ -1065,6 +1069,22 @@ async function runWebStandaloneAfterPack(context) {
   }
 
   const appNodeModulesRoot = resolveRootAppNodeModulesRoot(resourcesRoot);
+  const nodePtyPrebuilds = await copyNodePtyPrebuilds(config, appNodeModulesRoot, context.electronPlatformName, arch);
+  // ONNX is optional. If a dependency brings it back, restore all native
+  // companions (including Windows DLLs) for just the builder target.
+  const onnxRoot = path.join("onnxruntime-node", "bin", "napi-v3");
+  const onnxSource = path.join(config.runtimeSourceRoot, "node_modules", onnxRoot);
+  const onnxDestination = path.join(appNodeModulesRoot, onnxRoot);
+  if (await pathExists(onnxSource) || await pathExists(onnxDestination)) {
+    const target = path.join(context.electronPlatformName, arch);
+    const source = path.join(onnxSource, target);
+    if (!(await pathExists(path.join(source, "onnxruntime_binding.node")))) {
+      throw new Error(`Missing ONNX runtime for ${target}`);
+    }
+    await rm(onnxDestination, { recursive: true, force: true });
+    await copyRequired(source, path.join(onnxDestination, target), { dereference: true });
+  }
+  if (config.nativeOnly) return;
   const installResult = await installStandaloneResource(config, resourcesRoot, context.electronPlatformName);
   const copiedPrune = config.pruneCopiedSharp
     ? await pruneCopiedSharp(installResult.destinationRoot, installResult.destinationWebRoot)
@@ -1091,10 +1111,11 @@ async function runWebStandaloneAfterPack(context) {
   const copiedAudit = await auditCopiedStandalone(config, installResult, context.electronPlatformName);
   const rootPrune = config.pruneRootNext ? await pruneRootNext(appNodeModulesRoot, context.electronPlatformName) : [];
   const rootSharpPrune = config.pruneRootSharp ? await pruneRootSharp(appNodeModulesRoot) : [];
-  const hyperframesRuntimeCopies = await copyHyperframesRuntimeDependencies(
+  const sharpRuntimeCopies = await copySharpRuntimeDependencies(
     config,
     appNodeModulesRoot,
     context.electronPlatformName,
+    arch,
   );
   const rootWebPackagePrune = await pruneRootWebPackage(appNodeModulesRoot, context.electronPlatformName);
   const rootBuildResiduePrune = context.electronPlatformName === "win32"
@@ -1118,17 +1139,12 @@ async function runWebStandaloneAfterPack(context) {
     appNodeModulesRoot,
     "root app node_modules",
   );
-  const hyperframesCliSmoke = await smokeHyperframesCli(
+  const sharpSmoke = await smokeSharp(
     appPath,
     appNodeModulesRoot,
     context.electronPlatformName,
     context.packager.appInfo.productFilename,
-    hyperframesRuntimeCopies,
-  );
-  const nodePtyPrebuilds = await copyNodePtyPrebuilds(
-    config,
-    appNodeModulesRoot,
-    context.electronPlatformName,
+    sharpRuntimeCopies,
   );
   const macAdhocBundleSign = context.electronPlatformName === "darwin" && config.macAdhocBundleSign
     ? await signMacAdhocBundle(appPath)
@@ -1142,8 +1158,8 @@ async function runWebStandaloneAfterPack(context) {
     copiedNextDedupeAudit,
     copiedPrune,
     generatedAt: new Date().toISOString(),
-    hyperframesCliSmoke,
-    hyperframesRuntimeCopies,
+    sharpSmoke,
+    sharpRuntimeCopies,
     macAdhocBundleSign,
     nodePtyPrebuilds,
     platformName: context.electronPlatformName,

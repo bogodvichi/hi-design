@@ -32,7 +32,6 @@ export type MediaProviderId =
   | 'vela'
   | 'volcengine'
   | 'grok'
-  | 'hyperframes'
   | 'nanobanana'
   | 'imagerouter'
   | 'openrouter'
@@ -115,15 +114,6 @@ export const MEDIA_PROVIDERS: MediaProvider[] = [
     integrated: true,
     defaultBaseUrl: 'https://api.x.ai/v1',
     docsUrl: 'https://docs.x.ai/developers/model-capabilities/video/generation',
-  },
-  {
-    id: 'hyperframes',
-    label: 'HyperFrames',
-    hint: 'Local HTML -> MP4 renderer',
-    integrated: true,
-    credentialsRequired: false,
-    settingsVisible: false,
-    docsUrl: 'https://hyperframes.heygen.com',
   },
   {
     id: 'nanobanana',
@@ -296,9 +286,7 @@ export const MEDIA_PROVIDERS: MediaProvider[] = [
     hint: 'Deterministic local placeholder bytes',
     integrated: true,
     // Internal fixture provider used by the daemon for deterministic
-    // tests / offline demos. Hidden from Settings the same way
-    // HyperFrames is — end users have nothing to configure here, and
-    // exposing it pollutes the provider list.
+    // tests / offline demos. End users have nothing to configure here.
     settingsVisible: false,
   },
 ];
@@ -637,7 +625,6 @@ export const VIDEO_MODELS: MediaModel[] = [
 
   // MiniMax video.
   { id: 'minimax-video-01', label: 'video-01', hint: 'MiniMax · Hailuo', provider: 'minimax', caps: ['t2v', 'i2v'] },
-  { id: 'hyperframes-html', label: 'hyperframes-html', hint: 'HyperFrames · local HTML renderer', provider: 'hyperframes', caps: ['t2v'] },
 ];
 
 export const AUDIO_MODELS_BY_KIND: Record<AudioKind, MediaModel[]> = {

@@ -270,6 +270,32 @@ afterEach(() => {
 });
 
 describe('ChatPane streaming state', () => {
+  it.each(['/work/Design Studio/平安夜.mp4', '平安夜.mp4'])('copies the full path for %s independently of the original prompt', async (path) => {
+    const onRequestOpenFile = vi.fn();
+    const content = `请看：${path}。\n保留 **原样**`;
+    const { container } = render(<ChatPane
+      messages={[{ id: 'prompt', role: 'user', content }]}
+      streaming={false} error={null} projectId="project-1" projectFiles={[]}
+      projectResolvedDir="/work/Design Studio" projectFileNames={new Set(['平安夜.mp4'])}
+      onRequestOpenFile={onRequestOpenFile} onEnsureProject={async () => 'project-1'}
+      onSend={vi.fn()} onStop={vi.fn()} conversations={conversations} activeConversationId="conv-1"
+      onSelectConversation={vi.fn()} onDeleteConversation={vi.fn()}
+    />);
+    expect(container.querySelector('.user-bubble')?.textContent).toBe('请看：平安夜.mp4。\n保留 **原样**');
+    const link = screen.getByRole('link', { name: '平安夜.mp4' });
+    expect(link.title).toBe('/work/Design Studio/平安夜.mp4');
+    fireEvent.pointerOver(link);
+    const copy = screen.getByRole('button', { name: 'fileViewer.copyPath' });
+    await act(async () => { fireEvent.click(copy); });
+    expect(clipboardMocks.copyToClipboard).toHaveBeenCalledExactlyOnceWith('/work/Design Studio/平安夜.mp4');
+    expect(copy.getAttribute('aria-label')).toBe('Copied!');
+    expect(onRequestOpenFile).not.toHaveBeenCalled();
+    expect(fireEvent.click(link)).toBe(false);
+    expect(onRequestOpenFile).toHaveBeenCalledExactlyOnceWith('平安夜.mp4');
+    await act(async () => { fireEvent.click(screen.getByTestId('user-copy-prompt')); });
+    expect(clipboardMocks.copyToClipboard).toHaveBeenLastCalledWith(content);
+  });
+
   it('shows a compact tool request with expandable full instructions while keeping ordinary user messages unchanged', () => {
     const instructions = 'Prepare the project, reuse its mocks, compile and register the actual output.';
     render(<ChatPane messages={[

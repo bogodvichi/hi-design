@@ -48,7 +48,7 @@ async function assertWebStandaloneOutput(config: ToolPackConfig): Promise<void> 
 
 async function writeWebStandaloneHookConfig(config: ToolPackConfig, paths: MacPaths): Promise<string> {
   const webRoot = join(config.workspaceRoot, "apps", "web");
-  await assertWebStandaloneOutput(config);
+  if (config.webOutputMode === "standalone") await assertWebStandaloneOutput(config);
 
   await mkdir(dirname(paths.webStandaloneHookConfigPath), { recursive: true });
   await writeFile(
@@ -56,7 +56,8 @@ async function writeWebStandaloneHookConfig(config: ToolPackConfig, paths: MacPa
     `${JSON.stringify(
       {
         auditReportPath: paths.webStandaloneHookAuditPath,
-        hyperframesRuntimeSourceRoot: paths.assembledAppRoot,
+        runtimeSourceRoot: paths.assembledAppRoot,
+        nativeOnly: config.webOutputMode === "server",
         pruneCopiedSharp: true,
         pruneRootNext: true,
         pruneRootSharp: true,
@@ -98,13 +99,11 @@ export async function runElectronBuilder(
   const identity = resolveMacInstallIdentity(config);
   const packagedVersion = await readPackagedVersion(config);
   const packageVersion = electronBuilderVersionForAppVersion(packagedVersion);
-  const webStandaloneHookConfigPath = config.webOutputMode === "standalone"
-    ? await writeWebStandaloneHookConfig(config, paths)
-    : null;
+  const webStandaloneHookConfigPath = await writeWebStandaloneHookConfig(config, paths);
   const builderConfig = {
     appId: identity.appId,
     artifactName: `${PRODUCT_NAME}-${namespaceToken}.\${ext}`,
-    afterPack: webStandaloneHookConfigPath == null ? undefined : macResources.webStandaloneAfterPackHook,
+    afterPack: macResources.webStandaloneAfterPackHook,
     afterSign: config.signed && config.macNotarize ? macResources.notarizeHook : undefined,
     asar: ELECTRON_BUILDER_ASAR,
     buildDependenciesFromSource: false,
@@ -189,7 +188,7 @@ export async function runElectronBuilder(
     env: {
       ...process.env,
       ...(config.signed ? {} : { CSC_IDENTITY_AUTO_DISCOVERY: "false" }),
-      ...(webStandaloneHookConfigPath == null ? {} : { [WEB_STANDALONE_HOOK_CONFIG_ENV]: webStandaloneHookConfigPath }),
+      [WEB_STANDALONE_HOOK_CONFIG_ENV]: webStandaloneHookConfigPath,
     },
   });
   // node-pty/prebuilds are restored inside the afterPack hook (before signing)

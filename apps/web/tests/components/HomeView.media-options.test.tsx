@@ -227,7 +227,7 @@ describe('HomeView media composer options', () => {
     expect(screen.queryByTestId('project-ds-picker-popover')).toBeNull();
   });
 
-  it('shows no design-system or footer options for Image/Video or HyperFrames/Audio', async () => {
+  it('shows no design-system or footer options for Image/Video/Audio', async () => {
     stubFetch();
     renderHome();
 
@@ -250,14 +250,6 @@ describe('HomeView media composer options', () => {
     expect(screen.queryByTestId('home-hero-footer-option-ratio')).toBeNull();
     expect(screen.queryByTestId('home-hero-footer-option-duration')).toBeNull();
     expect(screen.queryByTestId('home-hero-footer-option-resolution')).toBeNull();
-
-    // HyperFrames / Audio keep no pre-flight pills at all.
-    await clickHomeRailChip('hyperframes');
-    await waitFor(() => expect(window.localStorage.getItem('open-design:home-composer:chip')).not.toBeNull());
-    expect(promptIsEmpty()).toBe(true);
-    expect(screen.queryByTestId('home-hero-footer-option-ratio')).toBeNull();
-    expect(screen.queryByTestId('home-hero-footer-option-duration')).toBeNull();
-    expect(screen.queryByTestId('home-hero-footer-option-model')).toBeNull();
 
     await clickHomeRailChip('audio');
     await waitFor(() => expect(window.localStorage.getItem('open-design:home-composer:chip')).not.toBeNull());
@@ -364,7 +356,7 @@ describe('HomeView media composer options', () => {
     expect(promptIsEmpty()).toBe(true);
   });
 
-  it('splits Video and HyperFrames templates into separate submitted metadata', async () => {
+  it('only submits supported video templates', async () => {
     stubFetch();
     const onSubmit = vi.fn();
     renderHome({ onSubmit });
@@ -380,17 +372,6 @@ describe('HomeView media composer options', () => {
       }));
     });
 
-    onSubmit.mockClear();
-    await clickHomeRailChip('hyperframes');
-    await setHomePrompt('Make a HyperFrames motion video.');
-    await submitHome();
-    await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-        projectMetadata: expect.objectContaining({
-          promptTemplate: expect.objectContaining({ id: 'hyperframes-caption' }),
-        }),
-      }));
-    });
   });
 
   it('updates submitted template metadata after media templates load', async () => {
@@ -517,26 +498,6 @@ describe('HomeView media composer options', () => {
     }
     // The required brief inputs the apply validates against survive the strip.
     expect(snapshotInputs).toHaveProperty('subject');
-  });
-
-  it('submits HyperFrames as a video project with the hyperframes-html model', async () => {
-    stubFetch();
-    const onSubmit = vi.fn();
-    renderHome({ onSubmit });
-
-    await clickHomeRailChip('hyperframes');
-    await setHomePrompt('Create a HyperFrames launch bumper.');
-    // submit() re-applies the plugin from the deferral-stripped inputs before
-    // forwarding, so onSubmit fires after the apply round-trip resolves.
-    await submitHome();
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      projectKind: 'video',
-      projectMetadata: expect.objectContaining({
-        kind: 'video',
-        videoModel: 'hyperframes-html',
-      }),
-    })));
   });
 
   it('does not wait for rich Workspace context after a directory-scoped plugin was selected', async () => {

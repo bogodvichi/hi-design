@@ -1,0 +1,36 @@
+{
+  "version": "2.28",
+  "children": [
+    {
+      "type": "page",
+      "id": "page",
+      "name": "页面 1",
+      "children": [
+        {
+          "type": "frame",
+          "id": "a01GH",
+          "x": 0,
+          "y": 0,
+          "name": "Christmas Eve Glow",
+          "metadata": {
+            "type": "unsplash",
+            "username": "luandmario",
+            "link": "https://unsplash.com/@luandmario",
+            "author": "Maria Lupan"
+          },
+          "width": 1536,
+          "height": 1024,
+          "fill": {
+            "type": "image",
+            "enabled": true,
+            "url": "https://images.unsplash.com/photo-1740922328695-14b28f13e1ab?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w4NDM0ODN8MHwxfHJhbmRvbXx8fHx8fHx8fDE3OTgwODA5MjZ8&ixlib=rb-4.1.0&q=80&w=1080",
+            "mode": "cover"
+          },
+          "layout": "none",
+          "clip": true
+        }
+      ]
+    }
+  ],
+  "fileToken": "769d9107-822e-44fe-a6f0-e58c8cc28717"
+}
