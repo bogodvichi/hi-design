@@ -7,6 +7,7 @@ import process from "node:process";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { ToolPackConfig } from "@/config/index.js";
+import { NODE_RUNTIME_DIR_ENV } from "@/resources/node-runtime.js";
 import {
   copyMacPrebundleRuntimeDependencies,
   copyResourceTree,
@@ -164,9 +165,14 @@ describe("seedPackagedAppConfig", () => {
 });
 
 describe("copyResourceTree", () => {
-  it("does not embed the build machine Node launcher into mac resources", async () => {
+  it("bundles the official Node runtime instead of the build machine Node launcher", async () => {
     const root = await mkdtemp(join(tmpdir(), "hi-design-team-tools-pack-mac-"));
+    const originalNodeRuntimeDir = process.env[NODE_RUNTIME_DIR_ENV];
     try {
+      const nodeRuntimeDir = join(root, "official-node");
+      await mkdir(nodeRuntimeDir, { recursive: true });
+      await writeFile(join(nodeRuntimeDir, "node"), "fake official darwin node\n", "utf8");
+      process.env[NODE_RUNTIME_DIR_ENV] = nodeRuntimeDir;
       const config = makeConfig(root);
       const paths = resolveMacPaths(config);
       const resourceNames = [
@@ -214,13 +220,17 @@ describe("copyResourceTree", () => {
 
       await copyResourceTree(config, paths);
 
-      expect(await pathExists(join(paths.resourceRoot, "bin", "node"))).toBe(false);
+      await expect(readFile(join(paths.resourceRoot, "bin", "node"), "utf8")).resolves.toBe(
+        "fake official darwin node\n",
+      );
       const dshRuntimeResourceRoot = join(paths.resourceRoot, "agent-runtimes", "deepseek-harness");
       await expect(readFile(join(dshRuntimeResourceRoot, "manifest.json"), "utf8")).resolves.toContain(
         '"packageName": "@open-design/dsh-runtime"',
       );
       expect((await readdir(dshRuntimeResourceRoot)).filter((entry) => entry.endsWith(".tgz"))).toHaveLength(1);
     } finally {
+      if (originalNodeRuntimeDir == null) delete process.env[NODE_RUNTIME_DIR_ENV];
+      else process.env[NODE_RUNTIME_DIR_ENV] = originalNodeRuntimeDir;
       await rm(root, { force: true, recursive: true });
     }
   });

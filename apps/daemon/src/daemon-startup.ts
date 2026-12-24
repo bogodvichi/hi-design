@@ -30,6 +30,24 @@ export type DaemonCliStartupParseResult =
 
 export const DEFAULT_DAEMON_BIND_HOST = '127.0.0.1';
 
+/**
+ * A packaged `od` inherits OD_INSTALLATION_DIR from the managed daemon.
+ * It runs on the bundled Node and must leave daemon startup to the launcher,
+ * which selects the runtime matching the package's native modules.
+ */
+export function isPackagedCliWithoutElectronRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  versions: Readonly<Record<string, string | undefined>> = process.versions,
+): boolean {
+  return Boolean(env.OD_INSTALLATION_DIR) && !versions.electron;
+}
+
+export const PACKAGED_CLI_DAEMON_HOST_MESSAGE = [
+  'The packaged Hi Design daemon is managed by the Hi Design Team app;',
+  'this `od` process runs on the bundled Node runtime and cannot start the daemon in-process.',
+  'Start the app, then run `od <subcommand>` against the running daemon.',
+].join(' ');
+
 export function normalizeDaemonBindHost(input: unknown): string {
   const host = String(input ?? '').trim();
   return host || DEFAULT_DAEMON_BIND_HOST;
@@ -116,6 +134,10 @@ export async function closeHttpServer(
 }
 
 export async function startDaemonRuntime(options: DaemonRuntimeOptions = {}): Promise<StartedDaemonRuntime> {
+  if (options.runtime == null && isPackagedCliWithoutElectronRuntime()) {
+    console.error(PACKAGED_CLI_DAEMON_HOST_MESSAGE);
+    process.exit(2);
+  }
   const { openBrowser: shouldOpenBrowser = false, logListening = false, ...serverOptions } = options;
   const { startServer } = await import('./server.js');
   const started = await startServer({

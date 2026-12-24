@@ -52,6 +52,7 @@ import {
   resolvePackagedChildBaseEnv,
   resolvePackagedElectronNodeCommand,
   resolvePackagedPathEnv,
+  resolvePackagedSidecarRuntime,
   resolvePackagedStartupProxyEnv,
   waitForStatus,
 } from '../src/sidecars.js';
@@ -755,6 +756,25 @@ describe.runIf(process.platform !== 'win32')('packaged stale web endpoint recove
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       rmSync(root, { force: true, recursive: true });
     }
+  });
+});
+
+describe('resolvePackagedSidecarRuntime', () => {
+  const commands = { electronNodeCommand: '/app/electron', nodeCommand: '/app/bin/node' };
+
+  it.each(['darwin', 'win32'] as const)('runs the %s daemon on Electron even when Node is bundled', async (platform) => {
+    await expect(resolvePackagedSidecarRuntime({ ...commands, app: APP_KEYS.DAEMON }, platform))
+      .resolves.toEqual({ command: '/app/electron', usesElectronAsNode: true });
+  });
+
+  it('uses the bundled Node for the Linux daemon built against the Node ABI', async () => {
+    await expect(resolvePackagedSidecarRuntime({ ...commands, app: APP_KEYS.DAEMON }, 'linux'))
+      .resolves.toEqual({ command: '/app/bin/node', usesElectronAsNode: false });
+  });
+
+  it('keeps the web sidecar on the bundled Node', async () => {
+    await expect(resolvePackagedSidecarRuntime({ ...commands, app: APP_KEYS.WEB }, 'darwin'))
+      .resolves.toEqual({ command: '/app/bin/node', usesElectronAsNode: false });
   });
 });
 

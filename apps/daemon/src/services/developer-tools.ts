@@ -15,6 +15,7 @@ import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
+import { resolveNodeCommand, withNodeRuntimeEnv } from '../node-bin.js';
 import {
   isGeneratedTaskProcessFile,
   newTaskProcessFiles,
@@ -37,6 +38,15 @@ type Entry = {
   previewConfigRegistered?: boolean;
   /** A task being deleted must not start a new preview behind the force-stop. */
   abandoned?: boolean;
+  /**
+   * An agent turn that is still working on this conversation's preview or
+   * build. Failures are withheld while it is alive so the panel does not offer
+   * a restart/recompile button for a problem the agent is already fixing.
+   */
+  attempt?: { runId?: string; awaitingUntil: number; startedAt: number };
+  /** Failure withheld while `attempt` is alive; published once it expires. */
+  heldPreviewFailure?: { error: string; output: string };
+  heldBuildFailure?: { buildId: string; error: string };
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
 const emptyStatus = (): DeveloperToolsStatus => ({
@@ -47,6 +57,12 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 // pre-bundling dependencies on Windows. Keep the wait bounded but generous.
 const PREVIEW_START_TIMEOUT_MS = 5 * 60_000;
 const MAX_STATIC_PREVIEWS = 64;
+// A user-triggered prompt needs this long to reach an agent Run before the
+// "no agent is working on it" fallback applies.
+const AGENT_ATTEMPT_AWAIT_MS = 2 * 60_000;
+// Even a very long agent turn must not keep a dead preview in "starting"
+// forever; this is the outer bound of a withheld failure.
+const AGENT_ATTEMPT_MAX_MS = 60 * 60_000;
 
 /** Root attribution lets a task delete find commands that have no live entry yet. */
 type TrackedCommandProcess = LoggedCommandProcess & { root: string; runtimeRoot?: string };
@@ -168,6 +184,7 @@ export function createDeveloperToolsService(
   db?: SqliteDb,
   observePage?: (url: string) => Promise<RepresentativePageObservation>,
   releaseRuntimeSync?: (runtimeRoot: string) => Promise<void>,
+  listActiveRunIds?: (conversationId: string) => readonly string[],
 ) {
   const entries = new Map<string, Entry>();
   const buildProcesses = new Map<string, TrackedBuildProcess>();
@@ -203,6 +220,53 @@ export function createDeveloperToolsService(
     if (status.preview.state !== 'running') delete status.preview.representativePage;
     return status;
   };
+  const attemptActive = (entry: Entry): boolean => {
+    const attempt = entry.attempt;
+    // Withholding is only possible while agent Runs are observable; without
+    // the observer every failure is published immediately, as before.
+    if (!attempt || closed || !listActiveRunIds) return false;
+    if (Date.now() - attempt.startedAt > AGENT_ATTEMPT_MAX_MS) return false;
+    const active = listActiveRunIds(entry.key);
+    if (attempt.runId) return active.includes(attempt.runId);
+    return active.length > 0 || Date.now() < attempt.awaitingUntil;
+  };
+  const failPreview = (entry: Entry, error: string) => {
+    if (attemptActive(entry)) {
+      // Withheld: the panel keeps showing "starting" instead of a retry button.
+      entry.heldPreviewFailure = { error, output: entry.status.preview.output };
+      Object.assign(entry.status.preview, {
+        state: 'starting', url: null, pid: null, error, canRestart: true,
+      });
+      return;
+    }
+    Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error });
+  };
+  /**
+   * Publish a withheld failure once nothing is working on it any more. Called
+   * from status reads so the panel settles on its own instead of waiting for
+   * the next user action.
+   */
+  const settle = async (entry: Entry): Promise<void> => {
+    if (attemptActive(entry)) return;
+    if (entry.heldPreviewFailure) {
+      const held = entry.heldPreviewFailure;
+      delete entry.heldPreviewFailure;
+      if (entry.status.preview.state !== 'running') {
+        Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error: held.error });
+      }
+    }
+    if (entry.heldBuildFailure) {
+      const held = entry.heldBuildFailure;
+      delete entry.heldBuildFailure;
+      try { entry.status.build = await failCompiledArtifact(entry.root, entry.key, held.buildId, held.error); }
+      catch { /* the receipt moved on; the newer attempt already owns it */ }
+    }
+  };
+  // A new lease continues the old one only while it is still live; otherwise
+  // the hour-long ceiling would already be spent and failures would never be
+  // withheld again.
+  const leaseStartedAt = (entry: Entry, now: number): number =>
+    entry.attempt && attemptActive(entry) ? entry.attempt.startedAt : now;
   const serial = <T>(entry: Entry, operation: () => Promise<T>): Promise<T> => {
     const next = entry.queue.catch(() => {}).then(operation);
     entry.queue = next;
@@ -296,6 +360,7 @@ export function createDeveloperToolsService(
   async function stopOwned(entry: Entry) {
     entry.status.preview.state = 'stopping';
     delete entry.status.preview.representativePage;
+    delete entry.heldPreviewFailure;
     entry.controller?.abort();
     const server = entry.server;
     if (server) {
@@ -345,13 +410,14 @@ export function createDeveloperToolsService(
       const failure = controller.signal.aborted ? controller.signal.reason : error;
       const message = failure instanceof Error ? failure.message : String(failure);
       await stopOwned(entry);
-      Object.assign(entry.status.preview, { state: 'failed', error: message });
+      failPreview(entry, message);
       return snapshot(entry);
     }
   }
   async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
     if (closed) throw new Error('Daemon is shutting down');
     if (entry.abandoned) throw new Error('Task is being deleted');
+    delete entry.heldPreviewFailure;
     await ensurePreviewConfigRegistered(entry);
     const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
@@ -368,11 +434,15 @@ export function createDeveloperToolsService(
     Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
       generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
     // Engineering tools receive normal OS/toolchain inputs, never daemon credentials.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    const env = withNodeRuntimeEnv(Object.fromEntries(Object.entries(process.env).filter(([name]) =>
       !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(name)
-      && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(name)));
+      && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(name))));
     const args = config.args.map(arg => arg.replaceAll('{port}', String(port)));
-    const command = config.command === 'node' ? process.execPath : config.command;
+    // A packaged daemon runs on Electron-as-Node, whose bundled Node cannot
+    // read `package.json` past the Windows MAX_PATH limit; run the toolchain
+    // on the official Node build instead. `isVite` below still reads the
+    // authored `config.command`.
+    const command = resolveNodeCommand(config.command);
     const invocation = createCommandInvocation({ command, args, env });
     const child = spawn(invocation.command, invocation.args, {
       cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -384,7 +454,7 @@ export function createDeveloperToolsService(
     child.stdout?.on('data', append); child.stderr?.on('data', append);
     const failed = (message: string) => {
       if (entry.child !== child || entry.status.preview.state === 'stopping') return;
-      Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error: message });
+      failPreview(entry, message);
       controller.abort(new Error(message));
     };
     child.once('error', error => failed(error.message));
@@ -396,7 +466,7 @@ export function createDeveloperToolsService(
       void serial(entry, async () => {
         if (entry.child !== child) return;
         await stopOwned(entry);
-        Object.assign(entry.status.preview, { state: 'failed', error: message });
+        failPreview(entry, message);
       }).catch(error => { entry.status.preview.error = String(error); });
     });
     const deadline = Date.now() + PREVIEW_START_TIMEOUT_MS;
@@ -431,13 +501,36 @@ export function createDeveloperToolsService(
         : error;
       const message = failure instanceof Error ? failure.message : String(failure);
       await stopOwned(entry);
-      Object.assign(entry.status.preview, { state: 'failed', error: message });
+      failPreview(entry, message);
       return snapshot(entry);
     } finally {
       await registerProcessFiles(entry.root, executionRoot, processFilesBefore);
     }
   }
   return {
+    /** A user asked for this action; hold failures until an agent Run picks it up. */
+    expectAgentAttempt(key: string, root: string) {
+      const entry = entryFor(key, root);
+      const now = Date.now();
+      entry.attempt = { awaitingUntil: now + AGENT_ATTEMPT_AWAIT_MS, startedAt: leaseStartedAt(entry, now) };
+    },
+    /** Bind the lease to the agent Run that is actively working on this conversation. */
+    noteAgentAttempt(key: string, root: string, runId: string) {
+      const entry = entryFor(key, root);
+      const now = Date.now();
+      entry.attempt = { runId, awaitingUntil: now + AGENT_ATTEMPT_AWAIT_MS, startedAt: leaseStartedAt(entry, now) };
+    },
+    /** The user took over: settle withheld failures immediately. */
+    async clearAgentAttempt(key: string, root: string) {
+      const entry = entryFor(key, root);
+      delete entry.attempt;
+      await settle(entry);
+    },
+    /** The compile error withheld from the panel while the agent is still working. */
+    heldBuildFailure(key: string, root: string): { buildId: string; error: string } | undefined {
+      const held = entryFor(key, root).heldBuildFailure;
+      return held ? { ...held } : undefined;
+    },
     expectRepresentativePage(key: string, root: string, runId: string) {
       const entry = entryFor(key, root);
       if (entry.representativeRun !== runId) delete entry.status.preview.representativePage;
@@ -469,18 +562,29 @@ export function createDeveloperToolsService(
     preparePreview(key: string, root: string, runtimeRoot?: string) {
       const entry = entryFor(key, root, runtimeRoot);
       return serial(entry, async () => {
+        await settle(entry);
         let attemptedProjectConfig = false;
         const state = entry.status.preview.state;
-        if (state === 'stopped' || (state === 'failed' && !entry.lastLaunch && entry.status.preview.ownership !== 'external')) {
+        const live = Boolean(entry.child || entry.server);
+        // The config on disk wins over the recorded launch so an agent that
+        // repaired preview.config.json simply retries. A recorded launch that
+        // failed to restart without a config on disk is reported, not retried
+        // blind: the same deterministic failure would only burn the start
+        // timeout again.
+        if (!live && state !== 'running' && entry.status.preview.ownership !== 'external') {
           try {
-            attemptedProjectConfig = !entry.lastLaunch;
-            await ensurePreviewConfigRegistered(entry);
-            const config = entry.lastLaunch ?? await projectPreview(root, runtimeRoot);
-            if (config) await startOwned(entry, config);
-            else attemptedProjectConfig = false;
+            const projectConfig = await projectPreview(root, runtimeRoot);
+            const retry = state === 'stopped' || Boolean(entry.heldPreviewFailure) || projectConfig !== undefined;
+            attemptedProjectConfig = projectConfig !== undefined;
+            if (retry) {
+              await ensurePreviewConfigRegistered(entry);
+              const config = projectConfig ?? entry.lastLaunch;
+              if (config) await startOwned(entry, config);
+              else attemptedProjectConfig = false;
+            }
           }
           catch (error) {
-            Object.assign(entry.status.preview, { state: 'failed', error: error instanceof Error ? error.message : String(error) });
+            failPreview(entry, error instanceof Error ? error.message : String(error));
           }
         }
         return { status: snapshot(entry), config: entry.config, attemptedProjectConfig };
@@ -532,7 +636,10 @@ export function createDeveloperToolsService(
     async status(key: string, root: string, runtimeRoot?: string) {
       const entry = entryFor(key, root, runtimeRoot);
       await ensurePreviewConfigRegistered(entry);
-      const artifact = await readCompiledArtifactStatus(root, key, runtimeRoot);
+      await settle(entry);
+      const artifact = await readCompiledArtifactStatus(root, key, runtimeRoot, {
+        holdBuilding: attemptActive(entry),
+      });
       entry.status.build = artifact.build;
       entry.status.artifactPresent = artifact.artifactPresent;
       entry.status.artifactFile = artifact.artifactFile;
@@ -554,6 +661,7 @@ export function createDeveloperToolsService(
     ) {
       const entry = entryFor(key, root, sourceRoot);
       startedBuilds.delete(key);
+      delete entry.heldBuildFailure;
       entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       return snapshot(entry);
     },
@@ -678,12 +786,19 @@ export function createDeveloperToolsService(
     ) {
       const entry = entryFor(key, root, sourceRoot);
       if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
+      delete entry.heldBuildFailure;
       entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot, { runId });
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
       if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
+      // The agent is still working on this build: keep the panel in
+      // "compiling" instead of offering a recompile for a known problem.
+      if (attemptActive(entry)) {
+        entry.heldBuildFailure = { buildId, error };
+        return snapshot(entry);
+      }
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
       return snapshot(entry);
     },
@@ -711,6 +826,7 @@ export function createDeveloperToolsService(
     /** A stopped conversation run may retire only a build whose command has not started. */
     async abandonBuild(key: string, root: string, reason: string) {
       const entry = entryFor(key, root);
+      delete entry.heldBuildFailure;
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },

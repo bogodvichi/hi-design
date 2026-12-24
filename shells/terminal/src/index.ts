@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { canonicalJson, replaceFile, type GenerationRecord, type LifecyclePort, type LifecycleStatus, type StandaloneUpdater, type UpdatePreparation, type VersionedLauncher } from "@open-design/standalone";
 
 export const TERMINAL_SHELL_VERSION = "0.1.0";
-export const OFFICIAL_NODE_VERSION = "24.18.0";
+export const OFFICIAL_NODE_VERSION = "24.22.3";
 export const TERMINAL_SHELL_IDENTITY = Object.freeze({
   shell: "terminal",
   capabilities: ["exact-install", "lifecycle"] as const,

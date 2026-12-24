@@ -1,6 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { parseDaemonCliStartupArgs } from '../src/daemon-startup.js';
+import { isPackagedCliWithoutElectronRuntime, parseDaemonCliStartupArgs, startDaemonRuntime } from '../src/daemon-startup.js';
+
+describe('packaged CLI daemon hosting guard', () => {
+  it('only flags a packaged CLI that runs on a non-Electron Node runtime', () => {
+    expect(isPackagedCliWithoutElectronRuntime({ OD_INSTALLATION_DIR: 'C:\\Hi Design Team' }, {})).toBe(true);
+    expect(isPackagedCliWithoutElectronRuntime({ OD_INSTALLATION_DIR: 'C:\\Hi Design Team' }, { electron: '38.0.0' })).toBe(false);
+    expect(isPackagedCliWithoutElectronRuntime({}, {})).toBe(false);
+  });
+
+  it('allows a managed daemon to start on Node in a Node-native package', async () => {
+    const base = process.env.OD_DATA_DIR!;
+    vi.stubEnv('OD_INSTALLATION_DIR', base);
+    try {
+      const daemon = await startDaemonRuntime({
+        host: '127.0.0.1',
+        port: 0,
+        runtime: { base, namespace: 'managed-daemon', source: 'packaged' },
+      });
+      try {
+        const response = await fetch(`${daemon.url}/api/health`);
+        expect(response.status).toBe(200);
+      } finally {
+        await daemon.stop();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe('daemon startup CLI parsing', () => {
   it('parses the documented daemon startup flags', () => {

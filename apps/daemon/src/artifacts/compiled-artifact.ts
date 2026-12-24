@@ -617,6 +617,7 @@ export interface CompiledArtifactStatusRead {
  */
 export async function readCompiledArtifactStatus(
   root: string, conversationId: string, runtimeRoot?: string,
+  options: { holdBuilding?: boolean } = {},
 ): Promise<CompiledArtifactStatusRead> {
   const receipt = await records(root);
   const build = receipt.builds[conversationId];
@@ -630,7 +631,9 @@ export async function readCompiledArtifactStatus(
   const artifactFile = inventory.outputFile ?? (registeredPresent && build ? build.outputFile : null);
   const artifactPresent = artifactFile !== null;
   if (build?.status === 'building') {
-    if (Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS) {
+    // An agent still working on the compile keeps the receipt in progress past
+    // the completion timeout; it settles when that attempt ends.
+    if (options.holdBuilding || Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS) {
       return { build, artifactFile, artifactPresent };
     }
     const failed = await failCompiledArtifact(

@@ -918,6 +918,33 @@ function pickPackagedDesktopHandoffEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return selected;
 }
 
+/**
+ * Electron-as-Node is toggled with `ELECTRON_RUN_AS_NODE`. Environment keys are
+ * case-insensitive on Windows, so a real Node child must not inherit any
+ * casing of the marker from its launcher, and an Electron child must not end
+ * up with two conflicting spellings of it.
+ */
+function applyElectronRunAsNode(env: NodeJS.ProcessEnv, enabled: boolean): void {
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
+  }
+  if (enabled) env.ELECTRON_RUN_AS_NODE = "1";
+}
+
+export async function resolvePackagedSidecarRuntime(
+  options: { app: AppKey; electronNodeCommand: string | null; nodeCommand: string | null },
+  platform: NodeJS.Platform = process.platform,
+): Promise<{ command: string; usesElectronAsNode: boolean }> {
+  // macOS and Windows rebuild the daemon's native modules for Electron.
+  // The bundled Node remains available to its child processes via OD_NODE_BIN.
+  const needsElectron = options.app === APP_KEYS.DAEMON && (platform === "darwin" || platform === "win32");
+  if (!needsElectron && options.nodeCommand != null) {
+    return { command: options.nodeCommand, usesElectronAsNode: false };
+  }
+  const command = options.electronNodeCommand ?? await resolvePackagedElectronNodeCommand(process.execPath, platform);
+  return { command, usesElectronAsNode: true };
+}
+
 async function spawnSidecarChild(options: {
   app: AppKey;
   electronNodeCommand: string | null;
@@ -943,10 +970,7 @@ async function spawnSidecarChild(options: {
   const logPath = logPathFor(options.paths, options.app);
   const logHandle = await openLog(logPath);
   await retireExistingSidecarEndpoint(ipcPath, logPath, options.app);
-  const usesElectronAsNode = options.nodeCommand == null;
-  const command = options.nodeCommand
-    ?? options.electronNodeCommand
-    ?? await resolvePackagedElectronNodeCommand();
+  const { command, usesElectronAsNode } = await resolvePackagedSidecarRuntime(options);
   const childEnv = createSidecarLaunchEnv({
     base: options.paths.runtimeRoot,
     contract: OPEN_DESIGN_SIDECAR_CONTRACT,
@@ -961,10 +985,10 @@ async function spawnSidecarChild(options: {
       ...options.env,
       NODE_ENV: "production",
       PATH: resolvePackagedPathEnv(),
-      ...(usesElectronAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     },
     stamp,
   });
+  applyElectronRunAsNode(childEnv, usesElectronAsNode);
   // Enable Node's cache before loading the sidecar bundle. A process-local
   // preload keeps the cache out of the environment inherited by agent CLIs.
   const cacheDirectory = join(options.paths.cacheRoot, "node-compile");

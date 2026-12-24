@@ -4,6 +4,7 @@ import { constants } from 'node:os';
 import path from 'node:path';
 import { TASK_COMMAND_LOGS_API_PATH, type TaskCommandLogScope } from '@open-design/contracts';
 import { createCommandInvocation, pathContains } from '@open-design/platform';
+import { resolveNodeCommand, withNodeRuntimeEnv } from '../node-bin.js';
 
 const TAIL_BYTES = 4096;
 
@@ -47,9 +48,11 @@ export async function runTaskCommandWithLogs(input: {
     throw new Error('Invalid allocated command log directory');
   }
 
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !/^(?:OD_TOOL_TOKEN|OD_API_TOKEN)$/i.test(name)));
-  const invocation = createCommandInvocation({ command: command === 'node' ? process.execPath : command, args, env });
+  // Logged build/verify commands run on the official Node runtime rather than
+  // the daemon's own executable, which in packaged installs is Electron.
+  const env = withNodeRuntimeEnv(Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !/^(?:OD_TOOL_TOKEN|OD_API_TOKEN)$/i.test(name))));
+  const invocation = createCommandInvocation({ command: resolveNodeCommand(command), args, env });
   // Process materials live in the task root, which is not necessarily the
   // directory the command ran from, so callers receive absolute locations.
   const stdoutFile = taskCommandLogFile(directory, 'stdout');

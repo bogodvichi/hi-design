@@ -26,6 +26,7 @@ import {
   resolveNodePtyRuntimeArch,
 } from "../node-pty-runtime.js";
 import { copyBundledResourceTrees, packBundledDshRuntime } from "../resources/index.js";
+import { installNodeRuntime, resolveNodeRuntime } from "../resources/node-runtime.js";
 import { copyOptionalVelaCliBinary } from "../vela-cli.js";
 import { electronBuilderVersionForAppVersion } from "../versioning/index.js";
 import { runEsbuild, runNpmInstall, runPnpm } from "./commands.js";
@@ -150,6 +151,14 @@ export async function copyResourceTree(config: ToolPackConfig, paths: MacPaths):
   await packBundledDshRuntime({
     workspaceRoot: config.workspaceRoot,
     resourceRoot: paths.resourceRoot,
+  });
+  // The daemon keeps running on Electron-as-Node (its native modules are
+  // rebuilt for the Electron ABI), but its child processes — preview servers,
+  // builds, logged commands — run on this official Node binary.
+  await installNodeRuntime({
+    resourceRoot: paths.resourceRoot,
+    runtime: await resolveNodeRuntime({ platform: "darwin", arch: process.arch }),
+    cacheDir: config.roots.cacheRoot,
   });
   await copyOptionalVelaCliBinary({
     platform: "mac",

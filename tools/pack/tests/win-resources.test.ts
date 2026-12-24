@@ -2,14 +2,35 @@ import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ToolPackCache } from "@/cache/index.js";
 import type { ToolPackConfig } from "@/config/index.js";
+import { NODE_RUNTIME_DIR_ENV } from "@/resources/node-runtime.js";
 import { prepareResourceTree } from "@/win/resources.js";
 import type { WinPaths } from "@/win/types.js";
 
 const RESOURCE_TREE_CACHE_TEST_TIMEOUT_MS = 15_000;
+const originalNodeRuntimeDir = process.env[NODE_RUNTIME_DIR_ENV];
+let nodeRuntimeFixtureRoot = "";
+let nodeRuntimeFixtureBinary = "";
+
+async function writeNodeRuntimeFixture(content: string): Promise<void> {
+  await writeFile(nodeRuntimeFixtureBinary, content, "utf8");
+}
+
+beforeEach(async () => {
+  nodeRuntimeFixtureRoot = await mkdtemp(join(tmpdir(), "hi-design-team-win-node-runtime-"));
+  nodeRuntimeFixtureBinary = join(nodeRuntimeFixtureRoot, "node.exe");
+  await writeNodeRuntimeFixture("fake official node\n");
+  process.env[NODE_RUNTIME_DIR_ENV] = nodeRuntimeFixtureRoot;
+});
+
+afterEach(async () => {
+  if (originalNodeRuntimeDir == null) delete process.env[NODE_RUNTIME_DIR_ENV];
+  else process.env[NODE_RUNTIME_DIR_ENV] = originalNodeRuntimeDir;
+  await rm(nodeRuntimeFixtureRoot, { force: true, recursive: true });
+});
 
 async function writeFakeOpenCodeCompanion(
   source: string,
@@ -98,6 +119,33 @@ async function createDshRuntimeFixture(workspaceRoot: string): Promise<void> {
 }
 
 describe("prepareResourceTree", () => {
+  it("bundles the official Node runtime and invalidates the cache when it changes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-node-"));
+    const workspaceRoot = join(root, "workspace");
+    const resourceRoot = join(root, "materialized", "hi-design-team");
+    const cache = new ToolPackCache(join(root, "cache"));
+    const config = { workspaceRoot } as ToolPackConfig;
+    const paths = { resourceRoot } as WinPaths;
+    const bundledNode = join(resourceRoot, "bin", "node.exe");
+
+    try {
+      await createWorkspaceFixture(workspaceRoot);
+
+      await prepareResourceTree(config, paths, cache, { materialize: true });
+
+      await expect(readFile(bundledNode, "utf8")).resolves.toBe("fake official node\n");
+
+      await writeNodeRuntimeFixture("fake official node v2\n");
+
+      await prepareResourceTree(config, paths, cache, { materialize: true });
+
+      await expect(readFile(bundledNode, "utf8")).resolves.toBe("fake official node v2\n");
+      expect(cache.report().entries.map((entry) => entry.status)).toEqual(["miss", "miss"]);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  }, RESOURCE_TREE_CACHE_TEST_TIMEOUT_MS);
+
   it("ignores retired pets and untracked skills in the resource tree and cache key", async () => {
     const root = await mkdtemp(join(tmpdir(), "hi-design-team-retired-pets-"));
     const workspaceRoot = join(root, "workspace");

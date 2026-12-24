@@ -6,6 +6,7 @@ import { collectProcessTreePids, createCommandInvocation, createPackageManagerIn
 import type { TaskDependencyBinding } from '@open-design/contracts';
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
+import { resolveNodeCommand, withNodeRuntimeEnv } from '../node-bin.js';
 import { TaskDependencyError } from './task-dependencies.js';
 import { ensureApplicationPackageManager } from './application-toolchain.js';
 
@@ -145,11 +146,21 @@ export async function verifyApplicationBuildBytes(taskRoot: string, name: string
 export async function runApplicationBuildStep(command: string, args: string[], cwd: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   // Build tools never inherit the daemon's API credentials or runtime authority.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  const env = withNodeRuntimeEnv(Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(key)
-    && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(key)));
+    && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(key))));
+  // `createCommandInvocation` / `createPackageManagerInvocation` may hand back a
+  // `cmd.exe /d /s /c "<line>"` shim for `.cmd`/`.bat` package managers. That
+  // shape only survives spawn with verbatim arguments.
+  const cmdShim = process.platform === 'win32' && /^(?:cmd|command)\.exe$/i.test(path.basename(command));
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    // A packaged daemon runs on Electron-as-Node, whose bundled Node cannot
+    // read `package.json` past the Windows MAX_PATH limit; the build toolchain
+    // must run on the official Node build instead.
+    const child = spawn(resolveNodeCommand(command), args, {
+      cwd, env, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32',
+      ...(cmdShim ? { windowsVerbatimArguments: true } : {}),
+    });
     let diagnostic = '';
     let stopping = Promise.resolve();
     child.stderr?.on('data', bytes => { diagnostic = (diagnostic + String(bytes)).slice(-4096); });

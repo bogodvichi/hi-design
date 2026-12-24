@@ -56,6 +56,8 @@ export function developerToolsPrompt(input: {
   lastRecipe?: { recipe: BuildRecipe; sourceFile: string; outputFile: string; changed: boolean } | undefined;
   preview?: DeveloperToolsStatus['preview'];
   previewConfig?: PreviewLaunchConfig | undefined;
+  /** A compile error withheld from the panel while the agent Run is still working. */
+  buildError?: string | undefined;
   /** The linked Git branch cannot compile but can start its own local service. */
   service?: boolean | undefined;
   platform?: NodeJS.Platform | undefined;
@@ -124,6 +126,10 @@ export function developerToolsPrompt(input: {
     `本次输出位置："${COMPILED_OUTPUT_FILE}"。`,
     declareOutputRule,
   ];
+  // The panel withholds a failure while the agent Run is alive, so nobody
+  // else is going to press retry: the agent owns the next step.
+  const attemptRule = '启动预览或编译失败时不要因为一次报错就放弃：先读日志定位原因，修复后重试（预览重新执行 prompt-preview，编译重新 begin-build 后再编译），直到成功或确认无法解决。你处理期间「开发工具」面板会一直显示「启动中」或「编译中」，不会出现重试按钮，因此必须由你把状态带到终态：预览以 prompt-preview 返回 running 为准；编译成功执行 build-complete，确认无法解决才执行 build-failed，并在最终回复说明原因。';
+  const nodeRuntimeRule = `预览服务、编译命令和 run-logged 托管进程由平台统一用随包的官方 Node（OD_NODE_BIN，当前为 24.22.3）启动，不要改用裸 node、npx、.ps1 脚本、nohup、Start-Process 或其他脱离托管的方式另起进程。若日志出现 ERR_PACKAGE_IMPORT_NOT_DEFINED（形如 "#xxx" 的导入未定义）而对应包确实在 node_modules 中，这是运行时读取 package.json 失败而不是依赖缺失：不要重新安装依赖，核对 $OD_NODE_BIN --version 后通过 ${shortCli} prompt-preview 重试；仍失败时在最终回复中附上完整日志。`;
   const shared = [cliContext,
     runtimeRoot
       ? `本任务关联 Git 分支。任务目录为 ${JSON.stringify(input.cwd)}，任务专属运行目录为 ${JSON.stringify(runtimeRoot)}（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）。先检查文件再完成工作，不要只提供操作建议。`
@@ -134,13 +140,21 @@ export function developerToolsPrompt(input: {
     ...runtimeRules,
     cliUsage,
     shellRule,
+    attemptRule,
+    nodeRuntimeRule,
   ];
-  if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
-    const preview = input.preview;
+  const failedPreview = input.action === 'prompt-preview' ? input.preview : undefined;
+  // A failure the panel is still withholding arrives as "starting" with an
+  // error attached; it needs the same repair flow as a published failure.
+  const withheldPreviewFailure = failedPreview?.state === 'starting' && Boolean(failedPreview.error);
+  if (failedPreview && (failedPreview.state === 'failed' || withheldPreviewFailure)) {
+    const preview = failedPreview;
     const staticConfig = input.previewConfig;
     const staticServeFailure = !!staticConfig && 'static' in staticConfig && staticConfig.static === true;
-    return [actionOrigin, userActionIntent('用户通过开发工具发起了「启动预览服务」，但当前预览启动失败。请修复问题并重新启动，返回可访问的预览地址。'),
-      cliContext, preferBuiltInPreview, previewOnlyRule,
+    return [actionOrigin, userActionIntent(withheldPreviewFailure
+      ? '用户通过开发工具发起了「启动预览服务」，但本次启动失败。你仍在处理这个问题，面板会保持「启动中」，请修复问题并重新启动，返回可访问的预览地址。'
+      : '用户通过开发工具发起了「启动预览服务」，但当前预览启动失败。请修复问题并重新启动，返回可访问的预览地址。'),
+      cliContext, preferBuiltInPreview, previewOnlyRule, attemptRule, nodeRuntimeRule,
       '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
       redactSecrets(JSON.stringify({ config: input.previewConfig, url: preview.url, error: preview.error, output: preview.output.slice(-1800) })),
       preview.ownership === 'external' ? '验证外部服务地址并调用 attach-preview --url <地址> 重新连接。'
@@ -208,6 +222,7 @@ export function developerToolsPrompt(input: {
       : existing
         ? `任务目录已有编译成果物 ${JSON.stringify(outputFile)}。本次必须实际重新编译并覆盖该文件，不要仅做版本校验或复用旧文件。`
         : '按现有导出流程重新编译当前源码。';
+    const buildError = input.buildError ?? (prior?.status === 'failed' ? prior.error : undefined);
     const sourceFile = last?.sourceFile ?? prior?.sourceFile ?? 'index.html';
     const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
@@ -216,7 +231,7 @@ export function developerToolsPrompt(input: {
       cliContext,
       shellRule,
       taskTempFilesGuidance,
-      prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
+      buildError ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(buildError))}。面板在你处理期间保持「编译中」，重新 begin-build 后再编译，成功执行 build-complete，确认无法解决才执行 build-failed。`
         : recompileGoal,
       '重新编译允许覆盖已有输出、清理构建中间产物；保留源码和配置。任务目录是代码状态的唯一权威；最终任务代码状态确定后，平台会及时把最新代码自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突；直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),

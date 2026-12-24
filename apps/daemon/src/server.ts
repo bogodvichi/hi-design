@@ -125,6 +125,7 @@ import {
   resolveDataDir,
   resolveProcessResourcesPath,
 } from './daemon-paths.js';
+import { resolveOpenDesignNodeBin } from './node-bin.js';
 import {
   registerStaticSpaFallback,
   resolveStaticSpaFallbackPath,
@@ -1274,32 +1275,9 @@ const PLUGIN_PREVIEWS_DIR = resolveDaemonPluginPreviewsDir({
   projectRoot: PROJECT_ROOT,
 });
 const OD_BIN = resolveDaemonCliPath();
-export function resolveOpenDesignNodeBin({
-  env = process.env,
-  execPath = process.execPath,
-  platform = process.platform,
-  resourceRoot = DAEMON_RESOURCE_ROOT,
-  exists = fs.existsSync,
-}: {
-  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  execPath?: string;
-  platform?: NodeJS.Platform;
-  resourceRoot?: string | null;
-  exists?: (path: string) => boolean;
-} = {}): string {
-  const configured = env.OD_NODE_BIN?.trim();
-  if (configured) return configured;
+export { resolveOpenDesignNodeBin };
 
-  const bundledName = platform === 'win32' ? 'node.exe' : 'node';
-  const bundled = resourceRoot
-    ? (platform === 'win32' ? path.win32 : path).join(resourceRoot, 'bin', bundledName)
-    : null;
-  if (bundled && exists(bundled)) return bundled;
-
-  return execPath;
-}
-
-const OD_NODE_BIN = resolveOpenDesignNodeBin();
+const OD_NODE_BIN = resolveOpenDesignNodeBin({ resourceRoot: DAEMON_RESOURCE_ROOT });
 const SKILLS_DIR = resolveDaemonResourceDir(
   DAEMON_RESOURCE_ROOT,
   'skills',
@@ -10058,6 +10036,9 @@ const projectRouteResult = registerProjectRoutes(app, {
     db,
     url => observeRepresentativePage(browserSessionService, url),
     runtimeRoot => gitRuntimeSync.release(runtimeRoot),
+    // A live Run on the conversation owns its preview/compile failures: the
+    // panel keeps "starting"/"compiling" until that Run is done.
+    conversationId => (design.runs.list({ conversationId, status: 'active' }) as { id: string }[]).map(run => run.id),
   );
   const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
