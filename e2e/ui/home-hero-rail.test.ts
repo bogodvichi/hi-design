@@ -1214,7 +1214,7 @@ test('[P2] home hero exposes the composer footer pickers and the full template s
   await expect(page.getByTestId('home-hero-shortcuts-trigger')).toHaveCount(0);
 
   const menu = await openHomeTemplateMenu(page);
-  for (const id of ['prototype', 'live-artifact', 'deck', 'image', 'video', 'hyperframes', 'audio']) {
+  for (const id of ['prototype', 'live-artifact', 'deck', 'image', 'video', 'audio']) {
     await expect(menu.getByTestId(`home-hero-template-wedge-${id}`)).toBeVisible();
   }
 });
@@ -1505,7 +1505,7 @@ test('[P1] home creation picker switches non-media modes without surfacing media
   await expect(page.getByTestId('home-hero-footer-option-audioType')).toHaveCount(0);
 });
 
-test('[P1] home template picker defers media settings for image, video, hyperframes, and audio', async ({ page }) => {
+test('[P1] home template picker defers media settings for image, video, and audio', async ({ page }) => {
   await gotoEntryHome(page);
 
   await pickHomeTemplate(page, 'image');
@@ -1518,10 +1518,6 @@ test('[P1] home template picker defers media settings for image, video, hyperfra
   await expect(page.getByTestId('home-hero-design-system-trigger')).toBeVisible();
   await expect(page.getByTestId('home-hero-footer-option-ratio')).toHaveCount(0);
   await expect(page.getByTestId('home-hero-footer-option-resolution')).toHaveCount(0);
-  await expect(page.getByTestId('home-hero-footer-option-duration')).toHaveCount(0);
-
-  await pickHomeTemplate(page, 'hyperframes');
-  await expect(page.getByTestId('home-hero-footer-option-ratio')).toHaveCount(0);
   await expect(page.getByTestId('home-hero-footer-option-duration')).toHaveCount(0);
 
   await pickHomeTemplate(page, 'audio');

@@ -288,8 +288,6 @@ describe('server route inventory', () => {
       'POST /api/orbit/run',
       'POST /api/system/open-external',
       'POST /api/dialog/open-folder',
-      'POST /api/projects/:id/media/hyperframes/scaffold',
-      'POST /api/tools/media/hyperframes/scaffold',
       'POST /api/projects/:id/media/generate',
       'POST /api/tools/media/generate',
       'POST /api/research/search',
@@ -314,6 +312,7 @@ describe('server route inventory', () => {
       'GET /*splat',
     ]));
 
+    expect(routeKeys.some((key) => key.includes('/media/hyperframes/'))).toBe(false);
     expect(routeKeys.filter((key) => automationRouteKeys.includes(key))).toEqual(automationRouteKeys);
     expect(routeKeys.filter((key) => velaRouteKeys.includes(key))).toEqual(velaRouteKeys);
     expect(routeKeys.filter((key) => genuiRouteKeys.includes(key))).toEqual(genuiRouteKeys);

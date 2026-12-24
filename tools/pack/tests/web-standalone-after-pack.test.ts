@@ -1,8 +1,9 @@
-import { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
+import { Arch } from "electron-builder";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -40,13 +41,14 @@ async function writeEsmPackage(packageRoot: string, packageName: string, source:
   await writeFile(join(packageRoot, "index.js"), source, "utf8");
 }
 
-async function writeHyperframesRuntimeFixture(options: {
+async function writeSharpRuntimeFixture(options: {
+  arch: string;
   omitPackage?: string;
   platformName: "darwin" | "win32";
   resourcesRoot: string;
   runtimeSourceRoot: string;
 }): Promise<void> {
-  const arch = options.platformName === "win32" ? "x64" : process.arch;
+  const arch = options.arch;
   const platform = options.platformName === "darwin" ? "darwin" : "win32";
   const nativePackage = `@img/sharp-${platform}-${arch}`;
   const libvipsPackage = options.platformName === "darwin"
@@ -81,24 +83,6 @@ async function writeHyperframesRuntimeFixture(options: {
     );
   }
 
-  const hyperframesRoot = join(options.resourcesRoot, "app", "node_modules", "hyperframes");
-  await mkdir(join(hyperframesRoot, "dist"), { recursive: true });
-  await writeFile(
-    join(hyperframesRoot, "package.json"),
-    `${JSON.stringify({ name: "hyperframes", type: "module", version: "0.8.1" }, null, 2)}\n`,
-    "utf8",
-  );
-  await writeFile(
-    join(hyperframesRoot, "dist", "cli.js"),
-    [
-      'import sharp from "sharp";',
-      'if (sharp == null) throw new Error("sharp failed to load");',
-      'console.log("hyperframes 0.8.1");',
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-
   const appPath = options.platformName === "darwin"
     ? path.dirname(path.dirname(options.resourcesRoot))
     : path.dirname(options.resourcesRoot);
@@ -112,33 +96,6 @@ async function writeHyperframesRuntimeFixture(options: {
     await copyFile(process.execPath, bundledNodePath);
     // A successful hard link may share a CI-owned inode that the test user cannot chmod.
     await chmod(bundledNodePath, 0o755);
-  }
-}
-
-async function writeNodePtyPrebuildsFixture(options: {
-  platformName: "darwin" | "win32";
-  runtimeSourceRoot: string;
-}): Promise<void> {
-  const arch = options.platformName === "win32" ? "x64" : process.arch;
-  const platform = options.platformName === "darwin" ? "darwin" : "win32";
-  const prebuildsRoot = join(options.runtimeSourceRoot, "node_modules", "node-pty", "prebuilds", `${platform}-${arch}`);
-  await mkdir(prebuildsRoot, { recursive: true });
-
-  const files = options.platformName === "darwin"
-    ? [{ content: "pty-node-binary\n", name: "pty.node" },
-       { content: "spawn-helper-binary\n", executable: true, name: "spawn-helper" }]
-    : [{ content: "conpty\n", name: "conpty.node" },
-       { content: "conpty-list\n", name: "conpty_console_list.node" },
-       { content: "pty\n", name: "pty.node" },
-       { content: "agent\n", name: "winpty-agent.exe" },
-       { content: "dll\n", name: "winpty.dll" }];
-
-  for (const file of files) {
-    const filePath = join(prebuildsRoot, file.name);
-    await writeFile(filePath, file.content, "utf8");
-    if ("executable" in file && file.executable) {
-      await chmod(filePath, 0o755);
-    }
   }
 }
 
@@ -221,12 +178,14 @@ async function writeStandaloneFixture(
 }
 
 async function runFixture(options: {
+  arch?: "arm64" | "x64";
+  includeOnnx?: boolean;
   includeHoistedNext?: boolean;
   includeRootNextNestedSharp?: boolean;
   includeRootNext?: boolean;
   includeWebNext: boolean;
   macAdhocBundleSign?: boolean;
-  omitHyperframesRuntimePackage?: string;
+  omitSharpRuntimePackage?: string;
   omitMacAdhocBundleSign?: boolean;
   omitRootWebPackage?: boolean;
   platformName?: "darwin" | "win32";
@@ -257,7 +216,7 @@ async function runFixture(options: {
   const appPath = join(appOutDir, "Hi Design Team.app");
   const auditReportPath = join(root, "audit.json");
   const configPath = join(root, "config.json");
-  const hyperframesRuntimeSourceRoot = join(workspaceRoot, "assembled", "app");
+  const runtimeSourceRoot = join(workspaceRoot, "assembled", "app");
   const oldConfigEnv = process.env[CONFIG_ENV];
 
   await mkdir(resourcesRoot, { recursive: true });
@@ -278,22 +237,36 @@ async function runFixture(options: {
   if (options.omitRootWebPackage !== true) {
     await writeRootWebPackage(resourcesRoot);
   }
-  await writeHyperframesRuntimeFixture({
-    omitPackage: options.omitHyperframesRuntimePackage,
+  await writeSharpRuntimeFixture({
+    arch: options.arch ?? "x64",
+    omitPackage: options.omitSharpRuntimePackage,
     platformName,
     resourcesRoot,
-    runtimeSourceRoot: hyperframesRuntimeSourceRoot,
+    runtimeSourceRoot,
   });
-  await writeNodePtyPrebuildsFixture({
-    platformName,
-    runtimeSourceRoot: hyperframesRuntimeSourceRoot,
-  });
+  const prebuilds = join(runtimeSourceRoot, "node_modules", "node-pty", "prebuilds");
+  for (const dir of ["win32-x64", "darwin-arm64", "darwin-x64"]) {
+    const target = join(prebuilds, dir);
+    await mkdir(target, { recursive: true });
+    const files = dir === "win32-x64"
+      ? ["conpty.node", "conpty_console_list.node", "pty.node", "winpty-agent.exe", "winpty.dll", "pty.pdb"]
+      : ["pty.node", "spawn-helper"];
+    for (const file of files) await writeFile(join(target, file), file);
+  }
+  if (options.includeOnnx) {
+    for (const dir of ["win32/x64", "darwin/arm64", "darwin/x64", "linux/x64"]) {
+      const target = join(runtimeSourceRoot, "node_modules", "onnxruntime-node", "bin", "napi-v3", dir);
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, "onnxruntime_binding.node"), dir);
+      await writeFile(join(target, dir.startsWith("win32") ? "onnxruntime.dll" : "libonnxruntime.dylib"), dir);
+    }
+  }
   await writeFile(
     configPath,
     `${JSON.stringify(
       {
         auditReportPath,
-        hyperframesRuntimeSourceRoot,
+        runtimeSourceRoot,
         ...(options.omitMacAdhocBundleSign ? {} : { macAdhocBundleSign: options.macAdhocBundleSign ?? false }),
         pruneCopiedSharp: options.pruneCopiedSharp ?? false,
         pruneRootNext: false,
@@ -318,6 +291,7 @@ async function runFixture(options: {
   try {
     await runWebStandaloneAfterPack({
       appOutDir,
+      arch: Arch[options.arch ?? "x64"],
       electronPlatformName: platformName,
       packager: { appInfo: { productFilename: "Hi Design Team" } },
     });
@@ -341,70 +315,42 @@ async function runFixture(options: {
 }
 
 describe("web standalone afterPack hook", () => {
-  it("restores HyperFrames' native sharp closure and executes its CLI from the final payload", async () => {
+  it("retains the native image runtime without shipping a local video renderer", async () => {
     const fixture = await runFixture({ includeWebNext: true });
-
     try {
-      const report = JSON.parse(await readFile(fixture.auditReportPath, "utf8")) as {
-        hyperframesCliSmoke: { cliPath: string; nodePath: string; stdout: string };
-        hyperframesRuntimeCopies: Array<{ bytes: number; packageName: string }>;
-      };
-      expect(report.hyperframesRuntimeCopies.map((entry) => entry.packageName)).toEqual([
-        "sharp",
-        "@img/colour",
-        "@img/sharp-win32-x64",
-      ]);
-      expect(report.hyperframesRuntimeCopies.every((entry) => entry.bytes > 0)).toBe(true);
-      expect(report.hyperframesCliSmoke.stdout).toBe("hyperframes 0.8.1");
-      expect(report.hyperframesCliSmoke.cliPath.split(path.sep).join("/")).toMatch(
-        /resources\/app\/node_modules\/hyperframes\/dist\/cli\.js$/,
-      );
-      expect(report.hyperframesCliSmoke.nodePath.split(path.sep).join("/")).toMatch(
-        /win-unpacked\/Hi Design Team\.exe$/,
-      );
+      const root = join(fixture.destinationRoot, "..", "app", "node_modules");
+      expect(await pathExists(join(root, "sharp"))).toBe(true);
+      expect(await pathExists(join(root, "hyperframes"))).toBe(false);
+      expect(await pathExists(join(root, "onnxruntime-node"))).toBe(false);
     } finally {
       await rm(fixture.root, { force: true, recursive: true });
     }
   });
 
-  it("copies node-pty prebuilds into the packaged app before signing", async () => {
-    const fixture = await runFixture({ includeWebNext: true });
-
+  it.each([
+    ["darwin", "arm64"], ["darwin", "x64"], ["win32", "x64"],
+  ] as const)("ships only %s-%s node-pty without debug symbols", async (platformName, arch) => {
+    const fixture = await runFixture({ includeWebNext: true, platformName, arch, includeOnnx: true });
     try {
-      const report = JSON.parse(await readFile(fixture.auditReportPath, "utf8")) as {
-        nodePtyPrebuilds: { destinationRoot: string; prebuildsDir: string };
-      };
-      const arch = process.platform === "win32" ? "x64" : process.arch;
-      const platform = process.platform === "win32" ? "win32" : "darwin";
-      const expectedDir = `${platform}-${arch}`;
-      expect(report.nodePtyPrebuilds.prebuildsDir).toBe(expectedDir);
-
-      const prebuildsRoot = join(
-        fixture.destinationRoot,
-        "..",
-        "app",
-        "node_modules",
-        "node-pty",
-        "prebuilds",
-        expectedDir,
-      );
-      expect(await pathExists(prebuildsRoot)).toBe(true);
-
-      const requiredFiles = process.platform === "win32"
-        ? ["conpty.node", "conpty_console_list.node", "pty.node", "winpty-agent.exe", "winpty.dll"]
-        : ["pty.node", "spawn-helper"];
-      for (const file of requiredFiles) {
-        expect(await pathExists(join(prebuildsRoot, file))).toBe(true);
-      }
+      const dir = join(fixture.destinationRoot, "..", "app", "node_modules", "node-pty", "prebuilds");
+      const onnx = join(fixture.destinationRoot, "..", "app", "node_modules", "onnxruntime-node", "bin", "napi-v3");
+      expect(await readdir(onnx)).toEqual([platformName]);
+      expect(await readdir(join(onnx, platformName))).toEqual([arch]);
+      expect(await readFile(join(onnx, platformName, arch, "onnxruntime_binding.node"), "utf8")).toBe(`${platformName}/${arch}`);
+      expect(await pathExists(join(onnx, platformName, arch, platformName === "win32" ? "onnxruntime.dll" : "libonnxruntime.dylib"))).toBe(true);
+      expect(await readdir(dir)).toEqual([`${platformName}-${arch}`]);
+      const target = join(dir, `${platformName}-${arch}`);
+      expect(await pathExists(join(target, "pty.pdb"))).toBe(false);
+      expect(await pathExists(join(target, platformName === "darwin" ? "spawn-helper" : "winpty.dll"))).toBe(true);
     } finally {
       await rm(fixture.root, { force: true, recursive: true });
     }
   });
 
-  it("fails packaging when HyperFrames' target native sharp payload is absent", async () => {
+  it("fails packaging when the target native sharp payload is absent", async () => {
     await expect(runFixture({
       includeWebNext: true,
-      omitHyperframesRuntimePackage: "@img/sharp-win32-x64",
+      omitSharpRuntimePackage: "@img/sharp-win32-x64",
     })).rejects.toThrow(/required source missing.*sharp-win32-x64/);
   });
 

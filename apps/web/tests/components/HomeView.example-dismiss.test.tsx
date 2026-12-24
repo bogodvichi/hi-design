@@ -67,7 +67,6 @@ function pluginRecord(id: string, title: string, tags: string[], od: Record<stri
 const CHIP_DEFAULTS = [
   pluginRecord('example-web-prototype', 'Web Prototype', ['prototype'], { mode: 'prototype' }),
   pluginRecord('example-simple-deck', 'Simple Deck', ['deck'], { mode: 'deck' }),
-  pluginRecord('example-hyperframes', 'HyperFrames', ['hyperframes'], { mode: 'video' }),
   pluginRecord('example-live-artifact', 'Live Artifact', ['live-artifact'], { mode: 'prototype' }),
   pluginRecord('od-new-generation', 'New generation', [], {}),
   pluginRecord('od-media-generation', 'Media generation', [], {}),
@@ -83,7 +82,6 @@ const EXAMPLE_CARDS = [
   }),
   pluginRecord('example-mobile-app', 'Mobile App', ['prototype', 'mobile', 'app-ui'], { mode: 'prototype' }),
   pluginRecord('example-pitch-deck', 'Pitch Deck', ['deck'], { mode: 'deck', category: 'fundraising-pitch' }),
-  pluginRecord('example-frame-glitch-title', 'Glitch Title', ['hyperframes'], { mode: 'video' }),
   pluginRecord('example-eng-runbook', 'Eng Runbook', ['document', 'runbook'], { mode: 'document' }),
   pluginRecord('example-live-dashboard', 'Live Dashboard', ['live-artifact'], { mode: 'prototype' }),
   pluginRecord('example-image-template', 'Image Template', ['image', 'image-template'], { mode: 'image' }),
@@ -246,15 +244,6 @@ const DISMISS_CASES: DismissCase[] = [
     automaticStrategyTaskProfile: 'ppt',
     projectKind: 'deck',
     projectMetadata: { kind: 'deck' },
-    pluginId: null,
-  },
-  {
-    name: 'HyperFrames (no second-level rail)',
-    chipId: 'hyperframes',
-    cardId: 'example-frame-glitch-title',
-    automaticStrategyTaskProfile: 'hyperframes',
-    projectKind: 'video',
-    projectMetadata: { kind: 'video', intent: 'hyperframes', videoModel: 'hyperframes-html' },
     pluginId: null,
   },
   {

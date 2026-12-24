@@ -145,10 +145,5 @@ prompt more closely; lower it only for exploratory/noisier variation. Add
 mention loop intent in the prompt as well. SFX duration is capped at 30 seconds
 by the provider.
 
-Special case: \`hyperframes-html\` video projects may author composition HTML
-in \`.hyperframes-cache/\`, then render through the daemon-backed dispatcher
-with \`--composition-dir\` so Chrome-bound rendering runs outside the agent
-sandbox.
-
 ${MEDIA_USER_REPLY_CONTRACT}
 `;

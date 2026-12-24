@@ -133,8 +133,8 @@ type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => 
 // layout, typographic, and information-design moves rather than a
 // generic landing page.
 //
-// Starter sets are picked per project kind (and per video model) so a
-// fresh seedance video, a hyperframes html-in-canvas video, an image
+// Starter sets are picked per project kind so a
+// fresh video, an image
 // project and an audio project each see relevant prompts instead of the
 // generic starter set. The default (prototype/deck/template/other/
 // live-artifact) set stays i18n-translated via existing chat.example*
@@ -256,36 +256,6 @@ const VIDEO_SEEDANCE_STARTERS: StarterPrompt[] = [
   },
 ];
 
-// HyperFrames HTML-in-canvas starters — these target the
-// hyperframes-html video model where the renderer captures live DOM
-// into a WebGL texture and runs shader effects on top. References:
-// https://www.remotion.dev/docs/html-in-canvas (concept), the seven
-// vfx-* catalog blocks shipped via `npx hyperframes add vfx-*`, and
-// skills/hyperframes/references/html-in-canvas.md.
-const VIDEO_HYPERFRAMES_STARTERS: StarterPrompt[] = [
-  {
-    icon: '◉',
-    title: 'Magnifying glass reveal',
-    tag: 'HTML-in-canvas',
-    prompt:
-      'Make a 5-second composition with a single line of bold display text on a clean canvas. Animate a round magnifying glass that travels left to right across the line, with subtle glass refraction warping the letters underneath as it passes. Use HyperFrames html-in-canvas — capture the text DOM and run the lens shader on top via a vfx-liquid-glass-style pass. Pure CSS for the text; the glass is a WebGL layer.',
-  },
-  {
-    icon: '▦',
-    title: 'CRT terminal scene',
-    tag: 'Vintage VFX',
-    prompt:
-      "Make a CRT-screen composition: dark canvas, monospace terminal text typing `npx hyperframes init my-video`, then `claude` invoked with the prompt 'Add a CRT effect using HTML-in-canvas'. Apply a subtle convex-curvature shader, scanlines, slight chromatic aberration, and a soft phosphor glow on top of the live DOM via html-in-canvas. The terminal text stays as real CSS so it's pixel-sharp before the shader pass.",
-  },
-  {
-    icon: '◈',
-    title: 'Glitch breakdown',
-    tag: 'Glitch',
-    prompt:
-      'Build a 6-second composition that displays a hero headline and a one-line subhead on a dark canvas, then breaks into a hard digital glitch — RGB channel split, horizontal displacement bands, brief frame-stutter, and a final clean reset. Capture the live DOM via html-in-canvas and run the glitch pass on top, so the type is real CSS underneath the shader.',
-  },
-];
-
 // Speech-focused audio starters — the New Project audio panel only
 // surfaces the `speech` kind today (see MediaProjectOptions), so we
 // match that. If/when the music + sfx tabs come back, broaden this set.
@@ -320,9 +290,7 @@ function pickStarters(
   const kind = metadata?.kind;
   if (kind === 'image') return IMAGE_STARTERS;
   if (kind === 'video') {
-    return metadata?.videoModel === 'hyperframes-html'
-      ? VIDEO_HYPERFRAMES_STARTERS
-      : VIDEO_SEEDANCE_STARTERS;
+    return metadata?.videoModel === 'hyperframes-html' ? [] : VIDEO_SEEDANCE_STARTERS;
   }
   if (kind === 'audio') return AUDIO_STARTERS;
   return DEFAULT_STARTER_KEYS.map((entry) => ({

@@ -232,6 +232,10 @@ describe("copyBundledResourceTrees", () => {
       await mkdir(join(workspaceRoot, "data", "plugin-previews"), {
         recursive: true,
       });
+      const videoTemplates = join(workspaceRoot, "prompt-templates", "video");
+      await mkdir(videoTemplates, { recursive: true });
+      await writeFile(join(videoTemplates, "hyperframes-demo.json"), "{}");
+      await writeFile(join(videoTemplates, "seedance-demo.json"), "{}");
       await writeFile(promptTemplatePath, "{\"id\":\"sample\"}\n", "utf8");
       await writeFile(
         join(workspaceRoot, "data", "plugin-previews", "manifest.json"),
@@ -273,6 +277,9 @@ describe("copyBundledResourceTrees", () => {
           "utf8",
         ),
       ).resolves.toBe("{\"id\":\"sample\"}\n");
+      const videos = join(resourceRoot, "prompt-templates", "video");
+      await expect(access(join(videos, "hyperframes-demo.json"))).rejects.toThrow();
+      await access(join(videos, "seedance-demo.json"));
       // The baked plugin-preview manifest must land under data/plugin-previews so
       // the packaged daemon can map plugins to their R2 clips; without it the
       // gallery silently falls back to live iframes.

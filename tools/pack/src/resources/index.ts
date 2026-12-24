@@ -118,9 +118,11 @@ export async function copyBundledResourceTrees({
   resourceRoot: string;
 }): Promise<void> {
   const official = await bundledOfficialPluginPaths(workspaceRoot);
+  const localVideoPrefix = join(workspaceRoot, "prompt-templates", "video", "hyperframes-");
   for (const entry of [...BUNDLED_RESOURCE_TREES, ...official.map((from) => ({ from, to: from }))]) {
     await cp(join(workspaceRoot, entry.from), join(resourceRoot, entry.to), {
       recursive: true,
+      filter: (source) => !source.startsWith(localVideoPrefix),
     });
   }
 

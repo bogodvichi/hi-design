@@ -190,7 +190,6 @@ describe("createWinPackagedAppCacheKey", () => {
         { fileName: "platform.tgz", packageName: "@open-design/platform" },
       ])).resolves.not.toBe(baseline);
       await expect(createWinPackagedAppCacheKey(config, "tarballs-a", packedTarballs, {
-        "hyperframes": "0.8.1",
         "sharp": "0.35.4",
       })).resolves.not.toBe(baseline);
       await expect(createWinPackagedAppCacheKey(

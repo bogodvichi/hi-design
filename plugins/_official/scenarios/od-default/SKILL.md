@@ -73,7 +73,7 @@ localized label, and continue:
 - `video` (`Video`): plan shots, duration, aspect, and motion, then use the OD media
   generation CLI for video output.
 - `hyperframes` (`HyperFrames`): create HTML-driven motion frames or a HyperFrames-ready
-  motion artifact before rendering/exporting.
+  motion artifact for HTML preview.
 - `audio` (`Audio`): plan voice/music/SFX intent, then use the OD media generation
   CLI for audio output.
 - `other` (`Other`): ask only the minimum follow-up needed, then choose the closest

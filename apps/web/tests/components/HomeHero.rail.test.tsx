@@ -396,16 +396,8 @@ describe('HomeHero intent rail', () => {
   });
 
   it('specialised category chips route to their bundled scenario plugin', () => {
-    // HyperFrames is the motion-graphics specialisation of Video,
-    // surfaced as a separate chip so users can target it directly
-    // instead of routing through the generic Video chip.
-    expect(findChip('hyperframes')?.action).toMatchObject({
-      kind: 'apply-scenario',
-      pluginId: 'example-hyperframes',
-      projectKind: 'video',
-      automaticDefault: true,
-      projectMetadata: expect.objectContaining({ intent: 'hyperframes' }),
-    });
+    expect(findChip('hyperframes')).toBeUndefined();
+    expect(findChip('video')?.action).toMatchObject({ projectKind: 'video' });
     expect(findChip('live-artifact')?.action).toMatchObject({
       kind: 'apply-scenario',
       pluginId: 'example-live-artifact',
