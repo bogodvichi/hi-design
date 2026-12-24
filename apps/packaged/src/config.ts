@@ -178,6 +178,32 @@ async function probePreferredNamespaceBaseRoot(
   }
 }
 
+type PackagedLegacyDataRootOptions = {
+  namespace: string;
+  namespaceBaseRoot: string;
+  preferredDataRoot?: string | null;
+  platform: NodeJS.Platform;
+  userDataRoot: string;
+};
+
+export async function resolvePackagedLegacyDataRoot(
+  options: PackagedLegacyDataRootOptions,
+): Promise<string | null> {
+  const preferredDataRoot = resolveOptionalPath(options.preferredDataRoot ?? undefined);
+  if (options.platform !== "win32" || preferredDataRoot == null) return null;
+
+  const preferredNamespacesRoot = join(preferredDataRoot, "namespaces");
+  if (resolve(options.namespaceBaseRoot) !== resolve(preferredNamespacesRoot)) return null;
+
+  const legacyDataRoot = join(options.userDataRoot, "namespaces", options.namespace, "data");
+  const activeDataRoot = join(options.namespaceBaseRoot, options.namespace, "data");
+  if (await pathExists(join(legacyDataRoot, "app.sqlite"))
+    && !(await pathExists(join(activeDataRoot, "app.sqlite")))) {
+    return legacyDataRoot;
+  }
+  return null;
+}
+
 export async function resolvePackagedNamespaceBaseRoot(
   rawNamespaceBaseRoot: string | undefined,
   electronUserDataRoot: string,
@@ -193,12 +219,6 @@ export async function resolvePackagedNamespaceBaseRoot(
     ? undefined
     : options.namespace;
   if (process.platform === "win32" && namespace != null && preferredDataRoot != null) {
-    const fallbackNamespaceRoot = join(electronUserDataRoot, "namespaces", namespace);
-    try {
-      if (await pathExists(fallbackNamespaceRoot)) return join(electronUserDataRoot, "namespaces");
-    } catch {
-      return join(electronUserDataRoot, "namespaces");
-    }
     const preferredBaseRoot = await probePreferredNamespaceBaseRoot(preferredDataRoot, namespace);
     if (preferredBaseRoot != null) return preferredBaseRoot;
   }
@@ -292,16 +312,13 @@ export async function readPackagedConfig(): Promise<PackagedConfig> {
     process.env,
     { namespace, preferredDataRoot },
   );
-  const preferredNamespacesRoot = preferredDataRoot == null
-    ? null
-    : join(resolve(preferredDataRoot), "namespaces");
-  const legacyDataRoot = process.platform === "win32"
-    && preferredNamespacesRoot != null
-    && namespaceBaseRoot === preferredNamespacesRoot
-    && await pathExists(join(electronApp.getPath("userData"), "namespaces", namespace, "data", "app.sqlite"))
-    && !(await pathExists(join(namespaceBaseRoot, namespace, "data", "app.sqlite")))
-    ? join(electronApp.getPath("userData"), "namespaces", namespace, "data")
-    : null;
+  const legacyDataRoot = await resolvePackagedLegacyDataRoot({
+    namespace,
+    namespaceBaseRoot,
+    preferredDataRoot,
+    platform: process.platform,
+    userDataRoot: electronApp.getPath("userData"),
+  });
   const resourceRoot = resolveOptionalPath(raw.resourceRoot) ?? join(process.resourcesPath, "hi-design-team");
   const relativeNodeCommand =
     raw.nodeCommandRelative == null || raw.nodeCommandRelative.length === 0

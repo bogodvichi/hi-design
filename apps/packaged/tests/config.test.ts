@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PACKAGED_NAMESPACE_BASE_ROOT_ENV,
   resolvePackagedAmrProfile,
+  resolvePackagedLegacyDataRoot,
   resolvePackagedNamespaceBaseRoot,
 } from '../src/config.js';
 
@@ -85,11 +86,13 @@ describe('resolvePackagedNamespaceBaseRoot', () => {
     }
   });
 
-  it('keeps an existing fallback namespace root without migrating it', async () => {
+  it('prefers a writable preferred namespace root even when an old namespace exists', async () => {
     const root = await mkdtemp(join(tmpdir(), 'od-packaged-config-'));
     const preferredRoot = join(root, 'preferred');
     const userDataRoot = join(root, 'user-data');
-    await mkdir(join(preferredRoot, 'namespaces'), { recursive: true });
+    const oldNamespaceRoot = join(userDataRoot, 'namespaces', 'ns');
+    await mkdir(join(oldNamespaceRoot, 'data'), { recursive: true });
+    await writeFile(join(oldNamespaceRoot, 'data', 'app.sqlite'), '');
     await mkdir(join(userDataRoot, 'namespaces', 'ns'), { recursive: true });
 
     const restorePlatform = stubPlatform('win32');
@@ -97,8 +100,8 @@ describe('resolvePackagedNamespaceBaseRoot', () => {
       await expect(resolvePackagedNamespaceBaseRoot(undefined, userDataRoot, {}, {
         namespace: 'ns',
         preferredDataRoot: preferredRoot,
-      })).resolves.toBe(join(userDataRoot, 'namespaces'));
-      expect(await absent(join(preferredRoot, 'namespaces', 'ns'))).toBe(true);
+      })).resolves.toBe(join(resolve(preferredRoot), 'namespaces'));
+      expect((await stat(join(preferredRoot, 'namespaces', 'ns'))).isDirectory()).toBe(true);
     } finally {
       restorePlatform();
       await rm(root, { force: true, recursive: true });
@@ -142,6 +145,67 @@ describe('resolvePackagedNamespaceBaseRoot', () => {
       expect(await absent(join(preferredRoot, 'namespaces', 'ns'))).toBe(true);
     } finally {
       restorePlatform();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+});
+
+describe('resolvePackagedLegacyDataRoot', () => {
+  function baseOptions(root: string, namespace = 'ns') {
+    return {
+      namespace,
+      namespaceBaseRoot: join(root, 'preferred', 'namespaces'),
+      preferredDataRoot: join(root, 'preferred'),
+      platform: 'win32' as NodeJS.Platform,
+      userDataRoot: join(root, 'user-data'),
+    };
+  }
+
+  it('uses the old user-directory namespace data as a one-shot migration source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'od-packaged-legacy-'));
+    const legacyDataRoot = join(root, 'user-data', 'namespaces', 'ns', 'data');
+    await mkdir(legacyDataRoot, { recursive: true });
+    await writeFile(join(legacyDataRoot, 'app.sqlite'), '');
+
+    try {
+      await expect(resolvePackagedLegacyDataRoot(baseOptions(root))).resolves.toBe(legacyDataRoot);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it('does not overwrite an already-activated preferred payload', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'od-packaged-legacy-'));
+    const legacyDataRoot = join(root, 'user-data', 'namespaces', 'ns', 'data');
+    const activeDataRoot = join(root, 'preferred', 'namespaces', 'ns', 'data');
+    await mkdir(legacyDataRoot, { recursive: true });
+    await mkdir(activeDataRoot, { recursive: true });
+    await writeFile(join(legacyDataRoot, 'app.sqlite'), '');
+    await writeFile(join(activeDataRoot, 'app.sqlite'), '');
+
+    try {
+      await expect(resolvePackagedLegacyDataRoot(baseOptions(root))).resolves.toBeNull();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it('stays disabled outside the preferred root and outside Windows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'od-packaged-legacy-'));
+    const legacyDataRoot = join(root, 'user-data', 'namespaces', 'ns', 'data');
+    await mkdir(legacyDataRoot, { recursive: true });
+    await writeFile(join(legacyDataRoot, 'app.sqlite'), '');
+
+    try {
+      await expect(resolvePackagedLegacyDataRoot({
+        ...baseOptions(root),
+        namespaceBaseRoot: join(root, 'user-data', 'namespaces'),
+      })).resolves.toBeNull();
+      await expect(resolvePackagedLegacyDataRoot({
+        ...baseOptions(root),
+        platform: 'darwin' as NodeJS.Platform,
+      })).resolves.toBeNull();
+    } finally {
       await rm(root, { force: true, recursive: true });
     }
   });
