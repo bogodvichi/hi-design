@@ -1492,12 +1492,16 @@ const SPLASH_STAGE_LABELS: Record<SplashBootStage, string> = {
 
 const SPLASH_STAGE_TOTAL = SPLASH_STAGE_SEQUENCE.length;
 
+let splashMigrationActive = false;
+
 /** Step/label payload handed to the renderer's `__odSplashSetStage`. */
 function splashStagePayload(stage: SplashBootStage): { step: number; total: number; label: string } {
   const index = SPLASH_STAGE_SEQUENCE.indexOf(stage);
+  const total = splashMigrationActive ? SPLASH_STAGE_TOTAL + 1 : SPLASH_STAGE_TOTAL;
+  const step = stage === "finishing" && splashMigrationActive ? total : index < 0 ? 1 : index + 1;
   return {
-    step: index < 0 ? 1 : index + 1,
-    total: SPLASH_STAGE_TOTAL,
+    step,
+    total,
     label: SPLASH_STAGE_LABELS[stage],
   };
 }
@@ -1560,7 +1564,14 @@ export function registerSplashStageTracking(splash: SplashStageSurface): void {
  * replayed on load (see `registerSplashStageTracking`); a window with no
  * tracking registered (e.g. an unmanaged test surface) applies immediately.
  */
-export function setSplashStage(splash: SplashStageSurface | null, stage: SplashBootStage): void {
+export function setSplashStage(
+  splash: SplashStageSurface | null,
+  stage: SplashBootStage,
+  options?: { migrationActive?: boolean },
+): void {
+  if (options?.migrationActive != null) {
+    splashMigrationActive = options.migrationActive;
+  }
   if (splash == null || splash.isDestroyed()) return;
   const state = splashStageState.get(splash);
   if (state == null || state.ready) {

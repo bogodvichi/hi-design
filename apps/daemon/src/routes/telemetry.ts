@@ -589,6 +589,7 @@ function installFatalTelemetryHandlers({
   ): void => {
     if (fatalShuttingDown) return;
     fatalShuttingDown = true;
+    console.error(`[od] fatal ${eventName}`, properties);
     const flushSequence = (async () => {
       try {
         await analyticsService.captureSafety({

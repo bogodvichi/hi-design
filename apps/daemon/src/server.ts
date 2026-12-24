@@ -288,7 +288,10 @@ import {
   fetchVelaPresetModels,
   fetchVelaRemoteModelsWithRetry,
 } from './runtimes/defs/amr.js';
-import { migrateLegacyDataDirSync } from './migration/index.js';
+import {
+  cleanupLegacyDataDirAfterSuccessfulStart,
+  migrateLegacyDataDirSync,
+} from './migration/index.js';
 import { autoImportInstalledProjects, drainPendingCoverTasks, enqueuePendingCoverTasks } from './migration/auto-import-installed.js';
 import {
   consumedImportNonces,
@@ -19672,6 +19675,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           shutdown: shutdownDaemonRuns,
           routeInventory: getRouteRegistrationInventory(app),
         } : url);
+        // The daemon is confirmed running on the new data root. If a legacy
+        // migration ran at boot, the old directory is now redundant.
+        void cleanupLegacyDataDirAfterSuccessfulStart(
+          process.env.OD_LEGACY_DATA_DIR,
+          RUNTIME_DATA_DIR,
+        );
         communityCatalogReady = seedHdwCommunityMarketplace();
       });
     } catch (error) {

@@ -245,6 +245,14 @@ async function main(): Promise<void> {
   // BEFORE the sidecar boot below — rather than re-adding the delay afterwards.
   const splash = createSplashWindow();
 
+  // The daemon migrator runs before app.listen(), so the sidecar runtime
+  // cannot report a "migration" phase. Show it eagerly when the packaged
+  // config detected legacy data to migrate, and bump the splash total to
+  // 9 so the user sees the extra wait rather than a hidden stall.
+  if (activeConfig.legacyDataRoot != null) {
+    setSplashStage(splash.window, "migration", { migrationActive: true });
+  }
+
   const runtime = bootstrapSidecarRuntime(stamp, process.env, {
     app: APP_KEYS.DESKTOP,
     base: paths.runtimeRoot,
@@ -290,7 +298,9 @@ async function main(): Promise<void> {
             : phase === "web-spawning"
               ? "interface"
               : "interfaceReady";
-      setSplashStage(splash.window, stage);
+      setSplashStage(splash.window, stage, {
+        migrationActive: phase === "daemon-ready" ? false : undefined,
+      });
     },
   });
   const daemonUrl = sidecars.daemon.url;
