@@ -54,6 +54,37 @@ function renderComposer(options: {
   );
 }
 
+it.each(['project', 'personal', 'shared'] as const)('isolates %s conversation branches and configuration', async scope => {
+  state.workspace = {
+    workspaceId: 'team-1',
+    workspaceType: scope === 'personal' ? 'personal' : 'team',
+    isSharedSpace: scope === 'shared',
+    role: 'owner',
+  } as WorkspaceCollabContext;
+  const project = '/api/hdw/api/team/team-1/git-refs';
+  const personal = '/api/git/repository-options';
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === personal) return Response.json({ ok: true, options: [
+      { id: 'one', repositoryUrl: 'https://example.com/me/repo.git', branch: 'mine' },
+    ] });
+    if (String(input) === project) return Response.json({ code: 0, data: { git_refs: [
+      { id: 'd2494142-5702-4a4f-9b78-c885bd03002c', git_url: 'https://example.com/team/repo.git', git_branch_name: 'team-main' },
+      { id: '8a637433-a2a7-4bbe-9602-ab25cb838967', git_url: 'git@example.com:team/repo.git', git_branch_name: 'team-main' },
+    ] } });
+    throw new Error('Unexpected request');
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  renderComposer({ conversationStarted: false });
+  await flushMounts();
+  const expected = scope === 'project' ? 'team-main' : 'mine';
+  fireEvent.click(screen.getByTestId('git-branch-trigger'));
+  expect((await screen.findByTestId('git-branch-item')).textContent).toBe(expected);
+  fireEvent.click(screen.getByTestId('git-branch-configure'));
+  expect(await screen.findByDisplayValue(expected)).toBeTruthy();
+  expect(screen.queryByRole('tablist')).toBeNull();
+  expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(scope === 'project' ? personal : project);
+});
+
 it('hides the branch picker after the conversation starts without a branch', async () => {
   renderComposer({ conversationStarted: true });
   await flushMounts();

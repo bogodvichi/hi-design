@@ -56,7 +56,6 @@
     "chokidar": "3.6.0",
     "esbuild": "0.28.0",
     "express": "5.2.1",
-    "hyperframes": "0.8.1",
     "jszip": "3.10.1",
     "kiwi-schema": "0.5.0",
     "multer": "2.2.0",

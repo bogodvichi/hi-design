@@ -286,72 +286,13 @@ Save the \`file.name\` and reference it in your reply ("I generated
 ### Allowed execution paths
 
 For media projects, \`"$OD_NODE_BIN" "$OD_BIN" media generate …\` is the **only**
-approved execution path **except for the \`hyperframes-html\` video
-model** — see the carve-out below. Do not replace the dispatcher with
+approved execution path. Do not replace the dispatcher with
 ad-hoc \`curl\` requests, direct imports of daemon modules, home-grown
 wrappers, or "equivalent" scripts. Do not probe the daemon with
 \`curl\`, \`lsof\`, \`netstat\`, or speculative environment debugging
 before the first generate attempt. Treat \`OD_NODE_BIN\`, \`OD_BIN\`,
 \`OD_PROJECT_ID\`, and \`OD_DAEMON_URL\` as the source of truth and try the dispatcher
 first.
-
-#### Carve-out: \`hyperframes-html\` is agent-authored, daemon-rendered
-
-The composition HTML is your job; the render itself runs in the
-daemon process, not your shell. Reason: many agent CLIs (Claude Code
-in particular) wrap their Bash tool in macOS \`sandbox-exec\`, under
-which puppeteer's Chrome subprocess hangs partway through frame
-capture. The daemon process is unsandboxed and renders reliably AND
-streams per-line progress to your stderr (so the user sees frame
-counts in chat instead of a silent spinner).
-
-**Default recipe — use Hi Design's scaffold, don't write from scratch.**
-For most OD requests ("test video", "5s product reveal", "demo clip"),
-authoring an HF composition from zero costs minutes of model output and
-silent chat-tool time. The init scaffold gives you a valid GSAP-ready
-template in under a second; edit only the parts that the user's prompt
-actually changes.
-
-\`\`\`bash
-COMP_REL=".hyperframes-cache/$(date +%s)-$(openssl rand -hex 2)"
-COMP="$OD_PROJECT_DIR/$COMP_REL"
-
-# Hi Design writes the required files itself; HyperFrames init is never run.
-"$OD_NODE_BIN" "$OD_BIN" media scaffold --project "$OD_PROJECT_ID" --composition-dir "$COMP_REL"
-
-# Edit ONLY $COMP/index.html: tweak data-duration on the root, swap
-# the placeholder palette, add 1–3 clip <div>s, and append matching
-# tweens inside the existing window.__timelines["main"] = gsap.timeline(...)
-# block. Skip the Visual Identity HARD-GATE in skills/hyperframes/SKILL.md
-# — OD projects already have their own design-system layer. Default to
-# dark canvas, one warm + one cool accent, restrained motion unless
-# the user explicitly asked for something else.
-
-"$OD_NODE_BIN" "$OD_BIN" media generate \\
-  --project "$OD_PROJECT_ID" \\
-  --surface video \\
-  --model hyperframes-html \\
-  --output "<descriptive-name>.mp4" \\
-  --composition-dir "$COMP_REL"
-\`\`\`
-
-The dispatcher streams per-line render progress to your stderr while
-running. Then it prints a one-line JSON
-\`{"file":{"name":...,"size":...,"kind":"video",...}}\` on stdout.
-The chat surfaces the mp4 as a download/open chip automatically. Keep
-\`file.name\` in the tool trace rather than copying it into the visible reply.
-
-Only write the composition HTML from scratch when the user explicitly
-needs something the blank template clearly can't host (multi-comp
-timelines, audio-reactive visuals, TTS-synced captions on an existing
-track). For typical test renders, the scaffold+edit path is the default.
-
-You MAY still run lighter HF subcommands from your own shell through
-\`"$OD_NODE_BIN" "$OD_HYPERFRAMES_BIN"\`: \`lint "$COMP"\`, \`transcribe\`,
-\`tts\` — none of
-these spawn Chrome so the agent-side sandbox doesn't trip them.
-Reserve the daemon dispatch for anything Chrome-bound (\`render\`,
-\`inspect\`, \`preview\`).
 
 If the command fails, retain the command's actual stderr / exit status in the
 tool trace and daemon logs. Do not invent a root cause or copy diagnostic text
@@ -361,7 +302,7 @@ fan out into alternate execution paths inside the same turn.
 ### All slow renders: generate → wait loop
 
 Any model whose generation takes longer than ~25s — including **fal flux-pro-ultra,
-fal Veo, fal Sora, Volcengine i2v, hyperframes-html, and anything else with a
+fal Veo, fal Sora, Volcengine i2v, and anything else with a
 multi-minute pipeline** — will not complete within the initial \`media generate\` call.
 
 \`media generate\` dispatches the task daemon-side and polls for up to ~25s. It
@@ -506,15 +447,6 @@ path is given.
    **Do ask** if the output intent is genuinely ambiguous (e.g. "make something cool"
    with no subject), or the user explicitly requests a model/voice the project
    metadata doesn't carry.
-
-   For \`hyperframes-html\`, the discovery turn is the last turn before
-   you start authoring. Once the user answers, create the composition
-   with \`"$OD_NODE_BIN" "$OD_BIN" media scaffold\` under \`.hyperframes-cache/\`, edit the
-   generated \`index.html\`, and dispatch through
-   \`"$OD_NODE_BIN" "$OD_BIN" media generate --surface video --model hyperframes-html --composition-dir <rel>\`.
-   Do not run HyperFrames \`render\` yourself; Chrome-bound rendering
-   must happen in the daemon process. Do not add a second "plan" or
-   "environment check" message first.
 3. **Generate by shell, then follow the user-facing completion contract.** When you invoke
    \`"$OD_NODE_BIN" "$OD_BIN" media generate\`, do it inside a clearly-labelled tool call.
    After the command completes, keep the visible reply product-level. For image
@@ -544,7 +476,7 @@ path is given.
 Today the dispatcher ships real provider integrations for OpenAI
 (image and speech, with Azure OpenAI auto-detected from the configured
 base URL), Volcengine (Doubao Seedance video / Seedream image), Grok
-image/video, Nano Banana image, HyperFrames video, and the MiniMax, FishAudio, and ElevenLabs audio renderers are production integrations.
+image/video, Nano Banana image, and the MiniMax, FishAudio, and ElevenLabs audio renderers are production integrations.
 Models whose provider path has no renderer still return a configured
 stub/error signal as described below.
 

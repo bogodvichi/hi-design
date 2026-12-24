@@ -15,6 +15,8 @@ import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode 
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { Icon } from '../components/Icon';
+import { ChatFileLink } from '../components/ChatFileLink';
+import { CHAT_FILE_PATH } from './in-project-link';
 
 export type MarkdownLinkClickHandler = (
   href: string,
@@ -31,6 +33,7 @@ export interface RenderMarkdownOptions {
    * behavior for every link.
    */
   onLinkClick?: MarkdownLinkClickHandler;
+  resolveFileLink?: (path: string) => { href: string; fullPath: string } | null;
 }
 
 export function renderMarkdown(input: string, options?: RenderMarkdownOptions): ReactNode {
@@ -526,11 +529,11 @@ function ColorSwatch({ color }: { color: string }) {
   );
 }
 
-function renderInlineCodeSpan(value: string, key: number): ReactNode {
+function renderInlineCodeSpan(value: string, key: number, link?: ReactNode): ReactNode {
   if (!isInlineCodeHexColor(value)) {
     return (
       <code key={key} className="md-inline-code">
-        {value}
+        {link ?? value}
       </code>
     );
   }
@@ -575,17 +578,31 @@ function renderInline(text: string, options?: RenderMarkdownOptions): ReactNode 
   //     contains OAuth-style links with `_type=` / `_id=` query params, and
   //     leaving italic to win turns the URL into an italic-fragmented mess.
   //  5. bold (**a** / __a__) before italic (*a* / _a_).
-  const re =
+  const inline =
     /(`[^`]+`)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((<[^<>\r\n]+>|[^)\s<>]+)\)|(https?:\/\/[^\s)<>]+)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)/g;
+  const re = options?.resolveFileLink ? new RegExp(`${inline.source}|(${CHAT_FILE_PATH.source})`, 'g') : inline;
   let lastIndex = 0;
   let m: RegExpExecArray | null;
   let key = 0;
   while ((m = re.exec(text))) {
+    const path = m[1]?.slice(1, -1) ?? m[11];
+    const link = path && options?.resolveFileLink?.(path);
+    if (m[11] && !link) {
+      // Not a workspace file. Allow normal markdown inside this candidate.
+      re.lastIndex = m.index + 1;
+      continue;
+    }
     if (m.index > lastIndex) {
       pushText(out, text.slice(lastIndex, m.index), key++, options);
     }
+    const fileLink = link ? (
+      <ChatFileLink key={key} className="md-link" path={link.fullPath} href={link.href} onClick={linkClickHandler?.(link.href)} />
+    ) : null;
     if (m[1]) {
-      out.push(renderInlineCodeSpan(m[1].slice(1, -1), key++));
+      out.push(renderInlineCodeSpan(m[1].slice(1, -1), key++, fileLink));
+    } else if (fileLink) {
+      out.push(fileLink);
+      key++;
     } else if (m[3] !== undefined) {
       // Image: m[2] = alt (may be empty), m[3] = src
       const src = m[3];

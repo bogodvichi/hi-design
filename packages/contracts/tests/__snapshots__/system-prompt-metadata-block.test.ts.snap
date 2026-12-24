@@ -161,11 +161,5 @@ exports[`renderMetadataBlock (characterization via composeSystemPrompt chat-mode
 ## Project metadata
 These are the structured choices the user made (or skipped) when creating this project. Treat known fields as authoritative. Missing fields are unresolved facts, not mandatory questions; infer reasonable defaults and clarify only when an answer would materially change the result.
 
-- **kind**: video
-- **videoModel**: hyperframes-html
-- **lengthSeconds**: 5
-- **aspectRatio**: 16:9
-
-This is a **video** project. Plan the shotlist and motion, then dispatch via the **media generation contract** using \`"$OD_NODE_BIN" "$OD_BIN" media generate --surface video --model <videoModel> --length <seconds> --aspect <ratio>\`. Do NOT emit \`<artifact>\` HTML.
-Special case: \`hyperframes-html\` is a local HTML-to-MP4 renderer, not a photoreal text-to-video model. Treat it like a motion design renderer, ask at most one clarifying question, then dispatch immediately."
+- **kind**: videoKeep this legacy animation as editable HTML. Do not dispatch video generation or export an MP4."
 `;

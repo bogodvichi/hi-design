@@ -84,6 +84,7 @@ describe('renderMetadataBlock (characterization via composeSystemPrompt chat-mod
       videoLength: 5,
       videoAspect: '16:9',
     } as ProjectMetadata);
+    expect(block).not.toContain('## Media generation contract');
     expect(block).toMatchSnapshot();
   });
 

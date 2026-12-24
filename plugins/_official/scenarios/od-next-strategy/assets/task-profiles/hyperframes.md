@@ -24,18 +24,9 @@ readability, asset fidelity, and audio-picture sync.
 
 ## Artifact contract
 
-The canonical deliverable is editable HyperFrames source — a timeline-driven
-HTML source artifact — with a stable render entry. Final-cut files such as
-MP4 are rendered by Hi Design's product-side engineering capability after
-the source is written and are outside the Agent's responsibility, unless the
-task contract explicitly assigns a rendered media file to a Build Package; a
-package that owns rendering declares the exact format, duration, frame
-dimensions, and frame rate.
-
-Writing the HyperFrames HTML source artifact to disk IS the delivery: no
-playback, no frame extraction, no final-cut rendering outside a declared
-render-owning package. Never describe a final-cut file as completed before
-the declared production route has actually rendered it.
+Deliver editable, timeline-driven HTML source with its assets and a stable
+preview entry. Hi Design does not render local compositions to MP4. Do not
+invoke a local video renderer or claim a final-cut file was generated.
 
 ## Build Requirements
 
@@ -147,9 +138,7 @@ shot definitions):
 - Adjacent scenes stay continuous in subject, lighting, scale, and style
   through asset selection and shot definitions; never use low-resolution
   assets that would require excessive enlargement.
-- Produce the declared source bundle and any assigned render outputs through
-  the stated production route; never describe a final-cut file as completed
-  before that route has actually rendered it.
+- Produce the declared source bundle and identify its HTML entry point.
 
 ## Build Packages
 

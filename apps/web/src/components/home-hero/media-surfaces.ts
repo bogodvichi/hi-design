@@ -13,7 +13,7 @@ import {
   VIDEO_MODELS,
 } from '../../media/models';
 
-export type HomeComposerMediaSurface = 'image' | 'video' | 'hyperframes' | 'audio';
+export type HomeComposerMediaSurface = 'image' | 'video' | 'audio';
 export const ELEVENLABS_DEFAULT_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
 export const ELEVENLABS_DEFAULT_VOICE_LABEL = 'Rachel (default)';
 
@@ -26,7 +26,7 @@ export interface HomeMediaComposerState {
   editableFieldNames: string[];
 }
 
-export const HOME_MEDIA_CHIP_IDS = ['image', 'video', 'hyperframes', 'audio'] as const;
+export const HOME_MEDIA_CHIP_IDS = ['image', 'video', 'audio'] as const;
 const NO_TEMPLATE_PLACEHOLDER = 'No template';
 const SFX_AUDIO_DURATIONS_SEC = AUDIO_DURATIONS_SEC.filter((sec) => sec <= 30);
 const MEDIA_RESOLUTIONS = ['2k', '4k'] as const;
@@ -39,7 +39,6 @@ const DEFAULT_MEDIA_RESOLUTION = '2k';
 export function homeMediaSurfaceForChipId(chipId: string): HomeComposerMediaSurface | null {
   if (chipId === 'image') return 'image';
   if (chipId === 'video') return 'video';
-  if (chipId === 'hyperframes') return 'hyperframes';
   if (chipId === 'audio') return 'audio';
   return null;
 }
@@ -71,7 +70,7 @@ export function buildHomeMediaComposer(
   const queryTemplate = queryTemplateForSurface(surface, inputs);
   return {
     surface,
-    projectKind: surface === 'hyperframes' ? 'video' : surface,
+    projectKind: surface,
     queryTemplate,
     fields,
     inputs,
@@ -111,30 +110,14 @@ export function normalizeHomeMediaInputs(
       designSystem: stringValue(raw.designSystem) || 'the active project design system',
       model: validOption(
         stringValue(raw.model),
-        VIDEO_MODELS.filter((m) => m.id !== 'hyperframes-html').map((m) => m.id),
-        DEFAULT_VIDEO_MODEL === 'hyperframes-html'
-          ? VIDEO_MODELS.find((m) => m.id !== 'hyperframes-html')?.id ?? DEFAULT_VIDEO_MODEL
-          : DEFAULT_VIDEO_MODEL,
+        VIDEO_MODELS.map((m) => m.id),
+        DEFAULT_VIDEO_MODEL,
       ),
       ratio,
       duration: validNumber(raw.duration, VIDEO_LENGTHS_SEC, 5),
       resolution: validOption(stringValue(raw.resolution), MEDIA_RESOLUTIONS, DEFAULT_MEDIA_RESOLUTION),
     };
   }
-  if (surface === 'hyperframes') {
-    const ratio = validOption(stringValue(raw.ratio) || stringValue(raw.aspect), MEDIA_ASPECTS, '16:9');
-    return {
-      mediaKind: 'video',
-      subject: stringValue(raw.subject) || 'a premium product motion concept',
-      style: stringValue(raw.style) || 'premium kinetic typography, elegant transitions, restrained motion language',
-      aspect: ratio,
-      template: validTemplateId(surface, stringValue(raw.template), promptTemplates),
-      model: 'hyperframes-html',
-      ratio,
-      duration: validNumber(raw.duration, VIDEO_LENGTHS_SEC, 10),
-    };
-  }
-
   const audioType = validOption(stringValue(raw.audioType), audioKinds(), 'speech') as AudioKind;
   const model = validOption(
     stringValue(raw.model),
@@ -185,8 +168,7 @@ export function metadataForHomeMediaComposer(
   // Media surfaces no longer seed ratio / duration / audio kind from
   // the composer footer. The prompt marks them as not provided, infers safe
   // defaults, and asks only when a choice materially changes the output. We
-  // seed `kind`, the selected image route, (+ the hyperframes route
-  // discriminator) and any picked prompt template, mirroring how
+  // seed `kind`, the selected image route, and any picked prompt template, mirroring how
   // prototype/deck defer their settings. Persisting the image route keeps the
   // run aligned with the model shown in the Home composer.
   if (surface === 'image') {
@@ -197,12 +179,9 @@ export function metadataForHomeMediaComposer(
       ...(promptTemplate ? { promptTemplate } : {}),
     };
   }
-  if (surface === 'video' || surface === 'hyperframes') {
+  if (surface === 'video') {
     return {
       kind: 'video',
-      ...(surface === 'hyperframes'
-        ? { intent: 'hyperframes' as const, videoModel: 'hyperframes-html' as const }
-        : {}),
       ...(promptTemplate ? { promptTemplate } : {}),
     };
   }
@@ -221,11 +200,6 @@ export function templatesForHomeMediaSurface(
   if (surface === 'video') {
     return promptTemplates.filter(
       (template) => template.surface === 'video' && !isHyperFramesTemplate(template),
-    );
-  }
-  if (surface === 'hyperframes') {
-    return promptTemplates.filter(
-      (template) => template.surface === 'video' && isHyperFramesTemplate(template),
     );
   }
   return [];
@@ -249,19 +223,12 @@ function fieldsForSurface(
   if (surface === 'video') {
     return [
       stringField('designSystem', 'Design system', 'Design system'),
-      selectField('model', 'Model', VIDEO_MODELS.filter((m) => m.id !== 'hyperframes-html').map((m) => m.id), modelLabels(VIDEO_MODELS)),
+      selectField('model', 'Model', VIDEO_MODELS.map((m) => m.id), modelLabels(VIDEO_MODELS)),
       selectField('ratio', 'Ratio', MEDIA_ASPECTS),
       selectField('duration', 'Duration', VIDEO_LENGTHS_SEC.map(String), secondsLabels(VIDEO_LENGTHS_SEC)),
       selectField('resolution', 'Resolution', MEDIA_RESOLUTIONS, MEDIA_RESOLUTION_LABELS),
     ];
   }
-  if (surface === 'hyperframes') {
-    return [
-      selectField('ratio', 'Ratio', MEDIA_ASPECTS),
-      selectField('duration', 'Duration', VIDEO_LENGTHS_SEC.map(String), secondsLabels(VIDEO_LENGTHS_SEC)),
-    ];
-  }
-
   const audioType = (stringValue(inputs.audioType) || 'speech') as AudioKind;
   const model = stringValue(inputs.model) || defaultHomeAudioModel(audioType);
   const audioModels = homeAudioModels(audioType);
@@ -299,9 +266,6 @@ function queryTemplateForSurface(surface: HomeComposerMediaSurface, inputs: Reco
   if (surface === 'video') {
     return 'Create a premium product-studio video using {{designSystem}}: cinematic product pacing, elegant motion, refined lighting, and a polished launch-film feel.';
   }
-  if (surface === 'hyperframes') {
-    return 'Create a premium product-studio HyperFrames video: refined kinetic typography, elegant transitions, restrained motion language, and studio-grade timing.';
-  }
   if (stringValue(inputs.audioType) === 'sfx') {
     return 'Create premium product-studio audio from {{prompt}}: crisp, elegant, memorable, and brand-ready.';
   }
@@ -325,16 +289,11 @@ function defaultInputsForSurface(
     return {
       template: firstTemplateId(surface, promptTemplates),
       designSystem: 'the active project design system',
-      model: DEFAULT_VIDEO_MODEL === 'hyperframes-html'
-        ? VIDEO_MODELS.find((m) => m.id !== 'hyperframes-html')?.id ?? DEFAULT_VIDEO_MODEL
-        : DEFAULT_VIDEO_MODEL,
+      model: DEFAULT_VIDEO_MODEL,
       ratio: '16:9',
       duration: 5,
       resolution: DEFAULT_MEDIA_RESOLUTION,
     };
-  }
-  if (surface === 'hyperframes') {
-    return { template: firstTemplateId(surface, promptTemplates), model: 'hyperframes-html', ratio: '16:9', duration: 10 };
   }
   return { text: 'the user\'s brief', audioType: 'speech', model: defaultHomeAudioModel('speech'), duration: 10 };
 }

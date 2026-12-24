@@ -33,23 +33,6 @@ const liveArtifactSkillBody = [
   liveArtifactSkillMarkdown.replace(/^---[\s\S]*?---\n\n/, '').trim(),
 ].join('\n');
 
-// HyperFrames uses the same official example registry.
-const hyperframesRoot = path.join(repoRoot, 'plugins/_official/examples/hyperframes');
-const hyperframesSkillPath = path.join(
-  repoRoot,
-  'plugins/_official/examples/hyperframes/SKILL.md',
-);
-const hyperframesSkillMarkdown = readFileSync(hyperframesSkillPath, 'utf8');
-const hyperframesSkillBody = [
-  `> **Skill root (absolute):** \`${hyperframesRoot}\``,
-  '>',
-  '> This skill ships side files alongside `SKILL.md`. Resolve references',
-  '> like `references/html-in-canvas.md` against the skill root above.',
-  '',
-  '',
-  hyperframesSkillMarkdown.replace(/^---[\s\S]*?---\n\n/, '').trim(),
-].join('\n');
-
 describe('composeSystemPrompt — activeStageBlocks splice (spec §23.4)', () => {
   it('inserts every active stage block after the plugin block when supplied', () => {
     const stage1 = '\n\n## Active stage: discovery\n\n### discovery-question-form\n\nAsk audience.';
@@ -183,11 +166,6 @@ describe('composeSystemPrompt', () => {
     expect(prompt).toContain('The first output should be a live artifact/dashboard/report');
   });
 
-  // The daemon composer (this file) is what apps/daemon/src/server.ts wires
-  // into live chat runs. The contracts copy at packages/contracts/src/prompts
-  // /system.ts exists for non-daemon contexts and was updated in the
-  // hyperframes PR; without this test the two copies drift silently and the
-  // main HyperFrames flow misses its preflight directive in production.
   it('keeps the slim design charter out of media-surface prompts', () => {
     // Reviewer finding (#5603): with slim as the server default, the charter
     // head was composed before the media surface was known, so image/video/
@@ -224,37 +202,20 @@ describe('composeSystemPrompt', () => {
     expect(prompt).toContain('Do not call `Read` on the generated image');
   });
 
-  it('injects the html-in-canvas preflight for the hyperframes skill', () => {
+  it('does not send legacy local video projects to a remote model', () => {
     const prompt = composeSystemPrompt({
-      skillName: 'hyperframes',
-      skillMode: 'video',
-      skillBody: hyperframesSkillBody,
-      metadata: {
-        kind: 'video',
-        videoModel: 'hyperframes-html',
-      } as any,
+      metadata: { kind: 'video', videoModel: 'hyperframes-html' },
     });
-
-    expect(prompt).toContain('## Active skill — hyperframes');
-    expect(prompt).toContain('**Pre-flight (do this before any other tool):**');
-    expect(prompt).toContain('`references/html-in-canvas.md`');
-    expect(prompt).toContain('`"$OD_NODE_BIN" "$OD_BIN" media scaffold`');
-    expect(prompt).toContain('media generate --surface video --model hyperframes-html --composition-dir <rel>');
-    expect(prompt).toContain('Do not run HyperFrames `render` yourself');
-    expect(prompt).not.toContain('npx hyperframes');
-    expect(prompt).not.toContain('intentionally rejected for this model');
-    expect(prompt).not.toContain('AGENT_RENDERED');
-    expect(prompt).not.toContain('rendered by you directly via npx');
+    expect(prompt).not.toContain('## Media generation contract');
+    expect(prompt).not.toContain('media generate --surface video');
   });
 
-  it('keeps the official hyperframes skill aligned with the daemon render handoff', () => {
-    expect(hyperframesSkillMarkdown).toContain('"$OD_NODE_BIN" "$OD_BIN" media scaffold');
-    expect(hyperframesSkillMarkdown).toContain('media generate --surface video --model hyperframes-html --composition-dir <rel>');
-    expect(hyperframesSkillMarkdown).toContain('Do not run HyperFrames `render`');
-    expect(hyperframesSkillMarkdown).not.toContain('npx hyperframes');
-    expect(hyperframesSkillMarkdown).not.toContain('AGENT_RENDERED');
-    expect(hyperframesSkillMarkdown).not.toContain('rendered by you directly via npx');
-    expect(hyperframesSkillMarkdown).not.toContain('dispatcher path returns a 400');
+  it('keeps remote video generation without suggesting the removed local renderer', () => {
+    const prompt = composeSystemPrompt({
+      metadata: { kind: 'video', videoModel: 'wan-2.1-t2v' },
+    });
+    expect(prompt).toContain('media generate --surface video');
+    expect(prompt).not.toMatch(/media scaffold|--composition-dir|OD_HYPERFRAMES_BIN/);
   });
 
   it('does not add the responsive web contract to deck metadata without platform fields', () => {

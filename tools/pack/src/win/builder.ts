@@ -114,10 +114,10 @@ async function assertWebStandaloneOutput(config: ToolPackConfig): Promise<void> 
 async function writeWebStandaloneHookConfig(
   config: ToolPackConfig,
   paths: WinPaths,
-  hyperframesRuntimeSourceRoot: string,
+  runtimeSourceRoot: string,
 ): Promise<string> {
   const webRoot = join(config.workspaceRoot, "apps", "web");
-  await assertWebStandaloneOutput(config);
+  if (config.webOutputMode === "standalone") await assertWebStandaloneOutput(config);
 
   await mkdir(dirname(paths.webStandaloneHookConfigPath), { recursive: true });
   await writeFile(
@@ -125,7 +125,8 @@ async function writeWebStandaloneHookConfig(
     `${JSON.stringify(
       {
         auditReportPath: paths.webStandaloneHookAuditPath,
-        hyperframesRuntimeSourceRoot,
+        runtimeSourceRoot,
+        nativeOnly: config.webOutputMode === "server",
         pruneCopiedSharp: true,
         pruneRootNext: true,
         pruneRootSharp: true,
@@ -180,14 +181,12 @@ async function runElectronBuilderRaw(
   );
   const packageVersion = electronBuilderVersionForAppVersion(packagedVersion);
   const identity = resolveWinInstallIdentity(config);
-  const webStandaloneHookConfigPath = config.webOutputMode === "standalone"
-    ? await runSegment("electron-builder-raw:write-web-standalone-hook-config", async () =>
-      writeWebStandaloneHookConfig(config, paths, projectDir)
-    )
-    : null;
+  const webStandaloneHookConfigPath = await runSegment("electron-builder-raw:write-web-standalone-hook-config", async () =>
+    writeWebStandaloneHookConfig(config, paths, projectDir)
+  );
   const builderConfig = {
     appId: identity.appId,
-    afterPack: webStandaloneHookConfigPath == null ? undefined : winResources.webStandaloneAfterPackHook,
+    afterPack: winResources.webStandaloneAfterPackHook,
     asar: ELECTRON_BUILDER_ASAR,
     buildDependenciesFromSource: ELECTRON_BUILDER_BUILD_DEPENDENCIES_FROM_SOURCE,
     compression: "maximum",
@@ -271,18 +270,9 @@ async function runElectronBuilderRaw(
         env: {
           ...process.env,
           CSC_IDENTITY_AUTO_DISCOVERY: "false",
-          ...(webStandaloneHookConfigPath == null ? {} : { [WEB_STANDALONE_HOOK_CONFIG_ENV]: webStandaloneHookConfigPath }),
+          [WEB_STANDALONE_HOOK_CONFIG_ENV]: webStandaloneHookConfigPath,
         },
       });
-      // electron-builder's node_modules copier strips node-pty/prebuilds
-      // because the prebuilds are loaded at runtime via path.join, not via
-      // require, so the copier's dependency walker never reaches them.
-      // Copy them back from the assembled app root after electron-builder
-      // finishes so assertNodePtyRuntime passes.
-      const prebuildsSource = join(projectDir, "node_modules", "node-pty", "prebuilds");
-      const prebuildsDest = join(paths.appBuilderOutputRoot, "win-unpacked", "resources", "app", "node_modules", "node-pty", "prebuilds");
-      await mkdir(dirname(prebuildsDest), { recursive: true });
-      await cp(prebuildsSource, prebuildsDest, { recursive: true, force: true });
     }, {
       electronBuilderCliPath: config.electronBuilderCliPath,
       projectDir,
@@ -546,7 +536,7 @@ export async function runElectronBuilder(
         webSidecarEntryRelative: WIN_PREBUNDLED_WEB_SIDECAR_RELATIVE_PATH,
       }
     : {};
-  const afterPackHook = config.webOutputMode === "standalone" ? await hashPath(winResources.webStandaloneAfterPackHook) : null;
+  const afterPackHook = await hashPath(winResources.webStandaloneAfterPackHook);
   const domToPptxBundle = await hashPath(domToPptxBundleResource(config).from);
   const winIcon = await hashPath(winIconResource(config));
   const identity = resolveWinInstallIdentity(config);

@@ -1399,6 +1399,7 @@ test('[P1] manual edit preserves disclosure layers and styles the selected wrapp
 });
 
 test('[P1] manual edit picks covered layers and persists live CSS bindings and JSON fixed values', async ({ page }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem('hidesign:vue-guide:v1:manual-edit-test', 'shown'));
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Manual edit variables');
   const conversationId = await latestConversationId(page, projectId);
@@ -1423,6 +1424,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
     </head><body><main data-od-label="Cards"><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
     <article data-od-label="Top card">Monthly overview</article></main></body></html>`);
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await expect(page.getByTestId('manual-edit-mode-toggle')).toBeEnabled({ timeout: T.long });
   await openDesignFile(page, file);
   const frame = artifactPreviewFrame(page);
   await expect(frame.locator('article')).toBeVisible();
@@ -1551,6 +1553,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expectFileSource(page, projectId, file, ['var(--brand)']);
   await page.reload();
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  await expect(frame.locator('article')).toBeVisible({ timeout: T.long });
   await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();

@@ -17,7 +17,6 @@ export function resolveChatToolTokenTtlMs(inactivityTimeoutMs: number): number {
 // Capability key for the parameterized media wait route. Token grants cannot
 // enumerate a task id that is created after the grant is minted.
 export const MEDIA_TASK_WAIT_TOOL_ENDPOINT = '/api/media/tasks/:id/wait';
-export const HYPERFRAMES_SCAFFOLD_TOOL_ENDPOINT = '/api/tools/media/hyperframes/scaffold';
 export const PROJECT_EXPORT_TOOL_ENDPOINT = '/api/projects/:id/export/:format';
 export const PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT = '/api/projects/:id/dependencies/acquire';
 export const PROJECT_CONTEXT_TOOL_ENDPOINT = '/api/projects/:id/context';
@@ -31,7 +30,6 @@ export const CHAT_TOOL_ENDPOINTS = [
   '/api/tools/connectors/list',
   '/api/tools/connectors/execute',
   '/api/tools/media/generate',
-  HYPERFRAMES_SCAFFOLD_TOOL_ENDPOINT,
   MEDIA_TASK_WAIT_TOOL_ENDPOINT,
   PROJECT_EXPORT_TOOL_ENDPOINT,
   PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
@@ -54,7 +52,6 @@ export const CHAT_TOOL_OPERATIONS = [
   'connectors:list',
   'connectors:execute',
   'media:generate',
-  'media:scaffold',
   'project:export',
   'project:acquire-dependency',
   'project:context',

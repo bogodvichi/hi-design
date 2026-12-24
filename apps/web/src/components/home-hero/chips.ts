@@ -26,18 +26,14 @@ import type { IconName } from '../Icon';
 // Plugin ids the chip rail can dispatch to. Most chips route to a
 // `DefaultScenarioPluginId` so the same fallback table the daemon
 // uses for naked Home queries stays the source of truth. Specialised
-// chips (HyperFrames lives under `plugins/_official/examples/hyperframes/`
-// and surfaces as the `example-hyperframes` bundled plugin id) bypass
-// the default table by carrying their own plugin id directly. The
+// chips bypass the default table by carrying their own plugin id directly. The
 // curated union keeps typo safety while letting the rail evolve
 // independently of the default-binding mapping.
 export type ChipScenarioPluginId =
   | DefaultScenarioPluginId
-  | 'example-hyperframes'
   // Powered-preview scenarios: real-time GPU / off-main-thread artifacts that
   // render in the cross-origin-isolated "powered preview" iframe. They ship
-  // their own bundled example plugins under plugins/_official/examples/, so —
-  // like example-hyperframes — they carry their plugin id directly rather than
+  // their own bundled example plugins under plugins/_official/examples/ instead of
   // routing through the default kind→plugin table.
   | 'example-webgl-experience';
 
@@ -206,29 +202,6 @@ export const HOME_HERO_CHIPS: ReadonlyArray<HomeHeroChip> = [
     },
   },
   {
-    id: 'hyperframes',
-    label: 'HyperFrames',
-    icon: 'orbit',
-    group: 'create',
-    description: 'Motion graphics & loops',
-    hint: 'Author HTML-based motion: captions, audio-reactive visuals, scene transitions.',
-    // HyperFrames is its own bundled scenario (motion-graphics
-    // specialisation of Video). It surfaces in PluginsHomeSection's
-    // primary category list, so the rail picks it up too rather than
-    // hiding the specialised bucket behind the generic Video chip.
-    action: {
-      kind: 'apply-scenario',
-      pluginId: 'example-hyperframes',
-      projectKind: 'video',
-      automaticDefault: true,
-      projectMetadata: {
-        kind: 'video',
-        intent: 'hyperframes',
-        videoModel: 'hyperframes-html',
-      },
-    },
-  },
-  {
     id: 'webgl',
     label: 'WebGL experience',
     icon: 'sparkles',
@@ -367,7 +340,6 @@ export const CREATE_RAIL_ORDER = [
   'deck',
   'image',
   'document',
-  'hyperframes',
   'web-clone',
   'video',
   'audio',

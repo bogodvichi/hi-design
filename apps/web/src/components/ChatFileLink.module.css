@@ -1,0 +1,31 @@
+.fileLink {
+  --copy-size: 20px;
+}
+
+/* Keep the filename stationary in right-aligned, shrink-to-fit prompts. */
+:global(.user-bubble) .fileLink {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.fileLink > button:global(.assistant-copy-button) {
+  flex: none;
+  vertical-align: middle;
+  width: var(--copy-size);
+  height: var(--copy-size);
+  margin-block: -2px;
+  color: inherit;
+}
+
+.fileLink > button:global(.assistant-copy-button):hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+@media (hover: hover) {
+  /* Keep the button's space so wrapping cannot move the link out from under the pointer. */
+  .fileLink:not(:hover):not(:has(:focus-visible)) > button {
+    opacity: 0;
+    pointer-events: none;
+  }
+}

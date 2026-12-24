@@ -6,8 +6,8 @@ import styles from './MessageCopyButton.module.css';
 
 export function MessageCopyButton({ text, labelKey, testId }: {
   text: string;
-  labelKey: 'chat.copyPrompt' | 'assistant.copyMarkdown';
-  testId: string;
+  labelKey: 'chat.copyPrompt' | 'assistant.copyMarkdown' | 'fileViewer.copyPath';
+  testId?: string;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);

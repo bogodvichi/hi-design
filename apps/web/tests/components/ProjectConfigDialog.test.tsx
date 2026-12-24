@@ -320,7 +320,7 @@ describe('ProjectConfigDialog', () => {
     expect(screen.getByDisplayValue('dev')).toBeTruthy();
   });
 
-  it('prevents saving a repository branch that already exists', async () => {
+  it.each([false, true])('prevents saving an existing branch (SSH alias loaded: %s)', async (aliasLoaded) => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/hdw/api/team/team-1') {
@@ -330,7 +330,12 @@ describe('ProjectConfigDialog', () => {
         });
       }
       if (url.endsWith('/git-refs')) {
-        return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
+        const refs = aliasLoaded ? [{
+          id: 'd2494142-5702-4a4f-9b78-c885bd03002c',
+          git_url: 'git@gitlab.example.com:team/server.git',
+          git_branch_name: 'main',
+        }] : [];
+        return Response.json({ code: 0, data: { repository_count: refs.length, git_refs: refs } });
       }
       if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
         return Response.json({
@@ -347,9 +352,11 @@ describe('ProjectConfigDialog', () => {
     renderProjectConfig();
     await screen.findByDisplayValue('Loaded project');
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
-    await screen.findByTestId('git-repository-empty');
+    if (aliasLoaded) await screen.findByDisplayValue('main');
+    else await screen.findByTestId('git-repository-empty');
     fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
-    fireEvent.change(screen.getByLabelText('仓库地址'), {
+    const draft = within(screen.getByTestId('git-repository-draft-card'));
+    fireEvent.change(draft.getByLabelText('仓库地址'), {
       target: { value: 'https://gitlab.example.com/team/server.git' },
     });
     const branchSelect = await waitFor(() => {
@@ -359,6 +366,7 @@ describe('ProjectConfigDialog', () => {
     });
     fireEvent.change(branchSelect, { target: { value: 'main' } });
     await screen.findByText('该仓库分支已配置。');
+    if (aliasLoaded) expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/git-refs/check'))).toBe(false);
 
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);

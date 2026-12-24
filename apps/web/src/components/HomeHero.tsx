@@ -166,22 +166,11 @@ function readStoredHomeFolderWorkspace(): HomeFolderWorkspaceSelection | null {
 
 function fallbackHomeFolderWorkspace(
   defaultSelectedProject: Props['defaultSelectedProject'],
-  workspaceContext: WorkspaceCollabContext | null,
 ): HomeFolderWorkspaceSelection {
   const defaultWorkspaceId = defaultSelectedProject?.workspaceId?.trim() || null;
-  if (defaultWorkspaceId) {
-    return {
-      workspaceId: defaultWorkspaceId,
-      workspaceName: defaultSelectedProject?.workspaceName?.trim() || null,
-      explicit: false,
-    };
-  }
-  const contextWorkspaceId = workspaceContext?.workspaceId?.trim() || null;
   return {
-    workspaceId: contextWorkspaceId,
-    workspaceName: contextWorkspaceId
-      ? workspaceContext?.workspaceName?.trim() || null
-      : null,
+    workspaceId: defaultWorkspaceId,
+    workspaceName: defaultSelectedProject?.workspaceName?.trim() || null,
     explicit: false,
   };
 }
@@ -579,12 +568,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
-  // The Home project picker writes the chosen team to `od:home-folder-context`;
-  // git refs are per-team, so the branch panel reads that id (falling back to
-  // the current workspace before the user makes an explicit project choice).
+  // Match ProjectLocationPicker. The ambient workspace isn't a project selection.
   const [initialHomeFolderWorkspace] = useState(() => (
     readStoredHomeFolderWorkspace()
-    ?? fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext)
+    ?? fallbackHomeFolderWorkspace(defaultSelectedProject)
   ));
   const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(
     initialHomeFolderWorkspace.workspaceId,
@@ -605,7 +592,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     : workspaceContext?.workspaceId === homeFolderWorkspaceId
       ? workspaceContext
       : null;
-  const selectedProjectIsTeam = selectedProjectContext?.workspaceType === 'team';
   useEffect(() => {
     function syncHomeFolderWorkspace(forceExplicit = false) {
       const stored = readStoredHomeFolderWorkspace();
@@ -623,7 +609,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         setHomeFolderWorkspaceName(null);
         return;
       }
-      const fallback = fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext);
+      const fallback = fallbackHomeFolderWorkspace(defaultSelectedProject);
       setHomeFolderWorkspaceId(fallback.workspaceId);
       setHomeFolderWorkspaceName(fallback.workspaceName);
     }
@@ -642,9 +628,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       window.removeEventListener('od:folder-context-changed', onFolderContextChanged);
     };
   }, [
-    taskDraft,
-    workspaceContext?.workspaceId,
-    workspaceContext?.workspaceName,
     defaultSelectedProject?.workspaceId,
     defaultSelectedProject?.workspaceName,
   ]);
@@ -2097,8 +2080,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               className="home-hero__git-branch-picker"
               value={defaultGitBranch}
               teamId={exampleRepository ? null : homeFolderWorkspaceId}
-              isTeamProject={!exampleRepository && selectedProjectIsTeam}
-              projectConfigurationOnly={taskDraft && Boolean(taskDraftWorkspaceId && homeFolderWorkspaceId)}
+              isTeamProject={Boolean(homeFolderWorkspaceId)}
               workspaceName={homeFolderWorkspaceName}
               workspaceContext={exampleRepository ? null : selectedProjectContext}
               onChange={onChangeDefaultGitBranch}

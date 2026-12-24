@@ -207,7 +207,14 @@ export function createHdwHttpResourceAdapter(
          ? ownerContentKey(projectId, resourceId, principal!)
          : null;
        const files = ownerKey ? contentDigests(entries) : null;
-       if (ownerKey && files && reason === 'file-change') {
+       // A newly watched Git worktree can still be empty while the pulled
+       // files live in the outer task directory. Only an observed change
+       // should clear an existing publication, never the initial scan.
+       if (kind === PROJECT_KIND && reason === 'watch-start' && entries.length === 0) {
+         const head = await options.client.getPublishedHead(workspaceId, resourceId, PUBLISHED_REF);
+         if (head) return null;
+       }
+       if (ownerKey && files && (reason === 'file-change' || reason === 'watch-start')) {
          const baseline = readOwnerContent(workspaceId, ownerKey);
          if (baseline && sameContent(files, baseline.files)) {
            const { version, versionId } = baseline;

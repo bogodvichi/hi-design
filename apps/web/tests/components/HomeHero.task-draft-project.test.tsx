@@ -16,6 +16,7 @@ vi.mock('../../src/components/home-hero/PlaceholderCarousel', () => ({
   PlaceholderCarousel: () => null,
 }));
 
+import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { HomeHero } from '../../src/components/HomeHero';
 import { I18nProvider } from '../../src/i18n';
 
@@ -83,7 +84,50 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('HomeHero task draft project switching', () => {
+describe('HomeHero Git repository scope', () => {
+  it.each([true, false])('isolates home branches and configuration with project selected = %s', async (selected) => {
+    const personal = '/api/git/repository-options';
+    const project = '/api/hdw/api/team/team-a/git-refs';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === personal) {
+        return Response.json({ ok: true, options: [
+          { id: 'personal', repositoryUrl: 'https://example.com/me/repo.git', branch: 'personal-main' },
+        ] });
+      }
+      if (String(input) === project) {
+        return gitRefsResponse('cc12433b-cbcf-4617-b4c0-fd11484eff7e', 'https://example.com/team/a.git', 'team-main');
+      }
+      throw new Error(`Unexpected request: ${input}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    if (selected) {
+      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify(taskDraftProps.defaultSelectedProject));
+    }
+    render(
+      <I18nProvider initial="zh-CN">
+        <HomeHero
+          {...taskDraftProps}
+          taskDraft={false}
+          taskDraftWorkspaceId={null}
+          defaultSelectedProject={null}
+          workspaceContext={workspaceContextFromDirectoryItem(TEAM_WORKSPACES[0]!)}
+          onChangeDefaultGitBranch={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const expected = selected ? 'team-main' : 'personal-main';
+    const excluded = selected ? 'personal-main' : 'team-main';
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    expect(await screen.findByText(expected)).toBeTruthy();
+    expect(screen.queryByText(excluded)).toBeNull();
+    fireEvent.click(screen.getByTestId('git-branch-configure'));
+    const dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
+    expect(dialog.queryByRole('tablist')).toBeNull();
+    expect(await dialog.findByDisplayValue(expected)).toBeTruthy();
+    expect(dialog.queryByDisplayValue(excluded)).toBeNull();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain(selected ? personal : project);
+  });
+
   it('loads Git repositories for the explicitly selected project and keeps a cleared selection cleared', async () => {
     let resolveTeamB!: (response: Response) => void;
     const teamBResponse = new Promise<Response>((resolve) => {
@@ -92,7 +136,9 @@ describe('HomeHero task draft project switching', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/git/repository-options') {
-        return Response.json({ ok: true, options: [] });
+        return Response.json({ ok: true, options: [
+          { id: 'personal', repositoryUrl: 'https://example.com/me/repo.git', branch: 'personal-main' },
+        ] });
       }
       if (url === '/api/hdw/api/team/team-a/git-refs') {
         return gitRefsResponse(
@@ -118,6 +164,7 @@ describe('HomeHero task draft project switching', () => {
 
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     expect(await screen.findByText('team-a-main')).toBeTruthy();
+    expect(screen.queryByText('personal-main')).toBeNull();
 
     await act(async () => {
       localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
@@ -164,6 +211,7 @@ describe('HomeHero task draft project switching', () => {
     });
 
     expect(screen.queryByText('team-b-main')).toBeNull();
+    expect(await screen.findByText('personal-main')).toBeTruthy();
     expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(2);
     expect(onChangeDefaultGitBranch).toHaveBeenLastCalledWith(null);
 

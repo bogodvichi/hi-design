@@ -16,6 +16,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('[P1] assistant project file links open workspace tabs instead of new browser windows', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('hidesign:vue-guide:v1:e2e-user', 'shown'));
   const { projectId, conversationId } = await seedProjectWithAssistantFileLink(page);
 
   await page.goto(`/projects/${projectId}/conversations/${conversationId}`, { waitUntil: 'domcontentloaded' });

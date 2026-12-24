@@ -4,6 +4,7 @@ import type {
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
+import { projectGitRepositoryKey, projectGitTeamId } from '../lib/git-repository';
 import { useT } from '../i18n';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { useComposerPickerPanel } from './useComposerPickerPanel';
@@ -19,10 +20,7 @@ interface Props {
   value: ProjectDefaultGitBranch | null;
   /** Selected project workspace id, when the picker is bound to a project. */
   teamId: string | null;
-  /** Team projects also expose the git refs configured in Project Config. */
   isTeamProject?: boolean;
-  /** Restrict repository configuration to the selected project. */
-  projectConfigurationOnly?: boolean;
   /** Selected project display name for the project-scope info row. */
   workspaceName?: string | null;
   /** Current workspace context used when creating a shared repository. */
@@ -74,19 +72,10 @@ interface SharedGitRepositoriesPayload {
 
 const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type GitBranchRepositorySource = 'shared' | 'team';
-
 interface GitBranchRepositoryGroup {
-  /** First configured URL for the normalized repository key. */
   repositoryUrl: string;
-  /** Normalized repository URL used to merge `.git`/case/slash variants. */
   key: string;
-  /** Shared option ids or HDW git-ref row ids that own a branch. */
-  ownerIds: string[];
-  /** Branches explicitly configured for the current user or project. */
-  configuredBranches: string[];
-  /** Which configured source won each branch, in `configuredBranches` order. */
-  branchSources: GitBranchRepositorySource[];
+  branches: Map<string, ProjectDefaultGitBranch>;
 }
 
 function GitActionHint({
@@ -114,71 +103,14 @@ function toGitRefId(value: unknown): string | null {
   return null;
 }
 
-function repositoryUrlKey(repositoryUrl: string): string {
-  return normalizeGitRepositoryUrl(repositoryUrl);
-}
-
-function mergeConfiguredBranch(
-  group: GitBranchRepositoryGroup,
-  branch: string,
-  owner: string,
-  source: GitBranchRepositorySource,
-): void {
-  const configuredIndex = group.configuredBranches.indexOf(branch);
-  if (configuredIndex < 0) {
-    group.configuredBranches.push(branch);
-    group.ownerIds.push(owner);
-    group.branchSources.push(source);
-    return;
-  }
-  if (source === 'team' || group.branchSources[configuredIndex] !== 'team') {
-    group.ownerIds[configuredIndex] = owner;
-    group.branchSources[configuredIndex] = source;
-  }
-}
-
-/** Merge shared and configured groups that point to the same repository. */
-function mergeRepositoryGroups(
-  groups: GitBranchRepositoryGroup[],
-): GitBranchRepositoryGroup[] {
-  const merged = new Map<string, GitBranchRepositoryGroup>();
-  for (const group of groups) {
-    const target = merged.get(group.key) ?? {
-      repositoryUrl: group.repositoryUrl,
-      key: group.key,
-      ownerIds: [],
-      configuredBranches: [],
-      branchSources: [],
-    };
-    group.configuredBranches.forEach((branch, index) => {
-      mergeConfiguredBranch(
-        target,
-        branch,
-        group.ownerIds[index] ?? '',
-        group.branchSources[index] ?? 'shared',
-      );
-    });
-    merged.set(group.key, target);
-  }
-  return Array.from(merged.values());
-}
-
-/** Keep the task's bound branch selectable without persisting a user option. */
-function withSelectedBranchOption(
-  value: ProjectDefaultGitBranch | null,
-  groups: GitBranchRepositoryGroup[] | null,
-): GitBranchRepositoryGroup[] | null {
-  if (!value) return groups;
-  const repositoryUrl = value.repositoryUrl.trim();
-  const branch = value.branch.trim();
-  if (!repositoryUrl || !branch) return groups;
-  return mergeRepositoryGroups([{
-    repositoryUrl,
-    key: repositoryUrlKey(repositoryUrl),
-    ownerIds: [value.gitRefId ?? ''],
-    configuredBranches: [branch],
-    branchSources: [value.gitRefId ? 'team' : 'shared'],
-  }, ...(groups ?? [])]);
+function addBranch(
+  groups: Map<string, GitBranchRepositoryGroup>,
+  key: string,
+  option: ProjectDefaultGitBranch,
+) {
+  const group = groups.get(key) ?? { key, repositoryUrl: option.repositoryUrl, branches: new Map() };
+  if (!group.branches.has(option.branch)) group.branches.set(option.branch, option);
+  groups.set(key, group);
 }
 
 async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchRepositoryGroup[]> {
@@ -199,21 +131,7 @@ async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchReposit
       : '';
     const branch = typeof payload.branch === 'string' ? payload.branch.trim() : '';
     if (!repositoryUrl || !branch) continue;
-    const key = repositoryUrlKey(repositoryUrl);
-    const group = groups.get(key) ?? {
-      repositoryUrl,
-      key,
-      ownerIds: [],
-      configuredBranches: [],
-      branchSources: [],
-    };
-    mergeConfiguredBranch(
-      group,
-      branch,
-      typeof payload.id === 'string' ? payload.id : '',
-      'shared',
-    );
-    groups.set(key, group);
+    addBranch(groups, normalizeGitRepositoryUrl(repositoryUrl), { repositoryUrl, branch });
   }
   return Array.from(groups.values());
 }
@@ -238,16 +156,10 @@ async function fetchGitRefGroups(
       ? payload.git_branch_name.trim()
       : '';
     if (!repositoryUrl || !branch) continue;
-    const key = repositoryUrlKey(repositoryUrl);
-    const group = groups.get(key) ?? {
-      repositoryUrl,
-      key,
-      ownerIds: [],
-      configuredBranches: [],
-      branchSources: [],
-    };
-    mergeConfiguredBranch(group, branch, toGitRefId(payload.id) ?? '', 'team');
-    groups.set(key, group);
+    const gitRefId = toGitRefId(payload.id);
+    addBranch(groups, projectGitRepositoryKey(repositoryUrl), {
+      repositoryUrl, branch, ...(gitRefId ? { gitRefId } : {}),
+    });
   }
 
   return Array.from(groups.values());
@@ -272,19 +184,12 @@ function repositoryDisplay(input: string) {
   }
 }
 
-/**
- * Repository branch picker shared by the Home composer and the in-project
- * composer. Shared-space options are always available; a team project merges
- * its configured refs into the same normalized repository groups. Persistence
- * of the selected branch remains with the host.
- */
 export function GitBranchPicker({
   example,
   offline = !!example,
   value,
   teamId,
   isTeamProject = false,
-  projectConfigurationOnly = false,
   workspaceName,
   workspaceContext = null,
   onChange,
@@ -309,7 +214,8 @@ export function GitBranchPicker({
   const repoNameRef = useRef<HTMLSpanElement>(null);
   const branchNameRef = useRef<HTMLElement>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
+  const gitTeamId = projectGitTeamId(isTeamProject ? teamId : null, workspaceContext);
+  const repositoryScopeKey = gitTeamId ? 'team:' + gitTeamId : 'shared';
 
   useEffect(() => {
     function reloadRepositories() {
@@ -341,28 +247,17 @@ export function GitBranchPicker({
     };
   }, [actionsOpen, createOpen, open]);
 
-  // Resolve configured refs and shared options in parallel. The trigger stays
-  // visible while loading or when no options exist so users can create one.
   useEffect(() => {
     if (offline) return;
     const controller = new AbortController();
 
     async function loadRepositories() {
       try {
-        const requests: Array<Promise<GitBranchRepositoryGroup[]>> = [
-          fetchSharedOptions(controller.signal),
-        ];
-        if (isTeamProject && teamId) {
-          requests.push(fetchGitRefGroups(teamId, controller.signal));
-        }
-        const settledResults = await Promise.allSettled(requests);
-        const results = settledResults.flatMap((result) => (
-          result.status === 'fulfilled' ? result.value : []
-        ));
+        const groups = gitTeamId
+          ? await fetchGitRefGroups(gitTeamId, controller.signal)
+          : await fetchSharedOptions(controller.signal);
         if (controller.signal.aborted) return;
-        // A missing source is still "no options" in the selection panel;
-        // configuration surfaces report load errors separately.
-        setRepos(mergeRepositoryGroups(results));
+        setRepos(groups);
         setReposScopeKey(repositoryScopeKey);
       } catch {
         if (controller.signal.aborted) return;
@@ -373,18 +268,12 @@ export function GitBranchPicker({
 
     void loadRepositories();
     return () => controller.abort();
-  }, [offline, isTeamProject, repositoryRequest, repositoryScopeKey, teamId]);
+  }, [offline, gitTeamId, repositoryRequest, repositoryScopeKey]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
-    const configuredIndex = repo.configuredBranches.indexOf(branch);
-    const source = configuredIndex >= 0 ? repo.branchSources[configuredIndex] : 'shared';
-    const owner = configuredIndex >= 0 ? repo.ownerIds[configuredIndex] : '';
-    const gitRefId = source === 'team' && owner ? owner : undefined;
-    onChange({
-      repositoryUrl: repo.repositoryUrl,
-      branch,
-      ...(gitRefId ? { gitRefId } : {}),
-    });
+    const option = repo.branches.get(branch);
+    if (!option) return;
+    onChange(option);
     setOpen(false);
     triggerRef.current?.focus();
   }
@@ -413,23 +302,20 @@ export function GitBranchPicker({
     }
   }
 
-  const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
-  // Never let a result from the previous project leak into the current scope,
-  // and do not inject the previous project's bound branch while the new refs
-  // are still loading.
+  const repositoryKey = gitTeamId ? projectGitRepositoryKey : normalizeGitRepositoryUrl;
+  const selectedRepositoryKey = value ? repositoryKey(value.repositoryUrl) : null;
+  // Never offer a stale bound branch or results from another workspace.
   const visibleRepos = offline ? [] : reposScopeKey === repositoryScopeKey ? repos : null;
-  const reposWithOptions = visibleRepos === null
-    ? null
-    : withSelectedBranchOption(value, visibleRepos);
   const panelOpen = open && !createOpen && !readOnly;
   const panelRef = useComposerPickerPanel(wrapRef, panelOpen, placement);
 
   const search = query.trim().toLowerCase();
-  const results = panelOpen && reposWithOptions ? reposWithOptions.flatMap(repo => {
+  const results = panelOpen && visibleRepos ? visibleRepos.flatMap(repo => {
     const display = repositoryDisplay(repo.repositoryUrl);
     const matchesRepo = [display.namespace, display.name].join('/').toLowerCase().includes(search);
-    const options = matchesRepo ? repo.configuredBranches
-      : repo.configuredBranches.filter(branch => branch.toLowerCase().includes(search));
+    const branches = Array.from(repo.branches.keys());
+    const options = matchesRepo ? branches
+      : branches.filter(branch => branch.toLowerCase().includes(search));
     return matchesRepo || options.length ? [{ repo, display, options }] : [];
   }) : [];
 
@@ -592,7 +478,7 @@ export function GitBranchPicker({
           <div className={picker.spaceList}>
             {visibleRepos === null ? (
               <div className={picker.empty}>{t('homeGitBranch.reposLoading')}</div>
-            ) : reposWithOptions?.length === 0 ? (
+            ) : visibleRepos?.length === 0 ? (
               <div className={picker.empty}>{t('homeGitBranch.reposEmpty')}</div>
             ) : results.length === 0 ? (
               <div className={picker.empty} role="status">{t('homeGitBranch.noMatches')}</div>
@@ -676,10 +562,9 @@ export function GitBranchPicker({
             setCreateOpen(false);
             example.onSave();
           } }}
-          key={`${teamId ?? ''}:${projectConfigurationOnly}`}
-          teamId={teamId}
-          isTeamProject={isTeamProject}
-          projectOnly={projectConfigurationOnly}
+          key={repositoryScopeKey}
+          teamId={gitTeamId}
+          isTeamProject={Boolean(gitTeamId)}
           workspaceName={workspaceName}
           workspaceContext={workspaceContext}
           onClose={() => setCreateOpen(false)}
