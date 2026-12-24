@@ -195,7 +195,9 @@
   animation: od-slide-left 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
-.comment-side-panel {
+/* Animate the shared dock only on entry, never when its tool changes. */
+.comment-side-dock,
+.comment-side-panel:not(.comment-side-dock > .comment-side-panel) {
   animation: od-slide-left 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 

@@ -1,18 +1,5 @@
-.workspaceWithPanel:global(.manual-edit-workspace):global(.preview-viewport) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  grid-template-rows: minmax(0, 1fr);
-  align-items: stretch;
-  justify-content: stretch;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-/* Override the legacy absolute canvas and device-frame container rules. */
-.workspaceWithPanel:global(.manual-edit-workspace):global(.preview-viewport) > .canvas:global(.manual-edit-canvas) {
+/* Keep the legacy edit canvas in the same grid track as the comment canvas. */
+:global(.manual-edit-workspace.preview-viewport) > .canvas:global(.manual-edit-canvas) {
   position: relative;
   inset: auto;
   width: 100%;
@@ -20,31 +7,14 @@
   box-sizing: border-box;
   border: 0;
   border-radius: 0;
-  background: var(--bg-panel);
   box-shadow: none;
-  grid-column: 1;
-  grid-row: 1;
-  min-width: 0;
-  overflow: hidden;
 }
 
-.workspaceWithPanel:global(.manual-edit-workspace) > .panel:global(.manual-edit-right) {
-  position: relative;
-  grid-column: 2;
-  grid-row: 1;
-  inset: auto;
-  box-sizing: border-box;
+.panel:global(.manual-edit-right) {
   width: 100%;
-  max-width: none;
   min-width: 0;
-  min-height: 0;
   height: 100%;
-  z-index: 30;
   overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  border-left: 1px solid var(--content-divider);
   background: var(--comment-panel-bg);
 }
 
@@ -339,15 +309,3 @@
 }
 
 .stateSelect:hover { color: var(--text); }
-
-.workspaceWithPanel.stacked:global(.manual-edit-workspace):global(.preview-viewport) {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) 220px;
-}
-
-.workspaceWithPanel.stacked:global(.manual-edit-workspace) > .panel:global(.manual-edit-right) {
-  grid-column: 1;
-  grid-row: 2;
-  border-left: 0;
-  border-top: 1px solid var(--content-divider);
-}

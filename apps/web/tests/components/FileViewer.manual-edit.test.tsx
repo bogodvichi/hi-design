@@ -136,12 +136,13 @@ describe('FileViewer manual edit regressions', () => {
 
   it('uses a flush canvas and inspector without card borders', () => {
     const css = readFileSync('src/components/ManualEditPanel.module.css', 'utf-8');
-    expect(css).toMatch(/padding: 0;\s+gap: 0;/);
-    for (const selector of ['.canvas:global', '.panel:global']) {
+    const layout = readFileSync('src/styles/viewer/core.css', 'utf-8');
+    expect(layout).toMatch(/\.comment-preview-layer-with-side-dock \{[^}]*gap: 0;\s+padding: 0;/);
+    expect(layout).toMatch(/\.comment-side-dock \{[^}]*border-inline-start: 1px solid var\(--content-divider\);/);
+    for (const selector of ['.canvas:global', '.panel .surface']) {
       const rule = css.split(selector)[1]?.split('}')[0];
       expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
       expect(rule).toContain('box-shadow: none;');
-      if (selector === '.panel:global') expect(rule).toContain('border-left: 1px solid var(--content-divider);');
     }
   });
 
@@ -173,8 +174,9 @@ describe('FileViewer manual edit regressions', () => {
     await selectManualEditTarget();
     const panel = workspace.querySelector<HTMLElement>('.manual-edit-right')!;
     const canvas = workspace.querySelector<HTMLElement>('.manual-edit-canvas')!;
-    expect(workspace.className).toContain('workspaceWithPanel');
-    expect(panel.parentElement).toBe(workspace);
+    expect(workspace.classList.contains('comment-preview-layer-with-side-dock')).toBe(true);
+    expect(panel.parentElement).toBe(screen.getByTestId('comment-side-dock'));
+    expect(panel.parentElement?.parentElement).toBe(workspace);
     expect(canvas.parentElement).toBe(workspace);
     expect(shell.style.width).toBe('100%');
     expect(shell.style.height).toBe('100%');

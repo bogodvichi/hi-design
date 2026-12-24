@@ -5021,119 +5021,13 @@ export function computeReorderedSortKey(
   return commentEffectiveSortKey(dragged);
 }
 
-function CommentSideDock({
-  comments,
-  projectId,
-  selectedIds,
-  activeCommentId,
-  collapsed,
-  onCollapsedChange,
-  onDismiss,
-  onToggleSelect,
-  onSelectAll,
-  onClearSelection,
-  onReorder,
-  onReply,
-  onSendSelected,
-  onSendComment,
-  onCreateComment,
-  canSendComment,
-  currentUser,
-  sending,
-  queueOnSend = false,
-  sendDisabled = false,
-  sendDisabledReason,
-  allowSendToChat = true,
-  renderCreateForm = true,
-  t,
-  onDeleteComment,
-  onChangeCommentStatus,
-  canChangeCommentStatus,
-  canDeleteComment,
-  replyComments,
-  currentFilePath,
-  commentPagePaths,
-  onVisibleCommentIdsChange,
-  hoveredCommentId,
-  onCommentHover,
-}: CommentHoverProps & {
-  comments: PreviewComment[];
-  projectId?: string;
-  replyComments?: PreviewComment[];
-  currentFilePath?: string;
-  commentPagePaths?: ReadonlySet<string>;
-  onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
-  selectedIds: Set<string>;
-  activeCommentId: string | null;
-  collapsed: boolean;
-  onCollapsedChange: (collapsed: boolean) => void;
-  onDismiss?: () => void;
-  onToggleSelect: (commentId: string) => void;
-  onSelectAll: (commentIds: string[]) => void;
-  onClearSelection: () => void;
-  onReorder?: (orderedIds: string[], draggedId: string) => void;
-  onReply: (comment: PreviewComment) => void;
-  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
-  onSendComment?: (comment: PreviewComment) => void | Promise<void>;
-  onCreateComment?: (note: string) => boolean | Promise<boolean>;
-  /** Team-collab gate: which comments the viewer may send to the agent (author
-   * OR project owner). Defaults to all-sendable when absent (single-user). */
-  canSendComment?: (comment: PreviewComment) => boolean;
-  /** The viewer's own directory entry — see `CommentSidePanel`. */
-  currentUser?: CollabCloudMemberDirectoryEntry | null;
-  sending: boolean;
-  queueOnSend?: boolean;
-  sendDisabled?: boolean;
-  sendDisabledReason?: string;
-  allowSendToChat?: boolean;
-  renderCreateForm?: boolean;
-  t: TranslateFn;
-  onDeleteComment?: (commentId: string) => void | Promise<void>;
-  onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
-  canChangeCommentStatus?: (comment: PreviewComment) => boolean;
-  canDeleteComment?: (comment: PreviewComment) => boolean;
-}) {
+function PreviewSideDock({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   return (
     <div
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
-      <CommentSidePanel
-       comments={comments}
-       replyComments={replyComments}
-       projectId={projectId}
-        currentFilePath={currentFilePath}
-        commentPagePaths={commentPagePaths}
-        onVisibleCommentIdsChange={onVisibleCommentIdsChange}
-        hoveredCommentId={hoveredCommentId}
-        onCommentHover={onCommentHover}
-       selectedIds={selectedIds}
-        activeCommentId={activeCommentId}
-        collapsed={collapsed}
-        onCollapsedChange={onCollapsedChange}
-        onDismiss={onDismiss}
-        onToggleSelect={onToggleSelect}
-        onSelectAll={onSelectAll}
-        onClearSelection={onClearSelection}
-        onReorder={onReorder}
-        onReply={onReply}
-        onSendSelected={onSendSelected}
-        onSendComment={onSendComment}
-        onCreateComment={onCreateComment}
-        canSendComment={canSendComment}
-        currentUser={currentUser}
-        sending={sending}
-        queueOnSend={queueOnSend}
-        sendDisabled={sendDisabled}
-        sendDisabledReason={sendDisabledReason}
-        allowSendToChat={allowSendToChat}
-        renderCreateForm={renderCreateForm}
-        t={t}
-        onDeleteComment={onDeleteComment}
-        onChangeCommentStatus={onChangeCommentStatus}
-        canChangeCommentStatus={canChangeCommentStatus}
-        canDeleteComment={canDeleteComment}
-      />
+      {children}
     </div>
   );
 }
@@ -8768,7 +8662,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     observer?.observe(canvas);
     return () => observer?.disconnect();
-  }, [commentPreviewCanvasNode, commentPanelOpen, commentSidePanelCollapsed]);
+  }, [commentPreviewCanvasNode, commentPanelOpen, commentSidePanelCollapsed, manualEditPanelActive]);
   const requestDesktopPreviewContentMeasure = useCallback((target: HTMLIFrameElement | null = iframeRef.current) => {
     if (!workspaceActive) return;
     const source = target?.contentWindow;
@@ -9979,7 +9873,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // Independent of the rail's lazy per-slide documents so a collapsed rail
   // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
   const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
-  const localCommentSideDockActive = commentPanelOpen;
+  const localCommentSideDockActive = commentPanelOpen || manualEditPanelActive;
+  const dockCollapsed = !manualEditPanelActive && commentSidePanelCollapsed;
   const commentThumbnailRailWidth = !inTabPresent && showDeckThumbnailRail && !deckThumbnailsCollapsed
     ? (previewViewport === 'desktop' ? 194 : 56)
     : 0;
@@ -9989,19 +9884,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // Keep the CSS grid track and the preview's scale calculations in sync.
   const commentLayout = {
     boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
+    sidePanelCollapsed: dockCollapsed,
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
   const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
-  // The desktop frame reflows in its grid track at the current zoom. Device
-  // presets and edit guides also need the available area beside the inspector.
-  const editLayout = { boardMode: manualEditPanelActive, sidePanelCollapsed: false };
-  const editStacked = usesStackedCommentSideDock(previewBodySize, editLayout);
-  const frameCanvasSize = manualEditPanelActive
-    ? commentPreviewCanvasSize(previewBodySize, editLayout)
-    : boardPreviewCanvasSize;
-  const frameScaleOptions = localCommentSideDockActive || manualEditPanelActive ? { canvasPadding: 0 } : undefined;
+  const frameCanvasSize = boardPreviewCanvasSize;
+  const frameScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -10076,11 +9965,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // A measured fixed page needs the same unscaled width in both tools. Keep
   // the scroll container outside the zoomed iframe so its native bar stays
   // the same size as the sidebar's, even at fractional zoom.
-  const editPanWidth = manualEditPanelActive && !effectiveDeck && previewViewport === 'desktop'
-    && frameCanvasSize && dockContentWidth * previewScale > frameCanvasSize.width
-    ? dockContentWidth : null;
-  const desktopCommentCanvasSize = commentCreateMode && !inTabPresent && !effectiveDeck
-    && !manualEditPanelActive && previewViewport === 'desktop' && previewCanvasSize
+  const dockCanvasSize = dockKey && previewCanvasSize
     ? {
         width: Math.max(previewCanvasSize.width, dockContentWidth),
         height: previewCanvasSize.height,
@@ -10092,14 +9977,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     isFreePreviewCommentId(activeCommentTarget.elementId)
     || (activeCommentTarget.position.contentPoint && isHtmlCommentLayoutElement(activeCommentTarget.label))
   ));
-  const holdCommentViewport = workspaceActive && mode === 'preview' && desktopCommentCanvasSize !== null
+  const holdCommentViewport = workspaceActive && mode === 'preview' && commentCreateMode && dockCanvasSize !== null
     && (coordinateComment || (!activeCommentTarget && commentFocus !== null));
   const [commentReviewViewport, setCommentReviewViewport] = useState<{
     fileKey: string;
     size: DeckThumbnailViewport;
   } | null>(null);
-  const layoutWidth = desktopCommentCanvasSize?.width;
-  const layoutHeight = desktopCommentCanvasSize?.height;
+  const layoutWidth = dockCanvasSize?.width;
+  const layoutHeight = dockCanvasSize?.height;
   useLayoutEffect(() => {
     if (!holdCommentViewport) {
       setCommentReviewViewport(null);
@@ -10167,15 +10052,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     offsetX: 0,
     offsetY: 0,
   };
-  const commentZoomCanvasSize = heldCommentCanvasSize ?? desktopCommentCanvasSize;
-  const commentCanvasPanEnabled = commentZoomCanvasSize !== null;
+  const dockZoomCanvasSize = heldCommentCanvasSize ?? dockCanvasSize;
+  const commentCanvasPanEnabled = dockZoomCanvasSize !== null;
   useLayoutEffect(() => {
     const clip = commentFrameClipRef.current;
     if (clip && (clip.scrollLeft !== 0 || clip.scrollTop !== 0)) {
       clip.scrollTo({ left: 0, top: 0 });
     }
     setCommentFramePan((current) => current.x || current.y ? { x: 0, y: 0 } : current);
-  }, [commentCanvasPanEnabled, manualEditPanelActive, fileViewportKey]);
+  }, [commentCanvasPanEnabled, fileViewportKey]);
   const commentOverlayScale = inTabPresent ? 1 : overlayPreviewScale;
   const commentOverlayOffset = inTabPresent
     ? { x: 0, y: 0 }
@@ -13878,7 +13763,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return manualEditTextFailedSessionIdsRef.current.size === 0;
   }
 
-  async function exitManualEditModeAfterFlush(): Promise<boolean> {
+  async function exitManualEditModeAfterFlush(openComments?: () => void): Promise<boolean> {
     if (!(await historyControls.flush())) return false;
     // A failed text commit must keep edit mode open with its error visible,
     // rather than tearing down (which would clear the error) and looking saved.
@@ -13892,12 +13777,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const ok = await flushManualEditStyleSave();
     if (!ok) return false;
     const entry = editEntryScrollRef.current;
-    if (entry) {
+    if (entry && !openComments) {
       previewScrollRestoreRef.current = { ...entry, returningFromEdit: true, expiresAt: Date.now() + 5000 };
       previewScrollPositionRef.current = entry;
-      editEntryScrollRef.current = null;
     }
+    editEntryScrollRef.current = null;
+    // Switch in one React update so the undocked layout never paints in between.
     setManualEditMode(false);
+    openComments?.();
     return true;
   }
 
@@ -15567,9 +15454,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       closeArtifactToolMenus();
     };
     if (manualEditMode) {
-      void exitManualEditModeAfterFlush().then((ok) => {
-        if (ok) activateCommentCreate();
-      });
+      void exitManualEditModeAfterFlush(activateCommentCreate);
       return;
     }
     activateCommentCreate();
@@ -16692,7 +16577,7 @@ async function openReviewListModal() {
   const commentPreviewLayoutClass = [
     'comment-preview-layer',
     localCommentSideDockActive ? 'comment-preview-layer-with-side-dock' : '',
-    localCommentSideDockActive && commentSidePanelCollapsed ? 'comment-preview-layer-dock-collapsed' : '',
+    localCommentSideDockActive && dockCollapsed ? 'comment-preview-layer-dock-collapsed' : '',
     boardSideDockStacked ? 'comment-preview-layer-side-dock-stacked' : '',
     showDeckThumbnailRail ? 'comment-preview-layer-with-deck-rail' : '',
     showDeckThumbnailRail && deckThumbnailsCollapsed ? 'comment-preview-layer-deck-rail-collapsed' : '',
@@ -17027,8 +16912,8 @@ async function openReviewListModal() {
   const commentComposer = workspaceActive && commentComposerNode && commentComposerPortalMetrics
     ? createPortal(commentComposerNode, commentComposerPortalMetrics.host)
     : workspaceActive ? commentComposerNode : null;
- const commentSidePanel = workspaceActive && commentPanelOpen ? (
-  <CommentSideDock
+  const commentSidePanel = workspaceActive && commentPanelOpen ? (
+    <CommentSidePanel
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
@@ -17108,6 +16993,11 @@ async function openReviewListModal() {
       canChangeCommentStatus={canChangeCommentStatus}
       canDeleteComment={canDeleteComment}
     />
+  ) : null;
+  const previewSideDock = manualEditPanel || commentSidePanel ? (
+    <PreviewSideDock collapsed={dockCollapsed}>
+      {manualEditPanel ?? commentSidePanel}
+    </PreviewSideDock>
   ) : null;
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
@@ -17533,7 +17423,7 @@ async function openReviewListModal() {
             <div
             hidden={mode !== 'preview'}
             aria-hidden={mode !== 'preview' ? true : undefined}
-            className={`${manualEditPanelActive ? `manual-edit-workspace ${manualEditStyles.workspaceWithPanel} ${editStacked ? manualEditStyles.stacked : ''}` : commentPreviewLayoutClass} preview-viewport preview-viewport-${previewViewport}${drawOverlayOpen ? ' preview-draw-active' : ''}`}
+            className={`${commentPreviewLayoutClass}${manualEditPanelActive ? ' manual-edit-workspace' : ''} preview-viewport preview-viewport-${previewViewport}${drawOverlayOpen ? ' preview-draw-active' : ''}`}
             data-testid={manualEditPanelActive ? undefined : 'comment-preview-layout'}
             ref={manualEditPanelActive ? undefined : setCommentComposerHostRef}
             style={{
@@ -17550,7 +17440,6 @@ async function openReviewListModal() {
             }}
             onMouseLeave={manualEditPanelActive ? clearManualEditHover : undefined}
           >
-            {manualEditPanel}
             {manualEditHoverAffordance}
             {showDeckThumbnailRail && !deckThumbnailsCollapsed ? (
               <DeckThumbnailRail
@@ -17572,27 +17461,24 @@ async function openReviewListModal() {
             <div
               className={manualEditPanelActive ? `manual-edit-canvas ${manualEditStyles.canvas}` : 'comment-preview-canvas'}
               data-testid={manualEditPanelActive ? undefined : 'comment-preview-canvas'}
-              ref={manualEditPanelActive ? undefined : setCommentPreviewCanvasRef}
+              ref={setCommentPreviewCanvasRef}
               onScroll={manualEditPanelActive ? clearManualEditHover : undefined}
             >
               <div
-                className={manualEditPanelActive ? undefined : 'comment-frame-clip'}
+                className="comment-frame-clip"
                 ref={commentFrameClipRef}
-                style={manualEditPanelActive
-                  ? { height: '100%', overflow: editPanWidth ? 'auto' : undefined }
-                  : commentCanvasPanEnabled ? { overflow: 'auto' } : undefined}
+                style={commentCanvasPanEnabled ? { overflow: 'auto' } : undefined}
                 onScroll={commentCanvasPanEnabled ? (event) => {
+                  if (manualEditPanelActive) clearManualEditHover();
                   const { scrollLeft: x, scrollTop: y } = event.currentTarget;
                   setCommentFramePan((current) => current.x === x && current.y === y ? current : { x, y });
-                } : editPanWidth ? clearManualEditHover : undefined}
+                } : undefined}
               >
                 <div
                   style={
-                    editPanWidth
-                      ? { width: editPanWidth, height: '100%', position: 'relative', zoom: previewScale }
-                      : commentZoomCanvasSize
+                    dockZoomCanvasSize
                         ? {
-                            ...commentZoomCanvasSize,
+                            ...dockZoomCanvasSize,
                             // Percentages fill the visible scrollport after CSS zoom and
                             // native scrollbar layout. A scaled pixel height leaves a gap.
                             ...(previewScale < 1 || (previewScale === 1 && dockContentWidth > 0)
@@ -17999,7 +17885,7 @@ async function openReviewListModal() {
                 </div>
               ) : null}
             </div>
-           {!manualEditPanelActive && !inTabPresent ? commentSidePanel : null}
+           {!inTabPresent ? previewSideDock : null}
             {inspectMode && activeInspectTarget ? (
               <InspectPanel
                 target={activeInspectTarget}
@@ -18179,7 +18065,7 @@ async function openReviewListModal() {
               {t('fileViewer.presentEscHint')}
             </div>
           ) : null}
-          {inTabPresent && !manualEditMode ? commentSidePanel : null}
+          {inTabPresent && !manualEditMode ? previewSideDock : null}
         </div>,
         presentation?.host ?? document.body,
       ) : null}

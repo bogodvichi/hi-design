@@ -747,13 +747,23 @@ test('[P1] fixed desktop edit scrolls horizontally and saved comment pins follow
   await swipePreview(page, editClip);
   await editClip.evaluate(el => el.scrollLeft = 120);
   await expect.poll(() => editClip.evaluate(el => el.scrollLeft)).toBe(120);
+  const dock = page.locator('.comment-side-dock');
+  const dockNode = await dock.elementHandle();
+  const dimensions = () => artifactPreview(page).evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  const editBounds = await dimensions();
   const comments = page.getByTestId('chrome-comment-panel-toggle');
   await comments.click();
   await expect(comments).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => target.evaluate(el => el.ownerDocument.documentElement.scrollLeft)).toBe(0);
   // Chromium reports iframe-local element boxes without the parent CSS zoom.
   const clip = page.locator('.comment-frame-clip');
-  await expect.poll(() => clip.evaluate(el => el.scrollLeft)).toBe(0);
+  await expect.poll(() => clip.evaluate(el => el.scrollLeft)).toBe(120);
+  expect(await dimensions()).toEqual(editBounds);
+  expect(await dockNode!.evaluate(el => el.isConnected)).toBe(true);
+  await clip.evaluate(el => el.scrollLeft = 0);
   const frameBox = await artifactPreview(page).boundingBox();
   const hero = await target.evaluate(el => el.getBoundingClientRect().toJSON());
   await page.keyboard.down('Alt');
@@ -784,6 +794,20 @@ test('[P1] fixed desktop edit scrolls horizontally and saved comment pins follow
   await expect.poll(async () => Math.abs(await left(pin) - pinX + pan)).toBeLessThan(1);
   await frame.locator('#row').evaluate(el => el.scrollLeft = 60);
   await expect.poll(async () => Math.abs(await left(target) - targetX + pan + 90)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs(await left(pin) - pinX + pan + 90)).toBeLessThan(1);
+  await clip.evaluate(el => el.scrollTop = 42);
+  await expect.poll(() => clip.evaluate(el => el.scrollTop)).toBe(42);
+  const pannedBounds = await dimensions();
+  const pinTop = () => pin.evaluate(el => el.getBoundingClientRect().top);
+  const beforeSwitch = await pinTop();
+  await edit.click();
+  await expect(edit).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(dimensions).toEqual(pannedBounds);
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(dimensions).toEqual(pannedBounds);
+  expect(await dockNode!.evaluate(el => el.isConnected)).toBe(true);
+  await expect.poll(pinTop).toBe(beforeSwitch);
   await expect.poll(async () => Math.abs(await left(pin) - pinX + pan + 90)).toBeLessThan(1);
 });
 
@@ -899,6 +923,14 @@ test('[P1] manual edit adapts to window resizing and full view without resetting
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
   await expect(page.locator('.manual-edit-modal')).toContainText('PAGE');
+  const responsiveBounds = await artifactPreview(page).boundingBox();
+  await page.getByTestId('chrome-comment-panel-toggle').click();
+  await expect(page.locator('.comment-side-panel')).toBeVisible();
+  await expect.poll(() => artifactPreview(page).boundingBox()).toEqual(responsiveBounds);
+  await expect(pair).toHaveCSS('flex-direction', 'column');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await expect.poll(() => artifactPreview(page).boundingBox()).toEqual(responsiveBounds);
   await frame.locator('main').click({ position: { x: 16, y: 16 } });
   const selected = frame.locator('main[data-od-edit-selected]');
   await expect(selected).toBeVisible();
