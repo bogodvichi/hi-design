@@ -6,7 +6,7 @@ export type AttributionClaimSource =
   | 'installer_observation_file'
   | 'manual';
 
-export type AttributionClaimPlatform = 'macos' | 'windows' | 'linux' | 'unknown';
+export type AttributionClaimPlatform = 'macos' | 'windows' | 'unknown';
 
 export interface AttributionClaimRequest {
   token?: string | null;

@@ -4,7 +4,7 @@ export const RESERVED_RELEASE_NAMES = Object.freeze(["local"] as const);
 /** Counted lanes are prerelease or a data-defined exact release name. */
 export type CountedReleaseChannel = string;
 export type ReleaseChannel = CountedReleaseChannel | "stable";
-export type ReleasePlatform = "mac" | "macIntel" | "win" | "linux";
+export type ReleasePlatform = "mac" | "macIntel" | "win";
 
 export type ParsedReleaseVersion =
   | {
@@ -49,7 +49,6 @@ export const RELEASE_CHANNELS = Object.freeze({
 } as const);
 
 export const RELEASE_PLATFORM_NAMESPACE_SUFFIXES = Object.freeze({
-  linux: "linux",
   mac: "",
   macIntel: "intel",
   win: "win",

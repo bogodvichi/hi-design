@@ -91,4 +91,3 @@ spec (`e2e/specs/mac.spec.ts` / `win.spec.ts` via `release-smoke.ts`),
 - Full historical-outer migration needs a genuinely old installed build; the
   daemon bridge is unit-tested and the win spec covers the legacy-executable
   identity variant.
-- Linux ships no packaged auto-update (AppImage manual) by design.

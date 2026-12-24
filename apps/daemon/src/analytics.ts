@@ -54,9 +54,7 @@ const DAEMON_OS_NAME =
     ? 'Mac OS X'
     : process.platform === 'win32'
       ? 'Windows'
-      : process.platform === 'linux'
-        ? 'Linux'
-        : process.platform;
+      : process.platform;
 const DAEMON_OS_VERSION = os.release();
 
 export interface AnalyticsContext {

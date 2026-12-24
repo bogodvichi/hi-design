@@ -42,7 +42,7 @@ describe("Windows packaged lifecycle", () => {
     await expect(syncWindowsUninstallDisplayVersion({
       exec,
       namespace: "release-beta-win",
-      platform: "linux",
+      platform: "darwin",
       productName: "Hi Design Team Beta",
       version: "1.2.3-beta.4",
     })).resolves.toBe(false);

@@ -50,7 +50,7 @@ describe('launchHostTool does not launch through a shell', () => {
   });
 
   it('spawns a non-Windows launch without a shell and passes the dir as a literal arg', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
 
     const dir = '/home/me/proj & rm -rf ~';
     const result = await launchHostTool('/usr/bin/code', [dir]);

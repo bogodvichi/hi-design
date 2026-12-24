@@ -293,7 +293,6 @@ export function scrubUserPaths(value: string): string {
 function osName(platform: NodeJS.Platform = process.platform): string {
   if (platform === "darwin") return "Mac OS X";
   if (platform === "win32") return "Windows";
-  if (platform === "linux") return "Linux";
   return platform;
 }
 

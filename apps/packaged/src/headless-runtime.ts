@@ -249,9 +249,6 @@ export async function runPackagedHeadless(
         webStandaloneRoot: activeConfig.webStandaloneRoot,
         webOutputMode: activeConfig.webOutputMode,
       }),
-    // Write a headless-specific identity marker so `tools-pack linux stop
-    // --headless` can find this process without confusing it for a
-    // menu-launched AppImage that owns desktop-root.json in the same namespace.
     writeIdentity: async () =>
       await writePackagedDesktopIdentity({
         identityPath: paths.headlessIdentityPath,

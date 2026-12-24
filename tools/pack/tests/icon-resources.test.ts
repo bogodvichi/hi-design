@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 import type { ToolPackConfig } from "@/config/index.js";
 import { desktopIconResource } from "@/dom-to-pptx-resource.js";
 import {
-  linuxIconResource,
   macIconResource,
   runtimeIconResource,
   winIconResource,
@@ -29,7 +28,6 @@ describe("channel icon resources", () => {
 
     expect(winIconResource(beta)).toMatch(/win[\\/]icon-beta\.ico$/);
     expect(macIconResource(beta)).toMatch(/mac[\\/]icon-beta\.icns$/);
-    expect(linuxIconResource(beta)).toMatch(/linux[\\/]icon-beta\.png$/);
     expect(runtimeIconResource({ workspaceRoot, releaseChannel: "beta" })).toMatch(
       /mac[\\/]icon-beta\.png$/,
     );
@@ -41,7 +39,6 @@ describe("channel icon resources", () => {
 
       expect(winIconResource(config)).toMatch(/win[\\/]icon\.ico$/);
       expect(macIconResource(config)).toMatch(/mac[\\/]icon\.icns$/);
-      expect(linuxIconResource(config)).toMatch(/linux[\\/]icon\.png$/);
       expect(runtimeIconResource({ workspaceRoot, releaseChannel })).toBe(
         join(workspaceRoot, "apps", "web", "public", "app-icon.png"),
       );
@@ -60,7 +57,7 @@ describe("channel icon resources", () => {
       from: runtimeIconResource(beta),
       to: "app-icon.png",
     });
-    expect(desktopIconResource(stable, "linux")).toEqual({
+    expect(desktopIconResource(stable, "darwin")).toEqual({
       from: runtimeIconResource(stable),
       to: "app-icon.png",
     });

@@ -50,7 +50,6 @@ type StablePrereleaseValidation = {
 };
 
 type ReleaseNamespaces = {
-  linux: string;
   mac: string;
   macIntel: string;
   win: string;
@@ -145,7 +144,6 @@ function resolveStableBaseVersion(branch: string): ParsedStableVersion {
 
 function releaseNamespaces(channel: ReleaseChannel): ReleaseNamespaces {
   return {
-    linux: releaseNamespace(channel, "linux"),
     mac: releaseNamespace(channel, "mac"),
     macIntel: releaseNamespace(channel, "macIntel"),
     win: releaseNamespace(channel, "win"),
@@ -664,7 +662,6 @@ setOutput("commit", commit);
 setOutput("dry_run", dryRun ? "true" : "false");
 setOutput("dry_run_mode", stableDryRunMode);
 setOutput("github_release_enabled", channel === "stable" && publishSideEffectsEnabled ? "true" : "false");
-setOutput("linux_namespace", namespaces.linux);
 setOutput("mac_intel_namespace", namespaces.macIntel);
 setOutput("namespace", namespaces.mac);
 setOutput("publish_side_effects_enabled", publishSideEffectsEnabled ? "true" : "false");

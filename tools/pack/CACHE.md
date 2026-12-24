@@ -58,7 +58,7 @@ The build-graph cache is almost entirely Windows-specific.
 | `win.launcher-payload-base` | win |
 | `win.launcher-payload` | win |
 
-`mac` and `linux` have `<platform>.workspace-build` only.
+`mac` has `mac.workspace-build` only.
 
 ## Determinant rules
 

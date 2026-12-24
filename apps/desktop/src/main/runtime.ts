@@ -1225,7 +1225,6 @@ function isMailtoUrlAddressedTo(url: string, allow: (address: string) => boolean
 function osLabelForReport(platform: NodeJS.Platform): string {
   if (platform === "darwin") return "macOS";
   if (platform === "win32") return "Windows";
-  if (platform === "linux") return "Linux";
   return platform;
 }
 

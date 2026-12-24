@@ -51,7 +51,6 @@ interface EditorVisual {
 
 const EDITORS: Record<string, EditorVisual> = {
   explorer: { bg: '#fbbf24', fg: '#1a1a1a', glyph: folderLogo },
-  'file-manager': { bg: '#6b7280', fg: '#ffffff', glyph: folderLogo },
 };
 
 export function EditorIcon({ editorId, size = 16 }: Props) {

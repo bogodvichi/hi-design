@@ -110,7 +110,6 @@ async function writeStandalonePeerDeps(root: string): Promise<void> {
 
 function createConfig(root: string, cacheRoot: string): ToolPackConfig {
   return {
-    containerized: false,
     electronBuilderCliPath: "electron-builder",
     electronDistPath: "electron-dist",
     electronVersion: "41.3.0",

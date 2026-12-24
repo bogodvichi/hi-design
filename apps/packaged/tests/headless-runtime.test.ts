@@ -48,11 +48,11 @@ describe("resolvePackagedMcpBootstrapLaunch", () => {
 
   it("invokes a non-macOS installed launcher directly", () => {
     expect(resolvePackagedMcpBootstrapLaunch({
-      currentExecutablePath: "/tmp/payload/hi-design-team",
-      installedLaunchPath: "/opt/hi-design-team/open-design",
-      platform: "linux",
+      currentExecutablePath: "C:/payload/Hi Design Team.exe",
+      installedLaunchPath: "C:/Hi Design Team/Hi Design Team.exe",
+      platform: "win32",
     })).toEqual({
-      command: "/opt/hi-design-team/open-design",
+      command: "C:/Hi Design Team/Hi Design Team.exe",
       args: ["--headless"],
     });
   });

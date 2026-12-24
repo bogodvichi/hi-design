@@ -31,7 +31,7 @@ export const NODE_RUNTIME_DIR_ENV = "OD_TOOLS_PACK_NODE_RUNTIME_DIR";
 export const NODE_RUNTIME_LOCK_PATH = join(toolsPackRoot, "resources", "node-runtime-lock.json");
 const DEFAULT_DIST_BASE = "https://nodejs.org/dist";
 
-export type NodeRuntimeTarget = "win32-x64" | "darwin-arm64" | "darwin-x64" | "linux-x64" | "linux-arm64";
+export type NodeRuntimeTarget = "win32-x64" | "darwin-arm64" | "darwin-x64";
 
 export type NodeRuntimeLock = {
   schemaVersion: number;
@@ -70,8 +70,6 @@ export function resolveNodeRuntimeTarget({
     case "win32-x64":
     case "darwin-arm64":
     case "darwin-x64":
-    case "linux-x64":
-    case "linux-arm64":
       return target;
     default:
       throw new Error(`tools-pack: no official Node runtime target for ${platform}-${arch}`);

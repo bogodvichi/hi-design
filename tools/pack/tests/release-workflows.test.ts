@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
 
-import linuxPack from "@/linux.ts?raw";
 import macBuild from "@/mac/build.ts?raw";
 import macFs from "@/mac/fs.ts?raw";
 import macWorkspace from "@/mac/workspace.ts?raw";
@@ -54,7 +53,7 @@ describe("release workflows", () => {
     const prereleasePublish = sectionBetween(prerelease, "  publish:", "  cleanup_partial_release_assets:");
     const prereleaseMac = sectionBetween(prerelease, "  build_mac:", "  build_mac_intel:");
     const prereleaseMacX64 = sectionBetween(prerelease, "  build_mac_intel:", "  build_win:");
-    const prereleaseWin = sectionBetween(prerelease, "  build_win:", "  build_linux:");
+    const prereleaseWin = sectionBetween(prerelease, "  build_win:", "  publish:");
     expect(buildMac).toContain("build_args+=(--require-vela-cli)");
     expect(buildMac).toContain("update_args+=(--require-vela-cli)");
     expect(buildMac).toContain('--cache-dir "$TOOLS_PACK_CACHE_DIR"');
@@ -91,7 +90,7 @@ describe("release workflows", () => {
     expect(buildWin).toContain('Measure-Step "validate launcher payload artifact"');
     expect(buildWin).toContain('Measure-Step "validate launcher payload update fixture"');
     expect(buildWin).toContain('Test-JsonString $manifest.entry.executable "entry.executable" $PayloadExecutablePath');
-    for (const workspaceBuild of [winApp, macWorkspace, linuxPack]) {
+    for (const workspaceBuild of [winApp, macWorkspace]) {
       const sidecarProtoBuild = 'await runPnpm(config, ["--filter", "@open-design/sidecar-proto", "build"])';
       const launcherProtoBuild = 'await runPnpm(config, ["--filter", "@open-design/launcher-proto", "build"])';
       const sidecarBuild = 'await runPnpm(config, ["--filter", "@open-design/sidecar", "build"])';

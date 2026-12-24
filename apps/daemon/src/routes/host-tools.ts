@@ -37,7 +37,7 @@ export interface RegisterHostToolsRoutesDeps
   authorizeProjectRequest: AuthorizeProjectRequest;
 }
 
-export type RealPlatform = 'darwin' | 'win32' | 'linux';
+export type RealPlatform = 'darwin' | 'win32';
 export type Platform = RealPlatform | 'unknown';
 
 export interface CatalogueEntry {
@@ -73,8 +73,8 @@ async function openSpreadsheetWithDefaultApp(filePath: string): Promise<void> {
     });
     return;
   }
-  const command = process.platform === 'darwin' ? MAC_OPEN_COMMAND : 'xdg-open';
-  await execFileAsync(command, [filePath], options);
+  if (process.platform !== 'darwin') throw new Error('Unsupported platform');
+  await execFileAsync(MAC_OPEN_COMMAND, [filePath], options);
 }
 
 // The catalogue covers the apps shown in the user's reference screenshot
@@ -92,10 +92,9 @@ export const CATALOGUE: ReadonlyArray<CatalogueEntry> = [
   { id: 'xcode', label: 'Xcode', icon: 'file-code', macOpenBundle: ['Xcode', 'Xcode-beta', 'Xcode Beta'], platforms: ['darwin'] },
   { id: 'finder', label: 'Finder', icon: 'folder', command: MAC_OPEN_COMMAND, commandArgs: (resolvedDir) => ['-R', resolvedDir], platforms: ['darwin'] },
   { id: 'explorer', label: 'Explorer', icon: 'folder', command: 'explorer', platforms: ['win32'] },
-  { id: 'file-manager', label: 'File Manager', icon: 'folder', command: 'xdg-open', platforms: ['linux'] },
   { id: 'terminal', label: 'Terminal', icon: 'sliders', macOpenBundle: 'Terminal', platforms: ['darwin'] },
-  // darwin-only: Warp cold-starts ignore the cwd argument on win32/linux, so
-  // the "open in Warp" UX is broken on those platforms. Revisit if/when
+  // darwin-only: Warp cold-starts ignore the cwd argument on win32, so
+  // the "open in Warp" UX is broken on that platform. Revisit if/when
   // warpdotdev/Warp#6357 ships cross-platform cwd support. (#4544)
   { id: 'warp', label: 'Warp', icon: 'sliders', macOpenBundle: 'Warp', platforms: ['darwin'] },
 ];
@@ -106,8 +105,6 @@ function currentPlatform(): Platform {
       return 'darwin';
     case 'win32':
       return 'win32';
-    case 'linux':
-      return 'linux';
     default:
       return 'unknown';
   }
@@ -123,9 +120,7 @@ function pathDirs(): string[] {
   // daemon launched by `open Hi Design.app`.
   const extras = process.platform === 'darwin'
     ? ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin', `${process.env.HOME ?? ''}/.local/bin`]
-    : process.platform === 'linux'
-      ? ['/usr/local/bin', '/usr/bin', '/bin', `${process.env.HOME ?? ''}/.local/bin`]
-      : [];
+    : [];
   return [...raw.split(sep), ...extras].filter(Boolean);
 }
 
@@ -260,7 +255,7 @@ export function launchHostTool(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   return new Promise((resolve) => {
     // Detached so the daemon doesn't keep the child alive; same shape paseo
-    // uses (CLI shim, `open -a`, Explorer, xdg-open, etc.).
+    // uses (CLI shim, `open -a`, Explorer, etc.).
     //
     // Do NOT pass `shell: true`. On Windows that runs the launch through cmd.exe,
     // which shell-interprets the args — and one of them is the (project-derived)

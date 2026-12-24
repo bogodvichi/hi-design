@@ -57,7 +57,7 @@ export function sanitizePathSegment(value: string): string {
 
 export function extensionForArtifact(name: string | undefined, type: string): string {
   const ext = name == null ? "" : extname(name).toLowerCase();
-  if (ext === ".7z" || ext === ".dmg" || ext === ".zip" || ext === ".exe" || ext === ".appimage") return ext;
+  if (ext === ".7z" || ext === ".dmg" || ext === ".zip" || ext === ".exe") return ext;
   if (type === "dmg") return ".dmg";
   if (type === "zip") return ".zip";
   if (type === "installer") return ".exe";

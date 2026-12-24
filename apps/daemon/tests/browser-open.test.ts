@@ -30,12 +30,12 @@ describe('browser open helper', () => {
     const warn = vi.fn();
 
     openBrowser('http://127.0.0.1:7456/', {
-      platform: 'linux',
+      platform: 'darwin',
       spawn,
       warn,
     });
 
-    expect(() => child.emit('error', new Error('spawn xdg-open ENOENT'))).not.toThrow();
+    expect(() => child.emit('error', new Error('spawn open ENOENT'))).not.toThrow();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('failed to open browser'));
   });
 

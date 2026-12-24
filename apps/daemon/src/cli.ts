@@ -5445,11 +5445,8 @@ publish from a frozen run snapshot rather than the live installed copy.`);
     console.log(link.prBody);
   }
   if (flags.open) {
-    const opener = process.platform === 'darwin' ? 'open'
-      : process.platform === 'win32' ? 'start'
-      : 'xdg-open';
-    const { spawn } = await import('node:child_process');
-    spawn(opener, [link.url], { detached: true, stdio: 'ignore' }).unref();
+    const { openBrowser } = await import('./browser/browser-open.js');
+    openBrowser(link.url);
   }
 }
 
@@ -6464,11 +6461,8 @@ marks a version unresolvable for new installs while preserving lockfile replay.`
     console.log(body);
   }
   if (flags.open) {
-    const opener = process.platform === 'darwin' ? 'open'
-      : process.platform === 'win32' ? 'start'
-      : 'xdg-open';
-    const { spawn } = await import('node:child_process');
-    spawn(opener, [payload.url], { detached: true, stdio: 'ignore' }).unref();
+    const { openBrowser } = await import('./browser/browser-open.js');
+    openBrowser(payload.url);
   }
 }
 

@@ -83,7 +83,6 @@ export interface AutoImportResult {
  * per-user application data.
  *   win32:  %APPDATA% (C:\Users\<user>\AppData\Roaming)
  *   darwin: ~/Library/Application Support
- *   linux:  $XDG_CONFIG_HOME || ~/.config
  */
 function resolveAppDataDir(): string | null {
   if (process.platform === 'win32') {
@@ -94,9 +93,7 @@ function resolveAppDataDir(): string | null {
   if (process.platform === 'darwin') {
     return path.join(os.homedir(), 'Library', 'Application Support');
   }
-  const xdg = process.env.XDG_CONFIG_HOME;
-  if (xdg && xdg.length > 0 && path.isAbsolute(xdg)) return xdg;
-  return path.join(os.homedir(), '.config');
+  return null;
 }
 
 /**

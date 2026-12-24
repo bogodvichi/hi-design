@@ -57,12 +57,6 @@ export const winResources = {
   webStandaloneAfterPackHook: join(resourcesRoot, "web-standalone-after-pack.cjs"),
 } as const;
 
-export const linuxResources = {
-  icon: join(resourcesRoot, "linux", "icon.png"),
-  iconBeta: join(resourcesRoot, "linux", "icon-beta.png"),
-  desktopTemplate: join(resourcesRoot, "linux", "open-design.desktop.template"),
-} as const;
-
 type IconChannelConfig = Pick<ToolPackConfig, "releaseChannel">;
 
 function isBetaIconChannel(config: IconChannelConfig): boolean {
@@ -77,10 +71,6 @@ export function winIconResource(config: IconChannelConfig): string {
 
 export function macIconResource(config: IconChannelConfig): string {
   return isBetaIconChannel(config) ? macResources.iconBeta : macResources.icon;
-}
-
-export function linuxIconResource(config: IconChannelConfig): string {
-  return isBetaIconChannel(config) ? linuxResources.iconBeta : linuxResources.icon;
 }
 
 // Tray/window icon for the packaged desktop runtime (read from

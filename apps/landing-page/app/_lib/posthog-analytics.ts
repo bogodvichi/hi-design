@@ -254,7 +254,7 @@ function buildTrackerScript(pageName: string, downloadAttributionUrl: string): s
       // buttons are distinguishable in PostHog without decoding section ids;
       // falls back to the section area when the attribute is absent.
       var placementOf = function (el) { return (el.getAttribute && el.getAttribute('data-download-placement')) || areaOf(el); };
-      if (lowerHref.indexOf(REPO + '/releases') !== -1 || /\\.(dmg|exe|appimage|deb|zip)(\\?|$)/.test(lowerHref)) {
+      if (lowerHref.indexOf(REPO + '/releases') !== -1 || /\\.(dmg|exe|zip)(\\?|$)/.test(lowerHref)) {
         click(link, 'download_desktop', { platform: platformNow(), link_url: href, download_target: 'direct', placement: placementOf(link) });
         if (window.__odPrepareDownloadLink && window.__odPrepareDownloadLink(link, href)) {
           event.preventDefault();

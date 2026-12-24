@@ -31,7 +31,6 @@ describe("desktop package runtime shape", () => {
     for (const relativePath of [
       "tools/pack/src/mac/app.ts",
       "tools/pack/src/win/app.ts",
-      "tools/pack/src/linux.ts",
     ]) {
       const source = readFileSync(join(repoRoot, relativePath), "utf8");
       expect(source).toContain('"apps", "desktop", "dist", "main", "preload.cjs"');

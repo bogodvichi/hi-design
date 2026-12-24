@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { INTERNAL_PACKAGES as LINUX_INTERNAL_PACKAGES } from "@/linux.js";
 import { INTERNAL_PACKAGES as MAC_INTERNAL_PACKAGES } from "@/mac/constants.js";
 import { shouldInstallInternalPackageForMacPrebundle } from "@/mac/prebundle.js";
 import { INTERNAL_PACKAGES as WIN_INTERNAL_PACKAGES } from "@/win/constants.js";
@@ -32,22 +31,7 @@ function runtimeWorkspaceDeps(directory: string): string[] {
 //
 // The invariant: the set a lane actually installs must be closed under its
 // runtime `@open-design/*` dependencies.
-//
-// The lanes diverge by web output mode:
-//   - linux ships "server" mode and tarball-installs every INTERNAL_PACKAGES
-//     entry, including @open-design/desktop and @open-design/web — so it must
-//     also install their runtime deps (@open-design/download, @open-design/host).
-//   - mac/win default to "standalone", where desktop/web/packaged/daemon are
-//     prebundled with esbuild and excluded from the tarball install. The
-//     packages they do install have no download/host dependency, so those
-//     lanes correctly omit them. Adding download/host there would be dead
-//     weight and would drag in the shared workspace-build cache.
 const LANES: { name: string; packages: readonly PackageEntry[]; isInstalled: (pkg: PackageEntry) => boolean }[] = [
-  {
-    name: "linux",
-    packages: LINUX_INTERNAL_PACKAGES,
-    isInstalled: () => true,
-  },
   {
     name: "mac",
     packages: MAC_INTERNAL_PACKAGES,

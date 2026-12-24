@@ -85,7 +85,7 @@ describe("@open-design/release", () => {
     expect(releaseChannelFromVersion("1.2.3-beta.1")).toBe("beta");
     expect(releaseChannelFromVersion("1.2.3-beta-internal.1")).toBe("beta");
     expect(releaseChannelFromVersion("1.2.3-prerelease.1")).toBe("prerelease");
-    expect(releaseChannelFromNamespace("release-preview-linux")).toBe("preview");
+    expect(releaseChannelFromNamespace("release-preview-intel")).toBe("preview");
     expect(releaseChannelFromNamespace("hi-design-team")).toBe("stable");
     expect(releaseChannelFromNamespace("beta-local-flow")).toBeNull();
     expect(releaseChannelFromNamespace("release-local")).toBeNull();

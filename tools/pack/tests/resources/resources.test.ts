@@ -419,7 +419,7 @@ describe("copyOptionalVelaCliBinary", () => {
   it("copies the installed Vela CLI through the default npm resolver", async () => {
     const root = await mkdtemp(join(tmpdir(), "open-design-tools-pack-vela-installed-"));
     const resourceRoot = join(root, "resources", "hi-design-team");
-    const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "mac" : "linux";
+    const platform = process.platform === "win32" ? "win" : "mac";
 
     try {
       const copied = await copyOptionalVelaCliBinary({
@@ -648,7 +648,7 @@ describe("copyOptionalVelaCliBinary", () => {
         importPackage: async () => ({
           resolveVelaCliBin: () => null,
         }),
-        platform: "linux",
+        platform: "mac",
         resourceRoot,
       });
 

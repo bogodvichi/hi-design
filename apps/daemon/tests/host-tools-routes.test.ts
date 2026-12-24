@@ -41,9 +41,9 @@ describe('platform gate — Warp is darwin-only, cross-platform tools stay avail
     expect(applicableForPlatform(warp, 'win32' as Platform)).toBe(false);
   });
 
-  it('warp is not applicable on linux', () => {
+  it('warp is not applicable on unknown', () => {
     const warp = CATALOGUE.find((e: CatalogueEntry) => e.id === 'warp')!;
-    expect(applicableForPlatform(warp, 'linux' as Platform)).toBe(false);
+    expect(applicableForPlatform(warp, 'unknown' as Platform)).toBe(false);
   });
 
   it('warp is applicable on darwin', () => {

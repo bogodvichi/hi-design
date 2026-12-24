@@ -49,11 +49,6 @@ import {
   type CodexCliBootstrapResult,
 } from "./codex-cli-bootstrap.js";
 import type { PackagedNamespacePaths } from "./paths.js";
-import {
-  prewarmPackagedFiles,
-  resolveDaemonPrewarmTargets,
-  resolveWebPrewarmTargets,
-} from "./prewarm.js";
 import { workspaceTeamTransportEnv } from "./workspace-team.js";
 
 const require = createRequire(import.meta.url);
@@ -255,19 +250,10 @@ const DAEMON_STATUS_TIMEOUT_MS = 35_000;
 // lets that first launch succeed instead of failing to a recovery screen and
 // forcing a manual relaunch.
 const WIN32_STATUS_TIMEOUT_MS = 90_000;
-// Linux AppImage launches remount a fresh FUSE squashfs every time, so the
-// VFS page cache for the packaged payload is cold on EVERY launch — the
-// daemon demand-pages its 124 MB bundled node binary through FUSE while the
-// Electron main process faults through the same mount, and the 35s POSIX
-// baseline is unreachable on mid-range hardware (issue #5835). The prewarm
-// pass in startPackagedSidecars cuts the usual case to a few seconds; this
-// widened budget is the safety net for slow devices, mirroring the win32
-// rationale above (same "slow, not dead" failure class as #5515).
-const LINUX_STATUS_TIMEOUT_MS = 90_000;
 // Packaged 0.18.1 macOS cold starts on Apple Silicon can exceed the 35s
 // baseline: the daemon sidecar needs extra time to finish initialization
 // before the desktop's status timeout fires. Widening the darwin budget
-// to 90s matches the win32/linux safety net for "slow, not dead" first
+// to 90s matches the win32 safety net for "slow, not dead" first
 // launches and prevents the timeout cascade that leaves the desktop on a
 // stale web URL (issue #6637).
 const DARWIN_STATUS_TIMEOUT_MS = 90_000;
@@ -282,20 +268,18 @@ const STATUS_POLL_FAST_WINDOW_MS = 5_000;
 const STATUS_POLL_MAX_MS = 1_500;
 
 // Baseline status wait budget by platform, before the daemon-only legacy
-// migration override. win32 gets the wider AV-scan headroom, linux gets the
-// same headroom for AppImage FUSE cold starts; darwin gets the same headroom
+// migration override. win32 gets the wider AV-scan headroom and darwin gets it
 // for packaged 0.18.1+ cold starts on Apple Silicon; every other OS keeps the
 // 35s baseline.
 function baseStatusTimeoutMs(platform: NodeJS.Platform = process.platform): number {
   if (platform === "win32") return WIN32_STATUS_TIMEOUT_MS;
-  if (platform === "linux") return LINUX_STATUS_TIMEOUT_MS;
   if (platform === "darwin") return DARWIN_STATUS_TIMEOUT_MS;
   return DAEMON_STATUS_TIMEOUT_MS;
 }
 
 /**
  * Daemon status wait budget. The platform baseline (35s, or 90s on win32 for
- * AV-scan headroom, on linux for AppImage FUSE cold starts, and on darwin for
+ * AV-scan headroom, and on darwin for
  * packaged 0.18.1+ Apple Silicon cold starts) is fine for normal cold boots,
  * but the OD_LEGACY_DATA_DIR
  * one-shot recovery flow can synch-copy a multi-GB legacy `.od/` payload before
@@ -816,7 +800,7 @@ export type PackagedDaemonSpawnEnvOptions = {
    * PR #974 round-5 (lefarcen P2): only pin the daemon's import-folder
    * gate ON when the desktop runtime is actually being started in the
    * same packaged process group. Headless packaged deployments
-   * (`tools-pack linux start --headless`) have no `shell.openPath`
+   * have no `shell.openPath`
    * surface, so leaving the gate dormant avoids the impossible-auth
    * state where the daemon waits forever for a registration that the
    * headless runtime can never deliver.
@@ -1138,7 +1122,7 @@ export async function startPackagedSidecars(
     /**
      * PR #974 round-5 (lefarcen P2): caller asserts whether a desktop
      * runtime is being started in this packaged process group. The
-     * Electron entry passes `true`; `headless.ts` passes `false` so the
+     * Electron entry passes `true`; `headless-runtime.ts` passes `false` so the
      * daemon's import-folder gate stays dormant in headless mode where
      * there is no `shell.openPath` surface and no client to register a
      * secret. Required (no default) so a future packaged caller cannot
@@ -1178,26 +1162,11 @@ export async function startPackagedSidecars(
     options.daemonSidecarEntry ?? resolveSidecarEntry("@open-design/daemon", "sidecar");
   const webSidecarEntry =
     options.webSidecarEntry ?? resolveSidecarEntry("@open-design/web", "sidecar");
-  const prewarmLog = (message: string): void => {
+  const launcherLog = (message: string): void => {
     void appendSidecarLifecycleLog(join(paths.logsRoot, "launcher", "latest.log"), message);
   };
 
   try {
-    // Issue #5835: on Linux AppImage the payload lives on a fresh FUSE mount
-    // with a cold page cache. Read the daemon's cold-start set (bundled node
-    // binary + daemon dist) into the page cache BEFORE spawning, so the
-    // timed status window covers real daemon work instead of demand-paging
-    // ~145 MB through FUSE page fault by page fault. Best-effort and gated
-    // to linux+FUSE inside prewarmPackagedFiles; plain-file installs skip.
-    await prewarmPackagedFiles(
-      resolveDaemonPrewarmTargets({
-        nodeCommand: options.nodeCommand,
-        daemonSidecarEntry,
-        resourceRoot: paths.resourceRoot,
-      }),
-      { log: prewarmLog },
-    );
-
     // Finder/Dock launches may need the login-shell configuration. The
     // desktop starts reading it early, but every child must inherit the
     // resulting snapshot before it can make its first request.
@@ -1233,17 +1202,6 @@ export async function startPackagedSidecars(
       runtime,
     });
     children.push(daemon);
-    // The web prewarm overlaps the daemon's boot wait: its read set (web
-    // sidecar dist, .next/server chunks, Next framework code) is disjoint
-    // from the daemon's already-warm working set, so the FUSE server stays
-    // busy on sequential reads while the daemon does CPU/SQLite work.
-    const webPrewarm = prewarmPackagedFiles(
-      resolveWebPrewarmTargets({
-        webSidecarEntry,
-        webStandaloneRoot: options.webStandaloneRoot,
-      }),
-      { log: prewarmLog },
-    );
     const daemonStatus = await waitForStatus<DaemonStatusSnapshot>(
       daemon.ipcPath,
       (status) => status.url != null,
@@ -1257,10 +1215,6 @@ export async function startPackagedSidecars(
     );
     if (daemonStatus.url == null) throw new Error("daemon did not report a URL");
     options.onPhase?.("daemon-ready");
-
-    // The web payload must be in the page cache before the web sidecar
-    // enters its own timed status window.
-    await webPrewarm;
 
     // Resolved out here rather than inside `spawnWeb`: the null check
     // above narrows `daemonStatus.url` to string, but TypeScript drops
@@ -1323,14 +1277,14 @@ export async function startPackagedSidecars(
           if ("path" in result) {
             const switched = await notifyCodexCliUpdated(daemon.ipcPath, result);
             if (switched) {
-              prewarmLog("[open-design packaged] Codex CLI adopted by daemon for new Runs");
+              launcherLog("[open-design packaged] Codex CLI adopted by daemon for new Runs");
             }
           }
         } catch (error) {
           // An older or closing daemon must not turn an install into an error.
-          prewarmLog("[open-design packaged] Codex CLI hot switch unavailable: " + String(error));
+          launcherLog("[open-design packaged] Codex CLI hot switch unavailable: " + String(error));
         }
-        prewarmLog(formatCodexCliBootstrapLog(result, installerEnv));
+        launcherLog(formatCodexCliBootstrapLog(result, installerEnv));
       });
     }
 

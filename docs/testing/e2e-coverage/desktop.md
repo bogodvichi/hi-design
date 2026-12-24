@@ -4,13 +4,11 @@
 
 - 受环境变量控制的 mac 桌面端 smoke
 - mac 打包产物安装/启动/探活生命周期
-- Linux headless 与 AppImage 打包产物生命周期
 - 从 desktop shell 进入设置页的关键路径
 
 ## 对应测试文件
 
 - `e2e/specs/mac.spec.ts`
-- `e2e/specs/linux.spec.ts`
 
 ## 已自动化
 
@@ -33,8 +31,6 @@
 | --- | --- | --- | --- |
 | DESK-101 | 构建出的 mac 安装包可以完成安装、启动、健康检查、停止和卸载 | `OD_PACKAGED_E2E_MAC=1` | `mac.spec.ts` |
 | DESK-102 | 全新 mac 打包应用的 onboarding 会同时呈现 HiDesign Cloud、Local CLI 与 BYOK 路径 | `OD_PACKAGED_E2E_MAC=1` + `OD_PACKAGED_E2E_MAC_ONBOARDING_SMOKE=1` | `mac.spec.ts` |
-| DESK-201 | Linux headless 打包运行时可完成安装、启动、status/logs 检查、停止、卸载和 cleanup | `OD_PACKAGED_E2E_LINUX_HEADLESS=1` | `linux.spec.ts` |
-| DESK-202 | Linux AppImage 可完成安装、启动、eval/截图探活、日志检查、停止和卸载 | `OD_PACKAGED_E2E_LINUX_APPIMAGE=1` | `linux.spec.ts` |
 
 ## 自动化候选
 
@@ -53,5 +49,5 @@
 
 ## 说明
 
-- mac desktop shell smoke 保持在 `e2e/specs/mac.spec.ts`；打包运行时 smoke 按平台分别维护在 `mac.spec.ts` 与 `linux.spec.ts`。
+- mac desktop shell smoke 保持在 `e2e/specs/mac.spec.ts`；打包运行时 smoke 按平台分别维护在 `mac.spec.ts` 与 `win.spec.ts`。
 - `e2e/lib/desktop/**` 只放 helper，不放独立可执行用例。

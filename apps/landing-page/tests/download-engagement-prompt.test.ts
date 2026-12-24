@@ -508,5 +508,5 @@ test('download prompt: official stable metadata keeps installer links direct whe
   assert.match(matrix.macX64Dmg?.url ?? '', /mac-x64\.dmg$/);
   assert.match(matrix.winSetup?.url ?? '', /win-x64-setup\.exe$/);
   assert.equal(matrix.macArm64Dmg?.size, 292_248_232);
-  assert.equal(matrix.linux, null);
+  assert.equal('linux' in matrix, false);
 });

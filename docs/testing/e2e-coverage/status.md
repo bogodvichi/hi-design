@@ -136,10 +136,9 @@ Playwright 资源场景现在支持显式 contract：
 E2E Vitest，各平台打包和最终 publish 都依赖该门禁。这避免了广义
 daemon/API 回归只在 PR 的某个早期 SHA 跑过，但未在实际 prerelease commit 上复验。
 
-打包后 smoke 已覆盖 macOS arm64、macOS Intel、Windows x64 和可选的
-Linux x64 AppImage。Smoke 保持 advisory，不会因单一包体回归失败阻断产物发布；
-macOS arm64 和 Windows x64 的失败会在飞书下载卡中显示，macOS Intel 和
-Linux x64 的结果仅保留在 GitHub Actions job summary 和上传报告中。
+打包后 smoke 已覆盖 macOS arm64、macOS Intel 和 Windows x64。
+Smoke 保持 advisory，不会因单一包体回归失败阻断产物发布；
+macOS arm64 和 Windows x64 的失败会在飞书下载卡中显示，macOS Intel 的结果仅保留在 GitHub Actions job summary 和上传报告中。
 
 ### 8. 长耗时 media run 生命周期
 

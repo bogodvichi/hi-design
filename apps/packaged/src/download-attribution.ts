@@ -33,7 +33,7 @@ export function extractDownloadAttributionTokenFromUrl(rawUrl: string): string |
     const os = parts[i];
     const arch = parts[i + 1];
     const token = parts[i + 2];
-    if (!/^(mac|macos|win|windows|linux)$/i.test(os)) continue;
+    if (!/^(mac|macos|win|windows)$/i.test(os)) continue;
     if (!/^[A-Za-z0-9._-]+$/.test(arch)) continue;
     if (/^[A-Za-z0-9_-]{8,160}$/.test(token)) return token;
   }

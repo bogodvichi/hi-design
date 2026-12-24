@@ -125,7 +125,7 @@ interface Props {
   onMenuComplete?: () => void;
   // Optional fallback "always open in OS file manager" — falls back to the
   // existing shell.openPath bridge in case the daemon catalogue is empty
-  // (highly unlikely on macOS / Win / Linux but harmless to support).
+  // (highly unlikely on macOS / Win but harmless to support).
   onRequestRevealInFinder?: () => void;
 }
 
@@ -200,7 +200,6 @@ function shellQuote(value: string): string {
 const HOST_PLATFORMS: ReadonlyArray<HostEditorsResponse['platform']> = [
   'darwin',
   'win32',
-  'linux',
   'unknown',
 ];
 
@@ -601,9 +600,9 @@ export function HandoffButton({
   // fallback so the surface is never blank, including the true zero-editor
   // response where the daemon reports `editors: []`.
   if (available.length === 0) {
-    const fallbackLabel = platform === 'win32' ? 'Explorer' : platform === 'linux' ? 'File Manager' : 'Finder';
+    const fallbackLabel = platform === 'win32' ? 'Explorer' : 'Finder';
     const fallbackId: HostEditorId =
-      platform === 'win32' ? 'explorer' : platform === 'linux' ? 'file-manager' : 'finder';
+      platform === 'win32' ? 'explorer' : 'finder';
     // Wrap the solo button so a daemon spawn failure can surface an
     // inline error next to it — without this, ProjectView's
     // `<HandoffButton projectId={…} />` (no reveal callback) turns a
@@ -619,8 +618,8 @@ export function HandoffButton({
           disabled={busy === fallbackId}
           onClick={() => {
             // The fallback opens the project folder in the OS file manager.
-            // finder / explorer / file-manager are real entries in the daemon's
-            // open-in catalogue (open / explorer / xdg-open), so this performs a
+            // finder / explorer are real entries in the daemon's
+            // open-in catalogue (open / explorer), so this performs a
             // genuine reveal rather than a no-op; the renderer reveal bridge is a
             // secondary fallback if the daemon spawn fails.
             fireHandoff({

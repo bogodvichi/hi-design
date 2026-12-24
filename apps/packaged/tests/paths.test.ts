@@ -211,7 +211,7 @@ describe("resolvePackagedNamespacePaths", () => {
 
   it("rejects Windows-style OD_DATA_DIR values on non-Windows hosts so the absolute-path guard is platform-correct", () => {
     const config = fakeConfig();
-    const restore = stubPlatform("linux");
+    const restore = stubPlatform("darwin");
     try {
       expect(
         () =>

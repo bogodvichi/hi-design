@@ -12,13 +12,13 @@ describe('app version helpers', () => {
       env: {},
       resourcesPath: undefined,
       execPath: '/usr/local/bin/node',
-      platform: 'linux',
+      platform: 'darwin',
       arch: 'x64',
     })).toEqual({
       version: '1.2.3',
       channel: 'development',
       packaged: false,
-      platform: 'linux',
+      platform: 'darwin',
       arch: 'x64',
     });
   });
@@ -54,11 +54,7 @@ describe('app version helpers', () => {
       execPath: 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Hi Design\\resources\\open-design\\bin\\node.exe',
       platform: 'win32',
     })).toBe(true);
-    expect(isPackagedRuntime({
-      execPath: '/opt/Hi Design/resources/open-design/bin/node',
-      platform: 'linux',
-    })).toBe(true);
-    expect(isPackagedRuntime({ execPath: '/usr/local/bin/node', platform: 'linux' })).toBe(false);
+    expect(isPackagedRuntime({ execPath: '/usr/local/bin/node', platform: 'darwin' })).toBe(false);
   });
 
   it('honors an explicit release channel', () => {

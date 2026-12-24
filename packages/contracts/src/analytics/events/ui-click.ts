@@ -1179,7 +1179,7 @@ export interface ArtifactHeaderClickProps {
 export const TRACKING_HANDOFF_TARGET_IDS = [
   // editors / file managers (HostEditorId)
   'cursor', 'vscode', 'windsurf', 'zed', 'qoder', 'antigravity', 'webstorm',
-  'idea', 'xcode', 'finder', 'explorer', 'file-manager', 'terminal', 'warp',
+  'idea', 'xcode', 'finder', 'explorer', 'terminal', 'warp',
   // code-agent CLIs (HandoffButton CLI_ORDER; qoder / antigravity already above)
   'amr', 'claude', 'codex', 'opencode', 'cursor-agent', 'gemini', 'qwen',
   'copilot', 'grok-build', 'deepseek', 'kimi', 'hermes', 'devin', 'kiro',

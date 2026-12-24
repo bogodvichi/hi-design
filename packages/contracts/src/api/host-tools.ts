@@ -18,7 +18,6 @@ export type HostEditorId =
   | 'xcode'
   | 'finder'
   | 'explorer'
-  | 'file-manager'
   | 'terminal'
   | 'warp';
 
@@ -40,12 +39,12 @@ export interface HostEditor {
   // Platforms this entry can ever match. Calculated by the daemon at
   // request time; included so the UI can branch by host (e.g. show
   // Finder only on macOS).
-  platforms?: Array<'darwin' | 'win32' | 'linux'>;
+  platforms?: Array<'darwin' | 'win32'>;
 }
 
 export interface HostEditorsResponse {
   editors: HostEditor[];
-  platform: 'darwin' | 'win32' | 'linux' | 'unknown';
+  platform: 'darwin' | 'win32' | 'unknown';
 }
 
 export interface OpenProjectInEditorRequest {

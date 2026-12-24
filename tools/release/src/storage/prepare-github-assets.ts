@@ -9,7 +9,6 @@ const sourceDir = required("RELEASE_GITHUB_ASSETS_SOURCE_DIR");
 const outputDir = required("RELEASE_GITHUB_ASSETS_DIR");
 const outputsPath = optional("RELEASE_OUTPUTS_PATH", join(dirname(outputDir), "github-assets-outputs.json"));
 const summaryPath = optional("RELEASE_SUMMARY_PATH", join(dirname(outputDir), "github-assets-summary.md"));
-const enableLinux = optional("ENABLE_LINUX_X64") === "true";
 
 if (releaseChannel !== "stable") {
   throw new Error(`prepare-github-assets only supports stable releases; got ${releaseChannel}`);
@@ -52,12 +51,6 @@ const allowedNames = [
   `hi-design-team-${releaseVersion}-mac-x64.dmg.sha256`,
   `hi-design-team-${releaseVersion}-win-x64-setup.exe`,
   `hi-design-team-${releaseVersion}-win-x64-setup.exe.sha256`,
-  ...(enableLinux
-    ? [
-        `hi-design-team-${releaseVersion}-linux-x64.AppImage`,
-        `hi-design-team-${releaseVersion}-linux-x64.AppImage.sha256`,
-      ]
-    : []),
 ];
 
 const sourceFiles = listFiles(sourceDir);

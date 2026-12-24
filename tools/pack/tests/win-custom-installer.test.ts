@@ -15,7 +15,6 @@ const PORTABLE_NSIS_LOG_PATH = `${PORTABLE_NSIS_LOG_DIR}\\nsis.log`;
 function createConfig(root: string, portable: boolean): ToolPackConfig {
   return {
     appVersion: "1.2.3",
-    containerized: false,
     electronBuilderCliPath: "/unused/electron-builder",
     electronDistPath: "/unused/electron",
     electronVersion: "0.0.0",

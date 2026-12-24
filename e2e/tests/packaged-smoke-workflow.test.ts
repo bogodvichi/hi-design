@@ -595,23 +595,10 @@ describe("packaged smoke workflow", () => {
     expect(publish).toContain('--target "$(git rev-parse HEAD)"');
   });
 
-  it("[P2] preserves prerelease linux AppImage smoke reports for release publication", async () => {
+  it("[P2] limits prerelease builds to the two Mac targets and Windows", async () => {
     const workflow = await readFile(releasePrereleaseWorkflowPath, "utf8");
-    const build = sectionBetween(workflow, "      - name: Build prerelease linux artifacts", "      - name: Smoke prerelease linux AppImage runtime");
-    expect(build).toContain('report_dir="$RUNNER_TEMP/release-report/linux_x64"');
-    expect(build).toContain('tee "$report_dir/tools-pack.json"');
-    expect(build).toContain('tee -a "$report_dir/tools-pack.log"');
-    expect(build).toContain('JSON.parse(fs.readFileSync(process.argv[1], "utf8"))');
-    const smoke = sectionBetween(workflow, "      - name: Smoke prerelease linux AppImage runtime", "      - name: Upload linux e2e spec report");
-    expect(smoke).toContain('cat > "$report_dir/manifest.json"');
-    expect(smoke).toContain('tee "$report_dir/vitest.log"');
-    const aptIndex = smoke.indexOf("sudo apt-get update");
-    expect(aptIndex).toBeGreaterThan(0);
-    expect(smoke.indexOf('mkdir -p "$report_dir/screenshots"')).toBeGreaterThan(0);
-    expect(smoke.indexOf('mkdir -p "$report_dir/screenshots"')).toBeLessThan(aptIndex);
-    expect(smoke.indexOf('cat > "$report_dir/manifest.json"')).toBeLessThan(aptIndex);
-    expect(workflow).toContain("name: open-design-prerelease-linux-e2e-report");
-    expect(workflow).toContain("name: open-design-prerelease-linux-x64-publish-manifest");
+    expect(workflow.match(/^  build_\w+:/gm)).toEqual(["  build_mac:", "  build_mac_intel:", "  build_win:"]);
+    expect(workflow).not.toMatch(/linux_x64|build_linux|AppImage|linux_url/);
   });
 
   it("[P2] keeps release namespaces aligned with release channels", async () => {
@@ -626,9 +613,8 @@ describe("packaged smoke workflow", () => {
     expect(releaseStableScript).toContain('setOutput("namespace", namespaces.mac);');
     expect(releaseStableScript).toContain('setOutput("mac_intel_namespace", namespaces.macIntel);');
     expect(releaseStableScript).toContain('setOutput("win_namespace", namespaces.win);');
-    expect(releaseStableScript).toContain('setOutput("linux_namespace", namespaces.linux);');
 
-    expectChannelWorkflowNamespaces(releasePrereleaseWorkflow, "prerelease", { hasLinuxSmoke: true });
+    expectChannelWorkflowNamespaces(releasePrereleaseWorkflow, "prerelease");
     for (const [workflow, channel] of [[releaseBetaWorkflow, "beta"], [releaseStableWorkflow, "stable"]] as const) {
       const mac = sectionBetween(workflow, "  build_mac:", "  build_mac_intel:");
       const intel = sectionBetween(workflow, "  build_mac_intel:", "  build_win:");
@@ -673,8 +659,7 @@ describe("packaged smoke workflow", () => {
     const jobBounds: Array<[string, string]> = [
       ["  build_mac:", "  build_mac_intel:"],
       ["  build_mac_intel:", "  build_win:"],
-      ["  build_win:", "  build_linux:"],
-      ["  build_linux:", "  publish:"],
+      ["  build_win:", "  publish:"],
       ["  publish:", "  cleanup_partial_release_assets:"],
     ];
     for (const [start, end] of jobBounds) {
@@ -1135,7 +1120,6 @@ describe("packaged smoke workflow", () => {
           env: {
             ...process.env,
             BASE_VERSION: "1.2.3",
-            ENABLE_LINUX_X64: "false",
             ENABLE_MAC_ARM64: "true",
             ENABLE_MAC_X64: "false",
             ENABLE_WIN_X64: "false",
@@ -1219,7 +1203,6 @@ describe("packaged smoke workflow", () => {
           env: {
             ...process.env,
             BASE_VERSION: "1.2.3",
-            ENABLE_LINUX_X64: "false",
             ENABLE_MAC_ARM64: "true",
             ENABLE_MAC_X64: "false",
             ENABLE_WIN_X64: "false",
@@ -1300,7 +1283,6 @@ describe("packaged smoke workflow", () => {
         env: {
           ...process.env,
           BASE_VERSION: "1.2.3",
-          ENABLE_LINUX_X64: "false",
           ENABLE_MAC_ARM64: "true",
           ENABLE_MAC_X64: "false",
           ENABLE_WIN_X64: "false",
@@ -1385,7 +1367,6 @@ describe("packaged smoke workflow", () => {
         env: {
           ...process.env,
           BASE_VERSION: "1.2.3",
-          ENABLE_LINUX_X64: "false",
           ENABLE_MAC_ARM64: "false",
           ENABLE_MAC_X64: "false",
           ENABLE_WIN_X64: "true",
@@ -1515,7 +1496,6 @@ describe("packaged smoke workflow", () => {
         env: {
           ...process.env,
           BASE_VERSION: "1.2.3",
-          ENABLE_LINUX_X64: "false",
           ENABLE_MAC_ARM64: "true",
           ENABLE_MAC_X64: "false",
           ENABLE_WIN_X64: "true",
@@ -1589,7 +1569,6 @@ describe("packaged smoke workflow", () => {
 function expectChannelWorkflowNamespaces(
   workflow: string,
   channel: "beta" | "prerelease",
-  options: { hasLinuxSmoke: boolean },
 ): void {
   const namespace = `release-${channel}`;
   expect(workflow).toContain(`--namespace ${namespace}`);
@@ -1597,11 +1576,6 @@ function expectChannelWorkflowNamespaces(
   expect(workflow).toContain(`--namespace ${namespace}-intel`);
   expect(workflow).toContain(`"--namespace", "${namespace}-win",`);
   expect(workflow).toContain(`OD_PACKAGED_E2E_NAMESPACE: ${namespace}-win`);
-  expect(workflow).toContain(`--namespace ${namespace}-linux`);
-
-  if (options.hasLinuxSmoke) {
-    expect(workflow).toContain(`OD_PACKAGED_E2E_NAMESPACE: ${namespace}-linux`);
-  }
 }
 
 function expectWindowsUpdaterSmokeContract(workflow: string, channel: "beta" | "preview" | "prerelease" | "stable"): void {
@@ -1642,13 +1616,11 @@ function expectCountedReleaseWorkflowCallContract(workflow: string, channel: "pr
   expect(workflow).toContain("mac_arm64_url:");
   expect(workflow).toContain("mac_intel_url:");
   expect(workflow).toContain("win_url:");
-  expect(workflow).toContain("linux_url:");
   expect(workflow).toContain("GITHUB_SHA: ${{ needs.metadata.outputs.commit }}");
   expect(workflow).toContain("version_metadata_url: ${{ steps.outputs.outputs.version_metadata_url }}");
   expect(workflow).toContain("mac_arm64_url: ${{ steps.outputs.outputs.mac_arm64_dmg_url }}");
   expect(workflow).toContain("mac_intel_url: ${{ steps.outputs.outputs.mac_x64_dmg_url }}");
   expect(workflow).toContain("win_url: ${{ steps.outputs.outputs.win_x64_installer_url }}");
-  expect(workflow).toContain("linux_url: ${{ steps.outputs.outputs.linux_x64_appImage_url }}");
 }
 
 async function startStablePrereleaseMetadataServer(objects: Record<string, unknown>): Promise<{

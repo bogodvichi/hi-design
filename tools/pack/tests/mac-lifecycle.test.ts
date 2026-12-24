@@ -62,7 +62,6 @@ const { startPackedMacApp, stopPackedMacApp } = await import("@/mac/lifecycle.js
 
 function makeConfig(root: string, overrides: Partial<ToolPackConfig> = {}): ToolPackConfig {
   return {
-    containerized: false,
     electronBuilderCliPath: "/x/electron-builder/cli.js",
     electronDistPath: "/x/electron/dist",
     electronVersion: "41.3.0",

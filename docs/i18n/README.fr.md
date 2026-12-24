@@ -282,7 +282,6 @@ Le moyen le plus rapide d'utiliser HiDesign. Pas de Node, pas de pnpm, pas de cl
 
 - **macOS** (Apple Silicon · Intel x64) → [**open-design.ai**](https://open-design.ai/) ou [GitHub Releases](https://github.com/nexu-io/open-design/releases)
 - **Windows** (x64) → [**open-design.ai**](https://open-design.ai/) ou [GitHub Releases](https://github.com/nexu-io/open-design/releases)
-- **Linux** (AppImage, voie optionnelle) → [GitHub Releases](https://github.com/nexu-io/open-design/releases)
 
 Après l'installation : l'application détecte automatiquement chaque CLI d'agent de code présent dans votre `PATH`, charge plus de 100 skills fonctionnels, le catalogue séparé de modèles de rendu et 151 packages de systèmes de design, et vous permet de saisir un brief dans la vue d'entrée.
 
@@ -570,7 +569,7 @@ Architecture complète → [`docs/architecture.md`](../../docs/architecture.md).
 - [x] API de lint d'artefacts + portail d'auto-critique en 5 dimensions avant émission
 - [x] **0.8.0** — infrastructure de marketplace de plugins (261 plugins officiels, spec de manifeste, scripts d'installation par agent)
 - [x] **0.9.0** — HiDesign Cloud (Model Router officiel intégré à l'application : zéro configuration, connexion en un clic)
-- [x] Builds Electron packagés — macOS (Apple Silicon + Intel) + Windows (x64) + AppImage Linux (voie optionnelle)
+- [x] Builds Electron packagés — macOS (Apple Silicon + Intel) + Windows (x64)
 - [ ] Éditions chirurgicales en mode commentaire — partiellement livré ; patching ciblé fiable en cours
 - [ ] UX du panneau de réglages émis par l'IA — pas encore implémenté
 - [ ] `npx od init` pour échafauder un projet avec un `DESIGN.md`

@@ -77,7 +77,6 @@ body:
         - macOS (Apple Silicon)
         - macOS (Intel)
         - Windows
-        - Linux
         - Other
     validations:
       required: true

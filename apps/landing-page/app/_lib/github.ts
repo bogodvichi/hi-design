@@ -120,7 +120,6 @@ export interface ReleaseMatrix {
   macX64Zip: ReleaseAsset | null;
   winSetup: ReleaseAsset | null;
   winPortable: ReleaseAsset | null;
-  linux: ReleaseAsset | null;
 }
 
 export interface LatestRelease {
@@ -152,7 +151,6 @@ const EMPTY_MATRIX: ReleaseMatrix = {
   macX64Zip: null,
   winSetup: null,
   winPortable: null,
-  linux: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -197,9 +195,6 @@ export function buildMatrixFromStableMetadata(metadata: unknown): ReleaseMatrix 
     macX64Zip: stablePlatformArtifact(metadata, 'macIntel', 'zip'),
     winSetup: stablePlatformArtifact(metadata, 'win', 'installer'),
     winPortable: stablePlatformArtifact(metadata, 'win', 'portableZip'),
-    linux:
-      stablePlatformArtifact(metadata, 'linux', 'appImage') ??
-      stablePlatformArtifact(metadata, 'linux', 'appimage'),
   };
 }
 
@@ -295,7 +290,6 @@ function mergeMatrices(preferred: ReleaseMatrix, fallback: ReleaseMatrix): Relea
     macX64Zip: preferred.macX64Zip ?? fallback.macX64Zip,
     winSetup: preferred.winSetup ?? fallback.winSetup,
     winPortable: preferred.winPortable ?? fallback.winPortable,
-    linux: preferred.linux ?? fallback.linux,
   };
 }
 
@@ -332,7 +326,6 @@ function buildMatrix(rawAssets: RawAsset[]): ReleaseMatrix {
     macX64Zip: pick((n) => n.endsWith('mac-x64.zip')),
     winSetup: pick((n) => /win.*setup\.exe$/.test(n)),
     winPortable: pick((n) => /win.*portable\.zip$/.test(n)),
-    linux: pick((n) => /\.appimage$/i.test(n)),
   };
 }
 

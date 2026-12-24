@@ -95,10 +95,6 @@ export function isPackagedRuntime({
       return normalizedExecPath.includes('/contents/resources/');
     case 'win32':
       return normalizedExecPath.includes('/resources/') || normalizedExecPath.includes('/app.asar');
-    case 'linux':
-      return normalizedExecPath.includes('/usr/share/')
-        || normalizedExecPath.includes('/opt/')
-        || normalizedExecPath.includes('/resources/');
     default:
       return normalizedExecPath.includes('/resources/') || normalizedExecPath.includes('/app.asar');
   }

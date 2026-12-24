@@ -6719,7 +6719,7 @@ function MediaProvidersSection({
 //
 // Important: every snippet uses absolute paths to the daemon's current
 // Node-compatible runtime and built cli.js, fetched at runtime. macOS
-// and Linux ship a system /usr/bin/od (octal-dump) that shadows any
+// ships a system /usr/bin/od (octal-dump) that shadows any
 // `od` we might add to PATH, and most HiDesign users run from
 // source where `od` is not installed globally. The installer panel
 // must NOT reference bare `od`.
@@ -6738,7 +6738,7 @@ interface McpInstallInfo {
   args: string[];
   env?: Record<string, string>;
   daemonUrl: string;
-  platform: 'darwin' | 'linux' | 'win32' | string;
+  platform: 'darwin' | 'win32' | string;
   cliExists: boolean;
   nodeExists: boolean;
   buildHint: string | null;
@@ -6772,7 +6772,7 @@ interface McpClient {
 
 // Path hint per OS. Localizes the "where to paste" copy so a
 // Windows user does not see ~/.cursor/mcp.json (which their shell
-// will not expand) or a Linux user does not see %APPDATA% paths.
+// will not expand) or a Mac user does not see %APPDATA% paths.
 function homeConfigPath(
   platform: McpInstallInfo['platform'],
   posix: string,
@@ -6790,7 +6790,7 @@ function settingsShortcut(platform: McpInstallInfo['platform']): string {
 }
 
 // btoa() requires every input character be representable in Latin-1
-// (codepoints 0-255). A Mac/Linux home directory like
+// (codepoints 0-255). A Mac home directory like
 // "/Users/Émile/.fnm/.../node" trips that and throws
 // InvalidCharacterError. UTF-8-encode the string into bytes first,
 // then map each byte back to a Latin-1 char before base64'ing.
@@ -7080,7 +7080,7 @@ function IntegrationsSection() {
 
   // Pull the absolute paths to node + cli.js from the running daemon
   // so snippets work even when `od` isn't on PATH (the realistic
-  // case for source clones, plus macOS/Linux ship a /usr/bin/od that
+  // case for source clones, plus macOS ships a /usr/bin/od that
   // shadows any global install). Fetched on mount; if the daemon is
   // unreachable we surface a clear error instead of a half-built
   // snippet that would silently fail when pasted.

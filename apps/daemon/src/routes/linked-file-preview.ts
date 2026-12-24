@@ -155,13 +155,8 @@ export function registerLinkedFilePreviewRoutes(app: Express, ctx: LinkedFilePre
           const child = openBrowser(browserUrl);
           if (!child) throw new Error('Browser launcher unavailable');
           const timeout = { signal: AbortSignal.timeout(5_000) };
-          if (process.platform === 'linux') {
-            // xdg-open may stay attached to the browser until it closes.
-            await once(child, 'spawn', timeout);
-          } else {
-            const [code] = await once(child, 'exit', timeout);
-            if (code !== 0) throw new Error('Browser launcher failed');
-          }
+          const [code] = await once(child, 'exit', timeout);
+          if (code !== 0) throw new Error('Browser launcher failed');
           return res.status(204).end();
         } catch {
           close?.();

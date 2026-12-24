@@ -328,7 +328,6 @@ import { uninstallById } from './library-install.js';
 import {
   buildWindowsFolderDialogCommand,
   parseFolderDialogStdout,
-  parseLinuxFolderDialogResult,
 } from './native-folder-dialog.js';
 import {
   AssetCacheError,
@@ -2487,7 +2486,7 @@ function parseProjectPreviewAssetPath(pathname) {
 }
 
 function openNativeFolderDialog() {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const platform = process.platform;
     if (platform === 'darwin') {
       // `choose folder` is handled specially by the system: it presents a fully
@@ -2504,19 +2503,6 @@ function openNativeFolderDialog() {
           if (err) return resolve(null);
           const p = stdout.trim().replace(/\/$/, '');
           resolve(p || null);
-        },
-      );
-    } else if (platform === 'linux') {
-      execFile(
-        'zenity',
-        ['--file-selection', '--directory', '--title=Select a code folder to link'],
-        { timeout: 120_000 },
-        (err, stdout, stderr) => {
-          try {
-            resolve(parseLinuxFolderDialogResult(err, stdout, stderr));
-          } catch (folderDialogError) {
-            reject(folderDialogError);
-          }
         },
       );
     } else if (platform === 'win32') {

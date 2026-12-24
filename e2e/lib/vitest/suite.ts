@@ -181,7 +181,7 @@ async function reserveFreePort(): Promise<number> {
   return address.port;
 }
 
-export type PackagedSmokePlatform = 'linux' | 'mac' | 'win';
+export type PackagedSmokePlatform = 'mac' | 'win';
 
 export function resolvePackagedSmokeNamespace(
   platform: PackagedSmokePlatform,
@@ -193,8 +193,6 @@ export function resolvePackagedSmokeNamespace(
   const channel = env.OD_PACKAGED_E2E_RELEASE_CHANNEL;
   if (channel === 'prerelease' || channel === 'preview') {
     switch (platform) {
-      case 'linux':
-        return `release-${channel}-linux`;
       case 'mac':
         return `release-${channel}`;
       case 'win':
@@ -202,8 +200,6 @@ export function resolvePackagedSmokeNamespace(
     }
   }
   switch (platform) {
-    case 'linux':
-      return 'ci-pr-linux';
     case 'mac':
       return 'release-beta';
     case 'win':

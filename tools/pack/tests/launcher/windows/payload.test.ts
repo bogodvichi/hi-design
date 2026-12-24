@@ -25,7 +25,6 @@ function makeWinConfig(root: string, namespace: string, appVersion: string): Too
   const releaseIdentity = channel == null ? null : releaseInstallIdentity(channel);
   return {
     appVersion,
-    containerized: false,
     electronBuilderCliPath: "/x/electron-builder/cli.js",
     electronDistPath: "/x/electron/dist",
     electronVersion: "41.3.0",

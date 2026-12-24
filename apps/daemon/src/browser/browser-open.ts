@@ -82,7 +82,7 @@ export function createBrowserOpenInvocation(
   }
 
   return {
-    command: platform === 'darwin' ? 'open' : 'xdg-open',
+    command: 'open',
     args: [url],
     options: { detached: true, stdio: 'ignore' },
   };
@@ -90,6 +90,7 @@ export function createBrowserOpenInvocation(
 
 export function openBrowser(url: string, deps: OpenBrowserDeps = {}): ChildProcess | null {
   const platform = deps.platform ?? process.platform;
+  if (platform !== 'win32' && platform !== 'darwin') return null;
   const spawn = deps.spawn ?? nodeSpawn;
   const warn = deps.warn ?? ((message: string) => console.warn(message));
   const invocation = createBrowserOpenInvocation(platform, url, deps.env);

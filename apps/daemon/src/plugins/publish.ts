@@ -20,7 +20,7 @@
 //
 // The function is pure: it accepts the plugin's metadata and returns
 // the catalog target description. The CLI is the side-effect-bearing
-// caller (prints the URL or auto-opens via `open`/`xdg-open`).
+// caller (prints the URL or opens it in the browser).
 
 export type PublishCatalog =
   | 'anthropics-skills'

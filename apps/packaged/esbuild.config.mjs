@@ -1,21 +1,11 @@
 import { build } from "esbuild";
 
-const sharedOptions = {
+await build({
   bundle: true,
   format: "esm",
   packages: "external",
   platform: "node",
   target: "node24",
-};
-
-await build({
-  ...sharedOptions,
   entryPoints: ["./src/index.ts"],
   outfile: "./dist/index.mjs",
-});
-
-await build({
-  ...sharedOptions,
-  entryPoints: ["./src/headless.ts"],
-  outfile: "./dist/headless.mjs",
 });

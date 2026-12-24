@@ -111,19 +111,9 @@ describe('resolveDaemonStatusTimeoutMs', () => {
     // Packaged 0.18.1 macOS launches can exceed the 35s baseline on slower
     // Apple Silicon cold boots, after which the parent tears the sidecars down
     // and the desktop falls back to a stale web URL. The wider budget matches
-    // the win32/linux "slow, not dead" safety net.
+    // the win32 "slow, not dead" safety net.
     // https://github.com/nexu-io/open-design/issues/6637
     expect(resolveDaemonStatusTimeoutMs({}, 'darwin')).toBe(90_000);
-  });
-
-  it('widens the baseline to 90 seconds on linux for AppImage FUSE cold starts', () => {
-    // Every AppImage launch mounts a fresh FUSE squashfs with a cold VFS page
-    // cache, so the daemon demand-pages its bundled node binary through FUSE on
-    // EVERY launch and can blow past the 35s baseline. The prewarm pass cuts the
-    // usual case to a few seconds; the wider budget is the safety net for slow
-    // devices, mirroring the win32 rationale.
-    // https://github.com/nexu-io/open-design/issues/5835
-    expect(resolveDaemonStatusTimeoutMs({}, 'linux')).toBe(90_000);
   });
 
   it('widens the baseline to 90 seconds on win32 for AV-scan-slow first launches', () => {
@@ -144,7 +134,7 @@ describe('resolveDaemonStatusTimeoutMs', () => {
     // minutes was historically observed to time out on real installs.
     const value = resolveDaemonStatusTimeoutMs({
       OD_LEGACY_DATA_DIR: '/path/to/old/.od',
-    }, 'linux');
+    }, 'darwin');
     expect(value).toBeGreaterThanOrEqual(10 * 60 * 1000);
     expect(value).toBe(30 * 60 * 1000);
     // The migration override beats the widened win32 baseline too.
@@ -157,10 +147,9 @@ describe('resolveDaemonStatusTimeoutMs', () => {
     const original = process.env.OD_LEGACY_DATA_DIR;
     try {
       delete process.env.OD_LEGACY_DATA_DIR;
-      expect(resolveDaemonStatusTimeoutMs(undefined, 'linux')).toBe(90_000);
       expect(resolveDaemonStatusTimeoutMs(undefined, 'darwin')).toBe(90_000);
       process.env.OD_LEGACY_DATA_DIR = '/some/legacy/path';
-      expect(resolveDaemonStatusTimeoutMs(undefined, 'linux')).toBe(30 * 60 * 1000);
+      expect(resolveDaemonStatusTimeoutMs(undefined, 'darwin')).toBe(30 * 60 * 1000);
     } finally {
       if (original == null) delete process.env.OD_LEGACY_DATA_DIR;
       else process.env.OD_LEGACY_DATA_DIR = original;
@@ -767,11 +756,6 @@ describe('resolvePackagedSidecarRuntime', () => {
       .resolves.toEqual({ command: '/app/electron', usesElectronAsNode: true });
   });
 
-  it('uses the bundled Node for the Linux daemon built against the Node ABI', async () => {
-    await expect(resolvePackagedSidecarRuntime({ ...commands, app: APP_KEYS.DAEMON }, 'linux'))
-      .resolves.toEqual({ command: '/app/bin/node', usesElectronAsNode: false });
-  });
-
   it('keeps the web sidecar on the bundled Node', async () => {
     await expect(resolvePackagedSidecarRuntime({ ...commands, app: APP_KEYS.WEB }, 'darwin'))
       .resolves.toEqual({ command: '/app/bin/node', usesElectronAsNode: false });
@@ -821,9 +805,9 @@ describe('resolvePackagedElectronNodeCommand', () => {
   });
 
   it('keeps the main executable on non-macOS platforms', async () => {
-    const execPath = '/opt/Hi Design Team/open-design';
+    const execPath = 'C:/Hi Design Team/Hi Design Team.exe';
 
-    await expect(resolvePackagedElectronNodeCommand(execPath, 'linux')).resolves.toBe(execPath);
+    await expect(resolvePackagedElectronNodeCommand(execPath, 'win32')).resolves.toBe(execPath);
   });
 });
 

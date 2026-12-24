@@ -26,21 +26,6 @@ import {
   uninstallPackedWinApp,
   validateWinLauncherPayloadArchive,
 } from "./win/index.js";
-import {
-  cleanupPackedLinuxNamespace,
-  installPackedLinuxApp,
-  installPackedLinuxHeadless,
-  inspectPackedLinuxApp,
-  packLinux,
-  readPackedLinuxLogs,
-  resolveLinuxLifecycleMode,
-  startPackedLinuxApp,
-  startPackedLinuxHeadless,
-  stopPackedLinuxApp,
-  stopPackedLinuxHeadless,
-  uninstallPackedLinuxApp,
-  uninstallPackedLinuxHeadless,
-} from "./linux.js";
 
 type CliOptions = ToolPackCliOptions;
 
@@ -80,7 +65,6 @@ function addSharedOptions(command: CacCommand) {
 // config.ts. Keep these in sync: the resolver throws on any value not listed
 // here for the given platform.
 const TO_HELP_BY_PLATFORM: Record<ToolPackPlatform, string> = {
-  linux: "build target: all|appimage|dir (default: all)",
   mac: "build target: all|app|dmg|zip (default: all)",
   win: "build target: all|dir|nsis|zip (default: nsis). `zip` produces a portable zip from the unpacked build; `all` produces dir+nsis+zip.",
 };
@@ -213,53 +197,6 @@ addWinLifecycleOptions(
       throw new Error(`unsupported win action: ${action}`);
   }
 });
-
-addBuildOptions(addSharedOptions(cli.command("linux <action>", "Linux packaging commands: build|install|start|stop|logs|uninstall|cleanup|inspect")), "linux")
-  .option("--containerized", "build inside electronuserland/builder Docker for wider glibc compatibility")
-  .option("--headless", "install/start/stop/uninstall/cleanup the headless entry; inspect returns status only")
-  .action(async (action: string, options: CliOptions) => {
-    const config = resolveToolPackConfig("linux", options);
-    switch (action) {
-      case "build":
-        printJson(await packLinux(config));
-        return;
-      case "install": {
-        const mode = resolveLinuxLifecycleMode(options, "install");
-        printJson(await (mode === "headless" ? installPackedLinuxHeadless(config) : installPackedLinuxApp(config)));
-        return;
-      }
-      case "start": {
-        const mode = resolveLinuxLifecycleMode(options, "start");
-        printJson(await (mode === "headless" ? startPackedLinuxHeadless(config) : startPackedLinuxApp(config)));
-        return;
-      }
-      case "stop": {
-        const mode = resolveLinuxLifecycleMode(options, "stop");
-        printJson(await (mode === "headless" ? stopPackedLinuxHeadless(config) : stopPackedLinuxApp(config)));
-        return;
-      }
-      case "logs":
-        printLogs(await readPackedLinuxLogs(config), options);
-        return;
-      case "inspect":
-        printJson(await inspectPackedLinuxApp(config, {
-          expr: options.expr,
-          headless: options.headless === true,
-          path: options.path,
-        }));
-        return;
-      case "uninstall": {
-        const mode = resolveLinuxLifecycleMode(options, "uninstall");
-        printJson(await (mode === "headless" ? uninstallPackedLinuxHeadless(config) : uninstallPackedLinuxApp(config)));
-        return;
-      }
-      case "cleanup":
-        printJson(await cleanupPackedLinuxNamespace(config, options));
-        return;
-      default:
-        throw new Error(`unsupported linux action: ${action}`);
-    }
-  });
 
 cli.help();
 cli.parse();

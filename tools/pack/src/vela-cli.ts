@@ -34,7 +34,7 @@ const WORKSPACE_BILLING_SNAPSHOT_HELP_MARKERS = [
   "--format",
 ] as const;
 
-type VelaCliPlatform = "linux" | "mac" | "win";
+type VelaCliPlatform = "mac" | "win";
 type VelaCliCommandResult = {
   stderr: string;
   stdout: string;

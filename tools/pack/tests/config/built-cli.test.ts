@@ -12,14 +12,19 @@ describe("built tools-pack CLI", () => {
   it("resolves workspace configuration from the bundled entry", async () => {
     await execFileAsync(process.execPath, ["esbuild.config.mjs"], { cwd: toolPackRoot });
 
+    const { stdout } = await execFileAsync(process.execPath, ["dist/index.mjs", "--help"], { cwd: toolPackRoot });
+    expect(stdout).toContain("mac <action>");
+    expect(stdout).toContain("win <action>");
+    expect(stdout).not.toContain("linux <action>");
+
     const invocation = execFileAsync(
       process.execPath,
-      ["dist/index.mjs", "linux", "unsupported-built-smoke"],
+      ["dist/index.mjs", "mac", "unsupported-built-smoke"],
       { cwd: toolPackRoot },
     );
 
     await expect(invocation).rejects.toMatchObject({
-      stderr: expect.stringContaining("unsupported linux action: unsupported-built-smoke"),
+      stderr: expect.stringContaining("unsupported mac action: unsupported-built-smoke"),
     });
   });
 });

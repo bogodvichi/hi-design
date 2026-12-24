@@ -68,7 +68,7 @@ function resolvePackagedDataRoot(
           "",
           `Configured value: ${odDataDir}`,
           "",
-          "Set OD_DATA_DIR to an absolute path (for example, C:\\\\Users\\\\You\\\\HiDesign on Windows or /Users/you/HiDesign on macOS/Linux) and relaunch Hi Design.",
+          "Set OD_DATA_DIR to an absolute path (for example, C:\\\\Users\\\\You\\\\HiDesign on Windows or /Users/you/HiDesign on macOS) and relaunch Hi Design.",
         ].join("\n"),
         { title: "Hi Design cannot start with this OD_DATA_DIR" },
       );

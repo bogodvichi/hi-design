@@ -100,8 +100,6 @@ describe("official Node runtime lock", () => {
     expect(Object.keys(lock.targets).sort()).toEqual([
       "darwin-arm64",
       "darwin-x64",
-      "linux-arm64",
-      "linux-x64",
       "win32-x64",
     ]);
     for (const [target, entry] of Object.entries(lock.targets)) {
@@ -114,8 +112,9 @@ describe("official Node runtime lock", () => {
     expect(resolveNodeRuntimeTarget({ platform: "win32", arch: "arm64" })).toBe("win32-x64");
     expect(resolveNodeRuntimeTarget({ platform: "darwin", arch: "arm64" })).toBe("darwin-arm64");
     expect(resolveNodeRuntimeTarget({ platform: "darwin", arch: "x64" })).toBe("darwin-x64");
-    expect(resolveNodeRuntimeTarget({ platform: "linux", arch: "arm64" })).toBe("linux-arm64");
-    expect(resolveNodeRuntimeTarget({ platform: "linux", arch: "x64" })).toBe("linux-x64");
+    for (const arch of ["arm64", "x64"] as const) {
+      expect(() => resolveNodeRuntimeTarget({ platform: "linux", arch })).toThrow("no official Node runtime target");
+    }
     expect(() => resolveNodeRuntimeTarget({ platform: "freebsd", arch: "x64" })).toThrow(
       "no official Node runtime target for freebsd-x64",
     );
@@ -151,25 +150,25 @@ describe("resolveNodeRuntime", () => {
     const env: NodeJS.ProcessEnv = {
       [NODE_RUNTIME_DIST_BASE_ENV]: "https://mirror.invalid/node/",
     };
-    const mirrored = await resolveNodeRuntime({ env, platform: "linux", arch: "arm64" });
+    const mirrored = await resolveNodeRuntime({ env, platform: "darwin", arch: "arm64" });
     expect(mirrored.source.kind === "download" && mirrored.source.url).toBe(
-      "https://mirror.invalid/node/v24.22.3/node-v24.22.3-linux-arm64.tar.gz",
+      "https://mirror.invalid/node/v24.22.3/node-v24.22.3-darwin-arm64.tar.gz",
     );
 
-    env[NODE_RUNTIME_ARCHIVE_ENV] = join(tmpdir(), "offline", "node-v24.22.3-linux-arm64.tar.gz");
-    const offline = await resolveNodeRuntime({ env, platform: "linux", arch: "arm64" });
+    env[NODE_RUNTIME_ARCHIVE_ENV] = join(tmpdir(), "offline", "node-v24.22.3-darwin-arm64.tar.gz");
+    const offline = await resolveNodeRuntime({ env, platform: "darwin", arch: "arm64" });
     expect(offline.source.kind === "download" && offline.source.archivePath).toBe(
-      join(tmpdir(), "offline", "node-v24.22.3-linux-arm64.tar.gz"),
+      join(tmpdir(), "offline", "node-v24.22.3-darwin-arm64.tar.gz"),
     );
 
     env[NODE_RUNTIME_DIR_ENV] = localDir;
-    const local = await resolveNodeRuntime({ env, platform: "linux", arch: "arm64" });
+    const local = await resolveNodeRuntime({ env, platform: "darwin", arch: "arm64" });
     expect(local).toEqual({
-      target: "linux-arm64",
+      target: "darwin-arm64",
       version: null,
       source: { kind: "directory", binaryPath: join(localDir, "node") },
     });
-    expect(await nodeRuntimeCacheIdentity(local)).toMatchObject({ kind: "directory", target: "linux-arm64" });
+    expect(await nodeRuntimeCacheIdentity(local)).toMatchObject({ kind: "directory", target: "darwin-arm64" });
   });
 });
 
