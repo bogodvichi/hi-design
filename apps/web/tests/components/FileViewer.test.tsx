@@ -10207,7 +10207,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
-  it('auto-fits wide desktop HTML previews until the user manually zooms', async () => {
+  it('resumes auto-fit at the current width after resetting manual desktop zoom', async () => {
     let viewerBodyWidth = 900;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function getBoundingClientRectMock(this: HTMLElement) {
@@ -10275,12 +10275,21 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(zoomControl('50%'));
     changeZoom(75);
 
-    viewerBodyWidth = 1000;
+    viewerBodyWidth = 576;
     window.dispatchEvent(new Event('resize'));
 
     await waitFor(() => {
       expect(zoomControl('75%')).toBeTruthy();
     });
+
+    changeZoom(100);
+    expect(zoomControl().value).toBe('100%');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom', hidden: true }));
+    await waitFor(() => expect(zoomControl().value).toBe('40%'));
+
+    viewerBodyWidth = 504;
+    window.dispatchEvent(new Event('resize'));
+    await waitFor(() => expect(zoomControl().value).toBe('35%'));
   });
 
   it('updates auto-fit when the overflow witness changes at the same measured width', async () => {

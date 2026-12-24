@@ -17419,9 +17419,15 @@ async function openReviewListModal() {
                     {previewViewport === preset.id ? <Icon name="check" size={14} /> : null}</button>)}
                 </> },
               ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
-                value={previewZoomPercent} label={previewZoomText} onChange={value => {
+                value={previewZoomPercent} label={previewZoomText}
+                onChange={value => {
                   setPreviewZoomCached(fileViewportKey, value, 'manual'); setZoomMode('manual'); setZoom(value);
-                }} /> }] : []),
+                }}
+                onReset={zoomMode === 'manual' ? () => {
+                  htmlPreviewZoomState.delete(fileViewportKey);
+                  setZoomMode('auto');
+                  setZoom(100);
+                } : undefined} /> }] : []),
             ] : [],
             [
               ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={16} />, submenu: <>

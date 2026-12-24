@@ -3,7 +3,12 @@ import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
 import styles from './FileViewerToolbar.module.css';
 
-export function FileViewerZoomControls({ value, label, onChange }: { value: number; label: string; onChange: (value: number) => void }) {
+export function FileViewerZoomControls({ value, label, onChange, onReset }: {
+  value: number;
+  label: string;
+  onChange: (value: number) => void;
+  onReset: (() => void) | undefined;
+}) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const commit = (next: number) => { if (Number.isFinite(next)) onChange(Math.max(25, Math.min(200, next))); };
@@ -21,7 +26,7 @@ export function FileViewerZoomControls({ value, label, onChange }: { value: numb
           onClick={() => commit(value + 25)}><RemixIcon name="add-line" size={14} /></button>
       </div>
       <button type="button" className={styles.zoomReset} aria-label={t('fileViewer.resetZoom')}
-        disabled={Math.abs(value - 100) < .001} onClick={() => commit(100)}><RemixIcon name="refresh-line" size={14} /></button>
+        disabled={!onReset} onClick={onReset}><RemixIcon name="refresh-line" size={14} /></button>
     </div>
   </div>;
 }
