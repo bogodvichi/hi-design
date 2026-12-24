@@ -31,11 +31,9 @@ export type DaemonCliStartupParseResult =
 export const DEFAULT_DAEMON_BIND_HOST = '127.0.0.1';
 
 /**
- * The packaged daemon's native modules are rebuilt for Electron's Node ABI and
- * the desktop app (or tools-pack) owns the daemon process. An `od` launched by
- * an agent runs on the bundled official Node (`OD_NODE_BIN`), so it must never
- * host the daemon in-process: it would die on the first native require.
- * `OD_INSTALLATION_DIR` is only injected into the packaged daemon's child env.
+ * A packaged `od` inherits OD_INSTALLATION_DIR from the managed daemon.
+ * It runs on the bundled Node and must leave daemon startup to the launcher,
+ * which selects the runtime matching the package's native modules.
  */
 export function isPackagedCliWithoutElectronRuntime(
   env: NodeJS.ProcessEnv = process.env,
@@ -136,7 +134,7 @@ export async function closeHttpServer(
 }
 
 export async function startDaemonRuntime(options: DaemonRuntimeOptions = {}): Promise<StartedDaemonRuntime> {
-  if (isPackagedCliWithoutElectronRuntime()) {
+  if (options.runtime == null && isPackagedCliWithoutElectronRuntime()) {
     console.error(PACKAGED_CLI_DAEMON_HOST_MESSAGE);
     process.exit(2);
   }
