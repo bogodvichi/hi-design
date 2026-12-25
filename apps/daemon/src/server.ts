@@ -142,6 +142,7 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
+  gitPlatformDataRoots,
   developerToolsGitContext,
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
@@ -1366,6 +1367,7 @@ const RUNTIME_DATA_DIR_CANONICAL = (() => {
     return RUNTIME_DATA_DIR;
   }
 })();
+const GIT_PLATFORM_OUTPUT_ROOTS = gitPlatformDataRoots(RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
 // One-shot legacy data migration. When OD_LEGACY_DATA_DIR is set and the
 // new data root is fresh (no app.sqlite), copy the 0.3.x .od/ payload
 // across before SQLite opens. Synchronous on purpose: openDatabase below
@@ -12628,7 +12630,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       })();
       return managedProjectGitNormalization;
     };
-    const internalOutputRoots = [cwd, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean)
+    const advertisedProjectGitRuntimeRoot = projectRecord && hasGitWorktreeMetadata(projectRecord.metadata)
+      ? developerToolsGitContext({
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+          projectId: projectRecord.id,
+          metadata: projectRecord.metadata,
+        })?.runtimeRoot ?? null
+      : null;
+    const internalOutputRoots = [
+      cwd,
+      managedProjectGitRoot,
+      projectGitRuntimeRoot,
+      advertisedProjectGitRuntimeRoot,
+      ...GIT_PLATFORM_OUTPUT_ROOTS,
+    ].filter(Boolean)
       .flatMap(root => [root, ...(validateLinkedDirs([root]).dirs ?? [])]);
     const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
       root === location || isInsideDirectory(root, location),
@@ -12640,7 +12656,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     };
     const approvedWritableDirs = directoryAction.writableDirs;
     for (const dir of approvedWritableDirs) {
-      const target = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      const target = resolveWritableLinkedDir(
+        dir,
+        RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+        internalOutputRoots,
+      );
       if ('error' in target || target.canonical !== dir) {
         return failRun('INVALID_LINKED_DIR', 'The approved directory is no longer available.');
       }
@@ -12683,7 +12703,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const effectiveWritableDirs = [...new Set(approvedWritableDirs)];
     if (!requiresDirectoryWriteApproval()) {
       for (const dir of linkedDirs) {
-        const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        const resolved = resolveWritableLinkedDir(
+          dir,
+          RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
+        );
         if (!('error' in resolved) && resolved.canonical === dir) effectiveWritableDirs.push(dir);
       }
       for (const { root } of outputTargets) {
@@ -12692,6 +12716,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         const existingTarget = resolveWritableLinkedDir(
           existing,
           RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
         );
         if ('error' in existingTarget) {
           return failRun('INVALID_LINKED_DIR', `The output directory is not available: ${existingTarget.error}`);
@@ -12707,7 +12732,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             `The output directory could not be created: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        const resolved = resolveWritableLinkedDir(root, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        const resolved = resolveWritableLinkedDir(
+          root,
+          RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
+        );
         if ('error' in resolved || resolved.canonical !== root) {
           return failRun('INVALID_LINKED_DIR', 'The output directory is no longer available.');
         }
@@ -12726,7 +12755,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const askForDirectoryWrite = (target: string) => {
       if (!requiresDirectoryWriteApproval()) return false;
       const dir = existingWriteDirectory(target);
-      const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      const resolved = resolveWritableLinkedDir(
+        dir,
+        RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+        internalOutputRoots,
+      );
       if ('error' in resolved || !requiresDirectoryApproval(resolved.canonical)) return false;
       const { request, created } = createLinkedDirAccessRequest({
         projectId: run.projectId, conversationId: run.conversationId, assistantMessageId: run.assistantMessageId,

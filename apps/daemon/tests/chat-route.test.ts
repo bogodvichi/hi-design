@@ -867,6 +867,40 @@ process.stdin.on('end', () => {
     });
   });
 
+  it('treats the advertised preview runtime as an internal output target', async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const runner = gitContextRunnerPath(process.env.OD_DATA_DIR!, repositoryUrl, 'main', projectId);
+    const currentPrompt = `启动预览服务，预览辅助文件写入 "${runner}"。`;
+
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'preview-runtime-ok' } }));
+  console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 1, output: 1 } } }));
+  process.exit(0);
+});
+`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode',
+          projectId,
+          message: currentPrompt,
+          currentPrompt,
+          developmentAction: 'preview',
+        }),
+      });
+      const events = await response.text();
+      expect(events).toContain('preview-runtime-ok');
+      expect(events).not.toContain('INVALID_LINKED_DIR');
+      expect(events).toContain('Preview startup did not complete.');
+      expect(existsSync(join(runner, 'README.md'))).toBe(true);
+    });
+  }, 60_000);
+
   it('does not advertise a git runtime runner for repository reading', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for pending worktree runner permission tests');

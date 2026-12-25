@@ -6,6 +6,7 @@ import { toHttpsGitRemoteUrl } from './services/git-remote-url.js';
 
 export const GIT_OBJECT_CACHE_DIR_NAME = 'git-object-cache';
 export const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
+export const GIT_RUNNER_WRITEBACK_DIR_NAME = 'git-runner-writeback';
 export const GIT_CONTEXT_RUNNERS_DIR_NAME = 'runners';
 
 // 80 bits of SHA-256 in 16 lowercase base32 characters. The alphabet is safe
@@ -67,6 +68,18 @@ export function gitContextRunnersDir(dataDir: string, repositoryUrl: string, bra
     GIT_CONTEXT_RUNNERS_DIR_NAME,
     branchCacheKey(branch),
   );
+}
+
+/**
+ * Git platform roots that are daemon-owned, but receive task runtime writes
+ * through managed runner and writeback flows.
+ */
+export function gitPlatformDataRoots(dataDir: string): string[] {
+  return [
+    GIT_CONTEXT_CACHE_DIR_NAME,
+    GIT_OBJECT_CACHE_DIR_NAME,
+    GIT_RUNNER_WRITEBACK_DIR_NAME,
+  ].map(dirName => path.join(dataDir, dirName));
 }
 
 function assertRunnerProjectId(projectId: string): void {
