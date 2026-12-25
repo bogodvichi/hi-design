@@ -142,7 +142,6 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
-  gitPlatformDataRoots,
   developerToolsGitContext,
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
@@ -153,6 +152,7 @@ import {
   removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
+import { gitPlatformDataRoots } from './git-cache-paths.js';
 import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
