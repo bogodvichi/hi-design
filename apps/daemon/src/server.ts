@@ -11903,7 +11903,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       detectSkillPluginCandidateOnRunSuccess(...args);
     };
 
-  const startChatRun = async (chatBody, run) => {
+  const startChatRun = async (chatBody, run, { unattended = false } = {}) => {
     // A source-sync run is the daemon's own maintenance turn: it edits the
     // linked branch's source and rebuilds, and must leave no chat-shaped
     // trace in the user's task. The scope comes from the run object the
@@ -12969,9 +12969,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
-      runSessionMode === 'design' && !strategyTaskAtStart && !titleGeneration && !chatBody.developmentAction
+      // The web client requests a title alongside the first design turn.
+      runSessionMode === 'design' && !strategyTaskAtStart && titleGeneration !== true && !chatBody.developmentAction
         && !skillId && !skillIds?.length && !run.appliedPluginSnapshotId
-        ? renderPageDeliveryHint(projectRecord?.metadata, message, currentPrompt) : '',
+        ? renderPageDeliveryHint(projectRecord?.metadata, message, currentPrompt, { unattended }) : '',
       writableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
       developmentContract,
     ].filter(Boolean).join('\n\n');
@@ -14572,7 +14573,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       };
     };
     const spawnRetryAttempt = (retryChatBody = chatBody) => {
-      void startChatRun(retryChatBody, run).catch((err) => {
+      void startChatRun(retryChatBody, run, { unattended }).catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
         design.runs.emit(
           run,
@@ -19414,7 +19415,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           `You are running an unattended scheduled routine named "${routine.name}".`,
           'Do not ask follow-up questions, do not emit <question-form>, and do not wait for user input. Pick reasonable defaults and finish the task.',
         ].join('\n'),
-      }, run));
+      }, run, { unattended: true }));
     };
 
     // Tear-down for the case where the durable routine_run row was never

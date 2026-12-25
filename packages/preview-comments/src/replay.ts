@@ -353,7 +353,32 @@ export const REPLAY_OBSERVER = String.raw`
     var point = projectCommentElementPoint(displayBox(el), plan.offset);
     if (point && Math.abs(point.x - saved.x) <= 1 && Math.abs(point.y - saved.y) <= 1) return el;
   }
+  // Old header comments have no column key. Recheck the complete saved tier
+  // and the original target within the column actually rendered on this side.
+  function legacyHeaderTarget(position){
+    var reference = position?.reference, saved = reference?.unresolved;
+    if (position?.anchorId || saved?.reason !== 'targetInsufficient'
+      || !reference.fingerprint?.selector.includes(' > thead:')) return;
+    var target = resolveCommentFingerprint(reference.fingerprint);
+    var cell = target?.closest('thead th'), row = cell?.closest('tr');
+    if (row && !hui.tableHost(row)) return;
+    if (saved.sourceRevision !== artifactSourceRevision || position.replay.sourceRevision !== artifactSourceRevision
+      || !saved.owner || saved.candidate) return null;
+    var tier = reference.ancestorChain.find(item => item.identity.tag === 'tr');
+    if (!row || !tier || !matchesFingerprint(row, tier.identity)
+      || artifactRowCells(row).filter(text => text === commentTargetText(cell)).length !== 1
+      || owningDisplayPopup(row) || !displayViewMatches(reference.view)
+      || !commentElementRendered(target) || !matchesDisplayNode(target, position.replay.target)
+      || displayNode(target).path !== position.replay.target.path) return null;
+    var binding = readOwner(saved.owner);
+    var evidence = { sourceRevision:artifactSourceRevision, owner:saved.owner, view:reference.view, target:reference.fingerprint };
+    if (!binding.root?.contains(row) || !captureTableRow(evidence, row, cell, evidence.target, binding.root)
+      || !matchesContext(evidence, target, binding)) return null;
+    return target;
+  }
   function displayTarget(plan, position){
+    var header = legacyHeaderTarget(position);
+    if (header !== undefined) return header;
     var region = inlineRegionTarget(plan, position);
     // A proven ambiguity must also block the older, popup-dependent digest.
     if (region !== undefined) return region;
@@ -619,6 +644,10 @@ export const REPLAY_OBSERVER = String.raw`
       return plan.view === displayState(null, true, false, landmark, canvas)
         || plan.view === displayState(plan.view, true, true, landmark, point);
     }
+    // Paging changes the view digest, but the verified header does not belong to a data page.
+    var header = legacyHeaderTarget(data.position);
+    if (header !== undefined) return header === el && !activeCommentModal();
+    if (historicalRowDialog(data.position) && !historicalRowClick(data.position, plan.steps.at(-1), el)) return false;
     var focused = focusedCommentDisplay;
     if (focused?.liveKey && focused.id === (data.commentId || data.id)
       && !dialogHasRowKey(owningDisplayPopup(el), focused.liveKey)) return false;
@@ -998,6 +1027,57 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return current.length === owner.text.length && current === commentTargetContent(row);
   }
+  // Older fixed cells only fingerprinted the mirror's action text. Bind the
+  // recorded click to an independent identifier from the dialog snapshot.
+  function historicalRowClick(position, step, target){
+    var reference = position.reference, pending = reference.unresolved;
+    var entry = pending.candidate.steps[0];
+    if (pending.sourceRevision !== artifactSourceRevision || entry.table.sourceRevision !== artifactSourceRevision
+      || pending.candidate.steps.length !== 1 || entry.action !== 'click' || !reference.fingerprint
+      || !pending.owner || !displayViewMatches(pending.candidate.view) || !displayViewMatches(reference.view)
+      || !step || step.action !== 'click' || step !== position.replay.steps.at(-1)
+      || step.control.tag !== 'button' || step.effect !== position.replay.view) return null;
+    var root = readOwner(pending.owner).root;
+    if (!root) return null;
+    var found;
+    for (var host of hui.tableHosts(root)) {
+      if (commentElementHidden(host) || owningDisplayPopup(host)) continue;
+      var table = hui.table(host);
+      if (!table?.fixedRow) continue;
+      var keys = table.columns.filter(column => column.property === (table.rowKey || 'id'));
+      if (keys.length !== 1) continue;
+      var rows = hui.tableRows(host);
+      for (var row of rows) {
+        var cell = renderedColumn(row, keys[0], table.columns);
+        var value = cell && commentTargetText(cell);
+        if (!value || !reference.ancestorChain.some(item => containsRecordKey(item.identity.text, 'id:' + value))) continue;
+        if (found) return null;
+        found = { row:row, value:value, table:table, rows:rows };
+      }
+    }
+    if (!found) return null;
+    var buttons = ['left','right'].flatMap(function(side){
+      var mirror = found.table.fixedRow(side, found.rows, found.row);
+      return mirror ? Array.from(mirror.querySelectorAll('button')).filter(button => button.closest('tr') === mirror
+        && renderedDisplayTrigger(button) && matchesDisplayNode(button, step.control)) : [];
+    });
+    var button = buttons.length === 1 && buttons[0];
+    // The unresolved path can veto a conflicting visible row, never supply an action.
+    if (!button || !verifyOpener({ owner:pending.owner, view:reference.view }, entry, button)
+      || resolveDisplayStep(entry, null) !== button) return null;
+    if (target) {
+      var popup = owningDisplayPopup(target);
+      if (!layerMatches(entry, popup, target) || !detailHasKey(popup, 'id:' + found.value)
+        || !matchesFingerprint(target, reference.fingerprint)) return null;
+    }
+    return button;
+  }
+  function historicalRowDialog(position){
+    var pending = position.reference?.unresolved;
+    var entry = pending?.candidate?.steps[0];
+    return !position.anchorId && pending?.reason === 'entryAmbiguous' && entry?.kind === 'dialog'
+      && entry.table && (entry.ownerRegion === 'right' || entry.ownerRegion === 'left');
+  }
   function liveReplayButton(position, step){
     var saved = position.reference;
     if (position.anchorId || saved?.unresolved?.reason !== 'missingEntry'
@@ -1154,6 +1234,9 @@ export const REPLAY_OBSERVER = String.raw`
         if (view === step.effect) return satisfied;
         if (waitForEffect) return;
         if (step.before && view !== step.before && replayState(step.before) !== step.before) return;
+        if (historicalRowDialog(data.position) && step === data.position.replay.steps.at(-1)) {
+          return historicalRowClick(data.position, step) || ambiguous;
+        }
         var exact = displayCandidate(step.control, { ambiguous });
         if (hover && exact === ambiguous) {
           // Only the recorded outcome can settle an ambiguous hover.

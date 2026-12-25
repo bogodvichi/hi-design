@@ -12,6 +12,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
+import { __resetPreviewIsolationCache } from "../../src/runtime/powered-preview";
 import { CollabProvider } from "../../src/collab/collab-context";
 import {
   DesignFilesPanel,
@@ -1112,6 +1113,79 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Requires preview service");
     fireEvent.click(card.querySelector(".df-card-thumb")!);
     expect(onOpenFile).toHaveBeenCalledWith("broken.html");
+  });
+
+  it("batches completed module deliverables and reuses bitmaps when returning to Pages", async () => {
+    const names = ["index.html", "business/home.html"];
+    const modules = Object.fromEntries(names.map(name => [name, true]));
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("/files/html-thumbnails?")) {
+        return Response.json({ thumbnails: Object.fromEntries(names.map(name => [name, "data:image/png;base64,AA=="])) });
+      }
+      return Response.json({ status: Object.fromEntries(names.map(name => [name, false])), moduleHtml: modules });
+    });
+    vi.stubGlobal("fetch", request);
+    await renderPanel([
+      ...names.map(name => file({ name, artifactManifest: {
+        version: 1, kind: "html", entry: name, title: name, renderer: "html", status: "complete", exports: ["html"],
+      } })),
+      file({ name: "asset.png", kind: "image", mime: "image/png" }),
+    ]);
+    const verify = async () => {
+      for (const name of names) {
+        const card = await screen.findByTestId("design-file-row-" + name);
+        await waitFor(() => expect(card.querySelector("img")).toBeTruthy());
+        expect(card.querySelector("iframe")).toBeNull();
+        fireEvent.load(card.querySelector("img")!);
+        expect(card.querySelector("img")!.dataset.ready).toBe("true");
+      }
+    };
+    await verify();
+    clickTab("cat:image");
+    clickTab("cat:html");
+    await verify();
+    const loads = request.mock.calls.filter(([url]) => url.includes("/files/html-thumbnails?"));
+    expect(loads).toHaveLength(1);
+    expect(new URL(loads[0]![0], "http://localhost").searchParams.getAll("files").sort()).toEqual(names.sort());
+  });
+
+  it("keeps the service page cover until its own isolated frame reports body content", async () => {
+    __resetPreviewIsolationCache();
+    const origin = "http://od-preview-01234567890123456789012345678901.localhost:17456";
+    const documentUrl = "/api/projects/test-project/preview/lease/index.html";
+    const request = vi.fn(async (url: string) => {
+      if (url === "/api/preview/isolation") return Response.json({ supported: true, baseOrigin: "http://127.0.0.1:17456" });
+      if (url.endsWith("preview-url?file=index.html&runtime=thumbnail")) return Response.json({
+        application: { url: origin + "/_od_bootstrap?scope=lease", baseHref: origin + "/_od/lease/", documentUrl },
+      });
+      return Response.json({ status: { "index.html": false } });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await renderPanel([file({ name: "index.html" })]);
+      const card = await screen.findByTestId("design-file-row-index.html");
+      await waitFor(() => expect(card.querySelector("iframe")).toBeTruthy());
+      const frame = card.querySelector("iframe")!;
+      const activate = vi.spyOn(frame.contentWindow!, "postMessage");
+      fireEvent(window, new MessageEvent("message", {
+        source: frame.contentWindow, origin, data: { type: "od:srcdoc-transport-ready" },
+      }));
+      expect(activate).toHaveBeenCalledWith(expect.objectContaining({
+        type: "od:srcdoc-transport-activate", html: expect.stringContaining(origin + "/_od/lease/index.html"),
+      }), origin);
+      const ready = { type: "od:thumbnail-ready" };
+      fireEvent.load(frame);
+      fireEvent(window, new MessageEvent("message", { source: window, origin, data: ready }));
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: ready }));
+      expect(frame.dataset.ready).toBeUndefined();
+      expect(card.querySelector(".df-card-thumb span")).toBeTruthy();
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin, data: ready }));
+      expect(frame.dataset.ready).toBe("true");
+      expect(card.querySelector(".df-card-thumb span")).toBeNull();
+      expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
+    } finally {
+      __resetPreviewIsolationCache();
+    }
   });
 
   it("starts the selected HTML, retries failure in place and keeps offline pages in the file viewer", async () => {

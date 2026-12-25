@@ -1186,6 +1186,7 @@ function meaningfulDomFallbackTarget(el) {
     }
     function scrollPoint(scroller, left, top, width, height){
       if (request !== commentFocusRequest || !target.isConnected || !scroller.scrollTo) return;
+      if (width && scroller !== root) ({ left, width } = hui.tableViewport(target, scroller, left, width));
       var rect = target.getBoundingClientRect();
       var point = markerPreferredPoint(target, position) || { x:rect.left + rect.width / 2, y:rect.top + rect.height / 2 };
       var pointX = point.x;
@@ -2373,6 +2374,8 @@ function meaningfulDomFallbackTarget(el) {
     if (cell && artifactSourceRevision && (host && hui.table(host) || grid && nativeTablePager(grid))) {
       var table = { sourceRevision:artifactSourceRevision };
       var scope = owningDisplayPopup(control.parentElement);
+      var region = host && !scope && captureOwner(row.parentElement)?.root;
+      if (region?.key) table.scope = region;
       if (!captureTableRow(table, row, cell, trigger, scope)) return { table:null };
       return { owner:owner, ownerRegion:hui.displayRowRegion(row), table:table };
     }
@@ -2661,6 +2664,46 @@ function meaningfulDomFallbackTarget(el) {
     }
     return text;
   }
+  // A vertical details table groups labels above values. Responsive columns
+  // change the text order, so compare the entire region in its saved grouping.
+  function detailLayout(region, identity){
+    if (!identity?.text || matchesFingerprint(region, identity)) return;
+    var tables = region.querySelectorAll('table'), table = tables[0];
+    if (tables.length !== 1 || table.tBodies.length !== 1 || table.tHead || table.tFoot
+      || hui.tableHost(table) || nativeTablePager(table)) return;
+    var rows = table.tBodies[0].rows, fields = [], names = new Set();
+    if (!rows.length || rows.length % 2) return;
+    for (var i = 0; i < rows.length; i += 2) {
+      var labels = rows[i].cells, values = rows[i + 1].cells;
+      if (!labels.length || labels.length !== values.length) return;
+      for (var j = 0; j < labels.length; j++) {
+        var label = labels[j], value = values[j], name = commentTargetContent(label);
+        if (label.localName !== 'th' || value.localName !== 'td') return;
+        if (label.colSpan !== value.colSpan || label.rowSpan !== 1 || value.rowSpan !== 1 || !name || names.has(name)) return null;
+        names.add(name);
+        fields.push({ th:label, td:value, name:name, value:commentTargetContent(value) });
+      }
+    }
+    // From here a conflicting details snapshot must veto generic row matching.
+    if (scopeElement(identity) !== region || !matchesAttributes(region, identity)
+      || identity.label && commentLabel(region) !== identity.label) return null;
+    var text = commentTargetContent(region), current = commentTargetContent(table);
+    if (!current || !text.includes(current) || text.indexOf(current) !== text.lastIndexOf(current)) return null;
+    var columns;
+    for (var width = 1; width <= Math.min(64, fields.length); width++) {
+      var original = '';
+      for (var start = 0; start < fields.length; start += width) {
+        var group = fields.slice(start, start + width);
+        original += group.map(field => field.name).join('') + group.map(field => field.value).join('');
+      }
+      var candidate = text.replace(current, () => original);
+      if (candidate.slice(0, 160) !== identity.text
+        || (identity.textHash ? automaticAnchorId(candidate).slice(5) !== identity.textHash : candidate !== identity.text)) continue;
+      if (columns) return null;
+      columns = width;
+    }
+    return columns ? { table:table, fields:fields, columns:columns } : null;
+  }
   function matchesObjectView(evidence, subject){
     var entry = currentObjectEntry();
     if (!evidence) return !entry;
@@ -2687,6 +2730,8 @@ function meaningfulDomFallbackTarget(el) {
           if ((readingShape(local.text) === readingShape(text) || editorCopies.size
             && readingShape(local.text) === readingShape(originalContextText(node, subject, text)))
             && resolveCommentFingerprint({ ...local, text:text }) === node) return true;
+          if (region && evidence.target.key && subject.matches('h1,h2,h3,h4,h5,h6,[role="heading"]')
+            && resolveCommentFingerprint(evidence.target) === subject && detailLayout(region, local)) return true;
         }
       }
       if (liveMetricValue(evidence) === subject || resolveCommentFingerprint(outer)?.contains(subject)) return true;
@@ -4206,7 +4251,20 @@ function meaningfulDomFallbackTarget(el) {
     if (evidence.row.tableKey) hosts = hosts.filter(function(host){
       return host.getAttribute('data-comment-table-key') === evidence.row.tableKey;
     });
-    hosts = hosts.filter(function(host){ return !commentElementHidden(host); });
+    // A portal may mount a second grid while we verify the original opener.
+    // Search only the layer containing the table, including for nested dialogs.
+    var layer = owner === document ? null : owningDisplayPopup(owner);
+    hosts = hosts.filter(function(host){ return !commentElementHidden(host) && owningDisplayPopup(host) === layer; });
+    // Within a shared region, only a complete, unique row can disambiguate
+    // unkeyed grids. Never infer table identity from the current page alone.
+    if (hosts.length > 1 && !evidence.row.tableKey && !evidence.row.page && !evidence.row.category
+      && evidence.sourceRevision === artifactSourceRevision && !owner.querySelector(hui.selectors.pager)) {
+      var expected = JSON.stringify(evidence.row.cells);
+      hosts = hosts.filter(function(host){
+        var rows = hui.tableRows(host, 'main', evidence.row.headerRow);
+        return rows.some(row => !commentElementHidden(row) && JSON.stringify(artifactRowCells(row)) === expected);
+      });
+    }
     if (hosts.length !== 1) return null;
     var host = hosts[0], table = hui.table(host);
     if (!table || !Array.isArray(table.columns)) return null;
@@ -4255,7 +4313,7 @@ function meaningfulDomFallbackTarget(el) {
     var columns = context.columns;
     var isCurrentRevision = evidence.sourceRevision === artifactSourceRevision;
     var key = row.key;
-    if (!key && isCurrentRevision) {
+    if (!row.headerRow && !key && isCurrentRevision) {
       // Without a declared key, require the entire saved row to match.
       var idColumns = columns.filter(function(column){
         return column.property && column.property === context.table.rowKey;
@@ -4271,6 +4329,7 @@ function meaningfulDomFallbackTarget(el) {
     var column = candidates.length === 1 && candidates[0];
     var keyColumns = key ? columns.filter(function(item){ return item.property === key.property; }) : [];
     if (!column?.id) return null;
+    if (row.headerRow) return { column:column, headerRow:true, cells:JSON.stringify(row.cells) };
     if (row.expanded && (column.type !== 'expand' || !key || key.property !== context.table.rowKey)) return null;
     if (!key) {
       if (!isCurrentRevision || !row.cells.some(function(value, index){ return index !== row.column && value; })) return null;
@@ -4284,7 +4343,7 @@ function meaningfulDomFallbackTarget(el) {
     function cell(row, column){
       return renderedColumn(row, column, context.columns);
     }
-    var rows = hui.tableRows(context.host);
+    var rows = hui.tableRows(context.host, 'main', binding.headerRow);
     var matches = rows.filter(function(row){
       if (commentElementHidden(row)) return false;
       if (binding.cells) return JSON.stringify(artifactRowCells(row)) === binding.cells;
@@ -4410,7 +4469,7 @@ function meaningfulDomFallbackTarget(el) {
       if (hasTarget()) return true;
       context = huiArtifactTable(evidence, scope);
     }
-    if (!context || blockingCommentModal(context.host, new Set()) || !huiArtifactRowBinding(evidence, context)) return;
+    if (!context || evidence.row.headerRow || blockingCommentModal(context.host, new Set()) || !huiArtifactRowBinding(evidence, context)) return;
     var pager = context.table.pager(context.owner);
     if (!pager) return;
     return restoreTablePage(evidence, signal, hasTarget, pager, context.table);
@@ -4607,12 +4666,39 @@ function meaningfulDomFallbackTarget(el) {
     });
     return rows.length === 1 ? rows[0] : null;
   }
+  function detailCell(evidence, table){
+    var saved = evidence.row, tag = evidence.target.tag;
+    if (saved.key || saved.page || saved.header || saved.tableKey || !['th','td'].includes(tag)
+      || evidence.sourceRevision !== artifactSourceRevision) return;
+    var region = table.closest('section,article,[role="region"]');
+    if (!region) return;
+    var selector = domSelectorFor(region);
+    var identity = legacyObjectReferences.get(evidence)?.find(item => item.identity.selector === selector)?.identity;
+    var layout = detailLayout(region, identity);
+    if (layout === undefined) return;
+    if (!layout || layout.table !== table) return null;
+    // Locate the saved row in the original grouping, then follow its field
+    // to the current cell. A repeated row cannot establish field identity.
+    var found;
+    for (var i = 0; i < layout.fields.length; i += layout.columns) {
+      var group = layout.fields.slice(i, i + layout.columns);
+      if (group.length !== saved.cells.length
+        || !group.every((field, index) => commentTargetText(field[tag]) === saved.cells[index])) continue;
+      if (found) return null;
+      found = group[saved.column]?.[tag];
+    }
+    return found && commentElementRendered(found) && matchesFingerprint(found, evidence.target) ? found : null;
+  }
   function tableTargetByCells(evidence, popup, host, table){
     var saved = evidence.row;
     var root = host || (popup ? readArtifactDisplays(evidence.display)?.scope
       : evidence.scope ? uniqueScopeTarget(document, evidence.scope, 'scope') : document);
     if (!root) return null;
     if (table && !root.contains(table)) return null;
+    if (table && !popup) {
+      var detail = detailCell(evidence, table);
+      if (detail !== undefined) return detail;
+    }
     var snapshot = table && !saved.key && !popup && !evidence.owner?.record
       && legacyObjectReferences.get(evidence)?.find(function(item){
         return item.identity.tag === 'table' && item.identity.selector === domSelectorFor(table);
@@ -4765,7 +4851,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!context && (evidence.row.category || evidence.row.expanded)) return null;
       var binding = context && huiArtifactRowBinding(evidence, context);
       if (binding) return huiArtifactTarget(context, binding, evidence.target);
-      if (context && (evidence.row.key || context.navigation)) return null;
+      if (evidence.row.headerRow || context && (evidence.row.key || context.navigation)) return null;
       return tableTargetByCells(evidence, popup, context?.host, native);
     }
     var inline = evidence.display?.steps.filter(inlinePanelStep).at(-1);
@@ -4842,10 +4928,11 @@ function meaningfulDomFallbackTarget(el) {
       cell = renderedColumn(row, toggles[0], model.columns);
       if (!cell) return null;
     }
+    var header = row.parentElement.matches('thead') && !!hui.tableHost(row);
     var primary = hui.displayPrimaryRow(row);
     if (!primary) return null;
     var column = Array.from(row.children).indexOf(cell);
-    if (primary !== row) {
+    if (primary !== row || header) {
       // Fixed bodies can render only the pinned columns. Bind the full row
       // and verify the projected cell against the actual click below.
       var columns = hui.table(hui.tableHost(row))?.columns;
@@ -4855,6 +4942,7 @@ function meaningfulDomFallbackTarget(el) {
     }
     var rowEvidence = { cells:artifactRowCells(primary), column:column };
     if (expanded) rowEvidence.expanded = true;
+    if (header) rowEvidence.headerRow = true;
     if (rowEvidence.cells.length > 64 || rowEvidence.column < 0 || rowEvidence.column >= rowEvidence.cells.length
       || !expanded && !rowEvidence.cells[rowEvidence.column] && !target.key) return null;
     evidence.row = rowEvidence;
@@ -4883,14 +4971,14 @@ function meaningfulDomFallbackTarget(el) {
     if (tableKey && declaredMarkerKey.test(tableKey)) rowEvidence.tableKey = tableKey;
     var context = huiArtifactTable(evidence, scope);
     if (!context || context.host !== table) return null;
-    var rowKey = artifactRowKey(primary);
+    var rowKey = !header && artifactRowKey(primary);
     if (rowKey) rowEvidence.key = rowKey;
     if (context.navigation) rowEvidence.category = context.navigation.current;
     var binding = huiArtifactRowBinding(evidence, context);
     if (!binding || huiArtifactCell(context, binding) !== cell) return null;
     if (binding.key) rowEvidence.key = binding.key;
     if (binding.column.property && declaredMarkerKey.test(binding.column.property)) rowEvidence.columnKey = binding.column.property;
-    var pager = context.table.pager(context.owner);
+    var pager = !header && context.table.pager(context.owner);
     if (pager) rowEvidence.page = pager.page;
     return rowEvidence;
   }

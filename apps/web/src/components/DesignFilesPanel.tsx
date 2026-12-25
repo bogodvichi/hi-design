@@ -5,6 +5,8 @@ import toolbarStyles from './FileViewerToolbar.module.css';
 import imageStyles from './design-files/ImageCard.module.css';
 import mediaStyles from './design-files/MediaThumbnail.module.css';
 import previewStyles from './design-files/HtmlPagePreview.module.css';
+import { ServicePageThumbnail, StoppedServiceCover } from './design-files/ServicePageThumbnail';
+import { useServiceThumbnails, type ServiceThumbnails } from './design-files/service-thumbnails';
 import { useThumbnailVisibility } from './design-files/useThumbnailVisibility';
 import { SketchPreview, type SketchPreviewSource } from './SketchPreview';
 import gitContextStyles from './design-files/GitContextPage.module.css';
@@ -68,9 +70,9 @@ import {
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
 type HtmlPreviewStatus = {
-  ok: boolean | null;
-  moduleHtml: boolean | null;
-} | null;
+  ok: boolean;
+  moduleHtml: boolean;
+};
 
 export interface DesignFilesNavState {
   kindFilter: Set<ProjectFileKind>;
@@ -89,6 +91,7 @@ export interface PreviewServiceCardState {
 
 interface Props {
   projectId: string;
+  pageThumbnails?: ServiceThumbnails;
   conversationId?: string | null | undefined;
   filesRefreshKey?: number;
   /** Preview-service card state; null/undefined hides the card. */
@@ -414,6 +417,7 @@ function RotatingTip({ auxiliary = false }: { auxiliary?: boolean }) {
  */
 export function DesignFilesPanel({
   projectId,
+  pageThumbnails,
   conversationId,
   previewService,
   onOpenPreviewService,
@@ -463,10 +467,11 @@ export function DesignFilesPanel({
   // HTML cards are classified on demand. Only the pages currently listed are
   // sent for a static offline-preview check, and the daemon caches each
   // answer by size + mtime, so a large task directory never pays for a full
-  // scan and revisiting a folder does not repeat the work. Pending pages
-  // render as skeletons; the static result stays browsable, while only an
-  // explicit module entry is hidden.
-  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, HtmlPreviewStatus>>({});
+  // scan and revisiting a folder does not repeat the work.
+  // An absent result is already pending on the first render. Don't mount
+  // raw iframes only to tear them down once the classification effect runs.
+  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Partial<Record<string, HtmlPreviewStatus>>>({});
+  const thumbnails = useServiceThumbnails(projectId, conversationId, workspaceContext, files, pageThumbnails);
   const pagePreview = useHtmlPagePreview({
     projectId, conversationId, workspaceContext, mutationBlocked,
     serviceUrl: previewService?.url, onOpen: onOpenPreviewService,
@@ -492,20 +497,11 @@ export function DesignFilesPanel({
     const controller = new AbortController();
     const requestId = ++htmlPreviewStatusRequestRef.current;
     const requestedPaths = [...taskPaths, ...gitPaths];
-    setHtmlPreviewStatus((prev) => {
-      let next = prev;
-      for (const name of requestedPaths) {
-        if (name in next) continue;
-        if (next === prev) next = { ...prev };
-        next[name] = null;
-      }
-      return next;
-    });
     // Preserve known results on timeout or failed refresh, and accept late answers.
     function applyStatus({ status, moduleHtml }: ProjectHtmlPreviewStatusResult) {
       if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
       setHtmlPreviewStatus((prev) => {
-        const next = { ...prev };
+        const next: Record<string, HtmlPreviewStatus> = {};
         for (const name of requestedPaths) {
           next[name] = {
             ok: status[name] ?? prev[name]?.ok ?? true,
@@ -532,6 +528,8 @@ export function DesignFilesPanel({
       clearTimeout(timeoutId);
     };
   }, [files, projectId]);
+  // Only .ts module entries (as reported by the daemon's moduleHtml flag)
+  // hide a page; every other HTML page stays visible in the grid.
   const displayFiles = useMemo(
     () => files.filter((file) => (
       file.type === 'dir'
@@ -548,7 +546,7 @@ export function DesignFilesPanel({
   const htmlPreviewPending = useMemo(
     () => files.some((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
-      && htmlPreviewStatus[file.name] === null),
+      && !htmlPreviewStatus[file.name]),
     [files, htmlPreviewStatus],
   );
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -574,7 +572,7 @@ export function DesignFilesPanel({
     return files.filter((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
       && file.name.startsWith(prefix)
-      && htmlPreviewStatus[file.name] === null);
+      && !htmlPreviewStatus[file.name]);
   }, [files, currentDir, htmlPreviewStatus]);
 
   // Output directories only ever surface deliverable pages: non-HTML files
@@ -1158,13 +1156,13 @@ export function DesignFilesPanel({
           title={openLabel}
           aria-label={openLabel}
         >
-          {unavailable ? <HtmlUnavailableThumbnail /> : (
-            <HtmlCardThumbnail
-              projectId={projectId}
-              file={f}
-              gitContext
-            />
-          )}
+          <HtmlCardThumbnail
+            projectId={projectId}
+            file={f}
+            requiresService={htmlPreviewStatus[f.name]?.ok === false}
+            thumbnails={thumbnails}
+            gitContext
+          />
           <span className={gitContextStyles.badge} title={t('designFiles.gitContext.badge')}>
             <Icon name="fork" size={14} />
           </span>
@@ -1221,10 +1219,8 @@ export function DesignFilesPanel({
           title={openLabel}
           aria-label={openLabel}
         >
-          {htmlUnavailable ? (
-            <HtmlUnavailableThumbnail />
-          ) : category === 'html' ? (
-            <HtmlCardThumbnail projectId={projectId} file={f} />
+          {category === 'html' ? (
+            <HtmlCardThumbnail projectId={projectId} file={f} thumbnails={thumbnails} requiresService={htmlPreviewStatus[f.name]?.ok === false} />
           ) : (
             <MediaThumbnail
               projectId={projectId}
@@ -1354,7 +1350,9 @@ export function DesignFilesPanel({
         onReady={() => onPreviewServiceFrameReady?.(service.instanceKey)}
         fallback={cover}
       />
-    ) : cover;
+    ) : htmlPreviewStatus['index.html']?.ok === false && displayFiles.some(f => f.name === 'index.html' && !isGitContextFile(f))
+      ? <StoppedServiceCover thumbnails={thumbnails} fallback={cover} />
+      : cover;
     return (
       <div className="df-card df-card--preview-service" data-testid="design-files-preview-service-card">
         {url ? (
@@ -1927,7 +1925,7 @@ export function DesignFilesPanel({
                         {category === 'html' && !currentDir && previewService ? renderPreviewServiceCard(previewService) : null}
                         {category === 'html' && !currentDir && liveArtifacts.map(renderLivePageCard)}
                         {limitGridEntries(htmlGridEntries ?? sectionFiles).map((f) =>
-                          category === 'html' && htmlPreviewStatus[f.name] === null
+                          category === 'html' && !htmlPreviewStatus[f.name]
                             ? renderPendingPageCard(f)
                             : renderPreviewCard(f, category),
                         )}
@@ -2106,10 +2104,14 @@ const PAGE_THUMB_LAYOUT_HEIGHT = Math.round(PAGE_THUMB_LAYOUT_WIDTH * (9 / 16));
 function HtmlCardThumbnail({
   projectId,
   file,
+  requiresService,
+  thumbnails,
   gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
+  requiresService: boolean;
+  thumbnails: ServiceThumbnails;
   /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
 }) {
@@ -2134,6 +2136,23 @@ function HtmlCardThumbnail({
     return () => clearTimeout(timer);
   }, [waiting, src]);
 
+  if (requiresService) {
+    return (
+      <div ref={hostRef} className="df-thumb-scale-host">
+        <ServicePageThumbnail
+          key={`${url}:${file.mtime}`}
+          projectId={projectId}
+          file={file.name}
+          enabled={!gitContext}
+          thumbnails={thumbnails}
+          hostRef={hostRef}
+          width={PAGE_THUMB_LAYOUT_WIDTH}
+          height={PAGE_THUMB_LAYOUT_HEIGHT}
+          scale={scale}
+        />
+      </div>
+    );
+  }
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       <iframe
@@ -2156,27 +2175,6 @@ function HtmlCardThumbnail({
         }}
       />
       {waiting ? <span className="df-image-skeleton" aria-hidden /> : null}
-    </div>
-  );
-}
-
-function HtmlUnavailableThumbnail() {
-  return (
-    <div className="df-html-unavailable" aria-hidden="true">
-      <svg
-        className="df-html-unavailable-icon"
-        viewBox="0 0 24 24"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <path
-          d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z"
-          strokeLinejoin="round"
-        />
-        <path d="M4 9h16" />
-        <path d="m6.5 6.75h3" />
-        <path d="M7.5 16.5l9-9" strokeLinecap="round" />
-      </svg>
     </div>
   );
 }

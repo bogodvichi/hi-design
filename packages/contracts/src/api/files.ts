@@ -395,6 +395,11 @@ export interface ProjectExportManifestResponse {
   artifacts: ProjectExportManifestArtifact[];
 }
 
+export interface HtmlThumbnailsResponse {
+  /** Only successfully rendered entries, keyed by task-relative HTML path. */
+  thumbnails: Record<string, string>;
+}
+
 export interface ProjectPreviewUrlResponse {
   url: string;
   file: string;

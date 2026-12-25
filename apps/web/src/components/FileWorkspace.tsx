@@ -81,6 +81,7 @@ import {
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
+import { useServiceThumbnails } from './design-files/service-thumbnails';
 import { createTerminal, killTerminal, moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
@@ -1162,6 +1163,7 @@ export function FileWorkspace({
     }),
     [gitContextCaseInsensitivePaths, gitContextFiles, visibleFiles],
   );
+  const pageThumbnails = useServiceThumbnails(projectId, conversationId, workspaceContext, workspaceFiles);
   const commentPagePaths = useMemo(() => {
     const paths = new Set<string>();
     for (const file of workspaceFiles) {
@@ -4094,6 +4096,7 @@ export function FileWorkspace({
           />
         ) : designFilesTabActive ? (
           <DesignFilesPanel
+            pageThumbnails={pageThumbnails}
             key={projectId}
             projectId={projectId}
             conversationId={conversationId}
