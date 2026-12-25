@@ -412,6 +412,8 @@ const fingerprintAttributes = ['id', 'data-od-page-id', 'data-comment-key', 'dat
   'data-resource-id', 'data-order-id', 'data-product-id', 'data-user-id', 'name', 'aria-label'] as const;
 
 export interface PreviewCommentFingerprint {
+  /** Surrounding captions and paired description fields, independent of column grouping. */
+  detailHash?: string;
   resourceHash?: string;
   childTags?: string;
   selector: string;
@@ -466,6 +468,8 @@ export interface PreviewCommentReference {
 type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: string; landmark?: string };
 
 export interface PreviewCommentTableRow {
+  /** The unique label of a vertical description field, never a paged record. */
+  detailField?: string;
   cells: string[];
   header?: string;
   /** The cells describe a column header tier, independent of rows and pagination. */
@@ -597,7 +601,7 @@ function validMarkerKey(value: unknown): value is string {
 
 function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { selector, tag, key, text, placeholder, label, attributes, textHash, childTags, resourceHash } = input as PreviewCommentFingerprint;
+  const { selector, tag, key, text, placeholder, label, attributes, textHash, detailHash, childTags, resourceHash } = input as PreviewCommentFingerprint;
   if (childTags !== undefined && (typeof childTags !== 'string' || childTags.length > 256
     || !/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/.test(childTags))) return;
   if (typeof selector !== 'string' || !selector || selector.length > 1024
@@ -609,6 +613,7 @@ function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint 
     || !Object.entries(attributes).every(([name, value]) => (name === 'type' || name === 'role'
       || fingerprintAttributes.some(attribute => attribute === name))
       && typeof value === 'string' && value.length > 0 && value.length <= 180))) return;
+  if (detailHash !== undefined && (typeof detailHash !== 'string' || !/^[0-9a-f]{16}$/.test(detailHash) || !text)) return;
   if (textHash !== undefined && (typeof textHash !== 'string' || !/^[0-9a-f]{16}$/.test(textHash) || text?.length !== 160)) return;
   if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 160)) return;
   if (text !== undefined && (typeof text !== 'string' || text.length > 160)) return;
@@ -617,7 +622,7 @@ function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint 
   if (resourceHash !== undefined && (typeof resourceHash !== 'string' || !/^[0-9a-f]{16}$/.test(resourceHash))) return;
   if (!stableKey && !text?.trim() && !placeholder && !label && !resourceHash) return;
   return { selector, tag, ...(resourceHash ? { resourceHash } : {}), ...(childTags ? { childTags } : {}), ...(stableKey ? { key: { attribute: stableKey.attribute, value: stableKey.value } } : {}),
-    ...(attributes ? { attributes: { ...attributes } } : {}), ...(textHash ? { textHash } : {}),
+    ...(attributes ? { attributes: { ...attributes } } : {}), ...(textHash ? { textHash } : {}), ...(detailHash ? { detailHash } : {}),
     ...(text?.trim() ? { text } : {}), ...(placeholder ? { placeholder } : {}), ...(label ? { label } : {}) };
 }
 
@@ -688,6 +693,8 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
     || !Array.isArray(row.cells) || row.cells.length > 64
     || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
     || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length
+    || (row.detailField !== undefined && (typeof row.detailField !== 'string' || !row.detailField.trim()
+      || row.detailField.length > 160 || row.key || row.page !== undefined || row.tableKey || row.headerRow || row.category))
     || (row.headerRow !== undefined && (row.headerRow !== true || row.key || row.page !== undefined || row.nativeTable))
     || (row.expanded !== undefined && (row.expanded !== true || !row.key))
     || (row.header !== undefined && (!row.key || typeof row.header !== 'string' || !row.header.trim() || row.header.length > 160))
@@ -701,6 +708,7 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
   return {
     cells: [...row.cells], column: row.column,
     ...(nativeTable ? { nativeTable } : {}),
+    ...(row.detailField ? { detailField: row.detailField } : {}),
     ...(row.headerRow ? { headerRow: true } : {}),
     ...(row.header ? { header: row.header } : {}),
     ...(row.expanded ? { expanded: true } : {}),

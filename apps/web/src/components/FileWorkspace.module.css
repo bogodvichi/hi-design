@@ -70,7 +70,6 @@
 .gitWarning[data-state='warning'] > button {
   --bg-subtle: var(--amber-bg);
   --bg-muted: color-mix(in srgb, var(--amber) 8%, var(--amber-bg));
-  background: color-mix(in srgb, var(--amber-bg) 75%, var(--bg));
 }
 
 .tabMenu {
