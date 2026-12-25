@@ -3282,3 +3282,58 @@ test('[P1] responsive reflow keeps a wrapper gap and a moved label on their orig
   await ui.frame.locator('span').evaluate(el => { el.textContent = 'Changed'; });
   await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['gap', 'label'] });
 });
+
+function detailMarkup(columns: number) {
+  const fields = [['Team', 'North'], ['Role', 'Editor'], ['Site', 'Harbor']];
+  let rows = '';
+  for (let i = 0; i < fields.length; i += columns) {
+    const group = fields.slice(i, i + columns);
+    rows += '<tr>' + group.map(([label]) => '<th>' + label + '</th>').join('') + '</tr>'
+      + '<tr>' + group.map(([, value]) => '<td>' + value + '</td>').join('') + '</tr>';
+  }
+  return '<script>document.querySelector("main").removeAttribute("id")</script>'
+    + '<section aria-labelledby="details"><h3 id="details">Profile</h3><table><tbody>' + rows + '</tbody></table></section>';
+}
+
+test('[P1] regrouped detail fields keep their heading only in the same section context', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(detailMarkup(1));
+  const heading = await ui.capture('#details');
+  await ui.render(detailMarkup(3));
+  expect((await ui.focus(heading)).locationKind).toBe('exact');
+  await ui.render(detailMarkup(3).replace('North', 'South'));
+  expect((await ui.focus(heading, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] regrouped detail fields follow the original label and value between one, two and three columns', async ({ page }) => {
+  const ui = await preview(page);
+  for (const from of [1, 2, 3]) {
+    await ui.render(detailMarkup(from));
+    const field = await ui.capture('td:text-is("Harbor")');
+    expect(field.position.anchorId).toBeTruthy();
+    for (const to of [1, 2, 3]) {
+      if (to === from) continue;
+      await ui.render(detailMarkup(to));
+      await expect(ui.watch([{ ...field, id: 'site' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+      const result = await ui.focus(field, false, false, true, 'site');
+      expect(result.locationKind, from + ' to ' + to).toBe('exact');
+      expect(await ui.frame.locator('td:text-is("Harbor")').evaluate((cell, point) =>
+        document.elementFromPoint(point!.x, point!.y) === cell, result.hoverPoint)).toBe(true);
+    }
+  }
+});
+
+test('[P1] regrouped detail fields reject a reused value under another label or record', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(detailMarkup(1));
+  const field = await ui.capture('td:text-is("Harbor")');
+  // The last value still forms a one-cell row and would pass a row-only check.
+  for (const changed of [
+    detailMarkup(2).replace('Site', 'Office'),
+    detailMarkup(2).replace('Site', 'Team'),
+    detailMarkup(2).replace('Profile', 'Different profile'),
+  ]) {
+    await ui.render(changed);
+    expect.soft((await ui.focus(field, true)).locationKind).not.toBe('exact');
+  }
+});

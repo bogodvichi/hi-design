@@ -2664,6 +2664,46 @@ function meaningfulDomFallbackTarget(el) {
     }
     return text;
   }
+  // A vertical details table groups labels above values. Responsive columns
+  // change the text order, so compare the entire region in its saved grouping.
+  function detailLayout(region, identity){
+    if (!identity?.text || matchesFingerprint(region, identity)) return;
+    var tables = region.querySelectorAll('table'), table = tables[0];
+    if (tables.length !== 1 || table.tBodies.length !== 1 || table.tHead || table.tFoot
+      || hui.tableHost(table) || nativeTablePager(table)) return;
+    var rows = table.tBodies[0].rows, fields = [], names = new Set();
+    if (!rows.length || rows.length % 2) return;
+    for (var i = 0; i < rows.length; i += 2) {
+      var labels = rows[i].cells, values = rows[i + 1].cells;
+      if (!labels.length || labels.length !== values.length) return;
+      for (var j = 0; j < labels.length; j++) {
+        var label = labels[j], value = values[j], name = commentTargetContent(label);
+        if (label.localName !== 'th' || value.localName !== 'td') return;
+        if (label.colSpan !== value.colSpan || label.rowSpan !== 1 || value.rowSpan !== 1 || !name || names.has(name)) return null;
+        names.add(name);
+        fields.push({ th:label, td:value, name:name, value:commentTargetContent(value) });
+      }
+    }
+    // From here a conflicting details snapshot must veto generic row matching.
+    if (scopeElement(identity) !== region || !matchesAttributes(region, identity)
+      || identity.label && commentLabel(region) !== identity.label) return null;
+    var text = commentTargetContent(region), current = commentTargetContent(table);
+    if (!current || !text.includes(current) || text.indexOf(current) !== text.lastIndexOf(current)) return null;
+    var columns;
+    for (var width = 1; width <= Math.min(64, fields.length); width++) {
+      var original = '';
+      for (var start = 0; start < fields.length; start += width) {
+        var group = fields.slice(start, start + width);
+        original += group.map(field => field.name).join('') + group.map(field => field.value).join('');
+      }
+      var candidate = text.replace(current, () => original);
+      if (candidate.slice(0, 160) !== identity.text
+        || (identity.textHash ? automaticAnchorId(candidate).slice(5) !== identity.textHash : candidate !== identity.text)) continue;
+      if (columns) return null;
+      columns = width;
+    }
+    return columns ? { table:table, fields:fields, columns:columns } : null;
+  }
   function matchesObjectView(evidence, subject){
     var entry = currentObjectEntry();
     if (!evidence) return !entry;
@@ -2690,6 +2730,8 @@ function meaningfulDomFallbackTarget(el) {
           if ((readingShape(local.text) === readingShape(text) || editorCopies.size
             && readingShape(local.text) === readingShape(originalContextText(node, subject, text)))
             && resolveCommentFingerprint({ ...local, text:text }) === node) return true;
+          if (region && evidence.target.key && subject.matches('h1,h2,h3,h4,h5,h6,[role="heading"]')
+            && resolveCommentFingerprint(evidence.target) === subject && detailLayout(region, local)) return true;
         }
       }
       if (liveMetricValue(evidence) === subject || resolveCommentFingerprint(outer)?.contains(subject)) return true;
@@ -4624,12 +4666,39 @@ function meaningfulDomFallbackTarget(el) {
     });
     return rows.length === 1 ? rows[0] : null;
   }
+  function detailCell(evidence, table){
+    var saved = evidence.row, tag = evidence.target.tag;
+    if (saved.key || saved.page || saved.header || saved.tableKey || !['th','td'].includes(tag)
+      || evidence.sourceRevision !== artifactSourceRevision) return;
+    var region = table.closest('section,article,[role="region"]');
+    if (!region) return;
+    var selector = domSelectorFor(region);
+    var identity = legacyObjectReferences.get(evidence)?.find(item => item.identity.selector === selector)?.identity;
+    var layout = detailLayout(region, identity);
+    if (layout === undefined) return;
+    if (!layout || layout.table !== table) return null;
+    // Locate the saved row in the original grouping, then follow its field
+    // to the current cell. A repeated row cannot establish field identity.
+    var found;
+    for (var i = 0; i < layout.fields.length; i += layout.columns) {
+      var group = layout.fields.slice(i, i + layout.columns);
+      if (group.length !== saved.cells.length
+        || !group.every((field, index) => commentTargetText(field[tag]) === saved.cells[index])) continue;
+      if (found) return null;
+      found = group[saved.column]?.[tag];
+    }
+    return found && commentElementRendered(found) && matchesFingerprint(found, evidence.target) ? found : null;
+  }
   function tableTargetByCells(evidence, popup, host, table){
     var saved = evidence.row;
     var root = host || (popup ? readArtifactDisplays(evidence.display)?.scope
       : evidence.scope ? uniqueScopeTarget(document, evidence.scope, 'scope') : document);
     if (!root) return null;
     if (table && !root.contains(table)) return null;
+    if (table && !popup) {
+      var detail = detailCell(evidence, table);
+      if (detail !== undefined) return detail;
+    }
     var snapshot = table && !saved.key && !popup && !evidence.owner?.record
       && legacyObjectReferences.get(evidence)?.find(function(item){
         return item.identity.tag === 'table' && item.identity.selector === domSelectorFor(table);
