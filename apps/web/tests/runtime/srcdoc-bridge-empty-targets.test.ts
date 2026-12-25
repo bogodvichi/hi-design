@@ -1521,6 +1521,59 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each(['unique', 'duplicate', 'changed value'])('restores the option label inside a linked select without choosing it (%s)', async kind => {
+    const html = '<div class="el-select" aria-label="Status"></div><div class="el-select-dropdown" hidden><ul>'
+      + '<li class="el-select-dropdown__item"><span>Icon </span><span>Active</span></li>'
+      + '<li class="el-select-dropdown__item"><span>Icon </span><span>Closed</span></li></ul></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['.el-select', 'li', 'li:last-child span:last-child'], html);
+    try {
+      const doc = win.document;
+      const menu = doc.querySelector<HTMLElement>('.el-select-dropdown')!;
+      const field = doc.querySelector('.el-select')!;
+      const open = vi.fn(() => { menu.hidden = false; });
+      const vm = { $el: field, popperElm: menu, toggleMenu: open, get visible() { return !menu.hidden; } };
+      Object.assign(field, { __vue__: vm });
+      const option = doc.querySelector<HTMLElement>('li:last-child')!;
+      Object.assign(option, { __vue__: { value: kind === 'changed value' ? 'other' : 'closed' } });
+      if (kind === 'duplicate') {
+        const copy = field.cloneNode(true);
+        const popup = menu.cloneNode(true) as HTMLElement;
+        field.after(copy, popup);
+        Object.assign(copy, { __vue__: { ...vm, $el: copy, popperElm: popup } });
+        Object.assign(popup.querySelector('li:last-child')!, { __vue__: { value: 'closed' } });
+      }
+      const select = vi.fn();
+      option.addEventListener('click', select);
+      const target = { tag: 'span', text: 'Closed', selector: 'ul > li:last-child > span:last-child' };
+      const position = { homePoint: { x: 30, y: 32 }, reference: {
+        view: { hash: '', tabs: [] }, fingerprint: target,
+        ancestorChain: [{ identity: { tag: 'li', text: 'Icon Closed', selector: 'ul > li:last-child' } },
+          { identity: { tag: 'ul', text: menu.textContent, selector: 'ul' } }],
+        unresolved: { sourceRevision: previewCommentSourceRevision(html), reason: 'targetInsufficient',
+          candidate: { optionValue: 'closed', steps: [{ kind: 'menu', trigger: { tag: 'div', text: 'Status' } }] } },
+      } };
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'label', staged: true, homeOnly: true, position,
+      } }));
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      if (kind === 'unique') {
+        expect(result).toMatchObject({ locationKind: 'exact', text: 'Closed' });
+        expect(open).toHaveBeenCalledOnce();
+        option.lastElementChild!.dispatchEvent(new win.MouseEvent('click', {
+          bubbles: true, altKey: true, clientX: 30, clientY: 32,
+        }));
+        const fresh = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+        expect(fresh.artifactAnchor).toMatchObject({
+          target: { tag: 'span', text: 'Closed' }, scope: { tag: 'li' }, display: { optionValue: 'closed' },
+        });
+      } else {
+        expect(open).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      }
+      expect(select).not.toHaveBeenCalled();
+    } finally { win.close(); }
+  });
+
   it('keeps both verified anchors addressable when two comments resolve to the same element', async () => {
     const html = '<main><p>Shared content</p></main>';
     const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['p'], html);

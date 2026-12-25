@@ -476,6 +476,7 @@ export function buildPreviewSelectionBridge(
   var editedSourceRevision = ${JSON.stringify(options.editedSourceRevision || '')};
   var artifactAnchors = new Map(Object.entries(${JSON.stringify(options.artifactAnchors || {}).replace(/</g, '\\u003c')}));
   var nestedPreview = ${Boolean(options.nestedPreview)};
+  if (nestedPreview) artifactSourceRevision = document.querySelector('base[data-od-project-preview-base]')?.dataset.odCommentRevision || '';
   var commentAltHint = ${JSON.stringify(DEFAULT_COMMENT_ALT_HINT)};
   // Comment mode has two sub-tools (kept on the host side as boardTool):
   //   'picker' — click-to-select an element for annotation.
@@ -1420,11 +1421,11 @@ function meaningfulDomFallbackTarget(el) {
     url.searchParams.delete('workspaceMemberId');
     return path.slice(route[0].length);
   }
-  function resourceIdentity(value){
+  function resourceIdentity(value, fallbackBase){
     if (!value || value.startsWith('blob:')) return;
     if (value.startsWith('data:')) return value;
     try {
-      var base = !/^[#?]/.test(value) && document.querySelector('base[data-od-project-preview-base],base[data-od-project-root]');
+      var base = !/^[#?]/.test(value) && (document.querySelector('base[data-od-project-preview-base],base[data-od-project-root]') || fallbackBase);
       var url = new URL(value, base && base.href || 'https://preview.invalid/');
       stripTransientParameters(url);
       var path = base && projectResourcePath(url, base);
@@ -3401,6 +3402,11 @@ function meaningfulDomFallbackTarget(el) {
       if (pending.sourceRevision !== artifactSourceRevision) return null;
       if (!reference.fingerprint) return verifiedLegacyMedia(position, selector, page);
       if (!pending.reason) return legacyNestedTarget(reference);
+      if (pending.reason === 'targetInsufficient') {
+        var display = linkedOptionDisplay(position);
+        return display && findArtifactAnchor({ display:display, view:reference.view,
+          scope:reference.ancestorChain[0].identity, target:reference.fingerprint }, page);
+      }
       if (pending.reason === 'ownerAmbiguous') return visibleFilteredTarget(reference);
       if (pending.reason !== 'entryAmbiguous' || !pending.candidate?.steps.some(function(step){ return step.kind === 'menu'; })) return null;
       var verified = findArtifactAnchor({ target:reference.fingerprint, view:reference.view, display:pending.candidate, owner:pending.owner }, page);
@@ -3408,6 +3414,9 @@ function meaningfulDomFallbackTarget(el) {
     }
     var identity = reference.fingerprint;
     var target = resolveCommentFingerprint(identity);
+    // The same field can appear in every row's detail dialog.
+    var detail = nestedPreview && reference.ancestorChain?.find(entry => entry.identity.detailHash)?.identity;
+    if (detail && !resolveCommentFingerprint(detail)?.contains(target)) return null;
     if (!position.homePoint || !['button', 'input', 'select', 'textarea'].includes(identity?.tag)) return target;
     var section = legacyDetailSection(position);
     var root = section ? uniqueScopeTarget(document, section, 'scope') : document;
@@ -3528,6 +3537,20 @@ function meaningfulDomFallbackTarget(el) {
     var list = ref.ancestorChain?.find(function(entry){ return entry.identity?.tag === 'ul'; })?.identity;
     if (!list?.text || list.text.length >= 160 || !target.text || !target.selector.startsWith(list.selector + ' > ')) return null;
     return uniqueSelectDisplay(document, readDisplayView(), [], list.text, target.text);
+  }
+  function linkedOptionDisplay(position){
+    var ref = position.reference, pending = ref?.unresolved, target = ref?.fingerprint;
+    var item = ref?.ancestorChain?.[0]?.identity, list = ref?.ancestorChain?.[1]?.identity;
+    if (pending?.reason !== 'targetInsufficient' || pending.sourceRevision !== artifactSourceRevision
+      || pending.owner || ref.view.choices || !target?.text || item?.tag !== 'li' || list?.tag !== 'ul'
+      || !list.text || list.text.length >= 160 || !item.text || !target.selector.startsWith(item.selector + ' > ')
+      || !item.selector.startsWith(list.selector + ' > ') || !commentViewMatches(ref, activeCommentPage())) return;
+    // Derive the opener only from a live select bound to the complete list.
+    // The unverified path can veto a mismatch, never provide an action.
+    var display = uniqueSelectDisplay(document, readDisplayView(), [], list.text, item.text);
+    var saved = pending.candidate;
+    if (display && saved?.steps.length === 1 && saved.steps[0].kind === 'menu'
+      && display.optionValue === saved.optionValue && display.steps[0].trigger.text === saved.steps[0].trigger.text) return display;
   }
   function uniqueSelectDisplay(root, view, steps, menuText, optionText){
     var matches = Array.from(root.querySelectorAll(hui.selectors.selects + ', [role="combobox"]')).flatMap(function(control){
@@ -3866,6 +3889,17 @@ function meaningfulDomFallbackTarget(el) {
         && matchesFingerprint(field, { ...evidence.target, key:undefined })
         && domSelectorFor(field) === domSelectorFor(scope) + evidence.target.selector.slice(container.selector.length) ? field : null;
     }
+    // A pin on an option's label belongs to the option with the saved value.
+    // Verify both the option and its actual child, without selecting it.
+    if (value !== undefined && evidence.scope?.tag === 'li' && evidence.target.selector.startsWith(evidence.scope.selector + ' > ')) {
+      var items = Array.from(group.querySelectorAll(displayOptionSelector)).filter(function(item){
+        return commentElementRendered(item) && owningDisplayPopup(item) === scope && displayOptionValue(item) === value;
+      });
+      var item = items.length === 1 && items[0];
+      if (!item || !matchesFingerprint(item, evidence.scope)) return null;
+      var child = uniqueScopeTarget(item, evidence.target);
+      return child?.closest(displayOptionSelector) === item ? child : null;
+    }
     var candidates = (rootTarget ? [scope] : Array.from(group.querySelectorAll(open.calendarMonth ? 'td' : value !== undefined ? displayOptionSelector : evidence.target.tag)))
       .filter(function(el){
         if (!commentElementRendered(el) || owningDisplayPopup(el) !== scope) return false;
@@ -3897,8 +3931,14 @@ function meaningfulDomFallbackTarget(el) {
       if (component?.setOpen) {
         component.setOpen(open);
       } else if (action === 'hover') {
-        control.dispatchEvent(new MouseEvent('mouseover', { bubbles:true }));
-        control.dispatchEvent(new MouseEvent('mouseenter'));
+        // A menu may delegate hover to a transparent child covering the item.
+        var box = control.getBoundingClientRect();
+        var mouse = { clientX:box.left + box.width / 2, clientY:box.top + box.height / 2 };
+        var hit = document.elementFromPoint?.(mouse.clientX, mouse.clientY);
+        var over = hit && control.contains(hit) ? hit : control;
+        over.dispatchEvent(new MouseEvent('mouseover', { ...mouse, bubbles:true }));
+        control.dispatchEvent(new MouseEvent('mouseenter', mouse));
+        if (over !== control) over.dispatchEvent(new MouseEvent('mouseenter', mouse));
       } else if (action === 'focus') {
         control.focus({ preventScroll:true });
       } else if (action === 'dblclick' || action === 'contextmenu') {
@@ -5789,7 +5829,11 @@ function meaningfulDomFallbackTarget(el) {
         return step.kind !== 'view';
       });
       if (missingOpener && !data.homeOnly && position.homePoint) homeRequired = true;
-      var allowReference = !retryReplay && !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
+      // An old iframe pin can identify the page but lack the action that
+      // opened its scroller. Never project it onto the list behind the dialog.
+      var frameOnly = !payload && data.frameLocated && position.contentPoint?.containerSelector
+        && !commentElementRendered(queryCommentElement(position.contentPoint.containerSelector));
+      var allowReference = !frameOnly && !retryReplay && !rowTab && !position.artifactAnchor?.display?.steps.some(navigatesToPopup)
         && (!position.replay || !position.artifactAnchor?.view?.pageId || commentViewMatches(position.artifactAnchor, page))
         && !position.artifactAnchor?.objectView && !currentObjectEntry() && !missingOpener && !position.reference?.unresolved?.reason && reason !== 'blockedByOverlay' && reason !== 'stateMismatch'
         && reason !== 'entryAmbiguous' && reason !== 'ownerAmbiguous' && reason !== 'renderTimeout'
@@ -5834,6 +5878,7 @@ function meaningfulDomFallbackTarget(el) {
       window.parent.postMessage(Object.assign({}, payload, {
         origins:origins, type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
         locationKind:locationKind, outcome:outcome[locationKind], locationReason:reason,
+        frameLocated:frameOnly || undefined,
         retryReplay:!payload && !signal.aborted ? retryReplay : undefined,
         hidden:!payload, anchorUnavailable:Boolean(anchorId && !payload), homeRequired:homeRequired,
       }), '*');
@@ -6024,6 +6069,11 @@ function meaningfulDomFallbackTarget(el) {
       }
     }
     var unresolved = !anchorId && position.reference?.unresolved;
+    if (data.staged && !data.mountedOnly && !position.presentation && unresolved?.reason === 'targetInsufficient') {
+      var linked = linkedOptionDisplay(position);
+      if (linked) await restoreDisplaySteps(linked, signal);
+      if (signal.aborted || request !== commentFocusRequest) return;
+    }
     if (restoredField) {
       if (!legacyTextField(data, activeCommentPage(), restoredField)?.el) { post(null, 'stateMismatch'); return; }
     } else if (unresolved?.reason) {
@@ -6771,6 +6821,17 @@ function meaningfulDomFallbackTarget(el) {
     });
     if (regions.length === 1) return capturePinRegion(regions[0], point, page);
   }
+  function verifiedFrameBackground(position, point){
+    var home = position.homePoint, content = position.contentPoint;
+    // A free pin can refer to the document margin itself. Require the saved
+    // document coordinates to agree and the actual hit to still be blank.
+    if (!nestedPreview || !home?.view?.landmark || content.containerSelector
+      || content.viewportWidth !== window.innerWidth || content.viewportHeight !== window.innerHeight
+      || content.x !== home.x || content.y !== home.y
+      || content.documentPoint?.x !== home.x || content.documentPoint?.y !== home.y) return false;
+    var hit = displayHitNode(point);
+    return hit === document.body || hit === document.documentElement;
+  }
   function coordinatePinPayload(comment, page, reveal){
     var view = comment.position.homePoint?.view;
     if ((comment.position.pageId || null) !== commentPageId(page) || activeCommentModal()
@@ -6787,6 +6848,17 @@ function meaningfulDomFallbackTarget(el) {
       if (!projected) return null;
       content = { ...commentContentPointFromClick(element, projected), region:region };
     }
+    // A reference pin near the edge may no longer fit a narrower iframe.
+    // Scale only the unreachable axis, after verifying the child's saved view.
+    if (nestedPreview && view?.landmark && content.unverified && !region && !content.containerSelector) {
+      var root = document.scrollingElement;
+      if (content.x >= root?.scrollWidth && content.x < content.viewportWidth) {
+        content = { ...content, x:content.x * window.innerWidth / content.viewportWidth };
+      }
+      if (content.y >= root?.scrollHeight && content.y < content.viewportHeight) {
+        content = { ...content, y:content.y * window.innerHeight / content.viewportHeight };
+      }
+    }
     var scroller = queryCommentElement(content.containerSelector);
     if (content.containerSelector && (!scroller || !scroller.clientWidth || !scroller.clientHeight)) return null;
     if (scroller && reveal) {
@@ -6799,12 +6871,16 @@ function meaningfulDomFallbackTarget(el) {
     if (!point) return null;
     var pin = referencePayload(comment, page, point);
     pin.selector = coordinatePinSelector(comment);
-    pin.locationKind = content.unverified ? 'reference' : 'exact';
+    pin.locationKind = content.unverified && !verifiedFrameBackground(comment.position, point) ? 'reference' : 'exact';
     pin.position.contentPoint = content;
     return pin;
   }
+  function nestedPageMismatch(comment){
+    var landmark = nestedPreview && comment.position?.homePoint?.view?.landmark;
+    return landmark && landmark !== displayLandmark();
+  }
   function liveMarkedPayload(comment, page){
-    if (!comment?.position) return null;
+    if (!comment?.position || nestedPageMismatch(comment)) return null;
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
       var plan = comment.position.replay;
@@ -7469,6 +7545,10 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
       data = currentCommentRevision(data);
       if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
+      if (nestedPageMismatch(data)) {
+        window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true, anchorUnavailable:true }, '*');
+        return;
+      }
       if (data.readOnly === true) {
         rememberSavedArtifactAnchor(data.position, true);
         var found = liveMarkedPayload(data, activeCommentPage());
@@ -7981,6 +8061,7 @@ function meaningfulDomFallbackTarget(el) {
   setTimeout(requestPreviewScrollRestore, 0);
   setTimeout(requestPreviewScrollRestore, 80);
   setTimeout(requestPreviewScrollRestore, 240);
+  window.__odCommentFrameKey = function(url, base){ return digestDisplay(resourceIdentity(url, base)); };
   window.__odScheduleCommentTargets = schedulePostTargets;
   window.__odPositionCommentPins = pinLayer.position;
   function initializeCommentTargets(){

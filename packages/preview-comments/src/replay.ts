@@ -105,6 +105,13 @@ export const REPLAY_OBSERVER = String.raw`
       if (previous && (Array.isArray(expected) ? expected.includes(previous) : previous === expected)) return previous;
       state.push(switches);
     }
+    // The viewer can navigate without changing any outer text or controls.
+    var pages = window.__odNestedFramePages?.();
+    if (pages?.length) {
+      var withoutPages = expected && digestDisplay(state);
+      if (withoutPages && (Array.isArray(expected) ? expected.includes(withoutPages) : expected === withoutPages)) return withoutPages;
+      state.push(pages);
+    }
     var current = digestDisplay(state);
     if (point?.el && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
     return current;
@@ -1174,7 +1181,36 @@ export const REPLAY_OBSERVER = String.raw`
     inlineCaptions.set(container, new Map([[index, [caption]]]));
     if (!displayHit(data, el)) inlineCaptions.delete(container);
   }
-  async function replayDisplayPosition(data, request, signal, plan){
+  // The parent witnesses the navigation. The child alone can verify the pin.
+  window.__odCaptureFrameReplay = function(frame, point){
+    if (!artifactSourceRevision || !point || !frame.clientWidth || !frame.clientHeight) return;
+    finishDisplay(frame);
+    var view = displayState();
+    var steps = stepsThroughView(displayHistory, view);
+    if (!steps.length || steps.length > 24 || !continuousReplay({ steps, view })) return;
+    return { version:1, sourceRevision:artifactSourceRevision, target:displayNode(frame), kind:'element',
+      offset:{ x:point.x / frame.clientWidth, y:point.y / frame.clientHeight }, view:view, steps:steps.slice() };
+  };
+  window.__odFrameReplayPending = function(id){
+    return latestCommentFocusId === id && completedCommentFocusId !== id;
+  };
+  window.__odRestoreFrameReplay = async function(frameId, data){
+    if (latestCommentFocusId === data.requestId) return;
+    stopCommentFocus();
+    latestCommentFocusId = data.requestId;
+    var route = replayCandidates({ ...data, position:{ replay:currentCommentRevision(data).position.replay } })[0];
+    var plan = route?.plan;
+    var controller = declaredFocus = new AbortController();
+    var restored = plan && artifactSourceRevision && plan.sourceRevision === artifactSourceRevision
+      && await replayDisplayPosition({ position:{ replay:plan } }, commentFocusRequest, controller.signal, plan, frameId);
+    if (controller.signal.aborted) return;
+    completedCommentFocusId = data.requestId;
+    schedulePostTargets(true);
+    if (restored) adoptRestoredDisplay(controller.signal);
+    else window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true,
+      anchorUnavailable:true, retryReplay:route?.kind === 'observed' ? 'full' : undefined }, '*');
+  };
+  async function replayDisplayPosition(data, request, signal, plan, frameId){
     // Navigation can reveal identical controls in separate groups. Recheck
     // the saved scope before taking another action or waiting for a global match.
     function replayTarget(){
@@ -1225,7 +1261,8 @@ export const REPLAY_OBSERVER = String.raw`
     });
     if (!start || start.mismatch) return null;
     var replayed = { steps:plan.steps.slice(0, start.next), path:[], openings:new Map() };
-    for (var step of plan.steps.slice(start.next)) {
+    for (var index = start.next; index < plan.steps.length; index++) {
+      var step = plan.steps[index];
       var current = replayTarget();
       if (current && displayHit(data, current)) break;
       if (step.reveals && reached(step, replayState(step.effect))) {
@@ -1298,7 +1335,25 @@ export const REPLAY_OBSERVER = String.raw`
       var input = restoredInput(signal, control, step.action, step);
       var prior = displayState();
       activateDisplayControl(control, step.action, !hui.control(control)?.expanded);
-      if (!await until(function(){ return reached(step, replayState(step.effect)); })) return null;
+      // Moving through a flyout into the displayed frame ends the hover.
+      // Only leave an already open menu, never the trigger opening it.
+      if (frameId && hover && control.matches('[role="menuitem"]') && before.has(owningDisplayPopup(control))) {
+        await nextGeometrySample();
+        var pages = window.__odNestedFramePages?.();
+        if (!signal.aborted && pages?.length === 1 && replayState(step.effect) !== step.effect) {
+          document.getElementById(pages[0][0])?.dispatchEvent(new MouseEvent('mouseover', { bubbles:true, relatedTarget:control }));
+        }
+      }
+      // A menu can close before the next sample. Accept the following
+      // hover only when its entire recorded result is already visible.
+      var next = frameId && step.action === 'click' && !step.reveals && plan.steps[index + 1];
+      var completed = await until(function(){
+        if (reached(step, replayState(step.effect))) return step;
+        if (next?.action === 'hover' && !next.reveals && next.effect !== step.before
+          && reached(next, displayState(null, true))) return next;
+      });
+      if (!completed) return null;
+      if (completed === next) index++;
       // A new pin in this frame needs the observed page transitions even
       // when the saved plan was recorded without page numbers.
       var effect = displayState();
@@ -1310,6 +1365,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.steps.length && !signal.aborted && request === commentFocusRequest) {
       restoredDisplays.set(signal, replayed);
     }
+    if (frameId) return !signal.aborted && replayTarget()?.id === frameId && replayState(plan.view) === plan.view;
     // After routing, filters and pagination belong to the table adapter.
     if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
     var previous, scrolled, checkedCaption;

@@ -24,6 +24,7 @@ import type { ChatCommentAttachment, ChatMessage, PreviewComment } from '../src/
 it('distinguishes free pins from element comments through more than one iframe', () => {
   const path = 'nested-frame:shell|nested-frame:detail|';
   expect(isFreePreviewCommentId(path + 'pin-123')).toBe(true);
+  expect(isFreePreviewCommentId('nested-frame:viewer@ab0123456789abcd|' + path + 'pin-123')).toBe(true);
   expect(isFreePreviewCommentId(path + 'dom:body > h2:nth-of-type(1)')).toBe(false);
 });
 

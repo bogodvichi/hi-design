@@ -590,6 +590,11 @@ export function previewCommentSourceRevision(source: string, beforePresentationE
       }
     }
   }
+  return previewCommentRevisionDigest(source);
+}
+
+// Shared with sandboxed frames, which hash the file before injecting the preview base.
+export function previewCommentRevisionDigest(source: string): string {
   let hash = 2166136261;
   for (let index = 0; index < source.length; index += 1) {
     hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
@@ -839,6 +844,8 @@ interface ReplayNode {
 
 export interface PreviewCommentReplay {
   version: 1;
+  /** A separate observation inside the verified destination iframe. */
+  child?: PreviewCommentReplay;
   sourceRevision: string;
   kind: 'element' | 'point';
   target: ReplayNode;
@@ -862,7 +869,11 @@ export interface PreviewCommentReplay {
 
 // No selector, input value, script, URL or arbitrary event payload crosses this boundary.
 export function normalizePreviewCommentReplay(input: unknown): PreviewCommentReplay | undefined {
-  if (!input || typeof input !== 'object') return;
+  return normalizeReplay(input, 0);
+}
+
+function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | undefined {
+  if (!input || typeof input !== 'object' || depth > 8) return;
   const { version, sourceRevision, kind, target, layoutHash, hit, offset, view, steps } = input as PreviewCommentReplay;
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
@@ -891,7 +902,10 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }
   if (layoutHash !== undefined && (kind !== 'point' || actions.length || !digest(layoutHash))) return;
-  return { version, sourceRevision, kind, target: subject, ...(layoutHash ? { layoutHash } : {}),
+  const nested = (input as PreviewCommentReplay).child;
+  const child = nested !== undefined && subject.tag === 'iframe' ? normalizeReplay(nested, depth + 1) : undefined;
+  if (nested !== undefined && !child) return;
+  return { version, sourceRevision, kind, ...(child && { child }), target: subject, ...(layoutHash ? { layoutHash } : {}),
     ...(hit ? { hit } : {}), offset: point, view, steps: actions };
 }
 

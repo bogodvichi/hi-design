@@ -1,5 +1,5 @@
 import { buildPreviewSelectionBridge } from '@open-design/preview-comments/selection';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentRevisionDigest } from '@open-design/contracts';
 import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeyboardGuard } from '../edit-mode/bridge';
 import type { findHtmlInjectionPoints } from './html-injection-points';
 import { nestedScriptArgument, nestedSrcdocInstallerSource } from './nested-srcdoc';
@@ -11,6 +11,7 @@ function watchProjectFrames(
   frames: Set<HTMLIFrameElement>,
   frameIdPattern: RegExp,
   projectBase: string,
+  revision: typeof previewCommentRevisionDigest,
 ) {
   // Portal scripts can replace fetch with their own mock API during startup.
   const readFile = window.fetch?.bind(window);
@@ -83,6 +84,7 @@ function watchProjectFrames(
       const childBase = document.createElement('base');
       childBase.href = child.href;
       childBase.setAttribute('data-od-project-preview-base', '');
+      childBase.setAttribute('data-od-comment-revision', revision(html));
       installContent(frame, html.slice(0, offset) + childBase.outerHTML + html.slice(offset));
     } catch {
       // Unreadable files fall back to the native navigation below.
@@ -108,6 +110,11 @@ function watchProjectFrames(
       }
     }
   }).observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ['src', 'srcdoc'] });
+  // An authored <base> takes precedence in the DOM. Keep the project's
+  // transport base available for normalizing resolved file identities.
+  const resourceBase = document.createElement('base');
+  resourceBase.href = projectBase;
+  return { sources, resolveChild, resourceBase };
 }
 
 export function buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase = '') {
@@ -199,7 +206,8 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         ? html.slice(0, points.doctypeEnd) + childHead + html.slice(points.doctypeEnd)
         : childHead + html;
     });
-    (${watchProjectFrames.toString()})(findHtmlInjectionPoints, frames, frameIdPattern, ${nestedScriptArgument(projectBase)});
+    const project = (${watchProjectFrames.toString()})(findHtmlInjectionPoints, frames, frameIdPattern,
+      ${nestedScriptArgument(projectBase)}, ${previewCommentRevisionDigest.toString()});
     function translate(frame, rect) {
       if (!rect) return rect;
       const bounds = frame.getBoundingClientRect();
@@ -217,8 +225,18 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       return typeof id === 'string' && /^runtime:(?:body |iframe#)/.test(id)
         ? 'runtime:iframe#' + frame.id + ' > ' + id.slice(8) : null;
     }
+    function pageKey(frame) {
+      const url = project.sources.get(frame);
+      return url && window.__odCommentFrameKey?.(url.href, project.resourceBase);
+    }
+    window.__odNestedFramePages = function() {
+      if (!frames.size) return;
+      return Array.from(document.querySelectorAll('iframe[data-od-nested-preview-frame][src]'))
+        .filter(frame => visible(frame) && project.sources.has(frame)).map(frame => [frame.id, pageKey(frame)]);
+    };
     function scopedComment(frame, data) {
-      const prefix = 'nested-frame:' + frame.id + '|';
+      const key = pageKey(frame);
+      const prefix = 'nested-frame:' + frame.id + (key ? '@' + key : '') + '|';
       return { ...data,
         elementId: data.elementId ? prefix + data.elementId : data.elementId,
         selector: data.selector ? prefix + data.selector : data.selector,
@@ -233,23 +251,54 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     window.__odNestedHiddenCommentIds = function(){
       return (watchedAnchors?.comments || []).filter(comment => {
         if (!comment.elementId?.startsWith('nested-frame:')) return false;
-        const local = localComment(comment);
+        const local = localComment(commentScope(comment));
         return !local || !visible(local.frame) || (childHiddenCommentIds.get(local.frame) || []).includes(comment.id);
       }).map(comment => comment.id);
     };
     function commentScope(data) {
-      const scope = /^nested-frame:([a-zA-Z_][a-zA-Z0-9_-]{0,100})\\|/.exec(data.elementId || '');
+      const scope = /^nested-frame:([a-zA-Z_][a-zA-Z0-9_-]{0,100})(?:@([a-f0-9]{16}))?\\|/.exec(data.elementId || '');
       if (!scope) return null;
       const prefix = scope[0];
-      return { frameId:scope[1], payload: { ...data, elementId: data.elementId.slice(prefix.length),
+      return { frameId:scope[1], pageKey:scope[2], payload: { ...data, elementId: data.elementId.slice(prefix.length),
         selector: data.selector?.startsWith(prefix) ? data.selector.slice(prefix.length) : '',
         // The snapshot rectangle is in the outer viewport. Only the content point belongs to the child document.
         documentPoint: (data.contentPoint ?? data.point)?.documentPoint } };
     }
-    function localComment(data) {
-      const scope = commentScope(data);
+    function localComment(scope) {
       const frame = scope && frameFor(scope.frameId);
-      return frame ? { frame, payload:scope.payload } : null;
+      if (!frame || scope.pageKey && pageKey(frame) !== scope.pageKey) return null;
+      const payload = scope.payload;
+      if (payload.position?.replay?.target?.tag === 'iframe') {
+        payload.position = { ...payload.position, replay:payload.position.replay.child };
+        payload.frameLocated = Boolean(scope.pageKey && !payload.position.replay && !payload.position.artifactAnchor);
+        if (payload.mountedOnly) payload.readOnly = true;
+      }
+      return { frame, payload };
+    }
+    // Older comments identify the child by its own landmark. Only restore a
+    // declared destination when this navigation uniquely describes the viewer.
+    function restoreFramePage(frame, scope) {
+      const current = pageKey(frame);
+      if (!current || scope.pageKey === current) return false;
+      const landmark = !scope.payload.elementId.startsWith('nested-frame:') && scope.payload.position?.homePoint?.view?.landmark;
+      if (!scope.pageKey && !landmark) return false;
+      const pages = [];
+      for (const control of document.querySelectorAll('nav [data-src], [role="navigation"] [data-src]')) {
+        const url = project.resolveChild(control.dataset.src);
+        if (url) pages.push({ control, key:window.__odCommentFrameKey(url.href, project.resourceBase), title:control.textContent.trim() });
+      }
+      const active = pages.filter(p => p.key === current && p.control.getAttribute('aria-current') === 'page');
+      if (active.length !== 1 || frame.title && active[0].title !== frame.title) return false;
+      if ([...frames].some(other => other !== frame && visible(other) && pageKey(other) === current)) return false;
+      const nav = active[0].control.closest('nav, [role="navigation"]');
+      const matches = pages.filter(p => nav.contains(p.control) && (scope.pageKey ? p.key === scope.pageKey : p.title === landmark));
+      if (matches.length !== 1 || matches[0].key === current) return false;
+      const page = matches[0];
+      active[0].control.removeAttribute('aria-current');
+      page.control.setAttribute('aria-current', 'page');
+      if (frame.title) frame.title = page.title;
+      frame.src = page.control.dataset.src;
+      return true;
     }
     function sendPins(frame) {
       const pinSession = childPinSessions.get(frame);
@@ -306,7 +355,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     function sendWatchedAnchors(frame) {
       if (!watchedAnchors) return;
       const comments = (watchedAnchors.comments || []).flatMap(comment => {
-        const local = localComment(comment);
+        const local = localComment(commentScope(comment));
         return local?.frame === frame ? [local.payload] : [];
       });
       post(frame, { ...watchedAnchors, comments });
@@ -323,9 +372,24 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         } else if (['od-edit-hover-reset', 'od-edit-modifiers', 'od:comment-modifiers', 'od:comment-focus-cancel'].includes(data.type)) {
           frames.forEach(frame => post(frame, data));
         } else if (data.type === 'od:comment-focus') {
-          const local = localComment(data);
+          const scope = commentScope(data);
+          if (!scope) return;
+          const frame = frameFor(scope.frameId);
+          // The host retries while the staged document loads. Never navigate
+          // the live preview or a retained document during a read-only check.
+          if (data.staged && !data.mountedOnly && !data.readOnly) {
+            if (window.__odFrameReplayPending?.(data.requestId)) return;
+            // A portal can create its iframe only after the recorded menu action.
+            if (scope.pageKey && (!frame || !visible(frame) || scope.pageKey !== pageKey(frame))
+              && data.position?.replay?.target?.tag === 'iframe') {
+              window.__odRestoreFrameReplay?.(scope.frameId, data);
+              return;
+            }
+            if (!frame || restoreFramePage(frame, scope)) return;
+          }
+          const local = localComment(scope);
           if (local && visible(local.frame)) post(local.frame, local.payload);
-          else if (data.elementId?.startsWith('nested-frame:')) {
+          else {
             window.parent.postMessage({type:'od:comment-focus-result',requestId:data.requestId,hidden:true,anchorUnavailable:true}, '*');
           }
         } else if (data.type === 'od:comment-watch-anchors') {
@@ -397,6 +461,10 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         window.__odScheduleCommentTargets?.();
       } else if (['od:comment-hover', 'od:comment-target', 'od:comment-focus-result', 'od:comment-active-target-update'].includes(data.type)) {
         message = scopedComment(frame, data);
+        if (data.type === 'od:comment-target' && project.sources.has(frame) && message.position) {
+          const route = window.__odCaptureFrameReplay?.(frame, data.hoverPoint);
+          if (route) message.position.replay = { ...route, child:message.position.replay };
+        }
       } else if (data.type === 'od:comment-leave' || data.type === 'od-edit-background' || data.type === 'od-edit-dismiss') {
         message = data;
       } else if (['od-edit-select', 'od-edit-hover', 'od-edit-inspect-select'].includes(data.type)) {
