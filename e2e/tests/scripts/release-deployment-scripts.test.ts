@@ -23,6 +23,16 @@ describe("server deployment scripts", () => {
     expect(body).not.toContain("verifySha256");
   });
 
+  it.each([
+    "download-versions-release.bat",
+    "download-latest-release.bat",
+  ])("downloads %s only from the exact requested release", async (scriptName) => {
+    const body = await readDeploymentBody(scriptName);
+    expect(body).toContain("releaseTag is required for deployment.");
+    expect(body).toContain("Release channel mismatch");
+    expect(body).not.toContain("releases?per_page=10");
+  });
+
   it("keeps versions downloads in the version directory only", async () => {
     const body = await readDeploymentBody("download-versions-release.bat");
     expect(body).toContain("Test-PayloadOrChecksumAsset");

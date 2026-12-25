@@ -18,7 +18,7 @@ import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
+import { DEVELOPMENT_PREVIEW_TAB_ID, RUN_STOPPED_BUILD_ERROR } from '@open-design/contracts';
 import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateLinkedDirAccessRequestResponse, CreateProjectResponse, LinkedFilePreviewResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
@@ -614,6 +614,75 @@ process.stdin.on('end', () => {
       const events = await response.text();
       expect(events).toContain('OpenCode automatically declined an external directory request');
       expect(events).toContain('"status":"failed"');
+    });
+  });
+
+  it('retires an unstarted compile only for its build Run', async () => {
+    const projectId = `proj-${randomUUID()}`;
+    const created = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Pending build ownership fixture' }),
+    });
+    expect(created.ok).toBe(true);
+    if (!process.env.OD_DATA_DIR) throw new Error('OD_DATA_DIR is required for pending build tests');
+    await fsp.mkdir(resolve(process.env.OD_DATA_DIR, 'projects', projectId), { recursive: true });
+    const conversations = await fetch(`${baseUrl}/api/projects/${projectId}/conversations`)
+      .then(response => response.json()) as { conversations: Array<{ id: string }> };
+    const conversationId = conversations.conversations[0]?.id;
+    expect(conversationId).toBeTruthy();
+    const developerToolsUrl = `${baseUrl}/api/projects/${projectId}/conversations/${conversationId}/developer-tools`;
+    const pending = await fetch(developerToolsUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ action: 'prompt-build' }),
+    });
+    const pendingBody = await pending.json() as { status?: { build?: { id: string } }; error?: unknown };
+    expect(pending.ok, JSON.stringify(pendingBody)).toBe(true);
+    const pendingBuildId = pendingBody.status?.build?.id;
+    expect(pendingBuildId).toBeTruthy();
+    const buildId = pendingBuildId!;
+
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'done' } }));
+});`, async () => {
+      const previewRun = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode',
+          projectId,
+          conversationId,
+          message: 'Start preview',
+          developmentAction: 'preview',
+        }),
+      });
+      expect(previewRun.ok).toBe(true);
+      await previewRun.text();
+      const afterPreview = await fetch(developerToolsUrl).then(response => response.json()) as {
+        status: { build?: { id: string; status: string; error?: string | null } };
+      };
+      expect(afterPreview.status.build).toMatchObject({ id: buildId, status: 'building' });
+
+      const buildRun = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode',
+          projectId,
+          conversationId,
+          message: 'Build the page',
+          developmentAction: 'build',
+        }),
+      });
+      expect(buildRun.ok).toBe(true);
+      await buildRun.text();
+      const afterBuild = await fetch(developerToolsUrl).then(response => response.json()) as {
+        status: { build?: { id: string; status: string; error?: string | null } };
+      };
+      expect(afterBuild.status.build).toMatchObject({
+        id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+      });
     });
   });
 

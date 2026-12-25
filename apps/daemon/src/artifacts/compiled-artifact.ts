@@ -682,13 +682,33 @@ export async function isCompiledArtifactBuilding(root: string, conversationId: s
   return build?.status === 'building' && Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS;
 }
 
-/** End an in-progress build because its conversation run stopped. */
-export async function abandonCompiledArtifact(root: string, conversationId: string, error: string): Promise<CompiledArtifactBuild | null> {
+type CompiledArtifactBuildOwner = {
+  runId?: string;
+  allowUnowned?: boolean;
+};
+
+function ownsCompiledArtifactBuild(build: CompiledArtifactBuild, owner: CompiledArtifactBuildOwner) {
+  return build.runId ? build.runId === owner.runId : owner.allowUnowned === true;
+}
+
+/**
+ * End an in-progress build because its conversation run stopped. When an
+ * owner is supplied, verify ownership again inside the receipt mutation so a
+ * newer Run cannot be retired between the initial read and the write.
+ */
+export async function abandonCompiledArtifact(
+  root: string,
+  conversationId: string,
+  error: string,
+  owner?: CompiledArtifactBuildOwner,
+): Promise<CompiledArtifactBuild | null> {
   const build = (await records(root)).builds[conversationId];
-  if (!build || build.status !== 'building') return build ?? null;
+  if (!build || build.status !== 'building' || (owner && !ownsCompiledArtifactBuild(build, owner))) return build ?? null;
   return mutate(root, receipt => {
     const current = receipt.builds[conversationId];
-    if (!current || current.status !== 'building') return current ?? build;
+    if (!current || current.status !== 'building' || (owner && !ownsCompiledArtifactBuild(current, owner))) {
+      return current ?? build;
+    }
     Object.assign(current, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() });
     return current;
   });
