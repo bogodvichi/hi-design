@@ -15697,10 +15697,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  // Repository pages expose no task-only actions: present, share, download,
-  // and export all operate on a task-directory artifact that does not exist
-  // yet.
-  const showPresent = artifactActionAvailable && !gitContextFile;
+  // Fullscreen reuses the loaded preview. The browser route needs a task file.
+  const showBrowserPreview = !gitContextFile && /\.html?$/i.test(file.name);
   const exportTitle = file.name.replace(/\.html?$/i, '') || file.name;
   const artifactKind = file.artifactManifest?.kind ?? file.artifactKind ?? null;
   const rendererId = file.artifactManifest?.renderer ?? null;
@@ -17174,8 +17172,8 @@ async function openReviewListModal() {
             hoverDisabled: Boolean(editBlockedReason),
             title: editBlockedReason ?? editHint,
             onClick: activateManualEditTool } : undefined}
-          present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
-            disabled: !showPresent,
+          present={showPreviewToolbarControls && (workspaceHtmlToolbar || artifactActionAvailable) ? {
+            disabled: !artifactActionAvailable,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
@@ -17369,10 +17367,10 @@ async function openReviewListModal() {
                   ) : null}
                       </div> }] : []),
             ],
-            showPresent ? [
+            artifactActionAvailable ? [
               { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={16} />,
                 onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
-              ...(/\.html?$/i.test(file.name) ? [{
+              ...(showBrowserPreview ? [{
                 id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
                 icon: <RemixIcon name="external-link-line" size={16} />,
                 onSelect: () => { void openBrowserPreview(); },
