@@ -7,7 +7,9 @@ import path from "node:path";
 import process from "node:process";
 
 import {
+  DEFAULT_SERVER_SHORTCUT_ATTEMPTS,
   DEFAULT_SERVER_SHORTCUT,
+  MAX_SERVER_SHORTCUT_ATTEMPTS,
   getOptionalStage2UpdateShortcut,
 } from "./lib/release-shortcut.ts";
 
@@ -46,7 +48,7 @@ type ExpectedAsset = {
 };
 
 const DOWNLOAD_CHECK_FAILURE_MARKER = "DOWNLOAD_CHECK_FAILED:";
-const RESET_FAILURE_MARKER = "RELEASE_DIRECTORY_RESET_FAILED:";
+const SHA256_CLEANUP_FAILURE_MARKER = "SHA256_CLEANUP_FAILED:";
 
 const DEFAULT_SUCCESS_MARKER = "All requested files copied to target directory.";
 const SETUP_FAILURE_MARKER = "SHORTCUT_SETUP_FAILED:";
@@ -77,7 +79,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
     "--version",
   ]);
   const options: RunOptions = {
-    attempts: 3,
+    attempts: DEFAULT_SERVER_SHORTCUT_ATTEMPTS,
     channel: "beta",
     configPath: process.env.HIDESIGN_RELEASE_CONFIG
       ?? path.resolve(import.meta.dirname, "..", ".config.json"),
@@ -122,7 +124,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
         if (options.shortcutName.length === 0) throw new Error("--shortcut requires a non-empty value");
         break;
       case "--attempts":
-        options.attempts = parseInteger(value, name, 1, 20);
+        options.attempts = parseInteger(value, name, 1, MAX_SERVER_SHORTCUT_ATTEMPTS);
         break;
       case "--retry-delay-seconds":
         options.retryDelaySeconds = parseInteger(value, name, 0, 300);
@@ -268,7 +270,7 @@ async function readExpectedReleaseAssets(config: ServerShortcutConfig, version: 
 }
 
 function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" | "stable", version: string, assets: ExpectedAsset[]): string {
-  const expectedJson = Buffer.from(JSON.stringify(assets), "utf8").toString("base64");
+  const expectedJson = Buffer.from(JSON.stringify({ assets }), "utf8").toString("base64");
   const tag = releaseTag(version);
 
   return [
@@ -280,7 +282,7 @@ function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" 
     "  exit 2",
     "}",
     `$expectedJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(${quotePowerShellString(expectedJson)}))`,
-    "$expected = @($expectedJson | ConvertFrom-Json)",
+    "$expected = @(($expectedJson | ConvertFrom-Json).assets)",
     "$problems = @()",
     "foreach ($asset in $expected) {",
     "  $assetPath = Join-Path $releaseDirectory $asset.name",
@@ -308,11 +310,13 @@ function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" 
   ].join("\n");
 }
 
-function buildResetReleaseDirectoryScript(
+function buildSelectiveSha256CleanupScript(
   config: ServerShortcutConfig,
   channel: "beta" | "stable",
   version: string,
+  assets: ExpectedAsset[],
 ): string {
+  const expectedJson = Buffer.from(JSON.stringify({ assets }), "utf8").toString("base64");
   const tag = releaseTag(version);
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -324,26 +328,39 @@ function buildResetReleaseDirectoryScript(
     "$downloadPrefix = $downloadRoot.TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar",
     "$channelPrefix = $channelRoot.TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar",
     "if (-not $releaseDirectory.StartsWith($channelPrefix, [StringComparison]::OrdinalIgnoreCase)) {",
-    `  Write-Output ('${RESET_FAILURE_MARKER} release directory is outside the channel directory: {0}' -f $releaseDirectory)`,
+    `  Write-Output ('${SHA256_CLEANUP_FAILURE_MARKER} release directory is outside the channel directory: {0}' -f $releaseDirectory)`,
     "  exit 2",
     "}",
     "if (-not $channelRoot.StartsWith($downloadPrefix, [StringComparison]::OrdinalIgnoreCase)) {",
-    `  Write-Output ('${RESET_FAILURE_MARKER} channel directory is outside the download directory: {0}' -f $channelRoot)`,
+    `  Write-Output ('${SHA256_CLEANUP_FAILURE_MARKER} channel directory is outside the download directory: {0}' -f $channelRoot)`,
     "  exit 2",
     "}",
+    `$expectedJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${quotePowerShellString(expectedJson)}))`,
+    "$expected = @(($expectedJson | ConvertFrom-Json).assets)",
+    "$removed = @()",
     "try {",
-    "  if (Test-Path -LiteralPath $releaseDirectory) {",
-    "    Remove-Item -LiteralPath $releaseDirectory -Recurse -Force",
-    "    Write-Output ('Removed existing release directory: {0}' -f $releaseDirectory)",
-    "  } else {",
-    "    Write-Output ('No existing release directory to remove: {0}' -f $releaseDirectory)",
+    "  foreach ($asset in $expected) {",
+    "    $assetPath = [IO.Path]::GetFullPath((Join-Path $releaseDirectory $asset.name))",
+    "    if (-not $assetPath.StartsWith(($releaseDirectory.TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) {",
+    "      throw ('asset path is outside the release directory: {0}' -f $asset.name)",
+    "    }",
+    "    if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) { continue }",
+    "    $sha256Mismatch = $false",
+    "    try {",
+    "      $actualHash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()",
+    "      $sha256Mismatch = ($actualHash -ne $asset.sha256)",
+    "    } catch {",
+    "      $sha256Mismatch = $true",
+    "    }",
+    "    if (-not $sha256Mismatch) { continue }",
+    "    Remove-Item -LiteralPath $assetPath -Force",
+    "    if (Test-Path -LiteralPath $assetPath) { throw ('asset still exists after removal: {0}' -f $asset.name) }",
+    "    $removed += $asset.name",
+    "    Write-Output ('SHA256_MISMATCH_REMOVED: {0}' -f $asset.name)",
     "  }",
-    "  if (Test-Path -LiteralPath $releaseDirectory) {",
-    "    throw 'release directory still exists after removal'",
-    "  }",
-    "  Write-Output 'RELEASE_DIRECTORY_RESET_OK'",
+    "  Write-Output ('SHA256_CLEANUP_OK: removed {0} invalid asset(s)' -f $removed.Count)",
     "} catch {",
-    `  Write-Output ('${RESET_FAILURE_MARKER} {0}' -f $_.Exception.Message)`,
+    `  Write-Output ('${SHA256_CLEANUP_FAILURE_MARKER} {0}' -f $_.Exception.Message)`,
     "  exit 2",
     "}",
     "",
@@ -463,7 +480,15 @@ async function runRemoteCommand(
   remoteScript: string,
   timeoutMinutes: number,
 ): Promise<RemoteRunResult> {
-  const encodedCommand = Buffer.from(remoteScript, "utf16le").toString("base64");
+  // powershell.exe limits the length of a command passed on its command line.
+  // Keep that command tiny and send the actual script over stdin as base64.
+  const encodedStdin = Buffer.from(remoteScript, "utf8").toString("base64");
+  const stdinRunner = [
+    "$encoded = [Console]::In.ReadToEnd().Trim()",
+    "$script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))",
+    "Invoke-Expression $script",
+  ].join("; ");
+  const encodedCommand = Buffer.from(stdinRunner, "utf16le").toString("base64");
   const askpass = await createAskpassExecutable();
 
   try {
@@ -484,7 +509,7 @@ async function runRemoteCommand(
         SSH_ASKPASS: askpass.path,
         SSH_ASKPASS_REQUIRE: "force",
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
 
@@ -492,6 +517,7 @@ async function runRemoteCommand(
     const stderrChunks: Array<Buffer> = [];
     child.stdout?.on("data", chunk => stdoutChunks.push(chunk as Buffer));
     child.stderr?.on("data", chunk => stderrChunks.push(chunk as Buffer));
+    child.stdin?.end(encodedStdin, "ascii");
     const timeout = setTimeout(() => child.kill("SIGKILL"), timeoutMinutes * 60_000);
 
     return await new Promise<RemoteRunResult>((resolve, reject) => {
@@ -547,17 +573,18 @@ async function runShortcut(options: RunOptions): Promise<void> {
 
   const expectedAssets = await readExpectedReleaseAssets(config, options.version);
   const downloadCheckScript = buildDownloadCheckScript(config, options.channel, options.version, expectedAssets);
-  const resetReleaseDirectoryScript = buildResetReleaseDirectoryScript(config, options.channel, options.version);
+  const selectiveCleanupScript = buildSelectiveSha256CleanupScript(config, options.channel, options.version, expectedAssets);
 
   for (let attempt = 1; attempt <= options.attempts; attempt += 1) {
-    const reset = await runRemoteCommand(config, resetReleaseDirectoryScript, Math.max(options.timeoutMinutes, 30));
-    const resetOutput = sanitizeOutput(reset.output, config.serverPwd);
-    if (resetOutput.trim().length > 0) console.log(resetOutput.trimEnd());
-    if (reset.status !== 0 || !resetOutput.includes("RELEASE_DIRECTORY_RESET_OK")) {
-      console.error(`Release directory reset failed before attempt ${attempt}.`);
-      throw new Error(resetOutput.includes(RESET_FAILURE_MARKER)
-        ? "Refusing to deploy because the existing release directory could not be removed"
-        : "Refusing to deploy because release directory reset could not be verified");
+    console.log(`Checking release assets before attempt ${attempt}; only SHA256-invalid files will be removed.`);
+    const cleanup = await runRemoteCommand(config, selectiveCleanupScript, Math.max(options.timeoutMinutes, 30));
+    const cleanupOutput = sanitizeOutput(cleanup.output, config.serverPwd);
+    if (cleanupOutput.trim().length > 0) console.log(cleanupOutput.trimEnd());
+    if (cleanup.status !== 0 || !cleanupOutput.includes("SHA256_CLEANUP_OK") || cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)) {
+      console.error(`Selective cleanup failed before attempt ${attempt}.`);
+      throw new Error(cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)
+        ? "Refusing to deploy because SHA256-invalid release assets could not be removed"
+        : "Refusing to deploy because selective release-asset cleanup could not be verified");
     }
 
     const result = await runRemoteCommand(config, remoteScript, options.timeoutMinutes);
@@ -595,6 +622,7 @@ async function runShortcut(options: RunOptions): Promise<void> {
       console.error(`Server shortcut attempt ${attempt} failed: ${reason}`);
       if (attempt === options.attempts || !isRetryableResult(result)) throw new Error(`Server shortcut failed: ${reason}`);
     }
+    console.error(`Retrying the server shortcut after attempt ${attempt} of ${options.attempts}.`);
     await sleep(options.retryDelaySeconds * 1000);
   }
 }
