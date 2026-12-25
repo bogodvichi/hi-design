@@ -50,7 +50,7 @@ import {
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from '../../projects.js';
-import { classifyHtmlPreviewPath, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
+import { classifyHtmlPreviewPath, firstMissingHtmlAsset, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
@@ -10004,7 +10004,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const status: Record<string, boolean> = {};
       const moduleHtml: Record<string, boolean> = {};
-      await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (name) => {
+      // Detailed checks address one literal filename. The older batch API
+      // also accepts a comma-separated string for multiple paths.
+      const paths = req.query.checkAssets === '1' && typeof req.query.files === 'string'
+        ? [req.query.files] : requestedHtmlPreviewPaths(req.query.files);
+      const missingAsset: Record<string, string> = {};
+      await Promise.all(paths.map(async (name) => {
         const pathClass = classifyHtmlPreviewPath(name);
         if (!pathClass) {
           return;
@@ -10022,7 +10027,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             { size: info.size, mtime: Math.trunc(info.mtime) },
             () => readFile(info.filePath),
           );
-          status[name] = pathClass === 'output' ? true : result.ok;
+          if (req.query.checkAssets === '1' && paths.length === 1 && pathClass === 'check' && result.ok) {
+            const missing = await firstMissingHtmlAsset(name, info.size, () => readFile(info.filePath),
+              asset => resolveProjectFilePath(PROJECTS_DIR, project.id, asset, project.metadata));
+            if (missing) missingAsset[name] = missing;
+          }
+          status[name] = pathClass === 'output' || (result.ok && !missingAsset[name]);
           moduleHtml[name] = result.moduleHtml;
         } catch {
           // An unreadable path stays unclassified, so it remains visible
@@ -10031,7 +10041,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ status, moduleHtml });
+      res.json({ status, moduleHtml, ...(Object.keys(missingAsset).length ? { missingAsset } : {}) });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }

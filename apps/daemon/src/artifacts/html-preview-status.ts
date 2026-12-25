@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { load } from 'cheerio';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
@@ -11,6 +12,36 @@ import {
 /** Above this size a static parse costs more than the page is worth; keep it visible. */
 const MAX_CHECKED_HTML_BYTES = 5 * 1024 * 1024;
 const MAX_TRACKED_ENTRIES = 5000;
+
+// Only the active file requests filesystem checks. Keep the directory listing
+// cheap, and never cache absence against the HTML mtime: assets change separately.
+export async function firstMissingHtmlAsset(
+  name: string,
+  size: number,
+  read: () => Promise<Buffer>,
+  resolve: (file: string) => Promise<unknown>,
+): Promise<string | undefined> {
+  if (size > MAX_CHECKED_HTML_BYTES) return;
+  const $ = load((await read()).toString('utf8'));
+  if ($('base[href]').length) return;
+  const assets = new Set<string>();
+  $('script[src],link[rel~="stylesheet"][href],iframe[src]:not([srcdoc])').each((_, el) => {
+    const value = ($(el).attr('src') ?? $(el).attr('href'))?.trim();
+    if (!value || /^[#?/]|^[a-z][a-z\d+.-]*:/i.test(value)) return;
+    const file = path.posix.join(path.posix.dirname(name), decodeURIComponent(value.split(/[?#]/, 1)[0]!));
+    if (file.includes('\\') || file.split('/').some(part => part.startsWith('.'))) return;
+    assets.add(file);
+    if (assets.size >= 32) return false;
+  });
+  for (const asset of assets) {
+    try {
+      await resolve(asset);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return asset;
+      throw err;
+    }
+  }
+}
 
 /**
  * Deliverable directories whose HTML is shown and shared without a static

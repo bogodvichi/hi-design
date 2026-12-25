@@ -1,3 +1,4 @@
+import type { HtmlDeliveryActions } from './HtmlDeliveryPreview';
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { memo, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type CSSProperties, type ReactNode } from 'react';
@@ -256,6 +257,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  htmlDelivery?: HtmlDeliveryActions;
   onAppendEditPrompt?: (prompt: string) => void;
   onDevelopmentPrompt?: (
     prompt: string,
@@ -740,6 +742,7 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
+  htmlDelivery,
   onAppendEditPrompt,
   onDevelopmentPrompt,
   onDevelopmentError,
@@ -3077,6 +3080,7 @@ export function FileWorkspace({
       }
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
+      htmlDelivery={htmlDelivery}
       onAppendEditPrompt={onAppendEditPrompt}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}

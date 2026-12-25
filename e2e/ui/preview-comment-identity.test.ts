@@ -3237,6 +3237,46 @@ test('[P1] a blank grid point stays in a real row gap when fields wrap into more
   }
 });
 
+test('[P1] a blank grid point follows an offscreen row gap when a long layout stacks', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(
+    '<section><h2>Workspace</h2><div class="grid"><div>Records</div><div>Actions</div></div></section>',
+    '<style>.grid{display:grid;grid-template-columns:2fr 1fr;align-items:start;gap:16px}'
+    + '.grid>div:first-child{height:1600px}.grid>div:last-child{height:320px}'
+    + '@media(max-width:700px){.grid{grid-template-columns:1fr}}</style>',
+  );
+  const grid = ui.frame.locator('.grid');
+  const saved = await ui.capture('.grid', { x: 720, y: 460 });
+  const originalY = await grid.evaluate((el, pt) => pt!.y - el.getBoundingClientRect().top, saved.hoverPoint);
+  expect(saved.position.replay?.kind).toBe('point');
+  const watch = () => ui.watch([{ ...saved, id: 'one' }]);
+  for (const width of [520, 900, 480]) {
+    if (width === 480) {
+      await ui.frame.locator('section').evaluate(el => { el.style.cssText = 'overflow:auto;height:360px'; });
+    }
+    await ui.iframe.evaluate((el, w) => el.setAttribute('width', String(w)), width);
+    if (width < 700) {
+      await grid.evaluate(el => el.ownerDocument.defaultView!.scrollTo(0, 0));
+      await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+      expect(await grid.evaluate(el => el.ownerDocument.defaultView!.scrollY)).toBe(0);
+    }
+    const result = await ui.focus(saved, false, false, true);
+    expect(result.locationKind).toBe('exact');
+    expect(await grid.evaluate((el, pt) => {
+      const rect = el.getBoundingClientRect();
+      return el.ownerDocument.elementFromPoint(pt!.x, pt!.y) === el && pt!.y - rect.top;
+    }, result.hoverPoint)).toBeCloseTo(width < 700 ? 1608 : originalY);
+    await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  }
+  // The projected row is now offscreen. Geometry alone cannot accept a covered gap.
+  await grid.evaluate(el => {
+    const cover = el.ownerDocument.createElement('button');
+    cover.style.cssText = 'position:fixed;inset-inline:0;height:16px;top:' + el.firstElementChild!.getBoundingClientRect().bottom + 'px';
+    el.ownerDocument.body.append(cover);
+  });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+});
+
 test('[P1] responsive reflow keeps a wrapper gap and a moved label on their original descendants', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(`
@@ -3341,8 +3381,103 @@ test('[P1] regrouped detail fields reject a reused value under another label or 
 // Earlier clients only saved the ordered text and its optional digest.
 function historicalDetails(saved: Message): Message {
   return JSON.parse(JSON.stringify(saved, (key, value) =>
-    key === 'detailField' || key === 'detailHash' ? undefined : value));
+    key === 'detail' || key === 'detailField' || key === 'detailHash' ? undefined : value));
 }
+
+test('[P1] detail fields survive regrouping across row groups and merged columns', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number) => {
+    const fields = [['Team', 'North'], ['Role', 'Editor'], ['Status', 'Active'], ['Site', 'Harbor'],
+      ['Manager', 'Kim'], ['Employment', 'Full time'], ['Notes', 'None']];
+    let rows = '';
+    for (let i = 0; i < fields.length; i += columns) {
+      const group = fields.slice(i, i + columns);
+      const row = (tag: string, index: number) => '<tr>' + group.map((field, j) => {
+        const span = j === group.length - 1 ? columns - j : 1;
+        return '<' + tag + ' colspan="' + span + '">' + field[index] + '</' + tag + '>';
+      }).join('') + '</tr>';
+      rows += '<tbody>' + row('th', 0) + row('td', 1) + '</tbody>';
+    }
+    return ui.render('<section><h3>Job</h3><table>' + rows + '</table></section>');
+  };
+  for (const from of [3, 1, 2, 4]) {
+    await render(from);
+    const saved = await ui.capture('td:text-is("Full time")');
+    expect(saved.position.anchorId).toBeTruthy();
+    for (const to of [1, 2, 3, 4]) {
+      if (to === from) continue;
+      await render(to);
+      const comments = [saved, historicalDetails(saved)];
+      await expect(ui.watch(comments.map((item, id) => ({ ...item, id: String(id) }))))
+        .resolves.toMatchObject({ hiddenCommentIds: [] });
+      for (const item of comments) {
+        const result = await ui.focus(item);
+        expect(result.locationKind, from + ' to ' + to).toBe('exact');
+        expect(await ui.frame.locator('td:text-is("Full time")').evaluate((el, pt) =>
+          document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+      }
+    }
+  }
+});
+
+test('[P1] detail fields follow the same labelled value between tables, lists and cards', async ({ page }) => {
+  const ui = await preview(page);
+  const pairs = [['Team', 'North'], ['Role', 'Editor'], ['Site', 'North']];
+  const views = [
+    '<table><tr><th>Team</th><th>Role</th><th>Site</th></tr>'
+      + '<tr><td>North</td><td>Editor</td><td class="probe">North</td></tr></table>',
+    '<dl>' + pairs.map(([name, value]) =>
+      '<div><dt>' + name + '</dt><dd class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</dd></div>').join('') + '</dl>',
+    '<div style="display:grid">' + pairs.map(([name, value]) =>
+      '<div><strong>' + name + '</strong><div class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</div></div>').join('') + '</div>',
+    '<table>' + pairs.map(([name, value]) =>
+      '<tr><th>' + name + '</th><td class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</td></tr>').join('') + '</table>',
+  ];
+  const render = (body: string) => ui.render('<section><h3>Staff 486</h3>' + body + '</section>');
+  for (const view of views) {
+    await render(view);
+    const field = await ui.capture();
+    expect(field.position.anchorId).toBeTruthy();
+    for (const next of views) {
+      if (next === view) continue;
+      await render('<div>' + next + '</div>');
+      await expect(ui.watch([{ ...field, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+      await ui.verify(field);
+    }
+    for (const other of [views[1]!.replace('Site', 'Team'), views[2]!.replace('Site', 'Office'),
+      views[0]!.replace('Editor', 'Manager')]) {
+      await render(other);
+      expect((await ui.focus(field, true)).locationKind).not.toBe('exact');
+    }
+  }
+});
+
+test('[P1] legacy single-column detail values survive a switch to flex without accepting a second record', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(detailMarkup(1));
+  const saved = historicalDetails(await ui.capture('td:text-is("Harbor")'));
+  const card = '<section aria-labelledby="details"><h3 id="details">Profile</h3><div style="display:flex">'
+    + '<div><b>Team</b> <span>North</span></div><div><b>Role</b> <span>Editor</span></div>'
+    + '<div><b>Site</b> <span class="probe">Harbor</span></div></div></section>';
+  await ui.render(card);
+  await ui.verify(saved);
+  await ui.render(card + card);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] historic definition values require their original term when the list becomes a table', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<script>document.querySelector("main").removeAttribute("id")</script>'
+    + '<section aria-labelledby="details"><h3 id="details">Profile</h3><dl>'
+    + '<div><dt>Team</dt><dd>North</dd></div><div><dt>Role</dt><dd>Editor</dd></div>'
+    + '<div><dt>Site</dt><dd>Harbor</dd></div></dl></section>');
+  const saved = historicalDetails(await ui.capture('dd:text-is("Harbor")'));
+  expect(saved.position.anchorId).toBeTruthy();
+  await ui.render(detailMarkup(3).replace('<td>Harbor', '<td class="probe">Harbor'));
+  await ui.verify(saved);
+  await ui.render(detailMarkup(2).replace('Site', 'Office'));
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
 
 test('[P1] regrouped detail fields resolve descendants only inside the original cell', async ({ page }) => {
   const ui = await preview(page);

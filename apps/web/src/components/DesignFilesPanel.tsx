@@ -3,8 +3,8 @@ import batchStyles from './DesignFilesBatchActions.module.css';
 import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import imageStyles from './design-files/ImageCard.module.css';
+import thumbnailStyles from './design-files/ServicePageThumbnail.module.css';
 import mediaStyles from './design-files/MediaThumbnail.module.css';
-import previewStyles from './design-files/HtmlPagePreview.module.css';
 import { ServicePageThumbnail, StoppedServiceCover } from './design-files/ServicePageThumbnail';
 import { useServiceThumbnails, type ServiceThumbnails } from './design-files/service-thumbnails';
 import { useThumbnailVisibility } from './design-files/useThumbnailVisibility';
@@ -48,7 +48,6 @@ import {
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
-import { useHtmlPagePreview } from './design-files/useHtmlPagePreview';
 import { isProjectHtmlFile } from './project-file-html';
 import {
   buildArtifactOutputVisibility,
@@ -434,7 +433,7 @@ export function DesignFilesPanel({
   projectName,
   folders,
   liveArtifacts,
-  onOpenFile: openFile,
+  onOpenFile,
   onOpenLiveArtifact,
   onRenameFile,
   onDeleteFile,
@@ -472,17 +471,6 @@ export function DesignFilesPanel({
   // raw iframes only to tear them down once the classification effect runs.
   const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Partial<Record<string, HtmlPreviewStatus>>>({});
   const thumbnails = useServiceThumbnails(projectId, conversationId, workspaceContext, files, pageThumbnails);
-  const pagePreview = useHtmlPagePreview({
-    projectId, conversationId, workspaceContext, mutationBlocked,
-    serviceUrl: previewService?.url, onOpen: onOpenPreviewService,
-  });
-  function onOpenFile(name: string) {
-    if (htmlPreviewStatus[name]?.ok === false && onOpenPreviewService && conversationId) {
-      void pagePreview.open(name);
-    } else {
-      openFile(name);
-    }
-  }
   const htmlPreviewStatusRequestRef = useRef(0);
   const htmlPreviewWorkspaceRef = useRef(workspaceContext);
   htmlPreviewWorkspaceRef.current = workspaceContext;
@@ -540,7 +528,7 @@ export function DesignFilesPanel({
   );
   function previewCardLabel(file: ProjectFile, category: FileCategory) {
     return category === 'html' && htmlPreviewStatus[file.name]?.ok === false
-      ? t('designFiles.requiresPreviewService')
+      ? <span className={thumbnailStyles.notice}>{t('designFiles.cannotPreviewDirectly')}</span>
       : categoryLabel(category, t);
   }
   const htmlPreviewPending = useMemo(
@@ -1159,7 +1147,7 @@ export function DesignFilesPanel({
           <HtmlCardThumbnail
             projectId={projectId}
             file={f}
-            requiresService={htmlPreviewStatus[f.name]?.ok === false}
+            needsConversion={htmlPreviewStatus[f.name]?.ok === false}
             thumbnails={thumbnails}
             gitContext
           />
@@ -1220,7 +1208,7 @@ export function DesignFilesPanel({
           aria-label={openLabel}
         >
           {category === 'html' ? (
-            <HtmlCardThumbnail projectId={projectId} file={f} thumbnails={thumbnails} requiresService={htmlPreviewStatus[f.name]?.ok === false} />
+            <HtmlCardThumbnail projectId={projectId} file={f} thumbnails={thumbnails} needsConversion={htmlPreviewStatus[f.name]?.ok === false} />
           ) : (
             <MediaThumbnail
               projectId={projectId}
@@ -1695,18 +1683,6 @@ export function DesignFilesPanel({
         </div>
       ) : null}
       <div className="df-main">
-        {pagePreview.pending && (
-          <div role="status" className={previewStyles.banner}>
-            <Icon name="spinner" size={16} />
-            <span>{t('designFiles.startingPreview', { file: pagePreview.pending })}</span>
-          </div>
-        )}
-        {pagePreview.failed && (
-          <div role="alert" className={`${previewStyles.banner} ${previewStyles.error}`} data-testid="html-preview-error">
-            <span title={pagePreview.failed}>{t('designFiles.previewStartFailed', { file: pagePreview.failed })}</span>
-            <Button className={previewStyles.retry} variant="ghost" onClick={pagePreview.retry}>{t('preview.retry')}</Button>
-          </div>
-        )}
         {!draggingFiles?<div className="df-topbar">
           <div className="df-topbar-left">{breadcrumbs}</div>
           <div className="df-topbar-right">{fileActions}</div>
@@ -2104,13 +2080,13 @@ const PAGE_THUMB_LAYOUT_HEIGHT = Math.round(PAGE_THUMB_LAYOUT_WIDTH * (9 / 16));
 function HtmlCardThumbnail({
   projectId,
   file,
-  requiresService,
+  needsConversion,
   thumbnails,
   gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
-  requiresService: boolean;
+  needsConversion: boolean;
   thumbnails: ServiceThumbnails;
   /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
@@ -2120,7 +2096,7 @@ function HtmlCardThumbnail({
     ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
     : projectFileUrl(projectId, file.name, workspaceContext);
   const { hostRef, scale } = usePageThumbnailScale();
-  const src = url
+  const src = !needsConversion && url
     ? appendResourceQuery(
         url,
         `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
@@ -2136,7 +2112,7 @@ function HtmlCardThumbnail({
     return () => clearTimeout(timer);
   }, [waiting, src]);
 
-  if (requiresService) {
+  if (needsConversion) {
     return (
       <div ref={hostRef} className="df-thumb-scale-host">
         <ServicePageThumbnail

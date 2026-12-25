@@ -1109,8 +1109,11 @@ describe("DesignFilesPanel page thumbnails", () => {
     ]);
 
     const card = await screen.findByTestId("design-file-row-broken.html");
-    expect(card.textContent).toContain("Requires preview service");
-    expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Requires preview service");
+    expect(card.textContent).toContain("Cannot preview directly");
+    expect(card.querySelector(".df-card-sub span")?.textContent).toBe("Cannot preview directly");
+    expect(card.querySelector(".df-card-thumb")?.textContent).toBe("");
+    expect(card.querySelector(".df-card-thumb svg")).toBeNull();
+    expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Cannot preview directly");
     fireEvent.click(card.querySelector(".df-card-thumb")!);
     expect(onOpenFile).toHaveBeenCalledWith("broken.html");
   });
@@ -1135,7 +1138,9 @@ describe("DesignFilesPanel page thumbnails", () => {
         const card = await screen.findByTestId("design-file-row-" + name);
         await waitFor(() => expect(card.querySelector("img")).toBeTruthy());
         expect(card.querySelector("iframe")).toBeNull();
+        expect(card.querySelector(".df-image-skeleton")).toBeTruthy();
         fireEvent.load(card.querySelector("img")!);
+        expect(card.querySelector(".df-image-skeleton")).toBeNull();
         expect(card.querySelector("img")!.dataset.ready).toBe("true");
       }
     };
@@ -1177,7 +1182,7 @@ describe("DesignFilesPanel page thumbnails", () => {
       fireEvent(window, new MessageEvent("message", { source: window, origin, data: ready }));
       fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: ready }));
       expect(frame.dataset.ready).toBeUndefined();
-      expect(card.querySelector(".df-card-thumb span")).toBeTruthy();
+      expect(card.querySelector(".df-card-thumb .df-image-skeleton")).toBeTruthy();
       fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin, data: ready }));
       expect(frame.dataset.ready).toBe("true");
       expect(card.querySelector(".df-card-thumb span")).toBeNull();
@@ -1187,34 +1192,22 @@ describe("DesignFilesPanel page thumbnails", () => {
     }
   });
 
-  it("starts the selected HTML, retries failure in place and keeps offline pages in the file viewer", async () => {
+  it("keeps special characters in HTML file names and opens offline files as usual", async () => {
     const name = "business/入住 #1.html";
-    const onOpenPreviewService = vi.fn();
-    const start = vi.fn()
-      .mockResolvedValueOnce(Response.json({ status: { preview: { state: "failed", error: "Not ready" } } }))
-      .mockResolvedValueOnce(Response.json({ status: { preview: { state: "running", url: "http://127.0.0.1:4210/" } } }));
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
-      url.endsWith("/developer-tools") ? start(JSON.parse(String(init?.body))) : Response.json({ status: { [name]: false, "ok.html": true } })));
-    const { onOpenFile } = await renderPanel([name, "ok.html"].map(name => file({ name, kind: "html", mime: "text/html" })),
-      { conversationId: "test-conversation", onOpenPreviewService });
-    const card = await screen.findByTestId("design-file-row-" + name);
-    fireEvent.click(screen.getByTestId("design-file-row-ok.html").querySelector(".df-card-thumb")!);
-    expect(onOpenFile).toHaveBeenCalledWith("ok.html");
-    expect(start).not.toHaveBeenCalled();
-    fireEvent.click(card.querySelector(".df-card-thumb")!);
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(name);
-    expect(onOpenPreviewService).not.toHaveBeenCalled();
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    const path = "/business/%E5%85%A5%E4%BD%8F%20%231.html";
-    await waitFor(() => expect(onOpenPreviewService).toHaveBeenCalledWith("http://127.0.0.1:4210" + path));
-    expect(start).toHaveBeenCalledTimes(2);
-    expect(start).toHaveBeenLastCalledWith({ action: "start", config: { static: true, path } });
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: { [name]: false, "ok.html": true } })));
+    const { onOpenFile } = await renderPanel([name, "ok.html"].map(value =>
+      file({ name: value, kind: "html", mime: "text/html" })), {
+      conversationId: "test-conversation", onOpenPreviewService: vi.fn(),
+    });
+    for (const path of ["ok.html", name]) {
+      const card = await screen.findByTestId("design-file-row-" + path);
+      fireEvent.click(card.querySelector(".df-card-thumb")!);
+      expect(onOpenFile).toHaveBeenLastCalledWith(path);
+    }
+    expect(onOpenFile).toHaveBeenCalledTimes(2);
   });
 
-  it("opens each of the five original pages on the running preview server", async () => {
+  it("opens all five original pages as files without reusing the Vue server", async () => {
     const names = ["index.html", "business/home.html", "business/stay.html", "business/check.html", "business/asset.html"];
     const status = Object.fromEntries(names.map(name => [name, false]));
     const onOpenPreviewService = vi.fn();
@@ -1227,49 +1220,26 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(screen.getByTestId("design-files-preview-service-card")).toBeTruthy();
     for (const name of names) {
       const card = screen.getByTestId(`design-file-row-${name}`);
-      expect(card.textContent).toContain("Requires preview service");
+      expect(card.textContent).toContain("Cannot preview directly");
       fireEvent.click(card.querySelector(".df-card-thumb")!);
-      expect(onOpenPreviewService).toHaveBeenLastCalledWith("http://127.0.0.1:4173/" + name);
+      expect(onOpenFile).toHaveBeenLastCalledWith(name);
     }
-    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
     expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
   });
 
-  it("keeps a known service label on refresh and cancels a duplicate launch when leaving the panel", async () => {
+  it("opens a non-offline page as a file without starting a static server", async () => {
+    const request = vi.fn(async (_url: string) => Response.json({ status: { "index.html": false } }));
+    vi.stubGlobal("fetch", request);
     const onOpenPreviewService = vi.fn();
-    const name = "index.html";
-    const status = vi.fn()
-      .mockResolvedValueOnce(Response.json({ status: { [name]: false } }))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }));
-    let finish!: (response: Response) => void;
-    const pending = new Promise<Response>(resolve => { finish = resolve; });
-    const start = vi.fn((_signal: AbortSignal) => pending);
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
-      url.endsWith("/developer-tools") ? start(init.signal!) : status()));
-    const { rerender, unmount } = await renderPanel([file({ name, kind: "html", mime: "text/html" })],
+    const { onOpenFile } = await renderPanel([file({ name: "index.html", kind: "html", mime: "text/html" })],
       { conversationId: "test-conversation", onOpenPreviewService });
-    const card = await screen.findByTestId("design-file-row-" + name);
-    const props = {
-      projectId: "test-project", conversationId: "test-conversation", onOpenPreviewService,
-      files: [file({ name, kind: "html", mime: "text/html" })], liveArtifacts: [],
-      onOpenFile: vi.fn(), onOpenLiveArtifact: vi.fn(), onRefreshFiles: vi.fn(),
-      onRenameFile: vi.fn(), onDeleteFile: vi.fn(), onDeleteFiles: vi.fn(),
-      onUpload: vi.fn(), onUploadFiles: vi.fn(), onPaste: vi.fn(), onNewSketch: vi.fn(),
-    };
-    await act(async () => { rerender(<DesignFilesPanel {...props} />); });
-    expect(status).toHaveBeenCalledTimes(2);
-    expect(card.textContent).toContain("Requires preview service");
-    const button = card.querySelector(".df-card-thumb")!;
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status").textContent).toContain(name);
-    unmount();
-    expect(start.mock.calls[0]?.[0].aborted).toBe(true);
-    await act(async () => {
-      finish(Response.json({ status: { preview: { state: "running", url: "http://127.0.0.1:4173/" } } }));
-    });
+    const card = await screen.findByTestId("design-file-row-index.html");
+    expect(card.textContent).toContain("Cannot preview directly");
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    expect(onOpenFile).toHaveBeenCalledWith("index.html");
     expect(onOpenPreviewService).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
   });
 
   it("keeps pages visible when the on-demand status request fails", async () => {

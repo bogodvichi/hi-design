@@ -227,3 +227,14 @@ it('keeps detail field and region identities independent of the displayed column
   expect(save({ ...row, detailField: ' ' }, region).artifactAnchor).toBeUndefined();
   expect(save(row, { ...region, detailHash: 'invalid' }).reference?.ancestorChain[0]).toBeUndefined();
 });
+
+it('preserves the label or value of a description independently of record rows', () => {
+  const detail = { field: 'Site', part: 'value', self: true };
+  const save = (data: unknown, row?: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, detail: data, row },
+  }).artifactAnchor;
+  expect(save(detail)?.detail).toEqual(detail);
+  expect(save({ ...detail, field: '' })).toBeUndefined();
+  expect(save({ ...detail, part: 'other' })).toBeUndefined();
+  expect(save(detail, { cells: ['North'], column: 0, page: 1 })).toBeUndefined();
+});

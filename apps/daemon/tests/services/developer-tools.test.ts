@@ -657,6 +657,36 @@ it('serves SPA fallback and rejects dotfiles and traversal outside the built-in 
   }
 });
 
+it('does not restore a previous HTML card launch over a project preview', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'html-card-restart-'));
+  let receipt = JSON.stringify({ static: true, cwd: '.', path: '/business/home.html' });
+  const db = {
+    prepare: () => ({
+      get: () => ({ config_json: receipt }),
+      run: (_key: string, _root: string, config: string) => { receipt = config; },
+    }),
+  } as unknown as SqliteDb;
+  const service = createDeveloperToolsService(db);
+  try {
+    await writeFile(path.join(root, 'package.json'), '{}');
+    expect((await service.status('card', root)).preview.canRestart).toBe(false);
+    expect((await service.preparePreview('card', root)).status.preview.state).toBe('stopped');
+    // Explicit static launches saved by the new client remain restartable.
+    await writeFile(path.join(root, 'manual.html'), '<p>Manual</p>');
+    expect((await service.start('card', root, { static: true, path: '/manual.html' })).preview.state).toBe('running');
+    await service.stop('card', root);
+    const restored = createDeveloperToolsService(db);
+    try {
+      expect((await restored.status('card', root)).preview.canRestart).toBe(true);
+    } finally {
+      await restored.shutdown();
+    }
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('restarts a Git runtime preview after daemon restart', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-runtime-'));

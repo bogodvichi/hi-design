@@ -654,7 +654,7 @@ export const REPLAY_OBSERVER = String.raw`
     var anchor = data.position.artifactAnchor;
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
-    if (anchor?.row) return declaredCommentTarget(data.position).el === el;
+    if (anchor?.row || anchor?.detail) return declaredCommentTarget(data.position).el === el;
     if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
       && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
@@ -718,7 +718,7 @@ export const REPLAY_OBSERVER = String.raw`
   // Stay on the same edge of the verified wrapper, never through an overlay.
   function reflowSurfacePoint(position, el, hit, box, point){
     var width = position.contentPoint?.viewportWidth;
-    if (!width || width === window.innerWidth || !el.contains(hit) || owningDisplayPopup(hit)) return;
+    if (!width || width === window.innerWidth) return;
     var plan = position.replay, direct = plan.kind === 'element';
     if (!direct && layoutSurface(position) !== el) {
       var region = el.closest(pinRegionSelector);
@@ -727,8 +727,23 @@ export const REPLAY_OBSERVER = String.raw`
         || region !== pinRegionElement(position.contentPoint.region, activeCommentPage())) return;
       var current = displayNode(el);
       if (current.path !== plan.target.path || !matchesDisplayNode(el, plan.target, current)) return;
+      // Once the gap is visible the original projection can be outside the
+      // scrollport. Only infer its row when clipped, never through an overlay.
+      if (!el.contains(hit)) {
+        var visible = commentViewportBounds(el, box);
+        if (point.y >= visible.top && point.y < visible.bottom) return;
+        var rows = Array.from(el.children).filter(function(child){
+          var rect = child.getBoundingClientRect();
+          return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+            && commentElementRendered(child);
+        });
+        if (rows.length !== 1) return;
+        hit = rows[0];
+      }
+      if (owningDisplayPopup(hit)) return;
       return reflowGapPoint(el, point, hit);
     }
+    if (!el.contains(hit) || owningDisplayPopup(hit)) return;
     if (!direct && hit.closest(displayTriggerSelector + ', ' + displayPopupSelector + ', input,select,textarea,[contenteditable]')) return;
     for (var column = hit; column !== el; column = column.parentElement) {
       if (!['static','relative'].includes(getComputedStyle(column).position)) return;
@@ -787,7 +802,8 @@ export const REPLAY_OBSERVER = String.raw`
       if (center && displayHitNode(center) === target) return center;
       return;
     }
-    return reflowGapPoint(target, preferred);
+    var gap = reflowGapPoint(target, preferred);
+    if (gap && displayHitNode(gap) === target) return gap;
   }
   // Keep the original horizontal position. After wrapping, adjacent DOM
   // children may be in other columns, so compare rows crossing this x only.
@@ -815,9 +831,9 @@ export const REPLAY_OBSERVER = String.raw`
       }
       previous = { element:child, bottom:rect.bottom };
     }
-    if (best && displayHitNode(best) === target) return best;
+    return best;
   }
-  function displayHit(data, el){
+  function displayHit(data, el, onGap){
     var plan = data.position.replay;
     el = el || displayTarget(plan, data.position);
     if (!el || !mediaReady(el) || !displayPositionMatches(data, el)) return null;
@@ -836,11 +852,16 @@ export const REPLAY_OBSERVER = String.raw`
     var direct = plan.kind === 'element' && !plan.hit && inlineRegionTarget(plan, data.position) === el;
     var surface = plan.kind === 'point' || direct ? el : null;
     var hit = displayHitNode(point, surface);
-    if (surface && hit && hit !== el) {
+    if (surface && hit !== el) {
       var blank = reflowSurfacePoint(data.position, el, hit, r, point);
       if (blank) {
         point = blank;
         hit = displayHitNode(point, surface);
+        // A clipped candidate can guide focus scrolling, never a successful hit.
+        if (onGap && plan.kind === 'point' && hit !== el) {
+          var visible = commentViewportBounds(el, r);
+          if (point.y < visible.top || point.y >= visible.bottom) onGap(point);
+        }
       }
     }
     if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
@@ -1296,7 +1317,8 @@ export const REPLAY_OBSERVER = String.raw`
       var el = replayTarget();
       if (!el) return;
       if (live && !dialogHasRowKey(owningDisplayPopup(el), live.key)) return;
-      var payload = displayHit(data, el);
+      var gap;
+      var payload = displayHit(data, el, function(point){ gap = point; });
       if (!payload && el !== scrolled && mediaReady(el)) {
         scrolled = el;
         var box = displayBox(el);
@@ -1304,7 +1326,8 @@ export const REPLAY_OBSERVER = String.raw`
           window.scrollTo({ top:window.scrollY + box.top + box.height * plan.offset.y - window.innerHeight / 2, behavior:'instant' });
         } else {
           await revealCommentAnchor(el, request, {
-            width:box.width, height:box.height, mx:box.width * plan.offset.x, my:box.height * plan.offset.y
+            width:box.width, height:box.height, mx:box.width * plan.offset.x,
+            my:gap ? gap.y - box.top : box.height * plan.offset.y
           }, true);
         }
         return;

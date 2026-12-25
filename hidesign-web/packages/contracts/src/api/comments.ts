@@ -507,6 +507,8 @@ export interface PreviewCommentDisplayStep {
 
 /** Platform-captured evidence. The revision identifies the HTML seen at the click. */
 export interface PreviewCommentArtifactAnchor {
+  /** Non-tabular description. The containing region supplies the paired field digest. */
+  detail?: { field: string; part: 'label' | 'value'; self: boolean };
   objectView?: { trigger: PreviewCommentFingerprint; caption: PreviewCommentFingerprint };
   owner?: PreviewCommentOwner;
   sourceRevision: string;
@@ -793,6 +795,10 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     if (!trigger?.text || !caption?.text || caption.textHash || !label?.startsWith(trigger.text)
       || label.slice(trigger.text.length).trim() !== caption.text) return;
   }
+  const { detail } = input as PreviewCommentArtifactAnchor;
+  if (detail !== undefined && (!detail || typeof detail.field !== 'string' || !detail.field.trim()
+    || detail.field.length > 160 || (detail.part !== 'label' && detail.part !== 'value')
+    || typeof detail.self !== 'boolean' || row !== undefined || objectView !== undefined || display !== undefined)) return;
   const normalizedRow = normalizeCommentRow(row);
   const savedOwner = (input as PreviewCommentArtifactAnchor).owner;
   const binding = normalizeOwner(savedOwner);
@@ -810,6 +816,7 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     ...(owner ? { scope: owner } : {}),
     ...(displayChain ? { display: displayChain } : {}),
     ...(sourceMarked === true ? { sourceMarked: true } : {}),
+    ...(detail ? { detail: { field: detail.field, part: detail.part, self: detail.self } } : {}),
     ...(normalizedRow ? { row: normalizedRow } : {}),
     view: { hash: view.hash, ...(view.route ? { route: view.route } : {}), ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}),
       ...(choices ? { choices } : {}) },
