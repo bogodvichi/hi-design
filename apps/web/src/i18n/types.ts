@@ -4405,6 +4405,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.readonlyNotice': string;
   'workspace.readonlyNoticeBy': string;
   'workspace.fileSyncDownloading': string;
+  'workspace.gitUnavailable': string;
+  'workspace.gitNetwork': string;
+  'workspace.gitAuthentication': string;
+  'workspace.gitReconnect': string;
+  'workspace.gitConnecting': string;
+  'workspace.gitConnected': string;
+  'workspace.gitConnectionFailed': string;
+  'workspace.gitCheckFailed': string;
+  'workspace.gitReauthenticate': string;
   'workspace.fileSyncFailed': string;
   'workspace.fileSyncUploading': string;
   'workspace.deleteSelectedFilesConfirm': string;
@@ -4522,6 +4531,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.gitContext.open': string;
   /** Saving a runner page (and its task-directory copy) failed. */
   'designFiles.gitContext.saveFailed': string;
+  'designFiles.requiresPreviewService': string;
+  'designFiles.startingPreview': string;
+  'designFiles.previewStartFailed': string;
   'designFiles.previewServiceTitle': string;
   /** Subtitle of the service card while no preview URL is live. */
   'designFiles.previewServiceStopped': string;

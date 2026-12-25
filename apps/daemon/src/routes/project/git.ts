@@ -111,15 +111,6 @@ const GIT_CONTEXT_HTML_PATTERN = /\.html?$/iu;
  * even when a repository happens to track the same path.
  */
 const PREVIEW_DIST_DIRECTORY_NAMES = new Set(['preview-dist']);
-/**
- * Directories that only ever hold source code. A repository page inside one is
- * source rather than a session preview card, so the listing never includes it.
- * The bytes still stay in `assetPaths` and stay servable, so a link from a
- * visible page keeps working. Only `src` and `source` qualify: every other
- * directory name stays listed, because a page the user can see is safer than a
- * page guessed away.
- */
-const GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
 /** Upper bound for one runner output-directory listing. */
 const GIT_CONTEXT_OUTPUT_LIST_LIMIT = 5_000;
 /** Panel polls must not re-read every runner change on each request. */
@@ -228,28 +219,10 @@ function hasPreviewDistSegment(relativePath: string): boolean {
   ));
 }
 
-/** Whether a repository-context HTML path lives in a source-code directory. */
-function isSourceDirectoryGitContextPagePath(relativePath: string): boolean {
-  const normalized = relativePath.replaceAll('\\', '/');
-  return GIT_CONTEXT_HTML_PATTERN.test(normalized)
-    && normalized.split('/').some(segment => (
-      GIT_CONTEXT_SOURCE_DIRECTORY_SEGMENTS.has(segment.toLowerCase())
-    ));
-}
-
 /** Every HTML path that may be exposed as a repository page. */
 function isGitContextPagePath(relativePath: string): boolean {
   return GIT_CONTEXT_HTML_PATTERN.test(relativePath)
     && !hasPreviewDistSegment(relativePath);
-}
-
-/**
- * Whether a repository page belongs in the session view.
- */
-function isListedRepositoryPage(
-  file: ProjectGitContextFile,
-): boolean {
-  return !isSourceDirectoryGitContextPagePath(file.relativePath);
 }
 
 /**
@@ -259,9 +232,7 @@ function isListedRepositoryPage(
  */
 function classifyGitContextHtmlPreviewPath(relativePath: string): 'hidden' | 'check' | null {
   if (!GIT_CONTEXT_HTML_PATTERN.test(relativePath)) return null;
-  if (hasPreviewDistSegment(relativePath) || isSourceDirectoryGitContextPagePath(relativePath)) {
-    return 'hidden';
-  }
+  if (hasPreviewDistSegment(relativePath)) return 'hidden';
   return 'check';
 }
 
@@ -1063,7 +1034,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         : { files: [], assetPaths: [] };
       const response: ProjectGitContextFilesResponse = {
         state: available ? 'ready' : 'unavailable',
-        files: listing.files.filter(file => isListedRepositoryPage(file)),
+        files: listing.files,
         assetPaths: listing.assetPaths,
         caseInsensitivePaths: process.platform === 'win32',
       };
@@ -1092,23 +1063,27 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         ? await readGitObjectCommitTimestamp(objectContext)
         : 0;
       const status: Record<string, boolean> = {};
+      const moduleHtml: Record<string, boolean> = {};
       await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (relativePath) => {
         const pathClass = classifyGitContextHtmlPreviewPath(relativePath);
         if (pathClass === null) return;
         if (pathClass === 'hidden') {
           status[relativePath] = false;
+          moduleHtml[relativePath] = false;
           return;
         }
         try {
           if (objectContext) {
             const entry = await findGitObjectTreeEntry(objectContext, relativePath);
             if (entry) {
-              status[relativePath] = await htmlPreviewStatusCache.check(
+              const result = await htmlPreviewStatusCache.check(
                 `git:${taskId}`,
                 relativePath,
                 { size: entry.size, mtime: commitMtime },
                 () => readGitObjectBlob(objectContext, entry.oid),
               );
+              status[relativePath] = result.ok;
+              moduleHtml[relativePath] = result.moduleHtml;
               return;
             }
           }
@@ -1116,12 +1091,14 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
           const file = await resolveRunnerFile(runner.root, relativePath);
           if (!file) return;
           const info = await stat(file);
-          status[relativePath] = await htmlPreviewStatusCache.check(
+          const result = await htmlPreviewStatusCache.check(
             `git:${taskId}`,
             relativePath,
             { size: info.size, mtime: Math.trunc(info.mtimeMs) },
             () => readFile(file),
           );
+          status[relativePath] = result.ok;
+          moduleHtml[relativePath] = result.moduleHtml;
         } catch {
           // A path that cannot be read right now stays unclassified and
           // therefore visible; the card's own open flow reports the error.
@@ -1129,7 +1106,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      return res.json({ status });
+      return res.json({ status, moduleHtml });
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);

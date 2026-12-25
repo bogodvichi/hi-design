@@ -20,6 +20,7 @@ export const HUI_ADAPTERS = String.raw`
       navigation:'.el-menu',
       title:'.el-dialog__title',
       formGroup:'.el-form-item, .h-form-item, .h-page-search-item',
+      formError:'.el-form-item__error, .h-form-item__error',
       popupOwners:'.el-select, .el-date-editor, .el-cascader, .el-dropdown',
       choice:'.el-select-dropdown__item',
       tables:'.el-table, .h-table',

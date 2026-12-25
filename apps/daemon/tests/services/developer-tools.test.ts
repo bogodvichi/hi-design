@@ -12,6 +12,45 @@ import { developerToolsPrompt } from '../../src/prompts/developer-tools.js';
 import { renderDevelopmentContract } from '../../src/prompts/development-contract.js';
 import { createServer, get } from 'node:http';
 
+it('starts standalone HTML only on request and can restart with authorized runtime assets', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'html-preview-'));
+  const readResource = vi.fn(async (_id: string, _dir: string, file: string) =>
+    file === '.od-resources/demo/app.js' ? { buffer: Buffer.from('export default 1'), mime: 'text/javascript' } : null);
+  const service = createDeveloperToolsService(undefined, undefined, undefined, undefined, readResource);
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src=".od-resources/demo/app.js"></script>');
+    await mkdir(path.join(root, '.od-process'));
+    await writeFile(path.join(root, '.od-process', 'private.txt'), 'private');
+    expect((await service.status('c', root)).preview.generation).toBe(0);
+    const { status } = await service.preparePreview('c', root);
+    expect(status.preview).toMatchObject({ state: 'running', ownership: 'managed', canRestart: true });
+    const origin = status.preview.url!;
+    expect(await fetch(new URL('.od-resources/demo/app.js', origin)).then(r => r.text())).toBe('export default 1');
+    expect((await fetch(new URL('.od-resources/demo/other.js', origin))).status).toBe(404);
+    expect((await fetch(new URL('.od-process/private.txt', origin))).status).toBe(404);
+    expect(readResource).toHaveBeenCalledWith('c', root, '.od-resources/demo/app.js');
+    await service.stop('c', root);
+    expect((await service.restart('c', root)).preview.state).toBe('running');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not infer a static launch over a package or a linked runtime', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-source-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/src/main.ts"></script>');
+    expect((await service.preparePreview('runner', root, root)).status.preview.generation).toBe(0);
+    await writeFile(path.join(root, 'package.json'), '{}');
+    expect((await service.preparePreview('app', root)).status.preview.generation).toBe(0);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('starts the first preview from the task Vite recipe and reuses a concurrent launch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'first-vite-preview-'));
   const service = createDeveloperToolsService();
@@ -427,7 +466,7 @@ it('does not abandon a build whose daemon-owned command has started', async () =
     await new Promise(resolve => setTimeout(resolve, 100));
 
     const duringRun = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(duringRun.build).toMatchObject({ id: buildId, status: 'building' });
     await service.stopBuildProcess('build');
@@ -457,13 +496,13 @@ it('keeps a started build protected after its command exits until it is reported
     expect(status.build).toMatchObject({ id: buildId, status: 'building' });
 
     const afterExit = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(afterExit.build).toMatchObject({ id: buildId, status: 'building' });
 
     await expect(service.stopBuildProcess('build')).resolves.toBe(true);
     const retired = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(retired.build).toMatchObject({
       id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
@@ -471,6 +510,65 @@ it('keeps a started build protected after its command exits until it is reported
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('retires an unstarted build only when its owning Run finalizes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'owned-build-task-'));
+  let activeRuns = ['build-run'];
+  const service = createDeveloperToolsService(undefined, undefined, undefined, () => activeRuns);
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html', runId: 'build-run',
+    })).build!.id;
+    service.noteAgentAttempt('build', root, 'build-run');
+    await service.failBuild('build', root, buildId, 'compiler failed');
+    expect(service.heldBuildFailure('build', root)).toEqual({ buildId, error: 'compiler failed' });
+
+    const fromPreviewRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: false },
+    );
+    expect(fromPreviewRun.build).toMatchObject({ id: buildId, status: 'building' });
+    expect(service.heldBuildFailure('build', root)).toEqual({ buildId, error: 'compiler failed' });
+
+    activeRuns = [];
+    const fromBuildRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: false },
+    );
+    expect(fromBuildRun.build).toMatchObject({
+      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+    });
+    expect(service.heldBuildFailure('build', root)).toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('does not let a preview Run retire a legacy build receipt without Run ownership', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'legacy-build-task-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+
+    const fromPreviewRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: false },
+    );
+    expect(fromPreviewRun.build).toMatchObject({ id: buildId, status: 'building' });
+
+    const fromBuildRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: true },
+    );
+    expect(fromBuildRun.build).toMatchObject({
+      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -988,6 +1086,10 @@ it('prefers built-in HTML preview and reserves managed services for unmet runtim
   expect(hint).toContain("Use the client's built-in artifact preview by default for generated or edited HTML");
   expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
   expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
+  expect(hint).toContain('HTML deliverables');
+  expect(hint).toContain('file://');
+  expect(hint).toContain('temporary preview URL');
+  expect(hint).toContain('ES modules');
   expect(hint).toContain('only when the built-in preview cannot provide a required runtime capability');
   expect(hint).toContain('ask for explicit confirmation with one concise `<question-form>` and stop the turn');
   expect(hint).toContain('id="preview-confirm"');

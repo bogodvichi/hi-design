@@ -88,7 +88,7 @@ export const PREVIEW_COMMENT_ICONS = {
 };
 
 export const COMMENT_POPOVER_DISMISS_EXCLUSIONS =
-  'dialog[open], .comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]';
+  'dialog[open], .comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [role="separator"][aria-valuenow], [contenteditable="true"]';
 
 export const COMMENT_POPOVER_MAX_HEIGHT_RATIO = 0.5;
 

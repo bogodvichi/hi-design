@@ -26,12 +26,15 @@ type VersionParts = {
 
 type ReleaseSummary = {
   draft: boolean;
+  id: number;
   prerelease: boolean;
   tag: string;
   url: string | null;
 };
 
 type ReleasePlan = {
+  existingRelease: ReleaseSummary | null;
+  existingTag: boolean;
   channel: ReleaseChannel;
   configPath: string;
   dispatchRef: string;
@@ -47,6 +50,9 @@ type ReleasePlan = {
   suggestedVersion: string | null;
   tag: string;
   tagExists: boolean;
+  willDeleteExistingRelease: boolean;
+  willDeleteExistingTag: boolean;
+  overwriteExistingVersion: boolean;
   workflow: string;
   workflowRef: string | null;
 };
@@ -75,6 +81,7 @@ type WorkflowRunsResponse = {
 type GitHubRelease = {
   assets: unknown[];
   draft: boolean;
+  id: number;
   html_url: string | null;
   prerelease: boolean;
   tag_name: string;
@@ -93,6 +100,7 @@ type GitHubContent = {
 type CommandLineOptions = {
   channel?: string;
   config?: string;
+  overwrite: boolean;
   json: boolean;
   macSmoke?: string;
   noWatch: boolean;
@@ -119,6 +127,7 @@ const releaseCheckTimeoutMs = 3 * 60_000;
 export function parseCommandLine(argv: readonly string[]): { command: string; options: CommandLineOptions } {
   const [command = "", ...rest] = argv;
   const options: CommandLineOptions = {
+    overwrite: false,
     json: false,
     noWatch: false,
     timeoutMinutes: "120",
@@ -142,15 +151,16 @@ export function parseCommandLine(argv: readonly string[]): { command: string; op
       "win-smoke",
       "timeout-minutes",
     ]);
-    if (!valueNames.has(name) && name !== "json" && name !== "yes" && name !== "no-watch") {
+    if (!valueNames.has(name) && name !== "json" && name !== "yes" && name !== "no-watch" && name !== "overwrite") {
       throw new Error(`unknown option: --${name}`);
     }
 
-    if (name === "json" || name === "yes" || name === "no-watch") {
+    if (name === "json" || name === "yes" || name === "no-watch" || name === "overwrite") {
       if (inlineValue != null) throw new Error(`--${name} does not accept a value`);
       if (name === "json") options.json = true;
       if (name === "yes") options.yes = true;
       if (name === "no-watch") options.noWatch = true;
+      if (name === "overwrite") options.overwrite = true;
       continue;
     }
 
@@ -180,6 +190,14 @@ export function assertConfirmedVersion(options: Pick<CommandLineOptions, "versio
   if (options.yes && options.version == null) {
     throw new Error("--yes requires --version; dispatch only an explicitly confirmed version");
   }
+}
+
+export function resolveOverwriteIntent(
+  options: Pick<CommandLineOptions, "overwrite" | "version">,
+): boolean {
+  // An explicitly confirmed release version is also the override intent. The
+  // dispatcher still shows the destructive plan before the confirmed run.
+  return options.overwrite || options.version != null;
 }
 
 export function resolveSmokeModes(
@@ -461,6 +479,7 @@ export function suggestNextVersion(input: {
 function toReleaseSummary(release: GitHubRelease): ReleaseSummary {
   return {
     draft: release.draft,
+    id: release.id,
     prerelease: release.prerelease,
     tag: release.tag_name,
     url: release.html_url,
@@ -479,6 +498,7 @@ async function buildPlan(input: {
   channel: ReleaseChannel;
   config: ReleaseToolConfig;
   configPath: string;
+  allowOverwrite: boolean;
   macSmoke: SmokeMode;
   releaseVersion: string | undefined;
   requestedDispatchRef: string | undefined;
@@ -533,22 +553,29 @@ async function buildPlan(input: {
   }
 
   const channelLatest = input.channel === "beta" ? betaLatest : stableLatest;
-  if (channelLatest != null && compareVersionText(releaseVersion, channelLatest) <= 0) {
-    throw new Error(`${input.channel} version ${releaseVersion} is not newer than latest ${channelLatest}`);
-  }
-
   const tag = `v${releaseVersion}`;
   const tagExists = (await githubOptional<GitHubRef>(
     input.config,
     `/repos/${input.config.repo}/git/ref/tags/${encodeURIComponent(tag)}`,
   )) != null;
-  if (tagExists) throw new Error(`tag ${tag} already exists; choose another version`);
   const existingRelease = await githubOptional<GitHubRelease>(
     input.config,
     `/repos/${input.config.repo}/releases/tags/${encodeURIComponent(tag)}`,
   );
-  if (existingRelease != null) throw new Error(`release ${tag} already exists; choose another version`);
-
+  const overwriteExistingVersion = input.allowOverwrite && (tagExists || existingRelease != null);
+  if (tagExists && !overwriteExistingVersion) {
+    throw new Error(`tag ${tag} already exists; choose another version or pass an explicit version to overwrite it`);
+  }
+  if (existingRelease != null && !overwriteExistingVersion) {
+    throw new Error(`release ${tag} already exists; choose another version or pass an explicit version to overwrite it`);
+  }
+  if (
+    !overwriteExistingVersion &&
+    channelLatest != null &&
+    compareVersionText(releaseVersion, channelLatest) <= 0
+  ) {
+    throw new Error(`${input.channel} version ${releaseVersion} is not newer than latest ${channelLatest}`);
+  }
   const inputs: Record<string, string> = { release_version: releaseVersion };
   if (workflowRef !== dispatchRef) inputs.ref = workflowRef;
   if (input.channel === "beta") {
@@ -558,6 +585,8 @@ async function buildPlan(input: {
 
   return {
     channel: input.channel,
+    existingRelease: existingRelease == null ? null : toReleaseSummary(existingRelease),
+    existingTag: tagExists,
     configPath: input.configPath,
     dispatchRef,
     inputs,
@@ -568,9 +597,29 @@ async function buildPlan(input: {
     suggestedVersion,
     tag,
     tagExists,
+    willDeleteExistingRelease: existingRelease != null,
+    willDeleteExistingTag: tagExists,
+    overwriteExistingVersion,
     workflow: workflows[input.channel],
     workflowRef,
   };
+}
+
+async function deleteExistingReleaseAndTag(config: ReleaseToolConfig, plan: ReleasePlan): Promise<void> {
+  if (plan.existingRelease != null) {
+    await githubRequest<void>(
+      config,
+      `/repos/${plan.repo}/releases/${plan.existingRelease.id}`,
+      { method: "DELETE" },
+    );
+  }
+  if (plan.willDeleteExistingTag) {
+    await githubRequest<void>(
+      config,
+      `/repos/${plan.repo}/git/refs/tags/${encodeURIComponent(plan.tag)}`,
+      { method: "DELETE" },
+    );
+  }
 }
 
 async function promptForConfirmation(plan: ReleasePlan): Promise<void> {
@@ -691,6 +740,15 @@ function renderPlan(plan: ReleasePlan): string {
   } else {
     lines.push("This creates the public GitHub stable release.");
   }
+  if (plan.overwriteExistingVersion) {
+    const deletions = [
+      plan.willDeleteExistingRelease ? "release" : null,
+      plan.willDeleteExistingTag ? "tag" : null,
+    ].filter((item): item is string => item != null);
+    lines.push(`Overwrite: ${plan.releaseVersion} (will delete existing ${deletions.join(" and ")})`);
+  } else {
+    lines.push("Overwrite: disabled");
+  }
   return lines.join("\n");
 }
 
@@ -707,6 +765,7 @@ async function main(): Promise<void> {
   const { macSmoke, winSmoke } = resolveSmokeModes(channel, options, config);
 
   const plan = await buildPlan({
+    allowOverwrite: resolveOverwriteIntent(options),
     channel,
     config,
     configPath,
@@ -725,6 +784,15 @@ async function main(): Promise<void> {
   if (!options.yes) await promptForConfirmation(plan);
 
   if (!options.json) process.stderr.write(`${renderPlan(plan)}\nDispatching...\n`);
+  if (plan.overwriteExistingVersion) {
+    process.stderr.write(
+      `Deleting existing ${[
+        plan.willDeleteExistingRelease ? "release" : null,
+        plan.willDeleteExistingTag ? "tag" : null,
+      ].filter(item => item != null).join(" and ")} for ${plan.tag}...\n`,
+    );
+    await deleteExistingReleaseAndTag(config, plan);
+  }
   const dispatchedAt = new Date(Date.now() - 2_000);
   await dispatchWorkflow(config, plan);
   const run = await waitForDispatchedRun(config, plan, dispatchedAt, options.noWatch);

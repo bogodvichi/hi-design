@@ -2508,7 +2508,7 @@ async function refreshGitCachesToCommit(input: {
 }
 
 async function createSparseTaskWorktree(
-  input: PrepareProjectGitWorktreeInput,
+  cachePath: string,
   worktreeRoot: string,
   targetDir: string,
   repositoryUrl: string,
@@ -2516,14 +2516,6 @@ async function createSparseTaskWorktree(
   rootExisted: boolean,
   beforeWorktreeAdd: () => Promise<boolean>,
 ): Promise<PrepareProjectGitWorktreeResult | null> {
-  if (!await preparationShouldProceed(input)) return null;
-  const { cachePath } = await ensureGitObjectCache(
-    repositoryUrl,
-    branch,
-    input.dataDir,
-    input.preferLocalReference === true,
-  );
-
   await runGit(['worktree', 'prune'], cachePath);
   let superseded = false;
   await withGitObjectCacheOperation(cachePath, async () => {
@@ -2840,12 +2832,25 @@ async function prepareProjectGitWorktreeUnlocked(
     );
   }
 
+  // Finish remote I/O before moving any preview files. A failed fetch must
+  // leave the published directory (including its timestamps) untouched.
+  if (!await preparationShouldProceed(input)) return null;
+  const { cachePath } = await ensureGitObjectCache(
+    repositoryUrl,
+    branch,
+    input.dataDir,
+    input.preferLocalReference === true,
+  );
+  if (!await preparationShouldProceed(input)) return null;
+
   // The nested layout is the only one that owns a `.worktree` to replace. A
   // legacy task root resolves to itself and must never be emptied or removed.
-  if (nestedLayout && rootStat) {
-    if (!await preparationShouldProceed(input)) return null;
+  if (nestedLayout && (await stat(worktreeRoot).catch(() => null))?.isDirectory()) {
+    if (!hasAdminPath && await hasOwnGitAdminPath(worktreeRoot)) return null;
     await mkdir(outerRoot, { recursive: true });
-    for (const entry of strandedWorktreeEntries) {
+    // Files can arrive while the fetch is in flight.
+    for (const entry of await readdir(worktreeRoot)) {
+      if (entry === '.git') continue;
       // The outer task root owns process storage, so its existing files are
       // authoritative and a stranded copy only fills the gaps.
       const outerOwned = PROCESS_STORAGE_OUTER_ENTRIES.has(entry);
@@ -2869,7 +2874,7 @@ async function prepareProjectGitWorktreeUnlocked(
   await mkdir(worktreeRoot, { recursive: true });
   try {
     const result = await createSparseTaskWorktree(
-      input,
+      cachePath,
       worktreeRoot,
       targetDir,
       repositoryUrl,

@@ -440,6 +440,35 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
     expect(await (await fetch(rawUrl('body.html'))).text()).toBe(original);
   });
 
+  it.each([
+    ['base', `<script>const snippet = '<base href="./demo/">';</script>`],
+    ['scroll', '<template><base href="./demo/"><script data-od-url-scroll-bridge></script></template>'],
+    ['selection', `<script>const snippet = '<head></body>';</script>`],
+  ])('places the scoped base inside the real head for %s previews', async (bridge, content) => {
+    const name = `base-${bridge}.html`;
+    const head = '<!doctype html><html><!-- <head> --><head data-label="a > b">';
+    const source = `${head}${content}</head><body><main>Preview</main></body></html>`;
+    await writeFile(path.join(projectsRoot, projectId, name), source);
+    const response = await fetch(`${rawUrl(name)}?odPreviewBridge=${bridge}`);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html.startsWith(head + '<base href="')).toBe(true);
+    expect(html).toContain('data-od-preview-base-bridge');
+    expect(html).toContain(content);
+    if (bridge !== 'base') expect(html).toContain(`</main><script data-od-url-${bridge}-bridge>`);
+    expect(await (await fetch(rawUrl(name))).text()).toBe(source);
+  });
+
+  it('keeps the authored base while installing other requested preview scripts', async () => {
+    const name = 'authored-base.html';
+    const source = '<html><head><base href="./assets/"></head><body>Preview</body></html>';
+    await writeFile(path.join(projectsRoot, projectId, name), source);
+    const html = await (await fetch(`${rawUrl(name)}?odPreviewBridge=scroll`)).text();
+    expect(html).toContain('<head><base href="./assets/"></head>');
+    expect(html).not.toContain('data-od-preview-base-bridge');
+    expect(html).toContain('data-od-url-scroll-bridge');
+  });
+
   it('injects the URL preview scroll bridge only when requested', async () => {
     const plain = await fetch(rawUrl('page.html'));
     expect(await plain.text()).toBe('<html/>');

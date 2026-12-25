@@ -17,6 +17,56 @@
   font-size: 12px;
 }
 
+.gitWarning {
+  min-height: 34px;
+  padding: 3px 10px 4px 14px;
+  border-color: color-mix(in srgb, var(--amber) 16%, var(--bg));
+  background: color-mix(in srgb, var(--amber-bg) 40%, var(--bg));
+  color: var(--text);
+  line-height: 20px;
+}
+
+.gitWarning[data-state='connecting'] {
+  --git-tone: var(--blue);
+}
+
+.gitWarning[data-state='connected'] {
+  --git-tone: var(--green);
+}
+
+.gitWarning[data-state='failed'] {
+  --git-tone: var(--red);
+}
+
+.gitWarning strong {
+  margin-inline-end: 8px;
+  color: color-mix(in srgb, var(--red) 76%, var(--text-strong));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gitWarning:not([data-state='warning']) {
+  background: color-mix(in srgb, var(--git-tone) 6%, var(--bg));
+  border-color: color-mix(in srgb, var(--git-tone) 17%, var(--bg));
+}
+
+.gitWarningIcon {
+  flex: none;
+  color: var(--git-tone, var(--amber));
+}
+
+.gitWarning > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitWarning > button {
+  min-width: 26px;
+  height: 26px;
+  color: var(--text-muted);
+}
+
 .tabMenu {
   position: fixed;
   z-index: 2000;

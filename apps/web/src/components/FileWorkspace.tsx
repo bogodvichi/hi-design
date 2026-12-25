@@ -3,6 +3,7 @@ import { notifyToast } from './toast-context';
 import { memo, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type CSSProperties, type ReactNode } from 'react';
 import { Button, FileTabsViewport } from '@open-design/components';
 import { FileTabNavigation } from './workspace/file-tab-navigation';
+import { useGitConnection } from './workspace/useGitConnection';
 import fileTabStyles from './FileTab.module.css';
 import workspaceStyles from './FileWorkspace.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
@@ -104,7 +105,6 @@ import {
   mergeGitContextFiles,
   workspaceFileSourceKey,
 } from './design-files/gitContextFiles';
-import { isHiddenSourceHtmlPath } from './project-file-html';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -116,6 +116,7 @@ import {
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
 import { PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { FileSyncBadge, type FileSyncBadgeState } from '../collab/FileSyncBadge';
 import { Toast } from './Toast';
@@ -183,8 +184,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
-  /** True when this task has a Git branch whose repository pages are shown. */
-  gitContextEnabled?: boolean;
+  gitBranch?: ProjectMetadata['defaultGitBranch'];
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
   // default-storage projects.
@@ -379,6 +379,7 @@ interface Props {
    * have not yet been published. Null once caught up / not a shared project.
    */
   fileSyncBadge?: FileSyncBadgeState | null;
+  collabFileSyncBadge?: FileSyncBadgeState | null;
 }
 
 function noop(): void {}
@@ -695,7 +696,7 @@ export function FileWorkspace({
   projectKind,
   projectName,
   projectFramework,
-  gitContextEnabled = false,
+  gitBranch,
   rootDirName,
   previewServiceUrl,
   previewService,
@@ -795,13 +796,19 @@ export function FileWorkspace({
   readonlyNotice,
   downloadFailed = false,
   onRetryDownload,
-  fileSyncBadge = null,
+  fileSyncBadge: requestedSyncBadge = null,
+  collabFileSyncBadge = null,
 }: Props) {
   const refreshFilesWithoutResult = useCallback(async () => {
     await onRefreshFiles();
   }, [onRefreshFiles]);
   const { locale, t } = useI18n();
   const { workspaceContext } = useProjectCollabContext();
+  const gitContextEnabled = Boolean(gitBranch);
+  const gitConnection = useGitConnection(projectId, gitBranch, workspaceContext);
+  const gitNotice = gitConnection.message ? t(gitConnection.message) : null;
+  const gitWarning = gitConnection.state === 'warning' || gitConnection.state === 'failed';
+  const fileSyncBadge = gitNotice && gitConnection.state !== 'connected' ? collabFileSyncBadge : requestedSyncBadge;
   const iframeKeepAlivePool = useIframeKeepAlivePool();
   const analytics = useAnalytics();
   // P1 page_view page_name=file_manager — once per project the user lands
@@ -1141,8 +1148,7 @@ export function FileWorkspace({
 
   const visibleFiles = useMemo(
     () => files.filter(
-      (file) => !isLiveArtifactImplementationPath(file.name)
-        && !isHiddenSourceHtmlPath(file.name),
+      (file) => !isLiveArtifactImplementationPath(file.name),
     ),
     [files],
   );
@@ -3853,6 +3859,12 @@ export function FileWorkspace({
         {/* Pinned to the right for project/file actions; the tab launcher sits
             next to the file tabs so its spatial relationship stays clear. */}
         <div className="ws-tabs-actions">
+          {gitNotice && gitConnection.dismissed ? (
+            <Button variant="ghost" size="icon" className={panelControls.button} aria-label={gitNotice} title={gitNotice}
+              onClick={() => gitConnection.setDismissed(false)}>
+              <Icon name="alert-triangle" size={16} className={workspaceStyles.gitWarningIcon} />
+            </Button>
+          ) : null}
           {!initialMaterializationPending && fileActionsBefore ? (
             <div className="ws-tabs-file-actions-before">{fileActionsBefore}</div>
           ) : null}
@@ -3934,8 +3946,33 @@ export function FileWorkspace({
       ) : null}
       {readonlyNotice && !initialMaterializationPending ? (
         <div className="workspace-readonly-notice" role="status">
-          <Icon name="lock" size={14} />
+          <Icon name="lock" size={16} />
           <span>{readonlyNotice}</span>
+        </div>
+      ) : null}
+      {gitNotice && !gitConnection.dismissed ? (
+        <div className={`${workspaceStyles.syncError} ${workspaceStyles.gitWarning}`}
+          data-state={gitConnection.state} role={gitWarning ? 'alert' : 'status'}>
+          {gitConnection.state === 'connected' ? (
+            <RemixIcon name="checkbox-circle-line" size={16} className={workspaceStyles.gitWarningIcon} />
+          ) : (
+            <Icon name={gitConnection.state === 'connecting' ? 'spinner' : 'alert-triangle'} size={16} className={workspaceStyles.gitWarningIcon} />
+          )}
+          <span>
+            {gitConnection.state === 'failed' ? <strong>{t('workspace.gitConnectionFailed')}</strong> : null}
+            {gitNotice}{' '}
+            {gitWarning ? (
+              <Button variant="link-text" underline disabled={gitConnection.checking} onClick={gitConnection.reconnect}>
+                {t(gitConnection.message === 'workspace.gitAuthentication' ? 'workspace.gitReauthenticate' : 'workspace.gitReconnect')}
+              </Button>
+            ) : null}
+          </span>
+          {gitConnection.state !== 'connecting' ? (
+            <Button variant="ghost" size="icon" aria-label={t('common.close')}
+              onClick={() => gitConnection.setDismissed(true)}>
+              <Icon name="close" size={16} />
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div className="ws-body">
@@ -4059,6 +4096,7 @@ export function FileWorkspace({
           <DesignFilesPanel
             key={projectId}
             projectId={projectId}
+            conversationId={conversationId}
             projectName={projectName}
             previewService={previewService}
             filesRefreshKey={filesRefreshKey}

@@ -237,6 +237,17 @@ describe('verified Codex CLI update notification', () => {
 });
 
 describe('packaged child Vite+ environment forwarding', () => {
+  it('passes Windows browser discovery roots only to the daemon, regardless of key casing', () => {
+    const roots = { ProgramFiles: 'P', 'ProgramFiles(x86)': 'X', LOCALAPPDATA: 'L' };
+    const input = { ...roots, OD_BROWSER_EXECUTABLE_PATH: 'custom', UNRELATED: 'skip' };
+    const daemon = resolvePackagedChildBaseEnv(input, true, {}, false);
+    expect(daemon).toMatchObject({ ...roots, OD_BROWSER_EXECUTABLE_PATH: 'custom' });
+    expect(daemon.UNRELATED).toBeUndefined();
+    const web = resolvePackagedChildBaseEnv(input, false, {}, false);
+    expect(web.ProgramFiles).toBeUndefined();
+    expect(web.OD_BROWSER_EXECUTABLE_PATH).toBeUndefined();
+  });
+
   it('pins packaged sidecars to the packaged desktop parent process', () => {
     const env = resolvePackagedChildBaseEnv({}, false, {}, false);
 

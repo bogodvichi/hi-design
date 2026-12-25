@@ -4,6 +4,9 @@ import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import imageStyles from './design-files/ImageCard.module.css';
 import mediaStyles from './design-files/MediaThumbnail.module.css';
+import previewStyles from './design-files/HtmlPagePreview.module.css';
+import { ServicePageThumbnail } from './design-files/ServicePageThumbnail';
+import { useThumbnailVisibility } from './design-files/useThumbnailVisibility';
 import { SketchPreview, type SketchPreviewSource } from './SketchPreview';
 import gitContextStyles from './design-files/GitContextPage.module.css';
 import { notifyToast } from './toast-context';
@@ -23,6 +26,7 @@ import {
   projectFileUrl,
   projectGitContextRawUrl,
   projectRawUrl,
+  type ProjectHtmlPreviewStatusResult,
 } from '../providers/registry';
 import {
   appendResourceQuery,
@@ -43,7 +47,8 @@ import {
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
-import { isHiddenSourceHtmlPath, isProjectHtmlFile } from './project-file-html';
+import { useHtmlPagePreview } from './design-files/useHtmlPagePreview';
+import { isProjectHtmlFile } from './project-file-html';
 import {
   buildArtifactOutputVisibility,
   isHiddenArtifactOutputDir,
@@ -63,6 +68,11 @@ import {
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
+type HtmlPreviewStatus = {
+  ok: boolean | null;
+  moduleHtml: boolean | null;
+} | null;
+
 export interface DesignFilesNavState {
   kindFilter: Set<ProjectFileKind>;
   currentDir: string;
@@ -80,6 +90,7 @@ export interface PreviewServiceCardState {
 
 interface Props {
   projectId: string;
+  conversationId?: string | null | undefined;
   filesRefreshKey?: number;
   /** Preview-service card state; null/undefined hides the card. */
   previewService?: PreviewServiceCardState | null;
@@ -399,12 +410,12 @@ function RotatingTip({ auxiliary = false }: { auxiliary?: boolean }) {
  * Documents, Images …), hover-revealed row checkbox + menu, and a static
  * "useful info" footer. Triggered as a sticky first tab in FileWorkspace.
  *
- * There is no detail/preview pane: the card grid IS the preview surface, so
- * every non-control click target (row name, card thumb, plugin-folder row)
- * opens the file in a workspace tab through `onOpenFile`.
+ * Service-dependent pages open in the conversation's preview browser.
+ * Other files keep their ordinary workspace tabs.
  */
 export function DesignFilesPanel({
   projectId,
+  conversationId,
   previewService,
   onOpenPreviewService,
   onCapturePreviewCover,
@@ -420,7 +431,7 @@ export function DesignFilesPanel({
   projectName,
   folders,
   liveArtifacts,
-  onOpenFile,
+  onOpenFile: openFile,
   onOpenLiveArtifact,
   onRenameFile,
   onDeleteFile,
@@ -453,11 +464,21 @@ export function DesignFilesPanel({
   // HTML cards are classified on demand. Only the pages currently listed are
   // sent for a static offline-preview check, and the daemon caches each
   // answer by size + mtime, so a large task directory never pays for a full
-  // scan and revisiting a folder does not repeat the work. A page stays off
-  // the grid until it has an answer, so one that fails the offline check
-  // never appears first and disappears afterwards; known answers stay
-  // visible while a refresh re-checks them.
-  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, boolean | null>>({});
+  // scan and revisiting a folder does not repeat the work. Pending pages
+  // render as skeletons; the static result stays browsable, while only an
+  // explicit module entry is hidden.
+  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, HtmlPreviewStatus>>({});
+  const pagePreview = useHtmlPagePreview({
+    projectId, conversationId, workspaceContext, mutationBlocked,
+    serviceUrl: previewService?.url, onOpen: onOpenPreviewService,
+  });
+  function onOpenFile(name: string) {
+    if (htmlPreviewStatus[name]?.ok === false && onOpenPreviewService && conversationId) {
+      void pagePreview.open(name);
+    } else {
+      openFile(name);
+    }
+  }
   const htmlPreviewStatusRequestRef = useRef(0);
   const htmlPreviewWorkspaceRef = useRef(workspaceContext);
   htmlPreviewWorkspaceRef.current = workspaceContext;
@@ -481,56 +502,55 @@ export function DesignFilesPanel({
       }
       return next;
     });
-    // A stalled request must not hold the grid empty forever: give up and
-    // keep the page visible (fail open), as any unreadable file would be.
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<Record<string, boolean>>((resolve) => {
-      timeoutId = setTimeout(() => resolve({}), HTML_PREVIEW_STATUS_TIMEOUT_MS);
-    });
-    void Promise.all([
-      Promise.race([
-        fetchProjectHtmlPreviewStatus(projectId, taskPaths, {
-          signal: controller.signal,
-          workspaceContext: htmlPreviewWorkspaceRef.current,
-        }),
-        timeout,
-      ]),
-      Promise.race([
-        fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, {
-          signal: controller.signal,
-          workspaceContext: htmlPreviewWorkspaceRef.current,
-        }),
-        timeout,
-      ]),
-    ]).then(([taskStatus, gitStatus]) => {
+    // Preserve known results on timeout or failed refresh, and accept late answers.
+    function applyStatus({ status, moduleHtml }: ProjectHtmlPreviewStatusResult) {
       if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
-      const mergedStatus = { ...taskStatus, ...gitStatus };
       setHtmlPreviewStatus((prev) => {
         const next = { ...prev };
-        for (const name of requestedPaths) next[name] = mergedStatus[name] ?? true;
+        for (const name of requestedPaths) {
+          next[name] = {
+            ok: status[name] ?? prev[name]?.ok ?? true,
+            moduleHtml: moduleHtml[name] ?? prev[name]?.moduleHtml ?? false,
+          };
+        }
         return next;
+      });
+    }
+    const timeoutId = setTimeout(() => applyStatus({ status: {}, moduleHtml: {} }), HTML_PREVIEW_STATUS_TIMEOUT_MS);
+    const options = { signal: controller.signal, workspaceContext: htmlPreviewWorkspaceRef.current };
+    void Promise.all([
+      fetchProjectHtmlPreviewStatus(projectId, taskPaths, options),
+      fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, options),
+    ]).then(([taskStatus, gitStatus]) => {
+      clearTimeout(timeoutId);
+      applyStatus({
+        status: { ...taskStatus.status, ...gitStatus.status },
+        moduleHtml: { ...taskStatus.moduleHtml, ...gitStatus.moduleHtml },
       });
     });
     return () => {
       controller.abort();
-      if (timeoutId) clearTimeout(timeoutId);
+      clearTimeout(timeoutId);
     };
   }, [files, projectId]);
-  // Only pages the daemon has approved reach the card grid and every share
-  // surface; an answer is awaited before the first paint of a page.
+  // Static-failing pages remain browsable; only explicit module pages hide.
   const displayFiles = useMemo(
     () => files.filter((file) => (
       file.type === 'dir'
       || !isProjectHtmlFile(file)
-      || htmlPreviewStatus[file.name] === true
+      || htmlPreviewStatus[file.name]?.moduleHtml !== true
     )),
     [files, htmlPreviewStatus],
   );
+  function previewCardLabel(file: ProjectFile, category: FileCategory) {
+    return category === 'html' && htmlPreviewStatus[file.name]?.ok === false
+      ? t('designFiles.requiresPreviewService')
+      : categoryLabel(category, t);
+  }
   const htmlPreviewPending = useMemo(
     () => files.some((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
-      && htmlPreviewStatus[file.name] !== true
-      && htmlPreviewStatus[file.name] !== false),
+      && htmlPreviewStatus[file.name] === null),
     [files, htmlPreviewStatus],
   );
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -555,7 +575,6 @@ export function DesignFilesPanel({
     const prefix = currentDir === '' ? '' : `${currentDir}/`;
     return files.filter((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
-      && !isHiddenSourceHtmlPath(file.name)
       && file.name.startsWith(prefix)
       && htmlPreviewStatus[file.name] === null);
   }, [files, currentDir, htmlPreviewStatus]);
@@ -626,7 +645,9 @@ export function DesignFilesPanel({
   const htmlGridEntries = useMemo(() => {
     if (pendingHtmlPages.length === 0) return null;
     const shown = filesAtCurrentDir.filter((file) => fileSection(file) === 'html');
-    return [...shown, ...pendingHtmlPages].sort((a, b) => b.mtime - a.mtime);
+    const byName = new Map(shown.map((file) => [file.name, file]));
+    for (const file of pendingHtmlPages) byName.set(file.name, file);
+    return [...byName.values()].sort((a, b) => b.mtime - a.mtime);
   }, [filesAtCurrentDir, pendingHtmlPages]);
 
   // Group files at the current level into semantic sections, ordered by
@@ -1141,6 +1162,7 @@ export function DesignFilesPanel({
           <HtmlCardThumbnail
             projectId={projectId}
             file={f}
+            requiresService={htmlPreviewStatus[f.name]?.ok === false}
             gitContext
           />
           <span className={gitContextStyles.badge} title={t('designFiles.gitContext.badge')}>
@@ -1168,7 +1190,7 @@ export function DesignFilesPanel({
             </button>
           </div>
           <span className="df-card-sub">
-            {categoryLabel(category, t)} · {relativeTime(f.mtime, t)}
+            {previewCardLabel(f, category)} · {relativeTime(f.mtime, t)}
           </span>
         </div>
       </div>
@@ -1199,7 +1221,7 @@ export function DesignFilesPanel({
           aria-label={openLabel}
         >
           {category === 'html' ? (
-            <HtmlCardThumbnail projectId={projectId} file={f} />
+            <HtmlCardThumbnail projectId={projectId} file={f} requiresService={htmlPreviewStatus[f.name]?.ok === false} />
           ) : (
             <MediaThumbnail
               projectId={projectId}
@@ -1249,7 +1271,7 @@ export function DesignFilesPanel({
             )}
           </div>
           <span className="df-card-sub">
-            {categoryLabel(category, t)} · {relativeTime(f.mtime, t)}
+            {previewCardLabel(f, category)} · {relativeTime(f.mtime, t)}
           </span>
         </div>
       </div>
@@ -1672,6 +1694,18 @@ export function DesignFilesPanel({
         </div>
       ) : null}
       <div className="df-main">
+        {pagePreview.pending && (
+          <div role="status" className={previewStyles.banner}>
+            <Icon name="spinner" size={16} />
+            <span>{t('designFiles.startingPreview', { file: pagePreview.pending })}</span>
+          </div>
+        )}
+        {pagePreview.failed && (
+          <div role="alert" className={`${previewStyles.banner} ${previewStyles.error}`} data-testid="html-preview-error">
+            <span title={pagePreview.failed}>{t('designFiles.previewStartFailed', { file: pagePreview.failed })}</span>
+            <Button className={previewStyles.retry} variant="ghost" onClick={pagePreview.retry}>{t('preview.retry')}</Button>
+          </div>
+        )}
         {!draggingFiles?<div className="df-topbar">
           <div className="df-topbar-left">{breadcrumbs}</div>
           <div className="df-topbar-right">{fileActions}</div>
@@ -2064,16 +2098,17 @@ const PAGE_THUMB_LAYOUT_WIDTH = 1200;
 // Matches the card thumb's 16/9 aspect-ratio box.
 const PAGE_THUMB_LAYOUT_HEIGHT = Math.round(PAGE_THUMB_LAYOUT_WIDTH * (9 / 16));
 
-// HTML pages always render through a URL-loaded iframe at the fixed desktop
-// viewport, scaled down to the card width. Fetching and rebuilding srcDoc in
-// the card left ordinary pages and compiled deliverables stuck on placeholders.
+// Keep the ordinary and compiled HTML path URL-loaded. Only service-dependent
+// pages need a task-isolated origin and a content check before becoming visible.
 function HtmlCardThumbnail({
   projectId,
   file,
+  requiresService,
   gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
+  requiresService: boolean;
   /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
 }) {
@@ -2082,7 +2117,7 @@ function HtmlCardThumbnail({
     ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
     : projectFileUrl(projectId, file.name, workspaceContext);
   const { hostRef, scale } = usePageThumbnailScale();
-  const src = url
+  const src = !requiresService && url
     ? appendResourceQuery(
         url,
         `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
@@ -2098,6 +2133,22 @@ function HtmlCardThumbnail({
     return () => clearTimeout(timer);
   }, [waiting, src]);
 
+  if (requiresService) {
+    return (
+      <div ref={hostRef} className="df-thumb-scale-host">
+        <ServicePageThumbnail
+          key={`${url}:${file.mtime}`}
+          projectId={projectId}
+          file={file.name}
+          enabled={!gitContext}
+          hostRef={hostRef}
+          width={PAGE_THUMB_LAYOUT_WIDTH}
+          height={PAGE_THUMB_LAYOUT_HEIGHT}
+          scale={scale}
+        />
+      </div>
+    );
+  }
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       <iframe
@@ -2122,40 +2173,6 @@ function HtmlCardThumbnail({
       {waiting ? <span className="df-image-skeleton" aria-hidden /> : null}
     </div>
   );
-}
-
-function useThumbnailVisibility(hostRef: React.RefObject<HTMLDivElement | null>) {
-  // Content fetches wait until the card scrolls near the viewport; the 800px
-  // bottom rootMargin prefetches cards about to be scrolled into view, and a
-  // card that has intersected once stays "near" for good (same pattern as
-  // ExampleCard in ExamplesTab). Environments without IntersectionObserver
-  // (jsdom) fall back to treating every card as immediately visible.
-  const [nearViewport, setNearViewport] = useState(false);
-  useEffect(() => {
-    if (nearViewport) return;
-    const host = hostRef.current;
-    if (!host) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setNearViewport(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setNearViewport(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { rootMargin: '0px 0px 800px 0px' },
-    );
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [hostRef, nearViewport]);
-
-  return nearViewport;
 }
 
 function MediaThumbnail({ projectId, file, sketch }: {

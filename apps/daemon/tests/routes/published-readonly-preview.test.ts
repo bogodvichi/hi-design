@@ -10,13 +10,13 @@ import { bindTaskDependency, TaskDependencyError } from '../../src/artifacts/tas
 import * as projectFiles from '../../src/projects.js';
 import { registerProjectFileRoutes } from '../../src/routes/project/index.js';
 
-async function startPublishedPreviewFixture(taskIds: string[], options: { withImportMap?: boolean; padding?: number } = {}) {
+async function startPublishedPreviewFixture(taskIds: string[], options: { withImportMap?: boolean; padding?: number; html?: string } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'od-published-preview-'));
   const dir = path.join(root, taskIds[0]!);
   await mkdir(dir);
   const runtimeRoot = '.od-resources/fixed-hui';
-  const html = (options.withImportMap ? `<script type="importmap">{"imports":{"hui":"./${runtimeRoot}/hui.js"}}</script>` : '')
-    + '<script type="module" src="./vue.js"></script>' + ' '.repeat(options.padding ?? 0);
+  const importMap = options.withImportMap ? `<script type="importmap">{"imports":{"hui":"./${runtimeRoot}/hui.js"}}</script>` : '';
+  const html = options.html ?? `${importMap}<script type="module" src="./vue.js"></script>${' '.repeat(options.padding ?? 0)}`;
   const dependency = 'export const vue = "published";';
   await writeFile(path.join(dir, 'index.html'), html);
   await writeFile(path.join(dir, 'vue.js'), dependency);
@@ -209,6 +209,43 @@ it('returns scoped preload dependencies from the verified published HTML and pin
     const revoked = await fetch(prepare + '&document=source');
     expect(revoked.status).toBe(403);
     expect(await revoked.json()).toEqual({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it.each([
+  {
+    name: 'inline chart scripts',
+    head: '<html><head>',
+    content: `</head><body><script>const image = '<body><img src="chart.png"></body>'; window.echarts = {};</script>`,
+    tail: '</body></html><!-- </body> -->',
+  },
+  {
+    name: 'comments, quoted attributes and raw text',
+    head: '<html><!-- <head> --><HEAD data-label="a > b">',
+    content: `<style>p::before { content: "</body>" }</style></HEAD><body><textarea></body></textarea>`,
+    tail: '</BODY ></html>',
+  },
+  {
+    name: 'a doctype with omitted document tags',
+    head: '<!doctype html>',
+    content: `<script>const sample = '<head></body> data-od-url-scroll-bridge';</script><main>Chart</main>`,
+    tail: '',
+  },
+])('preserves $name when injecting published preview bridges', async ({ head, content, tail }) => {
+  const html = head + content + tail;
+  const fixture = await startPublishedPreviewFixture(['task'], { html });
+  try {
+    const preview = await (await fetch(fixture.prepareUrl('task'))).json() as ProjectPreviewUrlResponse;
+    const result = await (await fetch(fixture.base + preview.url)).text();
+    expect(result.startsWith(head + '<script data-od-preview-observability>')).toBe(true);
+    expect(result.includes(content)).toBe(true);
+    expect(result.endsWith(tail)).toBe(true);
+    const bodyScripts = result.slice(result.indexOf(content) + content.length, result.length - tail.length);
+    for (const bridge of ['scroll', 'selection', 'snapshot']) {
+      expect(bodyScripts).toContain(`<script data-od-url-${bridge}-bridge>`);
+    }
   } finally {
     await fixture.close();
   }

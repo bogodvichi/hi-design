@@ -26,6 +26,7 @@ import { classifyOpenCodeExternalDirectoryDenial } from './runtimes/opencode-per
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
+import { requestsStandaloneHtml, checkHtmlDelivery } from './artifacts/html-delivery.js';
 import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
 import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
@@ -289,7 +290,6 @@ import {
   fetchVelaRemoteModelsWithRetry,
 } from './runtimes/defs/amr.js';
 import {
-  cleanupLegacyDataDirAfterSuccessfulStart,
   migrateLegacyDataDirSync,
 } from './migration/index.js';
 import { autoImportInstalledProjects, drainPendingCoverTasks, enqueuePendingCoverTasks } from './migration/auto-import-installed.js';
@@ -10030,6 +10030,12 @@ const projectRouteResult = registerProjectRoutes(app, {
     // A live Run on the conversation owns its preview/compile failures: the
     // panel keeps "starting"/"compiling" until that Run is done.
     conversationId => (design.runs.list({ conversationId, status: 'active' }) as { id: string }[]).map(run => run.id),
+    async (conversationId, root, name) => {
+      const id = getConversation(db, conversationId)?.projectId;
+      const task = id && getProject(db, id);
+      if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== root) return null;
+      return projectFileDeps.readProjectFile(PROJECTS_DIR, id, name, task.metadata);
+    },
   );
   const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
@@ -12853,17 +12859,29 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // command has not started. Once the real command starts, the command no
     // longer belongs to the Run lifecycle and is stopped by the UI button.
     const retirePendingBuild = run.onFinalize;
-    run.onFinalize = () => {
-      retirePendingBuild?.();
-      // A hidden run owns the visible conversation's compile receipt, so a
-      // stopped source sync retires that receipt instead of its own.
-      const receiptConversationId = sourceSyncScope?.visibleConversationId ?? run.conversationId;
-      if (cwd && typeof receiptConversationId === 'string' && receiptConversationId) {
-        void developerTools.abandonBuildIfNotStarted(
-          receiptConversationId,
-          cwd,
-          RUN_STOPPED_BUILD_ERROR,
-        ).catch(() => { /* best-effort */ });
+    run.onFinalize = async () => {
+      try {
+        await retirePendingBuild?.();
+      } catch {
+        // The earlier run-finalization hook is best-effort; build cleanup
+        // below must still run on every terminal path.
+      } finally {
+        // A hidden run owns the visible conversation's compile receipt, so a
+        // stopped source sync targets that receipt instead of its own. Build
+        // ownership is checked separately, so it still cannot retire a compile
+        // owned by another Run.
+        const receiptConversationId = sourceSyncScope?.visibleConversationId ?? run.conversationId;
+        if (cwd && typeof receiptConversationId === 'string' && receiptConversationId) {
+          await developerTools.abandonBuildIfNotStarted(
+            receiptConversationId,
+            cwd,
+            RUN_STOPPED_BUILD_ERROR,
+            {
+              runId: run.id,
+              allowUnowned: !sourceSyncScope && chatBody.developmentAction === 'build',
+            },
+          ).catch(() => { /* best-effort */ });
+        }
       }
     };
     const runtimeToolPrompt = nativePromptCore
@@ -14051,7 +14069,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && shouldObserveFirstPreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt)) {
       developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
     }
+    const standaloneHtml = runSessionMode === 'design' && !developmentAction && !sourceSyncScope
+      && !strategyTaskAtStart && !titleGeneration && !outputTargets.length
+      && requestsStandaloneHtml(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt);
     const requestWithProcessContext = [
+      standaloneHtml ? 'Delivery requirement retained for this turn: deliver portable HTML, including child pages. Verify the final entry using the file:// target before completion.' : '',
       userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id, importedFolderProcessRoot ?? undefined) : '', reuseContext,
     ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
@@ -18509,6 +18531,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           finishStrategyAwarePhysicalRun('failed', 1, signal);
           return;
         }
+        if (standaloneHtml && run.projectId && run.artifactPaths?.length && !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+          const task = getProject(db, run.projectId);
+          const delivery = await checkHtmlDelivery(run.artifactPaths, async name => {
+            const file = await projectFileDeps.readProjectFile(PROJECTS_DIR, run.projectId, name, task?.metadata);
+            return file.buffer.toString('utf8');
+          });
+          if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+          if (delivery) design.runs.setDeliverableValidation?.(run, delivery);
+          if (delivery && !delivery.valid) {
+            const offline = delivery.validation === 'html_requires_service';
+            const reason = typeof locale === 'string' && locale.startsWith('zh')
+              ? (offline ? '未通过离线 HTML 检查。文件已保留，可使用内置预览。请将模块和资源打包后再交付。' : '无法读取生成的 HTML，请检查文件是否存在。')
+              : (offline ? 'Offline HTML validation failed. Files are available for preview. Bundle modules and assets before delivery.' : 'Cannot read the generated HTML file.');
+            send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED', `${delivery.entryFile}: ${reason}`, { retryable: false }));
+            finishStrategyAwarePhysicalRun('failed', 1, signal);
+            return;
+          }
+        }
         try {
           persistDeliveredAgentSessionState();
         } catch (err) {
@@ -19678,12 +19718,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           shutdown: shutdownDaemonRuns,
           routeInventory: getRouteRegistrationInventory(app),
         } : url);
-        // The daemon is confirmed running on the new data root. If a legacy
-        // migration ran at boot, the old directory is now redundant.
-        void cleanupLegacyDataDirAfterSuccessfulStart(
-          process.env.OD_LEGACY_DATA_DIR,
-          RUNTIME_DATA_DIR,
-        );
         communityCatalogReady = seedHdwCommunityMarketplace();
       });
     } catch (error) {

@@ -3,6 +3,7 @@ import { projectRawUrl } from '../providers/registry';
 import { workspaceProjectHeaders } from '../state/projects';
 import {
   normalizeRootRelativeProjectAssetRefs,
+  resolveRelativeAssetPath,
   rewriteInlinedCssAssetRefs,
   rewriteInlinedScriptAssetRefs,
   rewriteProjectAssetRefsToRawUrls,
@@ -40,6 +41,7 @@ export async function inlineRelativeAssets(
   fileName: string,
   projectFilePaths: ReadonlySet<string> | null = null,
   workspaceContext?: WorkspaceCollabContext | null,
+  hasScopedBase = false,
 ): Promise<string> {
   const toRawUrl = (projectPath: string) =>
     projectRawUrl(projectId, projectPath, workspaceContext);
@@ -72,25 +74,37 @@ export async function inlineRelativeAssets(
   }
 
   const scripts = normalized.match(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>\s*<\/script>/gi) ?? [];
+  const scopedScripts = new Map<string, string>();
   for (const tag of scripts) {
     const src = readHtmlAttr(tag, 'src');
     if (!src) continue;
+    const open = tag.match(/^<script\b[^>]*>/i)?.[0] ?? '<script>';
+    const attrs = open
+      .replace(/^<script/i, '')
+      .replace(/>$/i, '')
+      .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
+    const deferred = /\sdefer(?:\s|=|$)/i.test(attrs) && !/\sasync(?:\s|=|$)/i.test(attrs)
+      && /^(?:(?:application|text)\/javascript)?$/i.test(readHtmlAttr(open, 'type') ?? '');
+    // Let the browser preserve both execution order and the bundle's own
+    // resource base only when the scoped preview can serve this member.
+    const path = deferred && hasScopedBase && resolveRelativeAssetPath(fileName, src);
+    if (path && projectFilePaths?.has(path)) {
+      scopedScripts.set(path, src.split(/[?#]/)[0]!);
+      continue;
+    }
     replacements.push(
       fetchTaskRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
         if (asset == null) return null;
         const js = projectFilePaths
           ? rewriteInlinedScriptAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
           : asset.text;
-        const open = tag.match(/^<script\b[^>]*>/i)?.[0] ?? '<script>';
-        const attrs = open
-          .replace(/^<script/i, '')
-          .replace(/>$/i, '')
-          .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
-        // Browsers ignore defer on inline classic scripts. Keep a source URL so
-        // handlers bind after parsing, in document order, including on replay.
-        if (/\sdefer(?:\s|=|$)/i.test(attrs) && !/\sasync(?:\s|=|$)/i.test(attrs)
-          && /^(?:(?:application|text)\/javascript)?$/i.test(readHtmlAttr(open, 'type') ?? '')) {
-          return { from: tag, to: `<script${attrs} src="data:text/javascript;charset=utf-8,${encodeURIComponent(js)}"></script>` };
+        if (deferred) {
+          // The parser has already queued the data script. Restore its URL
+          // before execution without changing the bundle or fetching it again.
+          const restore = js.includes('currentScript')
+            ? `<script>document.currentScript.previousElementSibling.src=${JSON.stringify(src).replace(/</g, '\\u003c')}</script>`
+            : '';
+          return { from: tag, to: `<script${attrs} src="data:text/javascript;charset=utf-8,${encodeURIComponent(js)}"></script>${restore}` };
         }
         return {
           from: tag,
@@ -108,7 +122,7 @@ export async function inlineRelativeAssets(
     normalized,
   );
   return workspaceContext?.workspaceType === 'team' && projectFilePaths
-    ? rewriteProjectAssetRefsToRawUrls(inlined, fileName, projectFilePaths, toRawUrl)
+    ? rewriteProjectAssetRefsToRawUrls(inlined, fileName, projectFilePaths, path => scopedScripts.get(path) ?? toRawUrl(path))
     : inlined;
 }
 

@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync, mkdirSync, renameSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { omitUnshareableHtmlManifestEntries } from '../projects.js';
+import { omitHiddenModuleHtmlManifestEntries } from '../projects.js';
 import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrations/hdw-cloud.js';
 import type { PrepareProjectPublicationFiles, PublishedResourceVersion, ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
@@ -189,8 +189,8 @@ export function createHdwHttpResourceAdapter(
        const workspaceId = principal!.teamId;
        let entries = await collectManifestEntries(dir);
        // Without a prepared publication the task directory itself is
-       // published, so unshareable pages have to be dropped here too.
-       if (!prepared) entries = await omitUnshareableHtmlManifestEntries(dir, entries);
+       // published, so hidden module pages have to be dropped here too.
+       if (!prepared) entries = await omitHiddenModuleHtmlManifestEntries(dir, entries);
        // Keep the private directory excluded from ordinary scans and pulls. Only the
        // generated companion of an included source page belongs in the HDW manifest.
        if (prepared?.overviewPreviewPaths?.length) {

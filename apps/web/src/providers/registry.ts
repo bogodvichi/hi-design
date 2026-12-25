@@ -3281,10 +3281,10 @@ export async function fetchProjectHtmlPreviewStatus(
     signal?: AbortSignal;
     workspaceContext?: WorkspaceCollabContext | null;
   },
-): Promise<Record<string, boolean>> {
-  if (files.length === 0) return {};
+): Promise<ProjectHtmlPreviewStatusResult> {
+  if (files.length === 0) return createEmptyHtmlPreviewStatus();
   try {
-    const status: Record<string, boolean> = {};
+    const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
       const resp = await fetch(
@@ -3298,12 +3298,18 @@ export async function fetchProjectHtmlPreviewStatus(
         },
       );
       if (!resp.ok) continue;
-      const json = (await resp.json()) as { status?: Record<string, boolean> };
-      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+      const json = (await resp.json()) as {
+        status?: Record<string, boolean>;
+        moduleHtml?: Record<string, boolean>;
+      };
+      if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
+      if (json.moduleHtml && typeof json.moduleHtml === 'object') {
+        Object.assign(result.moduleHtml, json.moduleHtml);
+      }
     }
-    return status;
+    return result;
   } catch {
-    return {};
+    return createEmptyHtmlPreviewStatus();
   }
 }
 
@@ -3315,10 +3321,10 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
     signal?: AbortSignal;
     workspaceContext?: WorkspaceCollabContext | null;
   },
-): Promise<Record<string, boolean>> {
-  if (files.length === 0) return {};
+): Promise<ProjectHtmlPreviewStatusResult> {
+  if (files.length === 0) return createEmptyHtmlPreviewStatus();
   try {
-    const status: Record<string, boolean> = {};
+    const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
       const resp = await fetch(
@@ -3332,13 +3338,30 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
         },
       );
       if (!resp.ok) continue;
-      const json = (await resp.json()) as { status?: Record<string, boolean> };
-      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+      const json = (await resp.json()) as {
+        status?: Record<string, boolean>;
+        moduleHtml?: Record<string, boolean>;
+      };
+      if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
+      if (json.moduleHtml && typeof json.moduleHtml === 'object') {
+        Object.assign(result.moduleHtml, json.moduleHtml);
+      }
     }
-    return status;
+    return result;
   } catch {
-    return {};
+    return createEmptyHtmlPreviewStatus();
   }
+}
+
+export interface ProjectHtmlPreviewStatusResult {
+  /** Full offline/share static check; preview does not gate on this. */
+  status: Record<string, boolean>;
+  /** Explicit module-script presence; preview hides these pages. */
+  moduleHtml: Record<string, boolean>;
+}
+
+function createEmptyHtmlPreviewStatus(): ProjectHtmlPreviewStatusResult {
+  return { status: {}, moduleHtml: {} };
 }
 
 /** Keep one status request inside common URL and header limits. */

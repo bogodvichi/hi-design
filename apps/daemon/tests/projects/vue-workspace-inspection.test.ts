@@ -6,7 +6,8 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { closeDatabase, insertProject, openDatabase } from '../../src/db.js';
+import { closeDatabase, insertProject, openDatabase, updateProject } from '../../src/db.js';
+import { repositoryObjectCachePath } from '../../src/git-cache-paths.js';
 import { inspectProjectVueAfterConversation } from '../../src/projects/vue-workspace-inspection.js';
 
 const execFileAsync = promisify(execFile);
@@ -17,6 +18,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
+    maxRetries: 5,
   })));
 });
 
@@ -47,6 +49,10 @@ async function makeRepository(dataDir: string, vue = true): Promise<string> {
     await git(['add', 'package.json'], remoteDir);
   }
   await git(['commit', '-m', 'initial'], remoteDir);
+  // Inspection reads an already fetched object cache and never clones the branch.
+  const cachePath = repositoryObjectCachePath(dataDir, remoteDir);
+  await mkdir(path.dirname(cachePath), { recursive: true });
+  await git(['clone', '--bare', remoteDir, cachePath], dataDir);
   return remoteDir;
 }
 
@@ -118,6 +124,18 @@ async function writeVueProject(root: string): Promise<void> {
 }
 
 describe('inspectProjectVueAfterConversation', () => {
+  it('rechecks a legacy Vue classification that may have come from staged dependencies', async () => {
+    const fixture = await makeLocalProjectFixture('other');
+    await mkdir(path.join(fixture.projectRoot, '.od-resources', 'demo'), { recursive: true });
+    await writeVueProject(path.join(fixture.projectRoot, '.od-resources', 'demo'));
+    updateProject(fixture.db, fixture.projectId, { metadata: {
+      kind: 'prototype', framework: 'vue', vueArtifactCheck: { status: 'confirmed', source: 'daemon' },
+      runtimeDependencies: [{ root: '.od-resources/demo', id: 'demo', digest: 'a'.repeat(64), files: [], boundAt: new Date().toISOString() }],
+    } });
+    const result = await inspectProjectVueAfterConversation(fixture);
+    expect(result?.detection.framework).toBe('other');
+  });
+
   it('classifies a pending Git-backed project without attaching task Git', async () => {
     const fixture = await makeProjectFixture('vue');
     const inspected = await inspectProjectVueAfterConversation({

@@ -551,6 +551,19 @@ export function previewCommentSourceRevision(source: string, beforePresentationE
   // The editor stores runtime copy separately from the application. Only
   // recognize the generated applier, never an arbitrary script with its id.
   if (beforePresentationEdits && source.includes('od-manual-edit-runtime-overrides')) {
+    // Runtime typography edits are stored separately from the page code. Only
+    // recognize the editor's serialized rules, never an arbitrary stylesheet.
+    source = source.replace(/<style data-od-manual-edit-runtime-overrides="">([^<]*)<\/style>/,
+      (block, css: string) => {
+        if (!css.endsWith('\n}\n')) return block;
+        const rules = css.slice(0, -3).split('\n}\n');
+        const selector = /^(?:body(?: > [a-z][a-z0-9-]*:nth-of-type\([1-9]\d*\))+|\[data-od-id="[a-zA-Z0-9_.:-]+"\]) \{$/;
+        const property = /^  (?:font-family|font-size|font-weight|color|text-align|line-height|letter-spacing|background-color): [^;{}<>]+ !important;$/;
+        return rules.every(rule => {
+          const [target, ...lines] = rule.split('\n');
+          return !!target && selector.test(target) && lines.length > 0 && lines.every(line => property.test(line));
+        }) ? '' : block;
+      });
     const data = /<script id="od-manual-edit-runtime-overrides" type="application\/json">([\s\S]*?)<\/script>/.exec(source);
     const apply = /<script id="od-manual-edit-runtime-apply">[\s\S]*?<\/script>/.exec(source);
     if (data && apply) {

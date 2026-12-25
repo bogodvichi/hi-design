@@ -160,6 +160,7 @@ import {
   removeProjectGitRuntimeRunner,
   removeProjectGitWorktree,
 } from '../../git-workspace.js';
+import { checkProjectGitConnection, isSupportedGitRemoteUrl } from '../git-remote-branches.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -1865,117 +1866,80 @@ function wantsUrlPreviewRedirectGuard(value: unknown): boolean {
   return previewBridgeTokens(value).some((token) => token === 'redirect');
 }
 
-function injectBeforeBodyClose(html: string, marker: string, injection: string): string {
-  if (html.includes(marker)) return html;
-  const bodyCloseIndex = html.search(/<\/body\s*>/i);
-  if (bodyCloseIndex >= 0) {
-    return `${html.slice(0, bodyCloseIndex)}${injection}${html.slice(bodyCloseIndex)}`;
-  }
-  return `${html}${injection}`;
-}
-
-function injectAfterHeadOpen(html: string, marker: string, injection: string): string {
-  if (html.includes(marker)) return html;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (match) => `${match}${injection}`);
-  }
-  if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/<html[^>]*>/i, (match) => `${match}<head>${injection}</head>`);
-  }
-  return `${injection}${html}`;
-}
-
-function injectUrlPreviewBridge(
-  html: string,
-  bridge: 'scroll' | 'selection' | 'snapshot' | 'observability' | 'sandbox' | 'focus' | 'redirect',
-): string {
-  if (bridge === 'sandbox') {
-    return injectAfterHeadOpen(html, 'data-od-sandbox-shim', buildPreviewSandboxShim());
-  }
-  if (bridge === 'focus') {
-    return injectAfterHeadOpen(html, 'data-od-preview-focus-guard', buildPreviewFocusGuard());
-  }
-  if (bridge === 'redirect') {
-    return injectAfterHeadOpen(
-      html,
-      'data-od-preview-redirect-guard',
-      buildPreviewRedirectGuard({
-        blockLoadTimeScriptRedirect: previewHtmlHasLoadTimeLocationNavigation(html),
-      }),
-    );
-  }
-  if (bridge === 'observability') {
-    return injectAfterHeadOpen(
-      html,
-      PREVIEW_OBSERVABILITY_BRIDGE_MARKER,
-      buildPreviewObservabilityBridge(),
-    );
-  }
-  if (bridge === 'scroll') {
-    return injectBeforeBodyClose(html, 'data-od-url-scroll-bridge', URL_PREVIEW_SCROLL_BRIDGE);
-  }
-  if (bridge === 'selection') {
-    return injectBeforeBodyClose(html, 'data-od-url-selection-bridge', URL_PREVIEW_SELECTION_BRIDGE);
-  }
-  return injectBeforeBodyClose(html, 'data-od-url-snapshot-bridge', URL_PREVIEW_SNAPSHOT_BRIDGE);
-}
-
 function applyUrlPreviewBridgesToHtml(
   transformed: string | Buffer,
   mime: string,
   requestedBridge: unknown,
+  base?: { href: string; expiresAt: number },
 ): string | Buffer {
-  if (
-    !(
-      wantsUrlPreviewScrollBridge(requestedBridge) ||
-      wantsUrlPreviewScrollbars(requestedBridge) ||
-      wantsUrlPreviewSelectionBridge(requestedBridge) ||
-      wantsUrlPreviewSnapshotBridge(requestedBridge) ||
-      wantsUrlPreviewObservabilityBridge(requestedBridge) ||
-      wantsUrlPreviewSandboxGuard(requestedBridge) ||
-      wantsUrlPreviewFocusGuard(requestedBridge) ||
-      wantsUrlPreviewRedirectGuard(requestedBridge)
-    ) ||
-    !/^text\/html(?:;|$)/i.test(mime)
-  ) {
-    return transformed;
-  }
+  if (!/^text\/html(?:;|$)/i.test(mime)) return transformed;
+  const hasBridges = wantsUrlPreviewScrollBridge(requestedBridge)
+    || wantsUrlPreviewScrollbars(requestedBridge)
+    || wantsUrlPreviewSelectionBridge(requestedBridge)
+    || wantsUrlPreviewSnapshotBridge(requestedBridge)
+    || wantsUrlPreviewObservabilityBridge(requestedBridge)
+    || wantsUrlPreviewSandboxGuard(requestedBridge)
+    || wantsUrlPreviewFocusGuard(requestedBridge)
+    || wantsUrlPreviewRedirectGuard(requestedBridge);
+  if (!hasBridges && !base) return transformed;
 
   let html = Buffer.isBuffer(transformed) ? transformed.toString('utf8') : transformed;
   // Sanitize the <title> so Cmd+P -> "Save as PDF" produces a Teams-safe
   // filename. URL-load iframes cannot rely on the host rewriting the document
   // title after load, and powered previews are intentionally cross-origin.
-  html = daemonSanitizeTitleInDoc(html);
-  if (wantsUrlPreviewScrollbars(requestedBridge)) {
-    html = injectAfterHeadOpen(
-      html,
-      'data-od-preview-scrollbars',
-      `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`,
-    );
+  if (hasBridges) html = daemonSanitizeTitleInDoc(html);
+  // Locate real tags once. Splice the original string so inline bundles containing
+  // HTML literals (e.g. ECharts' "</body>") and authored markup stay intact.
+  const $ = load(html, { sourceCodeLocationInfo: true });
+  const root = $.root().children('html');
+  // Template contents live in a separate document fragment and are inert.
+  const scripts = $('html script');
+  let head = '';
+  let body = '';
+  if (base && !$('html base').length) {
+    head += `<base href="${base.href}" data-od-project-preview-base>` + buildPreviewBaseHrefBridge(base);
   }
-  // Guards must run before authored scripts. injectAfterHeadOpen prepends at
-  // the start of <head>; apply in reverse runtime order so the final document
-  // executes sandbox -> redirect -> observability -> focus.
-  if (wantsUrlPreviewFocusGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'focus');
+  // Guards must run in this order before authored scripts.
+  if (wantsUrlPreviewSandboxGuard(requestedBridge) && !scripts.is('[data-od-sandbox-shim]')) {
+    head += buildPreviewSandboxShim();
   }
-  if (wantsUrlPreviewObservabilityBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'observability');
+  if (wantsUrlPreviewRedirectGuard(requestedBridge) && !scripts.is('[data-od-preview-redirect-guard]')) {
+    head += buildPreviewRedirectGuard({
+      blockLoadTimeScriptRedirect: previewHtmlHasLoadTimeLocationNavigation(html),
+    });
   }
-  if (wantsUrlPreviewRedirectGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'redirect');
+  if (wantsUrlPreviewObservabilityBridge(requestedBridge) && !scripts.is(`[${PREVIEW_OBSERVABILITY_BRIDGE_MARKER}]`)) {
+    head += buildPreviewObservabilityBridge();
   }
-  if (wantsUrlPreviewSandboxGuard(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'sandbox');
+  if (wantsUrlPreviewFocusGuard(requestedBridge) && !scripts.is('[data-od-preview-focus-guard]')) {
+    head += buildPreviewFocusGuard();
   }
-  if (wantsUrlPreviewScrollBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'scroll');
+  if (wantsUrlPreviewScrollbars(requestedBridge) && !scripts.is('[data-od-preview-scrollbars]')) {
+    head += `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`;
   }
-  if (wantsUrlPreviewSelectionBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'selection');
+  if (wantsUrlPreviewScrollBridge(requestedBridge) && !scripts.is('[data-od-url-scroll-bridge]')) {
+    body += URL_PREVIEW_SCROLL_BRIDGE;
   }
-  if (wantsUrlPreviewSnapshotBridge(requestedBridge)) {
-    html = injectUrlPreviewBridge(html, 'snapshot');
+  if (wantsUrlPreviewSelectionBridge(requestedBridge) && !scripts.is('[data-od-url-selection-bridge]')) {
+    body += URL_PREVIEW_SELECTION_BRIDGE;
+  }
+  if (wantsUrlPreviewSnapshotBridge(requestedBridge) && !scripts.is('[data-od-url-snapshot-bridge]')) {
+    body += URL_PREVIEW_SNAPSHOT_BRIDGE;
+  }
+
+  // Insert from right to left so both offsets still refer to the parsed source.
+  const htmlTag = root[0]?.sourceCodeLocation;
+  if (body) {
+    const offset = root.children('body')[0]?.sourceCodeLocation?.endTag?.startOffset
+      ?? htmlTag?.endTag?.startOffset ?? html.length;
+    html = html.slice(0, offset) + body + html.slice(offset);
+  }
+  if (head) {
+    const headTag = root.children('head')[0]?.sourceCodeLocation?.startTag;
+    const doctype = $.root().contents().toArray().find(node => node.type === 'directive' && node.name === '!doctype');
+    const offset = headTag?.endOffset ?? htmlTag?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
+    if (!headTag && htmlTag?.startTag) head = `<head>${head}</head>`;
+    html = html.slice(0, offset) + head + html.slice(offset);
   }
   return html;
 }
@@ -2261,8 +2225,12 @@ function markProjectGitWorktreeUnmaterialized(
   };
 }
 
+// The detail and inventory routes share a daemon. Coalesce concurrent reads
+// and leave a failed selection paused until its remote check succeeds.
+const gitWarmups = new WeakMap<object, Map<string, { binding: string; failed: boolean }>>();
+
 /**
- * Every Git-associated task must own the managed directory shape: `.worktree`
+ * Every writable Git task must own the managed directory shape: `.worktree`
  * holds `.git` and the task files, and the outer task root holds only daemon
  * state. A copied task inherits the source's repository/branch binding and
  * owns a worktree that already holds its files but not its repository, and an
@@ -2270,22 +2238,47 @@ function markProjectGitWorktreeUnmaterialized(
  * therefore settles its worktree exactly like a freshly created one: off the
  * response path, through the shared per-project queue, and idempotent — a task
  * whose shape is already correct is left untouched, and a failed clone leaves
- * the task unmaterialized for the next entry (or the first run) to retry.
+ * the task unmaterialized for a reconnect (or the first run) to retry.
  */
 function warmProjectGitWorktree(
-  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles'>,
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles' | 'db'>,
   projectId: string,
   metadata: unknown,
+  canWriteFiles?: () => Promise<boolean>,
+  remoteConnected = false,
 ): void {
   const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
   if (typeof activateProjectGitWorktree !== 'function') return;
   // Imported user folders own their own Git state and must never be warmed
   // into a daemon-managed worktree.
   if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
+  const selection = (metadata as ProjectMetadata).defaultGitBranch!;
+  // Copies already contain their local preview. For remote repositories only
+  // the successful connection check should start the first checkout.
+  const remoteCopy = selection.worktreeState === 'unmaterialized'
+    && isSupportedGitRemoteUrl(selection.repositoryUrl);
+  if (remoteCopy && !remoteConnected) return;
+  const binding = JSON.stringify([selection.repositoryUrl, selection.branch, selection.worktreeState]);
+  let warmups = gitWarmups.get(ctx.db);
+  if (!warmups) {
+    warmups = new Map();
+    gitWarmups.set(ctx.db, warmups);
+  }
   void (async () => {
+    const attempt = { binding, failed: false };
     try {
+      // A read-only mirror holds published files without .git. Rebuilding it
+      // would remove the preview on every read if the remote is inaccessible.
+      if (canWriteFiles && !await canWriteFiles()) return;
+      const previous = warmups.get(projectId);
+      const sameSelection = previous?.binding === binding;
+      if (sameSelection && !(remoteConnected && previous.failed)) return;
+      if (!sameSelection && remoteConnected && !remoteCopy) return;
+      warmups.set(projectId, attempt);
       await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
+      if (warmups.get(projectId) === attempt) warmups.delete(projectId);
     } catch (error) {
+      attempt.failed = true;
       console.warn(
         `[project-git-worktree] activation on task entry failed for ${projectId}:`,
         error,
@@ -2519,10 +2512,12 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     sharedCoverDigest?: string | null,
   ): Promise<{ digest: string | null; availableOnHdw: boolean }> {
     const binding = getWorkspaceProjectByProjectId(db, source.id);
+    // Copy access has already been verified. A catalog lookup for the card
+    // thumbnail must not roll back files that were copied locally.
     const catalogDigest = sharedCoverDigest !== undefined
       ? sharedCoverDigest
       : binding?.visibility === 'team'
-        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id))?.coverDigest
+        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id).catch(() => null))?.coverDigest
         : null;
     let cover = (await readProjectCover(PROJECTS_DIR, source.id, source.metadata))?.buffer ?? null;
     let digest = cover ? createHash('sha256').update(cover).digest('hex') : null;
@@ -6798,6 +6793,26 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     }
   });
 
+  app.post('/api/projects/:id/git/check', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || !projectVisibleForLocations(project, await configuredProjectLocations())) {
+      return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+    }
+    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+    const selection = project.metadata?.defaultGitBranch;
+    if (!selection) return sendApiError(res, 400, 'GIT_WORKSPACE_NOT_ACTIVE', 'No Git branch selected');
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    const result = await checkProjectGitConnection(
+      selection.repositoryUrl.trim(), selection.branch.trim(), controller.signal,
+    );
+    if (result.status === 'connected' && !controller.signal.aborted) {
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }), true);
+    }
+    if (!controller.signal.aborted) res.json(result);
+  });
+
   app.get('/api/projects/:id', async (req, res) => {
     const project = getProject(db, req.params.id);
     const locations = await configuredProjectLocations();
@@ -6835,7 +6850,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     // Entering a task settles the managed worktree it still owes — a copy that
     // was never synced, or one whose files were stranded beside `.worktree` —
     // instead of waiting for the first run.
-    warmProjectGitWorktree(ctx, project.id, project.metadata);
+    warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+      authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
@@ -9301,31 +9317,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     return filePath.split('/').map((segment) => encodeURIComponent(segment)).join('/');
   }
 
-  function injectProjectPreviewBase(
-    html: string,
-    projectId: string,
-    ownerFilePath: string,
-    scope: string,
-    expiresAt: number,
-  ): string {
-    // Respect an artifact-authored base URL. Only generated documents without
-    // one need the containment base that keeps runtime-created relative URLs
-    // (for example `img.src = payload.logo`) on the minted preview scope.
-    if (/<base\b/i.test(html)) return html;
-    const ownerDir = path.posix.dirname(ownerFilePath);
-    const dirSuffix = ownerDir === '.'
-      ? ''
-      : `${encodeProjectPathForUrl(ownerDir)}/`;
-    const baseTag = `<base href="/api/projects/${encodeURIComponent(projectId)}`
-      + `/preview/${encodeURIComponent(scope)}/${dirSuffix}" data-od-project-preview-base>`;
-    const baseHref = `/api/projects/${encodeURIComponent(projectId)}`
-      + `/preview/${encodeURIComponent(scope)}/${dirSuffix}`;
-    const bridge = buildPreviewBaseHrefBridge({ href: baseHref, expiresAt });
-    const head = /<head\b[^>]*>/i;
-    if (head.test(html)) return html.replace(head, (tag) => `${tag}${baseTag}${bridge}`);
-    return `${baseTag}${bridge}${html}`;
-  }
-
   function rewriteWorkspaceScopedHtmlAssetUrls(
     html: string,
     projectId: string,
@@ -9921,7 +9912,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       // The workspace is the surface a copied task is entered through, so this
       // read settles a worktree the task still owes. It runs off the response
       // path; the inventory below answers from the current task root meanwhile.
-      warmProjectGitWorktree(ctx, project.id, project.metadata);
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
       const files = await listFiles(PROJECTS_DIR, req.params.id, {
         since: Number.isFinite(since) ? since : undefined,
         metadata: project?.metadata,
@@ -9953,15 +9945,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const status: Record<string, boolean> = {};
+      const moduleHtml: Record<string, boolean> = {};
       await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (name) => {
         const pathClass = classifyHtmlPreviewPath(name);
-        if (pathClass === 'output') {
-          status[name] = true;
-          return;
-        }
-        if (pathClass !== 'check') {
-          // Source pages never surface; unknown extensions are not our call.
-          if (pathClass === 'source') status[name] = false;
+        if (!pathClass) {
           return;
         }
         try {
@@ -9971,12 +9958,14 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             name,
             project?.metadata ?? null,
           );
-          status[name] = await htmlPreviewStatusCache.check(
+          const result = await htmlPreviewStatusCache.check(
             `task:${project.id}`,
             name,
             { size: info.size, mtime: Math.trunc(info.mtime) },
             () => readFile(info.filePath),
           );
+          status[name] = pathClass === 'output' ? true : result.ok;
+          moduleHtml[name] = result.moduleHtml;
         } catch {
           // An unreadable path stays unclassified, so it remains visible
           // instead of disappearing on a transient filesystem error.
@@ -9984,7 +9973,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ status });
+      res.json({ status, moduleHtml });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }
@@ -10247,6 +10236,13 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         opaqueOrigin: true,
         expiresAt,
       };
+      // A card can render existing bytes on the task's read-only origin even
+      // for legacy HTML. Never build, start a service or migrate the task here.
+      if (req.query.runtime === 'thumbnail' && ctx.applicationPreviews
+        && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const application = ctx.applicationPreviews.prepare(project.id, scope, '.', meta.name);
+        if (application) body.application = application;
+      }
       if (req.query.runtime === 'application' && ctx.applicationPreviews
         && project.metadata?.applicationPreviewVersion === 1 && !project.metadata?.baseDir
         && /^text\/html(?:;|$)/i.test(meta.mime)) {
@@ -10692,21 +10688,14 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             projectsRoot: PROJECTS_DIR,
             readProjectFile,
           });
-          const bridged = applyUrlPreviewBridgesToHtml(
-            transformed,
-            file.mime,
-            req.query.odPreviewBridge,
-          );
+          if (!/^text\/html(?:;|$)/i.test(file.mime)) return transformed;
           const workspaceId = typeof req.query.workspaceId === 'string'
             ? req.query.workspaceId
             : null;
           const workspaceMemberId = typeof req.query.workspaceMemberId === 'string'
             ? req.query.workspaceMemberId
             : null;
-          if (!/^text\/html(?:;|$)/i.test(file.mime)) {
-            return bridged;
-          }
-          let html = Buffer.isBuffer(bridged) ? bridged.toString('utf8') : String(bridged);
+          let html = Buffer.isBuffer(transformed) ? transformed.toString('utf8') : transformed;
           if (workspaceId && workspaceMemberId) {
             html = rewriteWorkspaceScopedHtmlAssetUrls(
               html,
@@ -10731,13 +10720,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
               : null;
           const scope = projectPreviewScopes.mint(projectId, previewWorkspace);
           const expiresAt = projectPreviewScopes.expiresAt(projectId, scope);
-          if (expiresAt === undefined) return html;
-          return injectProjectPreviewBase(
-            html,
-            projectId,
-            relPath,
-            scope,
-            expiresAt,
+          const ownerDir = path.posix.dirname(relPath);
+          const dirSuffix = ownerDir === '.' ? '' : `${encodeProjectPathForUrl(ownerDir)}/`;
+          const href = `/api/projects/${encodeURIComponent(projectId)}/preview/${encodeURIComponent(scope)}/${dirSuffix}`;
+          return applyUrlPreviewBridgesToHtml(
+            html, file.mime, req.query.odPreviewBridge,
+            expiresAt === undefined ? undefined : { href, expiresAt },
           );
         },
         true, // revalidate: emit ETag/Last-Modified so covers/preview/export reuse cached assets

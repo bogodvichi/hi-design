@@ -21,6 +21,7 @@
 import { buildProjectPoweredFileUrl, type ProjectPreviewIsolationResponse, type ProjectPreviewUrlResponse, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
+import { buildThumbnailSrcDoc } from './thumbnail-ready';
 import { projectPreviewDocumentFromResponse, type ProjectPreviewBaseScope } from '../providers/registry';
 
 let isolationProbe: Promise<ProjectPreviewIsolationResponse | null> | null = null;
@@ -136,14 +137,15 @@ export type ApplicationPreviewResolution =
 
 /** Resolve an isolated srcDoc transport without loading a second app instance. */
 export async function resolveApplicationPreview(taskId: string, file: string, previous?: ApplicationPreview,
-  workspaceContext?: WorkspaceCollabContext | null, signal?: AbortSignal): Promise<ApplicationPreviewResolution> {
+  workspaceContext?: WorkspaceCollabContext | null, signal?: AbortSignal,
+  runtime: 'application' | 'thumbnail' = 'application'): Promise<ApplicationPreviewResolution> {
   const isolation = await fetchPreviewIsolation();
   const remoteOrigin = isolation?.applicationOrigin;
   if (!remoteOrigin && (!isolation?.supported || !isolation.baseOrigin || !resolvePoweredBaseOrigin(isolation.baseOrigin))) {
     return { status: 'unsupported' };
   }
   try {
-    const params = new URLSearchParams({ file, runtime: 'application' });
+    const params = new URLSearchParams({ file, runtime });
     const scope = previous ? new URL(previous.url).searchParams.get('scope') : null;
     if (scope) params.set('scope', scope);
     const response = await fetch(`/api/projects/${encodeURIComponent(taskId)}/preview-url?${params}`, {
@@ -180,6 +182,15 @@ export async function resolveApplicationPreview(taskId: string, file: string, pr
       || !documentUrl.startsWith(`/api/projects/${encodeURIComponent(taskId)}/preview/`)) {
       return { status: 'failed', buildRequired: false };
     }
+    const scopeHref = new URL(documentUrl, window.location.href).href;
+    if (runtime === 'thumbnail') {
+      // Keep the real pathname for pages that choose their data or router
+      // from location. Only the observing wrapper lives in about:srcdoc.
+      const entry = new URL(encodeURIComponent(file.slice(file.lastIndexOf('/') + 1)), baseHref);
+      return { status: 'ready', preview: {
+        url, baseHref, source: buildThumbnailSrcDoc(entry.href), scopeHref, expiresAt: body.expiresAt,
+      } };
+    }
     const document = await fetch(documentUrl, { cache: 'no-store', ...(signal ? { signal } : {}) });
     if (!document.ok) return { status: 'failed', buildRequired: false };
     if (Number(document.headers.get('content-length')) > PREVIEW_URL_GUARD_MAX_HTML_BYTES) {
@@ -188,7 +199,7 @@ export async function resolveApplicationPreview(taskId: string, file: string, pr
     }
     return { status: 'ready', preview: {
       url, baseHref, source: await document.text(),
-      scopeHref: new URL(documentUrl, window.location.href).href,
+      scopeHref,
       expiresAt: body.expiresAt,
       compiled: /\/\.od-preview\/[a-f0-9]{64}\//.test(documentUrl),
       ...(body.application.transport === 'document-url' ? { transport: 'document-url' as const } : {}),

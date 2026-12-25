@@ -1,3 +1,4 @@
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createCombinedPreviewAssetIndex } from '../../src/components/git-context-preview-assets';
@@ -140,6 +141,31 @@ describe('inlinePreviewAssets', () => {
 });
 
 describe('inlineRelativeAssets', () => {
+  it('keeps deferred scripts on their authorized preview path with query and order intact', async () => {
+    const fetchMock = vi.fn(async () => new Response('new URL("tile.svg", document.currentScript.src)'));
+    vi.stubGlobal('fetch', fetchMock);
+    const html = '<script defer src="./js/a.js?v=2"></script><script src="./js/b.js" defer></script><form></form>';
+    const result = await inlineRelativeAssets(html, 'p', 'dist/index.html',
+      new Set(['dist/js/a.js', 'dist/js/b.js']), { workspaceType: 'team' } as WorkspaceCollabContext, true);
+    expect(result).toBe(html);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not hand unconfirmed scripts to the browser as scoped assets', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('window.started = !!document.querySelector("form")')));
+    const html = '<script defer src="./app.js"></script><form></form>';
+    const result = await inlineRelativeAssets(html, 'p', 'index.html', new Set(), null, true);
+    expect(result).toContain('<script defer src="data:text/javascript');
+  });
+
+  it('preserves the original URL for a deferred bundle that must be materialized', async () => {
+    const js = '"use strict";new URL("tile.svg", document.currentScript.src)';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(js)));
+    const result = await inlineRelativeAssets('<script defer src="js/a.js"></script>', 'p', 'index.html');
+    expect(result).toContain('src="data:text/javascript;charset=utf-8,' + encodeURIComponent(js) + '"');
+    expect(result).toContain('document.currentScript.previousElementSibling.src="js/a.js"');
+  });
+
   it('keeps the task-only positional API compatible', async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
       expect(String(url)).toBe('/api/projects/project-1/raw/assets/app.css');

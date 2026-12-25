@@ -233,6 +233,27 @@ describe('Project transfer boundary', () => {
 });
 
 describe('detectVueArtifactOutput', () => {
+  it('ignores internal skill, process and resource trees but inspects business directories', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-internal-'));
+    try {
+      for (const dir of ['.od-skills', '.od-resources', '.od-process']) {
+        const demo = path.join(root, dir, 'reference-demo');
+        await mkdir(demo, { recursive: true });
+        await writeFile(path.join(demo, 'vite.config.js'), '');
+        await writeFile(path.join(demo, 'package.json'), '{"dependencies":{"vue":"3"}}');
+      }
+      await writeFile(path.join(root, 'index.html'), '<main>Dashboard</main>');
+      expect(await detectVueArtifactOutput({ projectRoot: root })).toMatchObject({
+        framework: 'other', status: 'not-applicable', scanComplete: true,
+      });
+      await mkdir(path.join(root, 'app'));
+      await writeFile(path.join(root, 'app', 'vite.config.ts'), '');
+      expect(await detectVueArtifactOutput({ projectRoot: root })).toMatchObject({ framework: 'vue' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('classifies a dependency-only package as Vue', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-dep-'));
     try {

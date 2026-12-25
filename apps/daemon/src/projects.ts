@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
 import { classifyHtmlPreviewPath } from './artifacts/html-preview-status.js';
-import { isOfflinePreviewableHtml } from './artifacts/offline-preview.js';
+import { hasModuleScriptHtml } from './artifacts/offline-preview.js';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
@@ -220,13 +220,11 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
   }
   if (usesProjectGitWorktree(metadata)) {
     const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
-    // An unmaterialized task owns the managed shape but not its repository
-    // yet. Materializing it moves the task files out of `.worktree` into the
-    // task root while it rebuilds, and a failed materialization leaves them
-    // there, so while `.worktree` shows no task content the outer root is the
-    // one that still holds it.
+    // Earlier failed checkouts could leave the only published files in the
+    // outer root, even for mirrors whose branch had no explicit state.
     if (
-      metadata?.defaultGitBranch?.worktreeState === 'unmaterialized'
+      (metadata?.defaultGitBranch?.worktreeState === 'unmaterialized'
+        || !existsSync(path.join(worktreeRoot, '.git')))
       && !hasVisibleTaskEntries(worktreeRoot)
     ) {
       const outerRoot = hasExternalProjectRoot(metadata)
@@ -527,6 +525,19 @@ export async function buildProjectArchive(projectsRoot, projectId, root, metadat
   return { buffer: await collectArchiveStream(stream), baseName };
 }
 
+/**
+ * Single-file share links use the same rule as prepared publications:
+ * source/check pages must not contain a module entry, while deliverable output
+ * and compiled deliveries bypass the sharing-side check.
+ */
+export async function isShareableTaskHtmlFile(sourceDir, filePath, compiledDelivery?) {
+  const pathClass = classifyHtmlPreviewPath(filePath);
+  if (!pathClass || pathClass === 'output') return true;
+  if (compiledDelivery) return true;
+  const sourceBytes = await readFile(await resolveSafeReal(sourceDir, filePath)).catch(() => null);
+  return Boolean(sourceBytes) && !hasModuleScriptHtml(sourceBytes.toString('utf8'));
+}
+
 // The HTTP export path uses this streaming form. Unlike buildProjectArchive's
 // compatibility wrapper, it never holds every input file plus the finished ZIP
 // in daemon memory at once. All paths are collected and validated before the
@@ -604,6 +615,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   const htmlReview = options?.format === 'html-review';
   const interactionReview = options?.format === 'interaction-review';
   const reviewArchive = htmlReview || interactionReview;
+  const omitModuleHtml = options?.omitModuleHtml === true;
   const compiledReview = reviewArchive
     ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined, { allowSourceWhenOutputMissing: interactionReview })
     : null;
@@ -620,6 +632,9 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   }
   entries.push(...applicationEntries);
   entries.push(...dependencyEntries);
+  if (omitModuleHtml) {
+    await omitHiddenModuleHtmlEntries(projectRoot, entries);
+  }
   if (entries.length === 0) {
     const err = new Error('archive root is empty');
     err.code = 'ENOENT';
@@ -984,26 +999,20 @@ export async function copyPreparedApplicationBuilds(sourceDir, targetDir, source
 }
 
 /**
- * A share or generated link carries only pages a receiver can open offline:
- * `src`/`source` pages are source code, and any other page still has to pass
- * the static file:// check. Compiled output directories stay shareable even
- * when they reference absolute paths. Checks run at share time only.
+ * A share or generated link carries only non-module HTML pages. Static
+ * offline-preview issues do not block sharing; checks run at share time only.
  */
-async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new Set()) {
+async function omitHiddenModuleHtmlEntries(source, entries, preparedPaths = new Set()) {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     const pathClass = classifyHtmlPreviewPath(entry.relPath);
     if (!pathClass || pathClass === 'output') continue;
-    if (pathClass === 'source') {
-      entries.splice(index, 1);
-      continue;
-    }
-    // The share also carries a standalone offline copy of this page.
+    // The share also carries a standalone generated copy of this page.
     if (preparedPaths.has(entry.relPath)) continue;
     const bytes = entry.content !== undefined
       ? Buffer.from(entry.content)
       : await readFile(await resolveSafeReal(source, entry.relPath)).catch(() => null);
-    if (bytes && !isOfflinePreviewableHtml(bytes.toString('utf8'))) {
+    if (!bytes || hasModuleScriptHtml(bytes.toString('utf8'))) {
       entries.splice(index, 1);
     }
   }
@@ -1011,11 +1020,10 @@ async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new S
 
 /**
  * Plain projects publish the task directory itself (no prepared publication
- * exists), so the share filter runs on the manifest entries. Same rule as
- * `omitUnshareableHtmlEntries`: deliverable directories stay, `src`/`source`
- * pages go, and every other page has to pass the static file:// check.
+ * exists), so the module filter runs on source/check manifest entries. Same
+ * rule as `omitHiddenModuleHtmlEntries`.
  */
-export async function omitUnshareableHtmlManifestEntries(sourceDir, entries) {
+export async function omitHiddenModuleHtmlManifestEntries(sourceDir, entries) {
   const kept = [];
   for (const entry of entries) {
     const pathClass = classifyHtmlPreviewPath(entry.path);
@@ -1023,9 +1031,9 @@ export async function omitUnshareableHtmlManifestEntries(sourceDir, entries) {
       kept.push(entry);
       continue;
     }
-    if (pathClass === 'source') continue;
     const bytes = await readFile(await resolveSafeReal(sourceDir, entry.path)).catch(() => null);
-    if (!bytes || isOfflinePreviewableHtml(bytes.toString('utf8'))) kept.push(entry);
+    if (!bytes || hasModuleScriptHtml(bytes.toString('utf8'))) continue;
+    kept.push(entry);
   }
   return kept;
 }
@@ -1097,7 +1105,7 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
   const dir = await mkdtemp(path.join(scratchRoot, 'publication-'));
   try {
     const publishedEntries = [...entries, ...builds, ...previews];
-    await omitUnshareableHtmlEntries(source, publishedEntries, preparedPaths);
+    await omitHiddenModuleHtmlEntries(source, publishedEntries, preparedPaths);
     for (const entry of publishedEntries) {
       const target = path.join(dir, entry.relPath);
       await mkdir(path.dirname(target), { recursive: true });

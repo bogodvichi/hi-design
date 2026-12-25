@@ -108,7 +108,12 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       };
     });
     const clients = { Web: page, Desktop: desktop, Share: shared };
-    const pinCounts = new Map<string, number>();
+    const nextPinX = new Map<string, number>();
+    for (const client of [page, desktop]) {
+      await client.addInitScript(() => {
+        if (window === top) localStorage.setItem('hidesign:vue-guide:v1:e2e-user', 'shown');
+      });
+    }
     const open = async (client: Page) => {
       const review = client === shared;
       await client.goto(review ? shareUrl : url);
@@ -126,10 +131,22 @@ test('[P1] Desktop, Web and share create and cold replay each other’s comments
       const card = (note: string) => (review ? shell.locator('[data-comment-card]') : client.getByTestId('comment-side-item')).filter({ hasText: note });
       async function save(field: string, note: string) {
         // Keep each follow-up clear of the pins left by preceding clients.
-        const index = pinCounts.get(field) ?? 0;
-        pinCounts.set(field, index + 1);
-        const position = { x: 16 + 48 * index, y: 8 };
-        await frame.locator(field).click({ modifiers: ['Alt'], position });
+        const target = frame.locator(field);
+        // Share draws its pins outside the iframe. Check the whole click path.
+        const width = await target.evaluate(el => el.clientWidth);
+        const positions = Array.from({ length: Math.ceil((width - 16) / 44) }, (_, i) => 16 + i * 44);
+        const start = Math.max(0, positions.indexOf(nextPinX.get(field) ?? 16));
+        for (let i = 0; i < positions.length; ++i) {
+          const x = positions[(start + i) % positions.length]!;
+          const position = { x, y: 8 };
+          try {
+            await target.click({ modifiers: ['Alt'], position, timeout: T.short });
+            nextPinX.set(field, x + 44);
+            break;
+          } catch (error) {
+            if (i + 1 === positions.length || !String(error).includes('intercepts pointer events')) throw error;
+          }
+        }
         const popup = shell.locator('#comment-popover');
         const input = review ? popup.getByRole('textbox') : client.getByTestId('comment-popover-input');
         await expect(input).toBeVisible();
