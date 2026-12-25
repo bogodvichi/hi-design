@@ -12,7 +12,7 @@ import { MANUAL_EDIT_RUNTIME_TARGET_PREFIX, NESTED_TARGET_KEYS, NESTED_TARGET_VA
 export const MANUAL_EDIT_DISCOVERY_SELECTOR = [
   ':not(html,head,body,base,link,meta,title,style,script,noscript,template,slot)',
   ':not(br,wbr,source,track,param,area,col,colgroup,datalist,option,optgroup,input[type="hidden"])',
-  ':not(iframe,frame,frameset,object,embed,svg,math)',
+  ':not(iframe,frame,frameset,object,embed,math)',
   ':not(svg *,math *,object *,noscript *,datalist *)',
 ].join('');
 // These elements can expose fallback text or a default value in textContent.
@@ -325,7 +325,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     var text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
     if (text) return text.slice(0, 42);
     if (kind === 'image') return el.getAttribute('alt') || id;
-    if (id.indexOf(${JSON.stringify(MANUAL_EDIT_RUNTIME_TARGET_PREFIX)}) === 0) return el.id || el.className || tag;
+    if (id.indexOf(${JSON.stringify(MANUAL_EDIT_RUNTIME_TARGET_PREFIX)}) === 0) return el.id || el.getAttribute('class') || tag;
     return tag + ' #' + id;
   }
   function attrsFor(el){
@@ -519,7 +519,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       kind: kind,
       label: labelFor(content, id, kind),
       tagName: el.tagName ? el.tagName.toLowerCase() : 'element',
-      className: typeof el.className === 'string' ? el.className : '',
+      className: el.getAttribute('class') || '',
       text: (content.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 180),
       rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       fields: fields,

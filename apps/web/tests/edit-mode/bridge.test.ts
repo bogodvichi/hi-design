@@ -164,7 +164,7 @@ describe('manual edit bridge target normalization', () => {
       const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
       expect(tree.nodes.map(({ tag, depth }: { tag: string; depth: number }) => [tag, depth])).toEqual([
         ['faq-list', 0], ['details', 1], ['summary', 2], ['p', 2], ['details', 1], ['summary', 2], ['p', 2],
-        ['form', 1], ['fieldset', 2], ['legend', 3],
+        ['form', 1], ['fieldset', 2], ['legend', 3], ['svg', 1],
       ]);
       dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-pick', id: tree.nodes[4].id } }));
       expect(document.querySelector('[data-od-edit-selected]')).toBe(document.querySelectorAll('details')[1]);

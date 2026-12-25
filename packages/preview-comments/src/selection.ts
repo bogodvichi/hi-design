@@ -747,34 +747,13 @@ function meaningfulDomFallbackTarget(el) {
   }
 
   if (el.style?.backgroundImage && el.style.backgroundImage.includes('url(')) return true;
-  if (tag === 'svg') {
-    if (el.querySelector('title,desc,use')) return true;
-    return !!(
-      el.getAttribute &&
-      (
-        el.getAttribute('role') ||
-        el.getAttribute('aria-label') ||
-        el.getAttribute('title')
-      )
-    );
-  }
-
-  var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-  if (!text) return false;
-
-  if (/^(span|strong|em|b|i|small|code|mark)$/.test(tag)) return true;
-
-  var meaningfulChildren = 0;
-  for (var child = el.firstElementChild;child;child = child.nextElementSibling) {
-    var childTag = child.tagName ? child.tagName.toLowerCase() : '';
-    if (/^(script|style|template|meta|link|title|noscript)$/.test(childTag)) continue;
-    if ((child.textContent || '').replace(/\s+/g, ' ').trim() || /^(img|video|canvas|svg|input|textarea|select)$/.test(childTag)) {
-      meaningfulChildren++;
-      if (meaningfulChildren > 1) return false;
-    }
-  }
-
-  return true;
+  if (tag === 'svg') return true;
+  // Preserve coordinate pins in the gaps of named sections. Ordinary
+  // wrappers can be picked on their padding even with several children.
+  if (el.childElementCount > 1 && el.matches(pinRegionSelector)
+    && el.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role="heading"])')
+    && !commentPointer?.controlAt(el)) return false;
+  return !!el.textContent?.trim() || !!el.querySelector('img,svg,video,canvas,input,textarea,select');
 }
   function generatedRootAnnotation(el, id){
     return id === 'path-0' && el && el.parentElement === document.body && el.id === 'root';
@@ -1466,6 +1445,14 @@ function meaningfulDomFallbackTarget(el) {
     if (tag === 'a') add(element.getAttribute('href'));
     else if (tag === 'svg') {
       for (var use of element.querySelectorAll('use')) add(use.getAttribute('href') || use.getAttribute('xlink:href'));
+      // Inline icons often have neither a label nor a referenced resource.
+      // Use geometry so a changed icon at the same DOM path cannot inherit a pin.
+      if (!values.length && !commentLabel(element)) {
+        for (var shape of element.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon')) {
+          values.push([shape.localName, ...['d','points','x','y','width','height','cx','cy','r','rx','ry','x1','y1','x2','y2']
+            .map(function(key){ return shape.getAttribute(key); })].join('|'));
+        }
+      }
     } else if (['img','video','audio'].includes(tag)) {
       // Re-encoded dialog images are checked against the opener and the saved image revision.
       if (tag === 'img' && element.getAttribute('src')?.startsWith('data:') && owningDisplayPopup(element)
@@ -6474,8 +6461,9 @@ function meaningfulDomFallbackTarget(el) {
   }
   function pickedCommentMarker(target, selector){
     var marked = target?.closest?.(selector);
-    if (marked && marked !== target && artifactAnchors.has(marked.getAttribute('data-comment-anchor'))
-      && meaningfulDomFallbackTarget(target)) return null;
+    var anchor = marked?.getAttribute('data-comment-anchor');
+    if (anchor && marked !== target && (artifactAnchors.has(anchor) || transientCommentMarkers.get(marked) === anchor)
+      && meaningfulDomFallbackTarget(target.closest('svg') || target)) return null;
     return marked;
   }
   function targetFrom(el, allowDomFallback, clickedEl, clickPoint, page, requestedPosition){
@@ -7645,9 +7633,22 @@ function meaningfulDomFallbackTarget(el) {
     hoveredId = null;
     window.parent.postMessage({ type: 'od:comment-leave' }, '*');
   }
+  function pickerTarget(ev, control){
+    if (commentPickerActive()) {
+      var hit = ev.target;
+      var icon = hit?.closest?.('svg');
+      if (icon && visibleTarget(icon)) return { target:icon, clicked:hit };
+      // Option bypasses the control's action, but the pointer can be over
+      // a specific child label or image, just as in manual edit.
+      if (control && hit !== control && !control.matches(':disabled') && meaningfulDomFallbackTarget(hit)) {
+        return { target:hit, clicked:hit };
+      }
+    }
+    return control ? { target:control, clicked:ev.target } : closestTarget(ev);
+  }
   function postPickerHover(ev, control){
     if (!control && ev && commentPickerActive()) control = disabledCommentButton(ev.target);
-    var result = ev && (control ? { target:control } : closestTarget(ev));
+    var result = ev && pickerTarget(ev, control);
     if (!result) { clearPickerHover(); return; }
     var payload = targetFrom(result.target, commentPickerActive());
     if (!payload) { clearPickerHover(); return; }
@@ -7747,7 +7748,7 @@ function meaningfulDomFallbackTarget(el) {
     var declared = commentPickerClick && pickedCommentMarker(ev.target, '[data-comment-anchor], ' + transientNotice);
     var buttonOrControl = disabled || control;
     var result = declared ? { target:declared, clicked:ev.target }
-      : buttonOrControl ? { target:buttonOrControl, clicked:ev.target } : closestTarget(ev);
+      : pickerTarget(ev, buttonOrControl);
     // A generated container around blank space is a coordinate pin.
     var blankArea = !declared && commentPickerClick && result
       && !meaningfulDomFallbackTarget(result.target)

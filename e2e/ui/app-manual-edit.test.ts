@@ -512,6 +512,119 @@ test.beforeEach(async ({ page }) => {
   }));
 });
 
+test('[P1] comments and manual editing select elements in a local HTML iframe', async ({ page }, testInfo) => {
+  const taskId = await createProjectViaApi(page, 'Local content frame');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'assets/home.js', "document.querySelector('h1').textContent = 'Overview'");
+  await seedProjectFile(page, taskId, '业务-页面/子目录/首页.html',
+    `<!doctype html><main><h1></h1>
+      <div class="task" style="cursor:pointer"><span>Alert</span><span>Room 101</span><button>Open</button></div>
+    </main><script src="../../assets/home.js"></script>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><html><body>
+    <header>Navigation</header>
+    <iframe srcdoc="<div class='card' style='padding:8px'>
+      <svg aria-hidden='true' width='40' height='24'><rect width='40' height='24'/></svg>
+      <h2>Embedded heading</h2></div>"></iframe>
+    <script>
+      window.fetch = async () => new Response('{}');
+      const frame = document.createElement('iframe');
+      frame.id = 'preview_home';
+      frame.src = new URL('业务-页面/子目录/首页.html', document.baseURI).href;
+      document.body.append(frame);
+    </script></body></html>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const preview = artifactPreviewFrame(page);
+  const content = preview.frameLocator('#preview_home');
+  const heading = content.getByRole('heading', { name: 'Overview' });
+  await expect(heading).toBeVisible();
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(content.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  const subject = content.getByText('Room 101');
+  await subject.hover();
+  const hint = content.locator('[data-od-comment-alt-hint]');
+  await expect(hint).toBeVisible();
+  await page.keyboard.down('Alt');
+  await expect(hint).toBeHidden();
+  await subject.click();
+  await page.keyboard.up('Alt');
+  const composer = page.getByTestId('comment-popover');
+  await expect(composer).toContainText('span');
+  await expect(composer.getByTestId('comment-popover-input')).toBeEditable();
+  await page.screenshot({ path: testInfo.outputPath('iframe-comment.png') });
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  const embedded = preview.frameLocator('iframe:not([src])');
+  const targets = [
+    { node: embedded.locator('.card'), label: 'div.card', position: { x: 4, y: 4 } },
+    { node: embedded.locator('svg'), label: 'svg' },
+    { node: embedded.getByRole('heading', { name: 'Embedded heading' }), label: 'h2' },
+  ];
+  for (const { node, label, position } of targets) {
+    await node.click(position ? { position } : {});
+    await expect(composer).toContainText(label);
+    await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  }
+  await comments.click();
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await heading.click();
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await page.screenshot({ path: testInfo.outputPath('iframe-edit.png') });
+  for (const { node, position } of targets) {
+    await node.click(position ? { position } : {});
+    await expect(node).toHaveAttribute('data-od-edit-selected', 'true');
+  }
+});
+
+test('[P1] comments and manual edit reach nested HTML frames across src and srcdoc', async ({ page }, testInfo) => {
+  const taskId = await createProjectViaApi(page, 'Nested HTML frames');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'pages/detail.html', '<h2 id="title">Inner detail</h2>');
+  await seedProjectFile(page, taskId, 'pages/shell.html', `<iframe id="panel" style="margin:12px;width:350px;height:210px"
+    srcdoc="<h3>Middle panel</h3><iframe id='detail' src='detail.html'></iframe>"></iframe>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><html><body>
+    <iframe id="shell" src="pages/shell.html" style="margin:35px;width:430px;height:300px"></iframe>
+  </body></html>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const preview = artifactPreviewFrame(page);
+  const panel = preview.frameLocator('#shell').frameLocator('#panel');
+  const middle = panel.getByRole('heading', { name: 'Middle panel' });
+  const detail = panel.frameLocator('#detail').getByRole('heading', { name: 'Inner detail' });
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const composer = page.getByTestId('comment-popover');
+  await middle.click();
+  await expect(composer).toContainText('h3');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await detail.click({ position: { x: 21, y: 12 } });
+  await expect(composer).toContainText('h2');
+  await composer.getByTestId('comment-popover-input').fill('Deep anchor');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Deep anchor');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  const pin = preview.locator('button[data-comment-id]');
+  await expect.poll(async () => {
+    const box = await pin.boundingBox();
+    const title = await detail.boundingBox();
+    return box && title ? Math.hypot(box.x + box.width / 2 - title.x - 21, box.y + box.height / 2 - title.y - 12) : Infinity;
+  }).toBeLessThan(2);
+  await page.screenshot({ path: testInfo.outputPath('deep-comment.png') });
+  await comments.click();
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  for (const target of [middle, detail]) {
+    await target.click();
+    await expect(target).toHaveAttribute('data-od-edit-selected', 'true');
+  }
+  await expect(middle).not.toHaveAttribute('data-od-edit-selected', 'true');
+  await page.screenshot({ path: testInfo.outputPath('deep-edit.png') });
+  const size = inspectorSection(page, 'Parameters').locator('.cc-row').filter({ hasText: 'Font size' }).locator('input');
+  await size.fill('31');
+  await expect(detail).toHaveCSS('font-size', '31px');
+  await expectFileSource(page, taskId, 'index.html', ['iframe#shell > iframe#panel > iframe#detail > body', 'font-size: 31px']);
+  await page.reload();
+  await expect(detail).toHaveCSS('font-size', '31px');
+  await expect(middle).not.toHaveCSS('font-size', '31px');
+});
+
 test('[P1] artifact comments and original editing select an opaque srcdoc content frame', async ({ page }) => {
   const taskId = await createEmptyProject(page, 'Nested artifact editing');
   const file = 'nested-artifact.html';
