@@ -77,6 +77,51 @@ describe('shouldPrepareProjectGitWorkspace', () => {
     expect(hint).not.toContain('standalone HTML');
   });
 
+  const vueProject = { kind: 'other', framework: 'vue' } as const;
+  it('keeps an explicit HTML brief through clarification even in a linked Vue repository', () => {
+    const brief = '生成一个详情页的html';
+    const currentPrompt = '[form answers — detail-page-brief]\n- 要生成哪类详情页？: 项目详情页\n- 页面主题和内容要求: f f f';
+    const message = packTranscript([
+      { role: 'user', body: brief },
+      { role: 'assistant', body: '<question-form id="detail-page-brief">...</question-form>' },
+      { role: 'user', body: currentPrompt },
+    ]);
+    for (const hint of [
+      renderPageDeliveryHint(vueProject, message, currentPrompt),
+      renderPageDeliveryHint(vueProject, message),
+      renderPageDeliveryHint(vueProject, brief),
+    ]) {
+      expect(hint).toContain('standalone HTML');
+      expect(hint).toContain('design skills if the user explicitly requests them');
+      expect(hint).not.toContain('Implement the Vue page');
+    }
+  });
+
+  it.each(['生成一个html', '生成一个 HTML 文件', '做一个详情页，不用 Vue，直接交付 HTML'])(
+    'prefers an explicit HTML file over the detected framework: %s', (brief) => {
+      expect(renderPageDeliveryHint(vueProject, brief)).toContain('standalone HTML');
+    },
+  );
+
+  it.each(['生成一个详情页，参考 demo.html', '生成一个详情页，不要 HTML', '生成一个详情页，编译成 HTML'])(
+    'does not turn an HTML mention into a standalone request: %s', (brief) => {
+      expect(renderPageDeliveryHint(vueProject, brief)).not.toContain('standalone HTML');
+    },
+  );
+
+  it('uses only the latest format choice within the active page request', () => {
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页的 HTML' },
+      { role: 'user', body: '生成一个列表页' },
+      { role: 'assistant', body: '选 HTML 吗？' },
+      { role: 'user', body: '[form answers]\n- HTML 还是 Vue？: 默认' },
+    ]);
+    expect(renderPageDeliveryHint(vueProject, message)).toContain('Vue page');
+    const html = message + '\n\n## user\n[form answers]\n- 交付格式: 单文件 HTML';
+    expect(renderPageDeliveryHint(vueProject, html, answers)).toContain('standalone HTML');
+    expect(renderPageDeliveryHint(vueProject, html, '[form answers]\n- 改用: Vue')).toContain('Vue page');
+  });
+
   it('requests runnable page files only for page briefs on the default path', () => {
     expect(renderPageDeliveryHint({ kind: 'prototype' }, '生成一个详情页')).toContain('runnable HTML');
     expect(renderPageDeliveryHint({ kind: 'other' }, '生成一个详情页，包含商品图片')).toContain('runnable HTML');

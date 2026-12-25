@@ -495,7 +495,7 @@ export function userTurnBodies(message: string | null | undefined): string[] {
   return userSections.map(section => section.join('\n'));
 }
 
-const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面)/;
+const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面|(?<!\.)\bhtml5?\b\s*(?:文件)?(?=[，,。！!]|$))/i;
 const PAGE_ASSET = /^[^，,。！？\n]*(?:效果图|背景图|配图|截图|静态图|设计图|图片|海报|PNG|JPEG|JPG)(?=[，,。！!\s]|$)/im;
 
 function isFormTurn(body: string): boolean {
@@ -504,9 +504,10 @@ function isFormTurn(body: string): boolean {
 
 // A layout such as "概览详情" answers a question about the page. Only walk
 // back through consecutive forms, never through an intervening user request.
-export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
+function pageCreationInputs(message?: string, currentPrompt?: string): string[] | undefined {
   let turns = userTurnBodies(currentPrompt ?? message);
   let turn = turns.pop()?.trim();
+  const answers: string[] = [];
   if (currentPrompt && currentPrompt !== message && turn && isFormTurn(turn)) {
     turns = userTurnBodies(message);
     if (turns.at(-1)?.trim() === turn) turns.pop();
@@ -514,18 +515,38 @@ export function isPageCreationTurn(message?: string, currentPrompt?: string): bo
   while (turn && isFormTurn(turn)) {
     const choices = narrowFormAnswerSignalText(turn).trim();
     if (!choices || PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(choices)
-      || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return false;
+      || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return;
+    answers.push(choices);
     turn = turns.pop()?.trim();
   }
-  return !!turn && PAGE_CREATION.test(turn) && !PAGE_ASSET.test(turn) && !isProjectGitConversationOnly(turn);
+  if (!turn || !PAGE_CREATION.test(turn) || PAGE_ASSET.test(turn) || isProjectGitConversationOnly(turn)) return;
+  return [...answers, turn];
+}
+
+export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
+  return !!pageCreationInputs(message, currentPrompt);
+}
+
+// Newer format choices supersede the brief. A reference file or requested
+// build output alone does not select standalone page authoring.
+function requestsStandaloneHtml(inputs: string[]): boolean {
+  for (const input of inputs) {
+    const text = input.replace(/(?:没有|不要|不用|无需|不需要|别)\s*(?:使用|用|生成|输出)?\s*vue\b/gi, '');
+    if (/\bvue\b|(?:编译|打包|构建|不要|不用|无需|不需要|别)\s*(?:为|成|生成|输出|使用)?\s*html5?\b/i.test(text)) return false;
+    if (/(?<!\.)\bhtml5?\b/i.test(text)) return true;
+  }
+  return false;
 }
 
 export function renderPageDeliveryHint(metadata: ProjectMetadata | undefined, message?: string, currentPrompt?: string): string {
-  if (!metadata || metadata.intent || (metadata.kind !== 'other' && metadata.kind !== 'prototype')
-    || !isPageCreationTurn(message, currentPrompt)) return '';
-  const delivery = metadata.framework === 'vue'
-    ? 'Implement the Vue page in the existing project using its components and routing conventions.'
-    : 'Follow the existing project framework. For a standalone prototype, deliver runnable HTML.';
+  if (!metadata || metadata.intent || (metadata.kind !== 'other' && metadata.kind !== 'prototype')) return '';
+  const inputs = pageCreationInputs(message, currentPrompt);
+  if (!inputs) return '';
+  const delivery = requestsStandaloneHtml(inputs)
+    ? 'Deliver one standalone HTML file that opens directly in a browser, with inline CSS and JavaScript. Only use repository code, framework tooling or design skills if the user explicitly requests them.'
+    : metadata.framework === 'vue'
+      ? 'Implement the Vue page in the existing project using its components and routing conventions.'
+      : 'Follow the existing project framework. For a standalone prototype, deliver runnable HTML.';
   return `Page delivery: ${delivery} Save the source files in the task workspace. Images may support the page. Only deliver a static image alone when the user explicitly requests one.`;
 }
 
