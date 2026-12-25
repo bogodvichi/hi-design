@@ -5488,9 +5488,7 @@ function meaningfulDomFallbackTarget(el) {
     }
     return true;
   }
-  function declaredViewportPoint(element, preferred, onClipped, passiveMarker, position){
-    var bounds = element?.getBoundingClientRect();
-    if (!elementVisibleForComment(element, bounds)) return null;
+  function commentViewportBounds(element, bounds){
     var left = Math.max(0, bounds.left), right = Math.min(window.innerWidth, bounds.right);
     var top = Math.max(0, bounds.top), bottom = Math.min(window.innerHeight, bounds.bottom);
     for (var parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
@@ -5505,6 +5503,12 @@ function meaningfulDomFallbackTarget(el) {
         bottom = Math.min(bottom, clip.top + parent.clientTop + parent.clientHeight);
       }
     }
+    return { left, right, top, bottom };
+  }
+  function declaredViewportPoint(element, preferred, onClipped, passiveMarker, position){
+    var bounds = element?.getBoundingClientRect();
+    if (!elementVisibleForComment(element, bounds)) return null;
+    var { left, right, top, bottom } = commentViewportBounds(element, bounds);
     if (right <= left || bottom <= top) {
       onClipped?.();
       return null;

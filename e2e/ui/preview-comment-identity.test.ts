@@ -3237,6 +3237,46 @@ test('[P1] a blank grid point stays in a real row gap when fields wrap into more
   }
 });
 
+test('[P1] a blank grid point follows an offscreen row gap when a long layout stacks', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(
+    '<section><h2>Workspace</h2><div class="grid"><div>Records</div><div>Actions</div></div></section>',
+    '<style>.grid{display:grid;grid-template-columns:2fr 1fr;align-items:start;gap:16px}'
+    + '.grid>div:first-child{height:1600px}.grid>div:last-child{height:320px}'
+    + '@media(max-width:700px){.grid{grid-template-columns:1fr}}</style>',
+  );
+  const grid = ui.frame.locator('.grid');
+  const saved = await ui.capture('.grid', { x: 720, y: 460 });
+  const originalY = await grid.evaluate((el, pt) => pt!.y - el.getBoundingClientRect().top, saved.hoverPoint);
+  expect(saved.position.replay?.kind).toBe('point');
+  const watch = () => ui.watch([{ ...saved, id: 'one' }]);
+  for (const width of [520, 900, 480]) {
+    if (width === 480) {
+      await ui.frame.locator('section').evaluate(el => { el.style.cssText = 'overflow:auto;height:360px'; });
+    }
+    await ui.iframe.evaluate((el, w) => el.setAttribute('width', String(w)), width);
+    if (width < 700) {
+      await grid.evaluate(el => el.ownerDocument.defaultView!.scrollTo(0, 0));
+      await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+      expect(await grid.evaluate(el => el.ownerDocument.defaultView!.scrollY)).toBe(0);
+    }
+    const result = await ui.focus(saved, false, false, true);
+    expect(result.locationKind).toBe('exact');
+    expect(await grid.evaluate((el, pt) => {
+      const rect = el.getBoundingClientRect();
+      return el.ownerDocument.elementFromPoint(pt!.x, pt!.y) === el && pt!.y - rect.top;
+    }, result.hoverPoint)).toBeCloseTo(width < 700 ? 1608 : originalY);
+    await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  }
+  // The projected row is now offscreen. Geometry alone cannot accept a covered gap.
+  await grid.evaluate(el => {
+    const cover = el.ownerDocument.createElement('button');
+    cover.style.cssText = 'position:fixed;inset-inline:0;height:16px;top:' + el.firstElementChild!.getBoundingClientRect().bottom + 'px';
+    el.ownerDocument.body.append(cover);
+  });
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+});
+
 test('[P1] responsive reflow keeps a wrapper gap and a moved label on their original descendants', async ({ page }) => {
   const ui = await preview(page);
   const render = () => ui.render(`
