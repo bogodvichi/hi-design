@@ -1,4 +1,5 @@
 import type {
+  ProjectGitConnectionResponse,
   ProjectGitCommitRequest,
   ProjectGitCommitResponse,
   ProjectGitCommitMessageDraftResponse,
@@ -67,6 +68,22 @@ async function requestProjectGit<TResponse>(input: {
   }
 
   return await response.json() as TResponse;
+}
+
+export async function checkProjectGitConnection(
+  projectId: string,
+  workspaceContext: WorkspaceCollabContext | null | undefined,
+  signal: AbortSignal,
+): Promise<ProjectGitConnectionResponse['status'] | null> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/git/check`, {
+    method: 'POST',
+    signal,
+    headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : {},
+  });
+  // A daemon or workspace error is not evidence of a remote Git failure.
+  if (!response.ok) return null;
+  const result = await response.json() as ProjectGitConnectionResponse;
+  return result.status;
 }
 
 export async function pullProjectGitBranch(

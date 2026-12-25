@@ -220,13 +220,11 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
   }
   if (usesProjectGitWorktree(metadata)) {
     const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
-    // An unmaterialized task owns the managed shape but not its repository
-    // yet. Materializing it moves the task files out of `.worktree` into the
-    // task root while it rebuilds, and a failed materialization leaves them
-    // there, so while `.worktree` shows no task content the outer root is the
-    // one that still holds it.
+    // Earlier failed checkouts could leave the only published files in the
+    // outer root, even for mirrors whose branch had no explicit state.
     if (
-      metadata?.defaultGitBranch?.worktreeState === 'unmaterialized'
+      (metadata?.defaultGitBranch?.worktreeState === 'unmaterialized'
+        || !existsSync(path.join(worktreeRoot, '.git')))
       && !hasVisibleTaskEntries(worktreeRoot)
     ) {
       const outerRoot = hasExternalProjectRoot(metadata)

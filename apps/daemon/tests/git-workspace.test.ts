@@ -1842,6 +1842,43 @@ describe('projectGitWorktreeNeedsRebuild', () => {
     expect(commands).toEqual([]);
   });
 
+  it('keeps the published preview in place when repair cannot reach the repository', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const projectId = 'offline-preview';
+    const metadata = branchMetadata('main', path.join(root, 'missing.git'));
+    const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'index.html');
+    await writeFile(file, '<h1>Published</h1>');
+    const before = await stat(file);
+
+    await expect(activateProjectGitWorktreeSelection({
+      projectId, metadata, projectsRoot, dataDir,
+    })).rejects.toThrow();
+
+    expect(await readFile(file, 'utf8')).toBe('<h1>Published</h1>');
+    expect((await stat(file)).mtimeMs).toBe(before.mtimeMs);
+    expect(await readdir(path.dirname(dir))).toEqual(['.worktree']);
+  });
+
+  it('preserves a preview that finishes downloading during the Git fetch', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'late-preview';
+    const metadata = activeMetadata('main', remoteDir);
+    const dir = resolveProjectDir(projectsRoot, projectId, metadata);
+    beforeGitCommand = async args => {
+      if (args?.[0] !== 'fetch') return;
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'index.html'), 'Published');
+    };
+    await activateProjectGitWorktreeSelection({ projectId, metadata, projectsRoot, dataDir });
+    expect(await readFile(path.join(dir, 'index.html'), 'utf8')).toBe('Published');
+  });
+
   it('repairs a stranded active task on entry without losing files', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
