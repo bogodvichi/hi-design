@@ -879,7 +879,9 @@ function meaningfulDomFallbackTarget(el) {
   function commentTargetText(target){
     return commentTargetContent(target).slice(0, 160);
   }
-  var privateText = 'textarea, [contenteditable]:not([contenteditable="false"]), script, style';
+  // ECharts keeps the last tooltip text in a hidden sibling of the renderer.
+  var privateText = 'textarea, [contenteditable]:not([contenteditable="false"]), script, style, '
+    + '[_echarts_instance_] > div + div:is([role="tooltip"],[style*="position: absolute"],[style*="position:absolute"])';
   function commentTargetContent(target){
     if (target.matches('input[type="submit"],input[type="button"],input[type="reset"]')) return target.getAttribute('value')?.trim() || '';
     var message = target.matches(transientNotice)

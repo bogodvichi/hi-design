@@ -64,8 +64,10 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm){
     var view = readDisplayView();
+    var panel = point?.canvas?.closest('section,article,[role="region"]');
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
     var selected = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
+      if (panel && el.localName === 'h2' && el.closest('section,article,[role="region"]') === panel) return false;
       if (gapForm && el.form === gapForm && gapForm.contains(el)
         && el.matches('select,input[type="checkbox"]') && !el.matches('[aria-controls],[aria-owns],[aria-expanded],[aria-current],[role]')) return false;
       if (!ignoreDropdowns) return true;
@@ -104,7 +106,7 @@ export const REPLAY_OBSERVER = String.raw`
       state.push(switches);
     }
     var current = digestDisplay(state);
-    if (point && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
+    if (point?.el && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
     return current;
   }
   // Old captures only store the whole view digest. For a verified point,
@@ -142,6 +144,13 @@ export const REPLAY_OBSERVER = String.raw`
     return false;
   }
   function controlRegion(el){
+    // ZRender layers repeat across charts. Scope by host, never the generated
+    // instance ID, accessible summary or chart text.
+    if (el.localName === 'canvas') {
+      var host = el.closest('[_echarts_instance_]') || el.parentElement;
+      var scope = host && scopeIdentity(host);
+      return scope && digestDisplay(scope);
+    }
     var region = el.parentElement?.closest(pinRegionSelector);
     var title = region && pinRegionTitle(region);
     if (title) return digestDisplay([region.localName, title]);
@@ -329,13 +338,28 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return el;
   }
+  function legacyCanvasTarget(plan, position){
+    var content = position?.contentPoint;
+    if (plan.kind !== 'point' || plan.target.tag !== 'canvas' || plan.target.region
+      || plan.sourceRevision !== artifactSourceRevision || content?.viewportWidth !== innerWidth
+      || content.viewportHeight !== innerHeight) return;
+    // Older pins have no host digest. Never break a tie by path alone.
+    var saved = projectCommentContentPoint(content);
+    if (!saved) return;
+    var el = displayHitNode(saved);
+    if (!el?.matches('[_echarts_instance_] canvas[data-zr-dom-id]')) return;
+    var node = displayNode(el);
+    if (node.path !== plan.target.path || node.identity !== plan.target.identity) return;
+    var point = projectCommentElementPoint(displayBox(el), plan.offset);
+    if (point && Math.abs(point.x - saved.x) <= 1 && Math.abs(point.y - saved.y) <= 1) return el;
+  }
   function displayTarget(plan, position){
     var region = inlineRegionTarget(plan, position);
     // A proven ambiguity must also block the older, popup-dependent digest.
     if (region !== undefined) return region;
     var ambiguous = {};
     var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous });
-    if (target === ambiguous) return null;
+    if (target === ambiguous) return legacyCanvasTarget(plan, position) || null;
     if (plan.sourceRevision !== artifactSourceRevision) {
       return position && isPassivePoint(position) ? revisedPointTarget(position, target) : null;
     }
@@ -502,11 +526,17 @@ export const REPLAY_OBSERVER = String.raw`
     if (metric && (kind === 'point' && passiveLayout(el) || kind === 'element' && !el.childElementCount)) {
       payload.position.replay.target.identity = metric;
     }
-    var point = payload.position.contentPoint;
-    if (kind === 'point' && point?.region && decorativeBackground(el)) {
-      payload.position.replay.target.region = controlRegion(el);
+    var point = payload.position.contentPoint, plan = payload.position.replay;
+    if (kind === 'point' && el.localName === 'canvas') {
+      // Only the destination view can omit this chart's caption. Keep the
+      // original history intact for later pins outside the chart.
+      plan.target.region = controlRegion(el);
+      if (plan.target.region) plan.view = displayState(null, false, false, undefined, { canvas:el });
+      var last = plan.steps.at(-1);
+      if (last && last.effect === view) plan.steps[plan.steps.length - 1] = { ...last, effect:plan.view };
+    } else if (kind === 'point' && point?.region && decorativeBackground(el)) {
+      plan.target.region = controlRegion(el);
     } else if (kind === 'point' && point?.region) {
-      var plan = payload.position.replay;
       if (steps.length && layoutSurface(payload.position) === el) plan.steps = [];
       else if (steps.length > 1 && formGapSignature(payload.position, el)) plan.steps = compactReplaySteps(steps);
       if (!plan.steps.length) {
@@ -579,12 +609,14 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.layoutHash && pointLayoutHash(el) !== plan.layoutHash) return false;
     var gap = verifiedFormGaps.get(data.commentId || data.id);
     if (gap && plan.kind === 'element') return formGapSignature(data.position, el) === gap;
-    var point = plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
+    var canvas = plan.kind === 'point' && plan.target.tag === 'canvas' && plan.target.region && { canvas:el };
+    if (canvas && controlRegion(el) !== plan.target.region) return false;
+    var point = canvas || plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
       && { el:el, position:data.position };
     if (plan.sourceRevision !== artifactSourceRevision) {
       if (!isPassivePoint(data.position)) return false;
       var landmark = data.position.homePoint.view.landmark;
-      return plan.view === displayState(null, true, false, landmark)
+      return plan.view === displayState(null, true, false, landmark, canvas)
         || plan.view === displayState(plan.view, true, true, landmark, point);
     }
     var focused = focusedCommentDisplay;
@@ -616,7 +648,7 @@ export const REPLAY_OBSERVER = String.raw`
       && !owningDisplayPopup(el) && !el.closest(tables)) {
       return displayViewMatches(view) && !activeCommentModal();
     }
-    var current = displayState(plan.view, !data.position.anchorId);
+    var current = displayState(plan.view, !data.position.anchorId, false, undefined, canvas);
     if (plan.view === current || !el.closest(dropdownSelector)
       && plan.view === displayState(plan.view, true, true, undefined, point)) return true;
     if (gap) return formGapSignature(data.position, el) === gap;
@@ -764,7 +796,7 @@ export const REPLAY_OBSERVER = String.raw`
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
     // A transformed background may extend well beyond the section that clips it.
-    if (plan.kind === 'point' && plan.target.region) {
+    if (plan.kind === 'point' && plan.target.region && el.localName !== 'canvas') {
       var region = data.position.contentPoint?.region;
       var section = pinRegionElement(region, activeCommentPage());
       if (!section || el.closest(pinRegionSelector) !== section || !decorativeBackground(el)) return null;
@@ -1066,6 +1098,10 @@ export const REPLAY_OBSERVER = String.raw`
     function replayState(expected){
       var view = displayState(expected, !data.position.anchorId);
       if (Array.isArray(expected) ? expected.includes(view) : expected === view) return view;
+      if (expected === plan.view && plan.kind === 'point' && plan.target.tag === 'canvas') {
+        var canvas = replayTarget();
+        if (canvas && displayPositionMatches(data, canvas)) return plan.view;
+      }
       return backgroundState();
     }
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];

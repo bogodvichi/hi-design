@@ -1670,6 +1670,77 @@ test('[P1] a paginated blank point ignores unrelated dropdowns unless they cover
   expect(await ui.frame.locator('body').getAttribute('data-opened')).toBeNull();
 });
 
+test('[P1] chart layout pins ignore ECharts tooltip text but still verify the surrounding legend', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (tip: string, legend = 'Late') => ui.render(
+    '<div class="probe" data-od-id="path-1"><div _echarts_instance_="ec_1">'
+    + '<div><canvas data-zr-dom-id="zr_0" width="20" height="10"></canvas></div>'
+    + '<div style="position: absolute; visibility: hidden">' + tip + '</div></div>'
+    + '<span>' + legend + '</span></div>',
+  );
+  await render('Late 58');
+  const saved = await ui.capture('.probe', { x: 100, y: 40 });
+  expect(saved.position.replay?.kind).toBe('point');
+  await render('');
+  await ui.verify(saved, true);
+  await render('Early 21');
+  await ui.verify(saved);
+  await render('Late 58', 'Other');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] canvas pins belong to the chart container across remounts', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string, instance: string, title = 'Trend') => ui.render(
+    '<section><h2>' + title + '</h2><div id="' + id + '" aria-label="' + title + '" _echarts_instance_="' + instance + '">'
+    + '<div><canvas class="probe" data-zr-dom-id="zr_0"></canvas></div></div></section>'
+    + '<section><div id="distribution" _echarts_instance_="ec_2"><div><canvas data-zr-dom-id="zr_0"></canvas></div></div></section>',
+  );
+  await render('trend', 'ec_1');
+  const saved = await ui.capture();
+  expect(saved.position.replay).toMatchObject({ kind: 'point', target: { tag: 'canvas' } });
+  await render('trend', 'ec_3', 'Updated');
+  await ui.verify(saved, true);
+  await ui.frame.locator('h2').evaluate(el => el.remove());
+  await ui.verify(saved);
+  await ui.frame.locator('#trend').evaluate(el => { el.id = 'other'; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('unrelated', 'ec_1');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] replay opens the recorded chart panel even when its caption changes', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (title: string) => ui.render(
+    '<button aria-expanded="false">Report</button><section hidden><h2>' + title + '</h2>'
+    + '<div _echarts_instance_="ec_1"><div><canvas class="probe"></canvas></div></div></section>',
+    `<script>document.querySelector('button').onclick = function(){
+      this.setAttribute('aria-expanded', 'true');
+      document.querySelector('section').hidden = false;
+    };</script>`,
+  );
+  await render('June');
+  await ui.frame.getByRole('button').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toHaveLength(1);
+  await render('July');
+  await ui.verify(saved, true);
+});
+
+test('[P1] a legacy canvas pin needs both its original renderer path and a corroborating point', async ({ page }) => {
+  const ui = await preview(page);
+  const chart = '<div _echarts_instance_="ec_1"><div><canvas class="probe" data-zr-dom-id="zr_0"></canvas></div></div>';
+  const markup = chart + chart.replace('probe', 'peer').replace('ec_1', 'ec_2');
+  await ui.render(markup);
+  const legacy = await ui.capture();
+  // The pre-container capture stored the plain canvas fingerprint.
+  delete legacy.position.replay!.target.region;
+  await ui.render(markup);
+  await ui.verify(legacy, true);
+  await ui.render('<p>Shifted</p>' + markup);
+  expect((await ui.focus(legacy, true)).locationKind).not.toBe('exact');
+});
+
 test('[P1] blank document points ignore the transient picker overlay on cold replay', async ({ page }) => {
   const ui = await preview(page);
   await ui.render('<button>Controls</button>');
