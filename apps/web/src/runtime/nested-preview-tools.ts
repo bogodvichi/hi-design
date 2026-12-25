@@ -1,16 +1,128 @@
 import { buildPreviewSelectionBridge } from '@open-design/preview-comments/selection';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
 import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeyboardGuard } from '../edit-mode/bridge';
+import type { findHtmlInjectionPoints } from './html-injection-points';
 import { nestedScriptArgument, nestedSrcdocInstallerSource } from './nested-srcdoc';
 
-export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
+// Serialized into the sandbox. Read only HTML served by this task's preview
+// route and keep the authored src for portal navigation and message routing.
+function watchProjectFrames(
+  findPoints: typeof findHtmlInjectionPoints,
+  frames: Set<HTMLIFrameElement>,
+  frameIdPattern: RegExp,
+  projectBase: string,
+) {
+  // Portal scripts can replace fetch with their own mock API during startup.
+  const readFile = window.fetch?.bind(window);
+  const sources = new WeakMap<HTMLIFrameElement, URL>();
+
+  function installContent(frame: HTMLIFrameElement, html: string) {
+    if (!frame.id) frame.id = 'od_frame_' + Array.from(document.querySelectorAll('iframe')).indexOf(frame);
+    frame.srcdoc = html;
+  }
+
+  function resolveChild(path: string) {
+    const base = document.querySelector<HTMLBaseElement>('base[href]');
+    const injected = base?.hasAttribute('data-od-project-preview-base');
+    const href = base && injected ? base.href : projectBase;
+    if (!href || !URL.canParse(href, document.baseURI)) return;
+    const root = new URL(href, document.baseURI);
+    // Inline srcdoc inherits the containing document's directory, which may
+    // be several levels below the task entry point.
+    const relativeBase = injected ? '' : base?.getAttribute('href') ?? document.baseURI;
+    if (!URL.canParse(relativeBase, root)) return;
+    const directory = new URL(relativeBase, root);
+    if (!URL.canParse(path, directory)) return;
+    const projectRoute = /^(\/api\/projects\/[^/]+\/)(raw|preview\/[\w-]{8,128}|git-context\/raw)\//;
+    const scope = projectRoute.exec(root.pathname);
+    const child = new URL(path, directory);
+    const target = projectRoute.exec(child.pathname);
+    if (!scope || !target || scope[1] !== target[1] || child.protocol !== root.protocol || child.host !== root.host
+      || !/\.html?$/i.test(child.pathname)) return;
+    // Team asset rewriting turns both src and data-src into raw URLs. Read
+    // those same-task files through the parent's current preview grant.
+    if (scope[2]?.startsWith('preview/') && target[2] === 'raw') {
+      child.pathname = scope[0] + child.pathname.slice(target[0].length);
+    } else if (scope[2] !== target[2] && !(scope[2] === 'raw' && target[2]?.startsWith('preview/'))) {
+      return;
+    }
+    return child;
+  }
+
+  async function prepare(frame: HTMLIFrameElement, reload = false) {
+    if (!frame.isConnected) return;
+    const src = frame.getAttribute('src');
+    if (!reload && sources.has(frame)) return;
+    if (sources.delete(frame)) {
+      frames.delete(frame);
+      frame.removeAttribute('data-od-nested-preview-frame');
+      frame.removeAttribute('srcdoc');
+    }
+    if (frame.id && !frameIdPattern.test(frame.id)) return;
+    const sandbox = frame.getAttribute('sandbox');
+    if (sandbox !== null && !sandbox.split(/\s+/).includes('allow-scripts')) return;
+    // Parser-created srcdoc (including innerHTML) bypasses the property setter.
+    if (frame.hasAttribute('srcdoc')) {
+      if (!frames.has(frame) && frame.srcdoc.trim()) installContent(frame, frame.srcdoc);
+      return;
+    }
+    if (!src || !readFile) return;
+    const child = resolveChild(src);
+    if (!child) return;
+    // Supersede the native navigation before the child's scripts can run twice.
+    sources.set(frame, child);
+    // Bypass srcdoc transforms for the placeholder, including saved edit overrides.
+    frame.setAttributeNS(null, 'srcdoc', '');
+    try {
+      const response = await readFile(child.href, { redirect: 'error' });
+      if (!response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return;
+      const html = await response.text();
+      if (!frame.isConnected || frame.getAttribute('src') !== src || sources.get(frame) !== child || frame.srcdoc) return;
+      const { headOpen, doctypeEnd } = findPoints(html);
+      const offset = Math.max(0, headOpen, doctypeEnd);
+      const childBase = document.createElement('base');
+      childBase.href = child.href;
+      childBase.setAttribute('data-od-project-preview-base', '');
+      installContent(frame, html.slice(0, offset) + childBase.outerHTML + html.slice(offset));
+    } catch {
+      // Unreadable files fall back to the native navigation below.
+    } finally {
+      if (sources.get(frame) === child && !frame.srcdoc) {
+        sources.delete(frame);
+        frame.removeAttribute('srcdoc');
+      }
+    }
+  }
+
+  new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'attributes' && record.target instanceof HTMLIFrameElement) {
+        if (record.attributeName === 'src') void prepare(record.target, true);
+        else if (record.target.hasAttribute('srcdoc') && !sources.has(record.target)) void prepare(record.target);
+      }
+      for (const node of record.addedNodes) {
+        if (node instanceof HTMLIFrameElement) void prepare(node);
+        else if (node instanceof Element && node.childElementCount) {
+          node.querySelectorAll<HTMLIFrameElement>('iframe[src], iframe[srcdoc]').forEach(frame => void prepare(frame));
+        }
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ['src', 'srcdoc'] });
+}
+
+export function buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase = '') {
   const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { nestedPreview: true }) : null;
   const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
   const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
   return `<script data-od-nested-preview-tools style="display:none !important">(function(){
     const __name = fn => fn;
     ${nestedSrcdocInstallerSource()}
-    const childHead = ${nestedScriptArgument(childHead)};
+    // Reuse this installer at each level without recursively embedding copies
+    // in the generated source. Bound recursion for cyclic project pages.
+    const installer = document.currentScript?.cloneNode(true);
+    const depth = Number(installer?.dataset.depth || 0);
+    if (installer) installer.dataset.depth = String(depth + 1);
+    const childHead = ${nestedScriptArgument(childHead)} + (depth < 7 ? installer?.outerHTML ?? '' : '');
     const childTools = ${nestedScriptArgument(childTools)};
     const frames = new Set();
     const modes = new Map();
@@ -87,6 +199,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         ? html.slice(0, points.doctypeEnd) + childHead + html.slice(points.doctypeEnd)
         : childHead + html;
     });
+    (${watchProjectFrames.toString()})(findHtmlInjectionPoints, frames, frameIdPattern, ${nestedScriptArgument(projectBase)});
     function translate(frame, rect) {
       if (!rect) return rect;
       const bounds = frame.getBoundingClientRect();
@@ -101,7 +214,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       };
     }
     function scopedEdit(frame, id) {
-      return typeof id === 'string' && id.startsWith('runtime:body ')
+      return typeof id === 'string' && /^runtime:(?:body |iframe#)/.test(id)
         ? 'runtime:iframe#' + frame.id + ' > ' + id.slice(8) : null;
     }
     function scopedComment(frame, data) {
@@ -207,7 +320,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
           if (data.type === 'od-edit-mode' && !data.enabled) stopSelection(false);
           modes.set(data.type, data);
           frames.forEach(frame => post(frame, data));
-        } else if (data.type === 'od-edit-hover-reset' || data.type === 'od-edit-modifiers' || data.type === 'od:comment-focus-cancel') {
+        } else if (['od-edit-hover-reset', 'od-edit-modifiers', 'od:comment-modifiers', 'od:comment-focus-cancel'].includes(data.type)) {
           frames.forEach(frame => post(frame, data));
         } else if (data.type === 'od:comment-focus') {
           const local = localComment(data);
@@ -221,7 +334,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         } else if (['od-edit-selected-target', 'od-edit-request-tree', 'od-edit-pick', 'od-edit-preview-style', 'od-edit-preview-content',
           'od-edit-preview-text', 'od-edit-text-finish', 'od-edit-state-request', 'od-edit-state-preview'].includes(data.type)) {
           const id = data.patch?.id ?? data.id;
-          const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > (body .+)$/.exec(id || '');
+          const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > ((?:body |iframe#).+)$/.exec(id || '');
           const frame = scope && frameFor(scope[1]);
           if (data.type === 'od-edit-selected-target') {
             stopSelection(false);

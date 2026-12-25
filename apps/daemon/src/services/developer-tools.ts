@@ -220,8 +220,16 @@ export function createDeveloperToolsService(
       const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ?')
         .get(key) as { config_json: string } | undefined;
       if (row) {
-        entry.config = entry.lastLaunch = migrateStaticServeConfig(normalizeLaunchConfig(JSON.parse(row.config_json)));
-        entry.status.preview.canRestart = true;
+        const saved = migrateStaticServeConfig(normalizeLaunchConfig(JSON.parse(row.config_json)));
+        // Older HTML cards saved a task-root static launch for the clicked
+        // file. Do not bring it back as the project's default preview. An
+        // explicit preview.config.json is still read by preparePreview.
+        const pageLaunch = isStaticLaunchConfig(saved) && saved.cwd === '.' && saved.spa === undefined
+          && /\.x?html?$/i.test(saved.path ?? '');
+        if (!pageLaunch) {
+          entry.config = entry.lastLaunch = saved;
+          entry.status.preview.canRestart = true;
+        }
       }
       entries.set(key, entry);
     }
@@ -427,8 +435,10 @@ export function createDeveloperToolsService(
         throw new Error(`Static preview is not HTTP-ready (${response.status})`);
       }
       controller.signal.throwIfAborted();
+      // Persist the effective SPA mode so a new, explicit static launch
+      // cannot be mistaken for an old automatic HTML card receipt.
       db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
-        .run(entry.key, entry.root, JSON.stringify(config));
+        .run(entry.key, entry.root, JSON.stringify({ ...config, spa: config.spa === true }));
       entry.lastLaunch = config;
       Object.assign(entry.status.preview, { state: 'running', url: url.href });
       return snapshot(entry);

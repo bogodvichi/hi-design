@@ -2474,6 +2474,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     ['E02 image alt', '<img alt="Coast">'],
     ['E03 button title', '<button title="Back"></button>'],
     ['E09 svg title', '<svg><title>Volume</title></svg>'],
+    ['inline svg geometry', '<svg aria-hidden="true"><path d="M0 0L30 30Z"/></svg>'],
     ['E10 icon reference', '<svg><use href="#icon-zoom"/></svg>'],
     ['E12 video', '<video poster="/preview.jpg"></video>'],
     ['E13 background', '<div style="background-image:url(/chart.png)"></div>'],
@@ -4806,6 +4807,40 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       .map((call) => call[0])
       .filter((message) => message?.type === 'od:comment-target');
     expect(clickMessages).toEqual([]);
+  });
+
+  it('picks a multi-child wrapper at its own padding and a child when hit directly', () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<section data-od-id="path-0"><div class="card"><span>Title</span><span>Subtitle</span></div></section>',
+      'comment', ['section', '.card', 'span'],
+    );
+    try {
+      for (const selector of ['.card', 'span']) {
+        win.document.querySelector(selector)!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      }
+      expect(postedMessages(parentPostMessage, 'od:comment-target').map(item => item.label)).toEqual(['div.card', 'span']);
+    } finally { win.close(); }
+  });
+
+  it('comments on a clickable multi-column row with Alt without opening its details', () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<div class="task" style="cursor:pointer"><span>Alert</span><span>Room 101</span><button>Open</button></div>',
+      'comment', ['.task', 'span'],
+    );
+    try {
+      const row = win.document.querySelector('.task')!;
+      const label = row.querySelector('span')!;
+      const open = vi.fn();
+      row.addEventListener('click', open);
+      label.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      expect(open).toHaveBeenCalledOnce();
+      expect(postedMessages(parentPostMessage, 'od:comment-target')).toHaveLength(0);
+      label.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true }));
+      expect(open).toHaveBeenCalledOnce();
+      row.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true }));
+      expect(postedMessages(parentPostMessage, 'od:comment-target')).toMatchObject([{ label: 'span' }, { label: 'div.task' }]);
+      expect(open).toHaveBeenCalledOnce();
+    } finally { win.close(); }
   });
 
   it('operates an unannotated button normally and uses the DOM selector for an Alt-click comment', async () => {

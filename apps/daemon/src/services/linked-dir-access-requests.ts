@@ -100,10 +100,21 @@ export function deniedWriteDirectory(
   return null;
 }
 
-export function resolveWritableLinkedDir(rawDir: string, runtimeDataDir: string): { canonical: string } | { error: string } {
+export function resolveWritableLinkedDir(
+  rawDir: string,
+  runtimeDataDir: string,
+  internalRuntimeDirs: readonly string[] = [],
+): { canonical: string } | { error: string } {
   const validated = validateLinkedDirs([rawDir.trim()]);
   const canonical = validated.dirs?.[0];
   if (!canonical) return { error: validated.error ?? 'directory does not exist or is not accessible' };
+  // Developer tools legitimately write into the current task's managed
+  // runtime checkout. This is narrower than opening all daemon-owned data.
+  const internalRoots = internalRuntimeDirs
+    .flatMap(root => validateLinkedDirs([root]).dirs ?? []);
+  if (internalRoots.some(root => root === canonical || isInsideDirectory(root, canonical))) {
+    return { canonical };
+  }
   if (canonical === runtimeDataDir || isInsideDirectory(runtimeDataDir, canonical) || isInsideDirectory(canonical, runtimeDataDir)) {
     return { error: 'linked dir cannot overlap daemon data' };
   }

@@ -1,3 +1,4 @@
+import { HtmlDeliveryPreview, type HtmlDeliveryActions } from './HtmlDeliveryPreview';
 import { DeleteCommentButton } from './DeleteCommentButton';
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
@@ -1594,6 +1595,7 @@ interface Props {
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  htmlDelivery?: HtmlDeliveryActions;
   onAppendEditPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
@@ -1679,6 +1681,7 @@ function FileViewerContent({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  htmlDelivery,
   onAppendEditPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
@@ -1760,7 +1763,7 @@ function FileViewerContent({
   }
 
   if (rendererMatch?.renderer.id === 'html' || rendererMatch?.renderer.id === 'deck-html') {
-    return (
+    const viewer = (
       <HtmlViewer
         projectId={projectId}
         projectKind={projectKind}
@@ -1812,6 +1815,22 @@ function FileViewerContent({
         onManualEditExitHandlerChange={onManualEditExitHandlerChange}
         manualEditEntryAllowed={manualEditEntryAllowed}
       />
+    );
+    if (!htmlDelivery || rendererMatch.renderer.id !== 'html' || liveHtml !== undefined || isGitContextFile(file)
+      || isCompiledOutputHtmlPath(file.path || file.name) || file.artifactManifest?.status === 'streaming'
+      || overviewComments || externalCommentToolbar) return viewer;
+    return (
+      <HtmlDeliveryPreview
+        key={JSON.stringify([projectId, previewConversationId, workspaceIdentityCacheKey(projectCollabContext.workspaceContext), file.name])}
+        projectId={projectId}
+        name={file.name}
+        revision={JSON.stringify([file.mtime, file.size, filesRefreshKey])}
+        active={workspaceActive}
+        viewerOnly={viewerOnly}
+        actions={viewerOnly || mutationBlocked ? { disabled: true } : htmlDelivery}
+      >
+        {viewer}
+      </HtmlDeliveryPreview>
     );
   }
   if (rendererMatch?.renderer.id === 'react-component') {

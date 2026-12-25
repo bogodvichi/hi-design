@@ -482,7 +482,7 @@ export function buildSrcdoc(
   const withEdit = options.editBridge ? injectManualEditBridge(withPalette) : withPalette;
   const nestedCommentTools = Boolean(options.selectionBridge || options.commentBridge || options.inspectBridge);
   const withNestedTools = nestedCommentTools || options.editBridge
-    ? injectAfterHeadOpen(withEdit, buildNestedPreviewTools(nestedCommentTools, Boolean(options.editBridge)))
+    ? injectAfterHeadOpen(withEdit, buildNestedPreviewTools(nestedCommentTools, Boolean(options.editBridge), options.baseHref))
     : withEdit;
   // The tweaks bridge is always injected — it's a passive listener that
   // toggles a `.tw-panel`'s visibility in response to host postMessage. Tying

@@ -813,8 +813,8 @@ function ensureRuntimeOverrideApplier(doc: Document): void {
 
 function ensureNestedRuntimeOverrideApplier(doc: Document): void {
   const existing = doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID);
-  // Previously generated child appliers only understood positional selectors.
-  if (existing && (existing.localName !== 'script' || existing.textContent?.includes('nested.keyedStyles'))) return;
+  // Upgrade generated appliers that could only reach the first frame.
+  if (existing && (existing.localName !== 'script' || existing.textContent?.includes('childInstaller'))) return;
   const script = existing ?? doc.createElement('script');
   script.id = NESTED_MANUAL_EDIT_APPLY_ID;
   script.style.display = 'none';
@@ -822,6 +822,7 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
     const __name = fn => fn;
     ${nestedSrcdocInstallerSource()}
     const childApplier = ${nestedScriptArgument(RUNTIME_OVERRIDE_APPLIER_SOURCE)};
+    const childInstaller = document.currentScript.outerHTML;
     install(function(frame, html, points) {
       if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,100}$/.test(frame.id)) return html;
       const prefix = 'iframe#' + frame.id + ' > ';
@@ -830,8 +831,10 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
       let data = {};
       try { data = JSON.parse(source?.textContent || '{}'); } catch (_) {}
       const nested = {};
+      let hasDescendants = false;
       for (const kind of ['text', 'links', 'images', 'attrs', 'html', 'states']) {
         const values = Object.entries(data[kind] || {}).filter(([id]) => id.startsWith(idPrefix));
+        if (values.some(([id]) => id.startsWith(idPrefix + 'iframe#'))) hasDescendants = true;
         if (values.length) nested[kind] = Object.fromEntries(values.map(([id, value]) => ['runtime:' + id.slice(idPrefix.length), value]));
       }
       const rules = document.querySelector('style[data-od-manual-edit-runtime-overrides]')?.sheet?.cssRules;
@@ -839,16 +842,18 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
       for (const rule of Array.from(rules || [])) {
         if (!rule.selectorText?.startsWith(prefix)) continue;
         const selector = rule.selectorText.slice(prefix.length);
-        if (selector.startsWith('body > ')) positional.push(rule.cssText.slice(prefix.length));
+        if (selector.startsWith('iframe#')) hasDescendants = true;
+        if (selector.startsWith('body > ') || selector.startsWith('iframe#')) positional.push(rule.cssText.slice(prefix.length));
         else (nested.keyedStyles ||= {})[selector] = rule.style.cssText;
       }
       const css = positional.join('\\n');
       if (!css && !Object.keys(nested).length) return html;
       const encode = value => JSON.stringify(value).replace(/</g, '\\\\u003c');
-      const content = '<scr' + 'ipt type="application/json" id="od-manual-edit-runtime-overrides">' + encode(nested) + '</scr' + 'ipt>';
-      const style = '<scr' + 'ipt>(()=>{const s=document.createElement("style");s.textContent=' + encode(css)
+      const content = (hasDescendants ? childInstaller : '')
+        + '<scr' + 'ipt type="application/json" id="od-manual-edit-runtime-overrides">' + encode(nested) + '</scr' + 'ipt>';
+      const style = '<scr' + 'ipt>(()=>{const s=document.createElement("style");s.setAttribute("data-od-manual-edit-runtime-overrides","");s.textContent=' + encode(css)
         + ';document.head.append(s)})()</scr' + 'ipt>';
-      const stateCss = Object.values(nested.states || {}).map(entry => entry.css).join('\\n');
+      const stateCss = Object.entries(nested.states || {}).filter(([id]) => id.startsWith('runtime:body ')).map(([, entry]) => entry.css).join('\\n');
       const stateStyle = stateCss ? '<scr' + 'ipt>(()=>{const s=document.createElement("style");'
         + 's.setAttribute("data-od-state-styles","");s.textContent=' + encode(stateCss)
         + ';document.head.append(s)})()</scr' + 'ipt>' : '';

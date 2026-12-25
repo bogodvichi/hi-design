@@ -213,3 +213,28 @@ it('preserves both sides of an object transition and rejects incomplete evidence
     expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
   }
 });
+
+it('keeps detail field and region identities independent of the displayed column count', () => {
+  const region = { tag: 'section', selector: 'section', text: 'TeamNorth', detailHash: '0123456789abcdef' };
+  const row = { cells: ['North'], column: 0, detailField: 'Team' };
+  const save = (field: unknown, scope: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, row: field, target: { tag: 'td', selector: 'td', text: 'North' } },
+    reference: { ...marker.reference, ancestorChain: [{ identity: scope, anchorOffset: { x: 0, y: 0 } }] },
+  });
+  expect(save(row, region).artifactAnchor?.row).toEqual(row);
+  expect(save(row, region).reference?.ancestorChain[0]?.identity).toEqual(region);
+  expect(save({ ...row, page: 2 }, region).artifactAnchor).toBeUndefined();
+  expect(save({ ...row, detailField: ' ' }, region).artifactAnchor).toBeUndefined();
+  expect(save(row, { ...region, detailHash: 'invalid' }).reference?.ancestorChain[0]).toBeUndefined();
+});
+
+it('preserves the label or value of a description independently of record rows', () => {
+  const detail = { field: 'Site', part: 'value', self: true };
+  const save = (data: unknown, row?: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, detail: data, row },
+  }).artifactAnchor;
+  expect(save(detail)?.detail).toEqual(detail);
+  expect(save({ ...detail, field: '' })).toBeUndefined();
+  expect(save({ ...detail, part: 'other' })).toBeUndefined();
+  expect(save(detail, { cells: ['North'], column: 0, page: 1 })).toBeUndefined();
+});
