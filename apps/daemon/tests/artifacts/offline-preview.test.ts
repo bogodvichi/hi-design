@@ -42,7 +42,7 @@ describe('direct HTML delivery', () => {
 
   it('checks touched business pages as well as the entry and skips internal files', async () => {
     const read = async (name: string) => name === 'index.html' ? '<main>Home</main>'
-      : '<script type="module" src="list.js"></script>';
+      : '<script type="module" src="list.ts"></script>';
     expect(await checkHtmlDelivery(['index.html', 'business/stay.html', 'src/app.html', '.od-process/tmp.html'], read))
       .toEqual({ valid: false, validation: 'html_requires_service', entryFile: 'business/stay.html' });
     expect(await checkHtmlDelivery(['index.html', 'src/app.html', '.od-resources/reference.html'], read))
@@ -71,13 +71,27 @@ describe('isOfflinePreviewableHtml', () => {
       </body></html>`)).toBe(true);
   });
 
-  it('rejects ES module scripts', () => {
-    expect(isOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toBe(false);
-    expect(isOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toBe(false);
-    expect(hasModuleScriptHtml('<script type="MODULE">import "./app.js"</script>')).toBe(true);
+  it('rejects ES module scripts for the static check but hides only .ts module entries', () => {
+    expect(isOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toBe(true);
+    expect(isOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toBe(true);
+    expect(isOfflinePreviewableHtml('<script type="module" src="app.ts"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="MODULE">import "./app.js"</script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module" src="app.ts"></script>')).toBe(true);
+    expect(hasModuleScriptHtml('<script type="module" src="./src/main.ts?v=1"></script>')).toBe(true);
+    expect(hasModuleScriptHtml('<script type="module" src="app.js"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module" src="app.jsx"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module">import "./app.ts"</script>')).toBe(false);
     expect(checkOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toEqual({
+      ok: true,
+      moduleHtml: false,
+    });
+    expect(checkOfflinePreviewableHtml('<script type="module" src="src/main.ts"></script>')).toEqual({
       ok: false,
       moduleHtml: true,
+    });
+    expect(checkOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toEqual({
+      ok: true,
+      moduleHtml: false,
     });
     expect(checkOfflinePreviewableHtml('<img src="/app.png">')).toEqual({
       ok: false,
@@ -132,7 +146,7 @@ describe('HtmlPreviewStatusCache', () => {
     let reads = 0;
     const load = async () => {
       reads += 1;
-      return Buffer.from('<script type="module" src="app.js"></script>');
+      return Buffer.from('<script type="module" src="app.ts"></script>');
     };
 
     await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({

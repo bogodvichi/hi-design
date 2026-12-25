@@ -84,15 +84,24 @@ function assertCssReferences(css: string): void {
   }
 }
 
-/** Static check for HTML that can open directly from a file:// URL. */
+/**
+ * A TypeScript module entry cannot run in any browser; other module forms
+ * (inline or compiled `.js`) work from a static HTTP server.
+ */
+function hasTsModuleEntry(document: ReturnType<typeof load>): boolean {
+  return document('script[type="module" i][src]').toArray().some(node => {
+    const src = (document(node).attr('src') ?? '').trim();
+    const pathname = src.replace(/[?#].*$/, '');
+    return /\.ts$/i.test(pathname);
+  });
+}
+
+/** Static check for HTML that can open from a static HTTP server. */
 export function assertOfflinePreviewableHtml(html: string): void {
   const document = load(html);
-  document('script').each((_, node) => {
-    const type = document(node).attr('type')?.trim().toLowerCase();
-    if (type === 'module') {
-      throw new Error('Offline-previewable HTML must use classic scripts, without ES modules');
-    }
-  });
+  if (hasTsModuleEntry(document)) {
+    throw new Error('Offline-previewable HTML must not reference TypeScript module entries');
+  }
 
   for (const [selector, attributes] of RESOURCE_ATTRIBUTES) {
     document(selector).each((_, node) => {
@@ -123,16 +132,9 @@ export function isOfflinePreviewableHtml(html: string): boolean {
   }
 }
 
-/** A module entry is a preview-visibility rule, independent of static errors. */
+/** A TypeScript module entry hides a page from the grid and blocks sharing. */
 export function hasModuleScriptHtml(html: string): boolean {
-  const document = load(html);
-  let found = false;
-  document('script').each((_, node) => {
-    if ((document(node).attr('type') ?? '').trim().toLowerCase() === 'module') {
-      found = true;
-    }
-  });
-  return found;
+  return hasTsModuleEntry(load(html));
 }
 
 export interface OfflinePreviewHtmlCheck {

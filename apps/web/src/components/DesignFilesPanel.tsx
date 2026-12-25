@@ -5,7 +5,6 @@ import toolbarStyles from './FileViewerToolbar.module.css';
 import imageStyles from './design-files/ImageCard.module.css';
 import mediaStyles from './design-files/MediaThumbnail.module.css';
 import previewStyles from './design-files/HtmlPagePreview.module.css';
-import { ServicePageThumbnail } from './design-files/ServicePageThumbnail';
 import { useThumbnailVisibility } from './design-files/useThumbnailVisibility';
 import { SketchPreview, type SketchPreviewSource } from './SketchPreview';
 import gitContextStyles from './design-files/GitContextPage.module.css';
@@ -533,7 +532,6 @@ export function DesignFilesPanel({
       clearTimeout(timeoutId);
     };
   }, [files, projectId]);
-  // Static-failing pages remain browsable; only explicit module pages hide.
   const displayFiles = useMemo(
     () => files.filter((file) => (
       file.type === 'dir'
@@ -1145,6 +1143,7 @@ export function DesignFilesPanel({
     const cardName = truncatePageCardName(displayName);
     const openLabel = `${t('designFiles.gitContext.open')} ${f.name}`;
     const openPage = () => onOpenFile(f.name);
+    const unavailable = htmlPreviewStatus[f.name]?.ok === false;
     return (
       <div
         key={`git:${f.name}`}
@@ -1154,17 +1153,18 @@ export function DesignFilesPanel({
       >
         <button
           type="button"
-          className="df-card-thumb"
+          className={`df-card-thumb ${unavailable ? 'df-card-thumb--unavailable' : ''}`}
           onClick={openPage}
           title={openLabel}
           aria-label={openLabel}
         >
-          <HtmlCardThumbnail
-            projectId={projectId}
-            file={f}
-            requiresService={htmlPreviewStatus[f.name]?.ok === false}
-            gitContext
-          />
+          {unavailable ? <HtmlUnavailableThumbnail /> : (
+            <HtmlCardThumbnail
+              projectId={projectId}
+              file={f}
+              gitContext
+            />
+          )}
           <span className={gitContextStyles.badge} title={t('designFiles.gitContext.badge')}>
             <Icon name="fork" size={14} />
           </span>
@@ -1206,6 +1206,7 @@ export function DesignFilesPanel({
     const cardName = truncatePageCardName(displayName);
     const openLabel = `${t('designFiles.previewOpen')} ${f.name}`;
     const menuOpen = menuPos?.name === f.name;
+    const htmlUnavailable = category === 'html' && htmlPreviewStatus[f.name]?.ok === false;
     return (
       <div
         key={f.name}
@@ -1215,13 +1216,15 @@ export function DesignFilesPanel({
         {renderFileCheckbox(f.name, isSelected)}
         <button
           type="button"
-          className="df-card-thumb"
+          className={`df-card-thumb ${htmlUnavailable ? 'df-card-thumb--unavailable' : ''}`}
           onClick={() => onOpenFile(f.name)}
           title={openLabel}
           aria-label={openLabel}
         >
-          {category === 'html' ? (
-            <HtmlCardThumbnail projectId={projectId} file={f} requiresService={htmlPreviewStatus[f.name]?.ok === false} />
+          {htmlUnavailable ? (
+            <HtmlUnavailableThumbnail />
+          ) : category === 'html' ? (
+            <HtmlCardThumbnail projectId={projectId} file={f} />
           ) : (
             <MediaThumbnail
               projectId={projectId}
@@ -2098,17 +2101,15 @@ const PAGE_THUMB_LAYOUT_WIDTH = 1200;
 // Matches the card thumb's 16/9 aspect-ratio box.
 const PAGE_THUMB_LAYOUT_HEIGHT = Math.round(PAGE_THUMB_LAYOUT_WIDTH * (9 / 16));
 
-// Keep the ordinary and compiled HTML path URL-loaded. Only service-dependent
-// pages need a task-isolated origin and a content check before becoming visible.
+// Ordinary and compiled HTML pages load through the task's preview URL.
+// A static-failing page is replaced by the unavailable cover before this runs.
 function HtmlCardThumbnail({
   projectId,
   file,
-  requiresService,
   gitContext = false,
 }: {
   projectId: string;
   file: ProjectFile;
-  requiresService: boolean;
   /** Render the task's Git repository-context bytes instead of task files. */
   gitContext?: boolean;
 }) {
@@ -2117,7 +2118,7 @@ function HtmlCardThumbnail({
     ? (projectGitContextRawUrl(projectId, file.name, workspaceContext) ?? '')
     : projectFileUrl(projectId, file.name, workspaceContext);
   const { hostRef, scale } = usePageThumbnailScale();
-  const src = !requiresService && url
+  const src = url
     ? appendResourceQuery(
         url,
         `v=${Math.round(file.mtime)}&odPreviewBridge=base`,
@@ -2133,22 +2134,6 @@ function HtmlCardThumbnail({
     return () => clearTimeout(timer);
   }, [waiting, src]);
 
-  if (requiresService) {
-    return (
-      <div ref={hostRef} className="df-thumb-scale-host">
-        <ServicePageThumbnail
-          key={`${url}:${file.mtime}`}
-          projectId={projectId}
-          file={file.name}
-          enabled={!gitContext}
-          hostRef={hostRef}
-          width={PAGE_THUMB_LAYOUT_WIDTH}
-          height={PAGE_THUMB_LAYOUT_HEIGHT}
-          scale={scale}
-        />
-      </div>
-    );
-  }
   return (
     <div ref={hostRef} className="df-thumb-scale-host">
       <iframe
@@ -2171,6 +2156,27 @@ function HtmlCardThumbnail({
         }}
       />
       {waiting ? <span className="df-image-skeleton" aria-hidden /> : null}
+    </div>
+  );
+}
+
+function HtmlUnavailableThumbnail() {
+  return (
+    <div className="df-html-unavailable" aria-hidden="true">
+      <svg
+        className="df-html-unavailable-icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <path
+          d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z"
+          strokeLinejoin="round"
+        />
+        <path d="M4 9h16" />
+        <path d="m6.5 6.75h3" />
+        <path d="M7.5 16.5l9-9" strokeLinecap="round" />
+      </svg>
     </div>
   );
 }

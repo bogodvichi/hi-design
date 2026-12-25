@@ -1059,6 +1059,24 @@ button.df-card-thumb:focus:not(:disabled) {
   inset: 0;
   overflow: hidden;
 }
+.df-card-thumb--unavailable {
+  background: var(--bg-subtle);
+}
+.df-html-unavailable {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.df-html-unavailable-icon {
+  width: 36px;
+  height: 36px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
 .df-page-card-meta {
   display: flex;
   flex-direction: column;

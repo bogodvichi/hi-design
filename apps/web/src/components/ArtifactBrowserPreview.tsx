@@ -12,6 +12,7 @@ import {
   deletePreviewComment,
   fetchPreviewComments,
   fetchProjectFiles,
+  fetchProjectHtmlPreviewStatus,
   liveArtifactPreviewUrl,
   patchPreviewCommentSortKey,
   patchPreviewCommentStatus,
@@ -23,6 +24,7 @@ import { FileViewer, type PreviewCommentActivationRequest } from './FileViewer';
 import { PreviewFullscreenButton, PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import { PreviewPageSidebar } from './PreviewPageSidebar';
 import styles from './ArtifactBrowserPreview.module.css';
+import { isProjectHtmlFile } from './project-file-html';
 
 interface PreviewResources {
   context: WorkspaceCollabContext | null;
@@ -43,6 +45,7 @@ export default function ArtifactBrowserPreview() {
   const slide = Number(params.get('slide'));
   const initialSlide = Number.isSafeInteger(slide) && slide > 0 ? slide - 1 : null;
   const [resources, setResources] = useState<PreviewResources | null | undefined>(undefined);
+  const [moduleHtml, setModuleHtml] = useState<Record<string, boolean>>({});
   const [activation, setActivation] = useState<PreviewCommentActivationRequest | null>(null);
   const [shareFeedback, setShareFeedback] = useState<'copied' | 'failed' | null>(null);
   const [commentActionsTarget, setCommentActionsTarget] = useState<HTMLSpanElement | null>(null);
@@ -85,6 +88,7 @@ export default function ArtifactBrowserPreview() {
     const controller = new AbortController();
     const { signal } = controller;
     setResources(undefined);
+    setModuleHtml({});
     void (async () => {
       if (!taskId) return null;
       const context = workspaceId ? await resolveBoundProjectWorkspaceContext(workspaceId) : null;
@@ -95,6 +99,12 @@ export default function ArtifactBrowserPreview() {
         requestedConversation ? null : listConversations(taskId, { workspaceContext: context }),
       ]);
       if (!files) return null;
+      void fetchProjectHtmlPreviewStatus(taskId, files.filter(isProjectHtmlFile).map(file => file.name), {
+        signal,
+        ...(context ? { workspaceContext: context } : {}),
+      }).then(status => {
+        if (!signal.aborted) setModuleHtml(status.moduleHtml);
+      });
       return {
         context,
         conversationId: requestedConversation ?? (conversations?.length === 1 ? conversations[0]?.id ?? null : null),
@@ -108,8 +118,11 @@ export default function ArtifactBrowserPreview() {
     return () => controller.abort();
   }, [taskId, workspaceId, requestedConversation, liveId]);
 
-  const file = resources?.files.find(candidate => candidate.name === fileName && candidate.type !== 'dir');
-  const pageFiles = resources?.files.filter(entry => entry.type !== 'dir' && /\.html?$/i.test(entry.name)
+  const visibleFiles = resources?.files.filter(file => (
+    !isProjectHtmlFile(file) || moduleHtml[file.name] !== true
+  ));
+  const file = visibleFiles?.find(candidate => candidate.name === fileName && candidate.type !== 'dir');
+  const pageFiles = visibleFiles?.filter(entry => entry.type !== 'dir' && isProjectHtmlFile(entry)
     && !entry.name.startsWith('.live-artifacts/')) ?? [];
   const showPageMenu = Boolean(file && pageFiles.length > 1 && pageFiles.some(page => page.name === file.name));
   const navigationExpanded = liveId ? liveNavigationExpanded : pageMenuOpen;
@@ -155,7 +168,7 @@ export default function ArtifactBrowserPreview() {
       {taskId && resources && file ? (
         <StandaloneFileViewer
           key={JSON.stringify([taskId, workspaceId, resources.conversationId, file.name])}
-          taskId={taskId} file={file} resources={resources} title={title}
+          taskId={taskId} file={file} resources={{ ...resources, files: visibleFiles ?? [] }} title={title}
           initialSlide={initialSlide} onOpenFile={openFile}
           activation={activation} onActivationConsumed={() => setActivation(null)}
           commentActionsTarget={commentActionsTarget} showShareDialog={showShareDialog}

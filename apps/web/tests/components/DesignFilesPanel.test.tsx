@@ -24,7 +24,6 @@ import type {
   ProjectFolder,
 } from "../../src/types";
 import { VISUAL_STABILITY_STORAGE_KEY } from "../../src/utils/visualStability";
-import { __resetPreviewIsolationCache } from "../../src/runtime/powered-preview";
 import { workspaceContextFixture } from "../helpers/workspace-context";
 
 function folder(path: string): ProjectFolder {
@@ -1085,6 +1084,11 @@ describe("DesignFilesPanel page thumbnails", () => {
     ]);
 
     await waitFor(() => expect(screen.getByTestId("design-file-row-src/static-failure.html")).toBeTruthy());
+    const staticFailure = screen.getByTestId("design-file-row-src/static-failure.html");
+    const failingThumb = staticFailure.querySelector(".df-card-thumb");
+    expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
+    expect(failingThumb?.querySelector(".df-html-unavailable-icon")).toBeTruthy();
+    expect(failingThumb?.querySelector("iframe")).toBeNull();
     expect(screen.queryByTestId("design-file-row-root-module.html")).toBeNull();
     expect(screen.queryByTestId("design-file-row-src/module.html")).toBeNull();
     expect(screen.getByTestId("design-file-row-src/page.html")).toBeTruthy();
@@ -1108,45 +1112,6 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Requires preview service");
     fireEvent.click(card.querySelector(".df-card-thumb")!);
     expect(onOpenFile).toHaveBeenCalledWith("broken.html");
-  });
-
-  it("keeps the service page cover until its own isolated frame reports body content", async () => {
-    __resetPreviewIsolationCache();
-    const origin = "http://od-preview-01234567890123456789012345678901.localhost:17456";
-    const documentUrl = "/api/projects/test-project/preview/lease/index.html";
-    const request = vi.fn(async (url: string) => {
-      if (url === "/api/preview/isolation") return Response.json({ supported: true, baseOrigin: "http://127.0.0.1:17456" });
-      if (url.endsWith("preview-url?file=index.html&runtime=thumbnail")) return Response.json({
-        application: { url: origin + "/_od_bootstrap?scope=lease", baseHref: origin + "/_od/lease/", documentUrl },
-      });
-      return Response.json({ status: { "index.html": false } });
-    });
-    vi.stubGlobal("fetch", request);
-    try {
-      await renderPanel([file({ name: "index.html" })]);
-      const card = await screen.findByTestId("design-file-row-index.html");
-      await waitFor(() => expect(card.querySelector("iframe")).toBeTruthy());
-      const frame = card.querySelector("iframe")!;
-      const activate = vi.spyOn(frame.contentWindow!, "postMessage");
-      fireEvent(window, new MessageEvent("message", {
-        source: frame.contentWindow, origin, data: { type: "od:srcdoc-transport-ready" },
-      }));
-      expect(activate).toHaveBeenCalledWith(expect.objectContaining({
-        type: "od:srcdoc-transport-activate", html: expect.stringContaining(origin + "/_od/lease/index.html"),
-      }), origin);
-      const ready = { type: "od:thumbnail-ready" };
-      fireEvent.load(frame);
-      fireEvent(window, new MessageEvent("message", { source: window, origin, data: ready }));
-      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: ready }));
-      expect(frame.dataset.ready).toBeUndefined();
-      expect(card.querySelector(".df-card-thumb span")).toBeTruthy();
-      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin, data: ready }));
-      expect(frame.dataset.ready).toBe("true");
-      expect(card.querySelector(".df-card-thumb span")).toBeNull();
-      expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
-    } finally {
-      __resetPreviewIsolationCache();
-    }
   });
 
   it("starts the selected HTML, retries failure in place and keeps offline pages in the file viewer", async () => {
@@ -1875,6 +1840,34 @@ describe("DesignFilesPanel Git runner pages", () => {
     expect(
       fetchMock.mock.calls.some(call => String(call[0]).includes("/git-context/raw/")),
     ).toBe(false);
+  });
+
+  it("shows an unavailable cover for a static-failing Git-context page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("/git-context/html-preview-status")) {
+        return new Response(JSON.stringify({ status: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        status: {
+          "docs/about.html": true,
+          "docs/home.html": false,
+        },
+      }), { status: 200 });
+    }));
+    const { container } = await renderPanel(mergedFiles([]));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
+    });
+    const failingCard = screen.getByTestId("design-file-row-docs/home.html");
+    const failingThumb = failingCard.querySelector(".df-card-thumb");
+    expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
+    expect(failingThumb?.querySelector(".df-html-unavailable-icon")).toBeTruthy();
+    expect(failingThumb?.querySelector("iframe")).toBeNull();
+    expect(
+      container.querySelector('[data-source="git"] .df-card-thumb iframe'),
+    ).toBeTruthy();
   });
 
   it("keeps a task page at the same path and drops its runner twin", async () => {
