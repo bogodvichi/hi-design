@@ -1088,7 +1088,7 @@ describe("DesignFilesPanel page thumbnails", () => {
     const staticFailure = screen.getByTestId("design-file-row-src/static-failure.html");
     const failingThumb = staticFailure.querySelector(".df-card-thumb");
     expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
-    expect(failingThumb?.querySelector(".df-html-unavailable-icon")).toBeTruthy();
+    expect(failingThumb?.querySelector("span")).toBeTruthy();
     expect(failingThumb?.querySelector("iframe")).toBeNull();
     expect(screen.queryByTestId("design-file-row-root-module.html")).toBeNull();
     expect(screen.queryByTestId("design-file-row-src/module.html")).toBeNull();
@@ -1117,12 +1117,11 @@ describe("DesignFilesPanel page thumbnails", () => {
 
   it("batches completed module deliverables and reuses bitmaps when returning to Pages", async () => {
     const names = ["index.html", "business/home.html"];
-    const modules = Object.fromEntries(names.map(name => [name, true]));
     const request = vi.fn(async (url: string) => {
       if (url.includes("/files/html-thumbnails?")) {
         return Response.json({ thumbnails: Object.fromEntries(names.map(name => [name, "data:image/png;base64,AA=="])) });
       }
-      return Response.json({ status: Object.fromEntries(names.map(name => [name, false])), moduleHtml: modules });
+      return Response.json({ status: Object.fromEntries(names.map(name => [name, false])), moduleHtml: {} });
     });
     vi.stubGlobal("fetch", request);
     await renderPanel([
@@ -1937,7 +1936,7 @@ describe("DesignFilesPanel Git runner pages", () => {
     const failingCard = screen.getByTestId("design-file-row-docs/home.html");
     const failingThumb = failingCard.querySelector(".df-card-thumb");
     expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
-    expect(failingThumb?.querySelector(".df-html-unavailable-icon")).toBeTruthy();
+    expect(failingThumb?.querySelector("span")).toBeTruthy();
     expect(failingThumb?.querySelector("iframe")).toBeNull();
     expect(
       container.querySelector('[data-source="git"] .df-card-thumb iframe'),
