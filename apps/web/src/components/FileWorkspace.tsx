@@ -117,6 +117,7 @@ import {
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
 import { PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { FileSyncBadge, type FileSyncBadgeState } from '../collab/FileSyncBadge';
 import { Toast } from './Toast';
@@ -806,8 +807,9 @@ export function FileWorkspace({
   const { workspaceContext } = useProjectCollabContext();
   const gitContextEnabled = Boolean(gitBranch);
   const gitConnection = useGitConnection(projectId, gitBranch, workspaceContext);
-  const gitWarning = gitConnection.message ? t(gitConnection.message) : null;
-  const fileSyncBadge = gitWarning ? collabFileSyncBadge : requestedSyncBadge;
+  const gitNotice = gitConnection.message ? t(gitConnection.message) : null;
+  const gitWarning = gitConnection.state === 'warning' || gitConnection.state === 'failed';
+  const fileSyncBadge = gitNotice && gitConnection.state !== 'connected' ? collabFileSyncBadge : requestedSyncBadge;
   const iframeKeepAlivePool = useIframeKeepAlivePool();
   const analytics = useAnalytics();
   // P1 page_view page_name=file_manager — once per project the user lands
@@ -3859,8 +3861,8 @@ export function FileWorkspace({
         {/* Pinned to the right for project/file actions; the tab launcher sits
             next to the file tabs so its spatial relationship stays clear. */}
         <div className="ws-tabs-actions">
-          {gitWarning && gitConnection.dismissed ? (
-            <Button variant="ghost" size="icon" className={panelControls.button} aria-label={gitWarning} title={gitWarning}
+          {gitNotice && gitConnection.dismissed ? (
+            <Button variant="ghost" size="icon" className={panelControls.button} aria-label={gitNotice} title={gitNotice}
               onClick={() => gitConnection.setDismissed(false)}>
               <Icon name="alert-triangle" size={16} className={workspaceStyles.gitWarningIcon} />
             </Button>
@@ -3950,19 +3952,29 @@ export function FileWorkspace({
           <span>{readonlyNotice}</span>
         </div>
       ) : null}
-      {gitWarning && !gitConnection.dismissed ? (
-        <div className={`${workspaceStyles.syncError} ${workspaceStyles.gitWarning}`} role="alert">
-          <Icon name="alert-triangle" size={16} className={workspaceStyles.gitWarningIcon} />
+      {gitNotice && !gitConnection.dismissed ? (
+        <div className={`${workspaceStyles.syncError} ${workspaceStyles.gitWarning}`}
+          data-state={gitConnection.state} role={gitWarning ? 'alert' : 'status'}>
+          {gitConnection.state === 'connected' ? (
+            <RemixIcon name="checkbox-circle-line" size={16} className={workspaceStyles.gitWarningIcon} />
+          ) : (
+            <Icon name={gitConnection.state === 'connecting' ? 'spinner' : 'alert-triangle'} size={16} className={workspaceStyles.gitWarningIcon} />
+          )}
           <span>
-            {gitWarning}{' '}
-            <Button variant="link-text" underline disabled={gitConnection.checking} onClick={gitConnection.reconnect}>
-              {t(gitConnection.message === 'workspace.gitAuthentication' ? 'workspace.gitReauthenticate' : 'workspace.gitReconnect')}
-            </Button>
+            {gitConnection.state === 'failed' ? <strong>{t('workspace.gitConnectionFailed')}</strong> : null}
+            {gitNotice}{' '}
+            {gitWarning ? (
+              <Button variant="link-text" underline disabled={gitConnection.checking} onClick={gitConnection.reconnect}>
+                {t(gitConnection.message === 'workspace.gitAuthentication' ? 'workspace.gitReauthenticate' : 'workspace.gitReconnect')}
+              </Button>
+            ) : null}
           </span>
-          <Button variant="ghost" size="icon" aria-label={t('common.close')}
-            onClick={() => gitConnection.setDismissed(true)}>
-            <Icon name="close" size={16} />
-          </Button>
+          {gitConnection.state !== 'connecting' ? (
+            <Button variant="ghost" size="icon" aria-label={t('common.close')}
+              onClick={() => gitConnection.setDismissed(true)}>
+              <Icon name="close" size={16} />
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div className="ws-body">

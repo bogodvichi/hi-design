@@ -26,9 +26,33 @@
   line-height: 20px;
 }
 
+.gitWarning[data-state='connecting'] {
+  --git-tone: var(--blue);
+}
+
+.gitWarning[data-state='connected'] {
+  --git-tone: var(--green);
+}
+
+.gitWarning[data-state='failed'] {
+  --git-tone: var(--red);
+}
+
+.gitWarning strong {
+  margin-inline-end: 8px;
+  color: color-mix(in srgb, var(--red) 76%, var(--text-strong));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gitWarning:not([data-state='warning']) {
+  background: color-mix(in srgb, var(--git-tone) 6%, var(--bg));
+  border-color: color-mix(in srgb, var(--git-tone) 17%, var(--bg));
+}
+
 .gitWarningIcon {
   flex: none;
-  color: var(--amber);
+  color: var(--git-tone, var(--amber));
 }
 
 .gitWarning > span {

@@ -543,11 +543,44 @@ describe('FileWorkspace Git connection', () => {
     await tick(1);
     await tick(300_000);
     expect(check).toHaveBeenCalledTimes(status === 'network' ? 3 : 1);
+    expect(screen.queryByText('连接失败')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await tick(349);
+    expect(screen.getByText('连接中…')).toBeInTheDocument();
+    await tick(1);
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText('连接失败')).toBeInTheDocument();
+    expect(alert.getByText(message)).toBeInTheDocument();
+    expect(alert.getByRole('button', { name: action })).toBeEnabled();
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it('keeps a retry action when a manual check cannot reach the service', async () => {
+    const check = vi.fn().mockResolvedValueOnce(Response.json({ status: 'unavailable' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? check() : Response.json({ state: 'unavailable', files: [] })));
+    render(
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
+          gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
+          onRefreshFiles={vi.fn()} isDeck={false} tabsState={{ tabs: [], active: null }}
+          onTabsStateChange={vi.fn()} />
+      </I18nProvider>,
+    );
+    const retry = await screen.findByRole('button', { name: '重新连接' });
+    vi.useFakeTimers();
+    fireEvent.click(retry);
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+    expect(screen.getByText('连接失败')).toBeInTheDocument();
+    expect(screen.getByText('暂时无法检查 Git 仓库连接，请稍后重试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新连接' })).toBeEnabled();
+  });
+
   it('keeps the same preview through a failed remote check, dismissal and reconnect', async () => {
-    const check = vi.fn().mockResolvedValueOnce('unavailable').mockResolvedValueOnce('connected');
+    let finish!: (status: string) => void;
+    const check = vi.fn().mockResolvedValueOnce('unavailable')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
       ? Response.json({ status: await check() })
       : Response.json({ state: 'unavailable', files: [] })));
@@ -570,8 +603,18 @@ describe('FileWorkspace Git connection', () => {
     expect(screen.queryByText(message)).toBeNull();
     expect(check).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: message }));
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
-    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByText('连接中…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新连接' })).toBeNull();
+    expect(screen.queryByText(message)).toBeNull();
+    await act(async () => { finish('connected'); });
+    const success = screen.getByText('Git 仓库连接成功。');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_499); });
+    expect(success).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(success).not.toBeInTheDocument();
     expect(check).toHaveBeenCalledTimes(2);
     expect(refresh).not.toHaveBeenCalled();
     expect(screen.getByTestId('artifact-preview-frame-url-load')).toBe(frame);
