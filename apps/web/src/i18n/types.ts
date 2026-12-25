@@ -5329,7 +5329,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
    *  `fileViewer.publishFileRequiresWorkspace` replaced it. */
   'fileViewer.publishFileRequiresTeam': string;
   'fileViewer.publishFileRequiresWorkspace': string;
-  'fileViewer.publishFileUnshareable': string;
   'fileViewer.publishFileFailed': string;
   'fileViewer.workspaceShareSuccess': string;
   'fileViewer.workspaceShareFailed': string;

@@ -4564,7 +4564,6 @@ export const zhCN: Dict = {
 
   "fileViewer.publishFileRequiresTeam": "发布公开链接需要项目。请切换到项目，或使用「部署」发布此文件。",
   "fileViewer.publishFileRequiresWorkspace": "生成分享链接需要登录工作区。请登录 HiDesign Cloud，或改用「部署」分享此文件。",
-  "fileViewer.publishFileUnshareable": "该页面未通过离线预览检测，不能生成分享链接。",
   "fileViewer.publishFileFailed": "生成分享链接失败，请稍后重试，或改用下方的部署方式。",
   "fileViewer.workspaceShareSuccess": "已分享给工作空间成员",
   "fileViewer.workspaceShareFailed": "分享到工作空间失败",

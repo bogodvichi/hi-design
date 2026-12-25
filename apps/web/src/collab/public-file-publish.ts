@@ -69,7 +69,6 @@ export function canPublishPublicFile(
 /** Dict keys this module may return; keeps the i18n contract explicit. */
 export type PublicFilePublishFailureKey =
   | 'fileViewer.publishFileRequiresWorkspace'
-  | 'fileViewer.publishFileUnshareable'
   | 'fileViewer.publishFileFailed';
 
 /**
@@ -88,9 +87,6 @@ export type PublicFilePublishFailureKey =
  * chasing a workspace they did not need.
  */
 export function publicFilePublishFailureKey(error: unknown): PublicFilePublishFailureKey {
-  if (error instanceof PublicFilePublishError && error.code === 'HTML_NOT_SHAREABLE') {
-    return 'fileViewer.publishFileUnshareable';
-  }
   const message = error instanceof Error ? error.message : String(error ?? '');
   return message.includes('WORKSPACE_IDENTITY_REQUIRED')
     ? 'fileViewer.publishFileRequiresWorkspace'

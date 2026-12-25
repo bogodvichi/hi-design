@@ -2091,7 +2091,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         req.params.id,
         '',
         project.metadata,
-        { omitUnshareableHtml: true },
+        { omitModuleHtml: true },
       );
       const chunks: Buffer[] = [];
       await new Promise<void>((resolve, reject) => {

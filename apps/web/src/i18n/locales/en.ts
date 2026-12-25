@@ -4493,7 +4493,6 @@ export const en: Dict = {
 
   'fileViewer.publishFileRequiresTeam': 'Publishing a public link needs a project. Switch to a project, or use Deploy to publish this file.',
   'fileViewer.publishFileRequiresWorkspace': 'A share link needs a signed-in workspace. Sign in to HiDesign Cloud, or use a deploy option to share this file.',
-  'fileViewer.publishFileUnshareable': 'This page cannot be shared as a link because it does not pass the offline preview check.',
   'fileViewer.publishFileFailed': 'Could not create the share link. Try again, or use a deploy option below.',
   'fileViewer.workspaceShareSuccess': 'Shared with workspace members',
   'fileViewer.workspaceShareFailed': 'Could not share with workspace',

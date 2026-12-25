@@ -403,7 +403,10 @@ function sanitizeOutput(value: string, config: ServerDeployConfig): string {
 
 function hasFailureMarker(output: string): boolean {
   const normalized = output.toLowerCase();
-  return FAILURE_MARKERS.some(marker => normalized.includes(marker.toLowerCase()));
+  if (/[1-9]\d*\s+download\(s\) failed\./i.test(normalized)) return true;
+  return FAILURE_MARKERS
+    .filter(marker => marker !== "download(s) failed.")
+    .some(marker => normalized.includes(marker.toLowerCase()));
 }
 
 function isRetryableResult(result: RemoteRunResult): boolean {

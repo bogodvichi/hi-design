@@ -517,6 +517,26 @@ describe('collab sync routes', () => {
       downloadBlob: async () => publishedHtml,
     } as unknown as HdwCloudClient;
     const catalog = createHdwHttpTeamProjectCatalog(client);
+    let pushedPublicFiles = 0;
+    vi.mocked(runVelaResourceCommand).mockImplementation(async (args) => {
+      if (args[0] === 'push') {
+        pushedPublicFiles += 1;
+        const pushedPath = pushedPublicFiles === 1 ? path.join('src', 'secret.html') : 'unresolvable.html';
+        expect(await readFile(path.join(args[3]!, pushedPath), 'utf8')).toBe(
+          pushedPublicFiles === 1 ? '<h1>source</h1>' : '<img src="/app.png">',
+        );
+      }
+      if (args[0] === 'snapshot') {
+        return JSON.stringify({
+          slug: 'source-secret-slug',
+          name: 'secret.html',
+          kind: 'file',
+          versionId: 'v1',
+          createdAt: new Date(1).toISOString(),
+        });
+      }
+      return JSON.stringify({ version: 1 });
+    });
     const api = await startSyncServer(fixedShareContextProvider(true), {
       projectStore: fakeProjectStore(),
       resolvePullDir: () => projectDir,
@@ -2123,7 +2143,7 @@ describe('collab sync routes', () => {
     }
   });
 
-  it('refuses public HTML links only for static-failing pages', async () => {
+  it('refuses public HTML links only for module pages', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
     tempDirs.push(dir);
     await writeFile(path.join(dir, 'broken.html'), '<script type="module" src="/app.js"></script>');
@@ -2166,11 +2186,10 @@ describe('collab sync routes', () => {
     expect(broken.status).toBe(400);
     expect(broken.body.error).toBe('HTML_NOT_SHAREABLE');
     expect(source.status).toBe(200);
-    expect(unresolvable.status).toBe(400);
-    expect(unresolvable.body.error).toBe('HTML_NOT_SHAREABLE');
+    expect(unresolvable.status).toBe(200);
     expect(sourceModule.status).toBe(400);
     expect(sourceModule.body.error).toBe('HTML_NOT_SHAREABLE');
-    expect(runVelaResourceCommand).toHaveBeenCalledTimes(2);
+    expect(pushedPublicFiles).toBe(2);
   });
 
   it('explains, rather than bare-codes, a public file publish with no workspace at all', async () => {
