@@ -246,6 +246,7 @@ type GitHubReleaseAsset = {
 type GitHubRelease = {
   assets: GitHubReleaseAsset[];
   draft: boolean;
+  prerelease: boolean;
 };
 
 function assetDigest(asset: GitHubReleaseAsset): string | null {
@@ -256,6 +257,7 @@ function assetDigest(asset: GitHubReleaseAsset): string | null {
 
 async function readExpectedReleaseAssets(
   config: ServerDeployConfig,
+  channel: "beta" | "stable",
   version: string,
   deploymentMode: ReleaseDeploymentMode,
 ): Promise<ExpectedAsset[]> {
@@ -274,6 +276,12 @@ async function readExpectedReleaseAssets(
 
   const release = await response.json() as GitHubRelease;
   if (release.draft) throw new Error(`GitHub release ${tag} is still a draft`);
+  const releaseChannel = release.prerelease ? "beta" : "stable";
+  if (releaseChannel !== channel) {
+    throw new Error(
+      `GitHub release ${tag} is a ${releaseChannel} release; expected ${channel}`,
+    );
+  }
 
   const expected = release.assets
     .filter(asset => asset.state === "uploaded" && !isSourceArchive(asset.name, version))
@@ -410,17 +418,23 @@ function encodePowerShellFile(body: string): string {
 }
 
 type RemotePowerShellRunnerOptions = {
+  channel?: "beta" | "stable";
   config: ServerDeployConfig;
   scriptFileName: string;
   files: RemotePowerShellFile[];
   releaseTag?: string;
 };
 
-function buildRemoteConfig(config: ServerDeployConfig, releaseTag?: string): string {
+function buildRemoteConfig(
+  config: ServerDeployConfig,
+  releaseTag?: string,
+  channel?: "beta" | "stable",
+): string {
   return Buffer.from(JSON.stringify({
     downloadBase: config.downloadBase,
     downloader: config.downloader,
     ...(releaseTag ? { releaseTag } : {}),
+    ...(channel ? { channel } : {}),
     repo: config.repo,
     token: config.token,
     urlBase: config.urlBase,
@@ -428,7 +442,7 @@ function buildRemoteConfig(config: ServerDeployConfig, releaseTag?: string): str
 }
 
 function buildRemotePowerShellRunnerScript(
-  { config, files, releaseTag, scriptFileName }: RemotePowerShellRunnerOptions,
+  { channel, config, files, releaseTag, scriptFileName }: RemotePowerShellRunnerOptions,
 ): string {
   const fileEntries = files.map(file =>
     `  ${quotePowerShellString(file.name)} = ${quotePowerShellString(file.bodyBase64)}`
@@ -450,7 +464,7 @@ function buildRemotePowerShellRunnerScript(
     "    [IO.File]::WriteAllBytes($filePath, [Convert]::FromBase64String($file.Value))",
     "  }",
     "  $configPath = Join-Path $tempDirectory 'config.json'",
-  `  $encodedConfig = ${quotePowerShellString(buildRemoteConfig(config, releaseTag))}`,
+  `  $encodedConfig = ${quotePowerShellString(buildRemoteConfig(config, releaseTag, channel))}`,
     "  [IO.File]::WriteAllText($configPath, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedConfig)))",
     "  [Environment]::SetEnvironmentVariable('SCRIPT_DIR', $tempDirectory, 'Process')",
     "  $powershellExecutable = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
@@ -478,12 +492,14 @@ function buildRemotePowerShellRunnerScript(
 
 async function buildDeploymentRemoteScript(
   config: ServerDeployConfig,
+  channel: "beta" | "stable",
   mode: ReleaseDeploymentMode,
   version: string,
 ): Promise<string> {
   const scriptName = getDeploymentScriptName(mode);
   const body = await readRemoteScriptBody(scriptName);
   return buildRemotePowerShellRunnerScript({
+    channel,
     config,
     files: [{ bodyBase64: encodePowerShellFile(body), name: "deploy.ps1" }],
     releaseTag: releaseTag(version),
@@ -658,7 +674,12 @@ async function runDeployment(options: RunOptions): Promise<void> {
     return;
   }
 
-  const expectedAssets = await readExpectedReleaseAssets(config, options.version, options.deploymentMode);
+  const expectedAssets = await readExpectedReleaseAssets(
+    config,
+    options.channel,
+    options.version,
+    options.deploymentMode,
+  );
   const selectiveCleanupScript = buildSelectiveSha256CleanupScript(
     config,
     options.channel,
@@ -673,6 +694,7 @@ async function runDeployment(options: RunOptions): Promise<void> {
   );
   const remoteDeploymentScript = await buildDeploymentRemoteScript(
     config,
+    options.channel,
     options.deploymentMode,
     options.version,
   );

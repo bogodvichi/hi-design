@@ -216,6 +216,7 @@ $configPath = Join-Path $env:SCRIPT_DIR 'config.json'
 if (-not (Test-Path -LiteralPath $configPath)) { throw "Config file not found: $configPath" }
 $config = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
 $Repo        = $config.repo
+$Channel     = $config.channel
 $downloadBase = $config.downloadBase
 $token        = $config.token
 $downloader  = $config.downloader
@@ -229,10 +230,12 @@ $aria2cConnections = 16
 if ($config.aria2cConnections) { $aria2cConnections = [int]$config.aria2cConnections }
 $apiBase = 'https://api.github.com'
 if ($config.apiBase) { $apiBase = "$($config.apiBase)".TrimEnd('/') }
+if (-not $config.releaseTag -and $env:SYNC_ONLY -ne '1') { throw 'releaseTag is required for deployment.' }
+if ($env:SYNC_ONLY -ne '1') {
+    if ($Channel -ne 'beta' -and $Channel -ne 'stable') { throw 'channel must be beta or stable.' }
+}
 if ($config.releaseTag) {
     $ApiUrl = "$apiBase/repos/$Repo/releases/tags/$([Uri]::EscapeDataString($config.releaseTag))"
-} else {
-    $ApiUrl = "$apiBase/repos/$Repo/releases?per_page=10"
 }
 
 # --- Sync-only mode: skip API call, just refresh latest dir from existing files ---
@@ -352,7 +355,7 @@ if ($dlMode -eq 'aria2c') {
 }
 Write-Host ''
 
-# --- Step 1: Fetch latest release ---
+# --- Step 1: Fetch the exact release ---
 Write-Host ''
 Write-Host '============================================' -ForegroundColor Cyan
 Write-Host '  GitHub Release Sync - Hi.Design'           -ForegroundColor Cyan
@@ -361,7 +364,7 @@ Write-Host ''
 Write-Host 'Tip: --sync-only to refresh latest dir without API call' -ForegroundColor DarkGray
 Write-Host ''
 Write-Host "Repository: $Repo" -ForegroundColor Gray
-Write-Host 'Fetching latest release from GitHub...'      -ForegroundColor Gray
+Write-Host 'Fetching exact release from GitHub...'        -ForegroundColor Gray
 Write-Host ''
 
 $headers = @{
@@ -373,9 +376,8 @@ if ($token) { $headers['Authorization'] = "Bearer $token" }
 try {
     $releaseList = Invoke-GitHubApi -Uri $ApiUrl -Headers $headers -MaxAttempts $MaxAttempts
     if (-not $releaseList) { throw 'No releases found for this repository.' }
-    # releases/latest skips prereleases; list endpoint includes them, newest first
-    $release = @($releaseList) | Where-Object { -not $_.draft } | Select-Object -First 1
-    if (-not $release) { throw 'No non-draft releases found.' }
+    $release = $releaseList
+    if ($release.draft) { throw "Release $($release.tag_name) is still a draft." }
 } catch {
     $detail = $_.Exception.Message
     if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
@@ -386,20 +388,17 @@ try {
 
 $tagName = $release.tag_name
 if (-not $tagName) { throw 'Could not determine release tag name.' }
+if ($release.prerelease) { $releaseChannel = 'beta' } else { $releaseChannel = 'stable' }
+if ($releaseChannel -ne $Channel) { throw "Release channel mismatch: $tagName is $releaseChannel, expected $Channel." }
 
 if (-not $release.assets) { throw 'Latest release has no assets.' }
 $assets = @($release.assets)
 
-Write-Host "Latest release: $tagName" -ForegroundColor Green
+Write-Host "Release:       $tagName" -ForegroundColor Green
 Write-Host "Total assets:   $($assets.Count)" -ForegroundColor Gray
 Write-Host ''
 
-# --- Detect channel from tag name (beta vs stable) ---
-if ($tagName -match '(?i)beta|rc|alpha|preview') {
-    $channel = 'beta'
-} else {
-    $channel = 'stable'
-}
+$channel = $Channel
 $versionsDir = Join-Path $downloadBase "$channel\versions"
 $latestDir   = Join-Path $downloadBase "$channel\latest"
 Write-Host "Channel:       $channel" -ForegroundColor Magenta
