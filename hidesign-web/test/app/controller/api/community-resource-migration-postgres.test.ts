@@ -102,10 +102,10 @@ test('isolated PostgreSQL migration, publication lifecycle and Skill name policy
       if (id === '../../utils/community-resource-migration') return migration;
       throw new Error(id);
     } });
-    async function catalog(username: string, department: string, mine?: string, kind = 'skill', include_unpublished?: string) {
+    async function catalog(username: string, department: string, mine?: string, kind = 'skill', include_unpublished?: string, range = 'department') {
       const controller = new controllerModule.exports();
       controller.getKnex = () => k;
-      controller.ctx = { state: { user: { username }, oaUserInfo: { department, departmentCode: department } }, query: { kind, range: 'department', mine, include_unpublished }, logger: { error() {} } };
+      controller.ctx = { state: { user: { username }, oaUserInfo: { department, departmentCode: department } }, query: { kind, range, mine, include_unpublished }, logger: { error() {} } };
       await controller.list();
       return controller.ctx.body;
     }
@@ -115,6 +115,9 @@ test('isolated PostgreSQL migration, publication lifecycle and Skill name policy
     const owned = (await catalog('bob', 'platform', 'true')).data.resources;
     assert.equal(owned[0].versionId, 'v1'); assert.equal(owned[0].canManage, true);
     assert.equal(owned[0].previousHomeWorkspaceId, 'team');
+    const historical = (await catalog('bob', 'other', 'true', 'skill', 'true', 'all')).data.resources[0];
+    assert.equal(historical.publicationDepartment.id, 'platform');
+    assert.equal(historical.publicationDepartment.name, '技术平台部');
 
     const ResourceController = require('../../../../app/controller/api/resource.js');
     async function setPublication(username: string, department: string, kind: string, resourceId: string, publicationStatus: string) {
@@ -142,6 +145,7 @@ test('isolated PostgreSQL migration, publication lifecycle and Skill name policy
       const withdrawn = (await catalog('bob', 'platform', 'true', kind, 'true')).data.resources;
       assert.equal(withdrawn[0].id, kind);
       assert.equal(withdrawn[0].publicationStatus, 'unpublished');
+      if (kind === 'skill') assert.equal(withdrawn[0].publicationDepartment.id, 'platform');
       assert.equal((await setPublication('bob', 'other', kind, kind, 'published')).status, 403);
       assert.equal((await setPublication('bob', 'platform', kind, kind, 'published')).body.publicationStatus, 'published');
       assert.equal((await setPublication('bob', 'platform', kind, kind, 'published')).body.publicationStatus, 'published');
@@ -177,6 +181,10 @@ test('isolated PostgreSQL migration, publication lifecycle and Skill name policy
     const check = (scope?: string) => skillRequest('check', 'alice', '', {}, { kind: 'skill', name: ' HUI-DESIGN-DEMO ', scope });
     const localImport = { publicationSourceType: 'local_import' };
     assert.equal((await publish('bob', bob, 'bob-published', 'department:platform', localImport)).body.version, 1);
+    const previous = (await catalog('bob', 'other', 'true', 'skill', 'true', 'all')).data.resources;
+    const imported = previous.find((row: { id: string }) => row.id === 'bob-published');
+    assert.equal(imported.publicationDepartment.id, 'platform');
+    assert.equal(imported.publicationDepartment.name, 'platform');
     assert.equal((await check()).body.exists, false);
     assert.equal((await check('community')).body.conflict, 'community');
     assert.equal((await publish('alice', alice, 'alice-direct-before', 'public', localImport)).body.error, 'SKILL_COMMUNITY_NAME_CONFLICT');

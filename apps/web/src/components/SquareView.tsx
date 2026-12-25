@@ -1308,6 +1308,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             mode="square"
             scope="community"
             communityRange={isDepartmentRange ? 'department' : 'all'}
+            department={department}
             controlsPortalTarget={skillCategoryControlsEl}
             externalSearchQuery={communitySearchQuery}
           />
