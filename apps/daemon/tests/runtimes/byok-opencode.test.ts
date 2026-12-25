@@ -68,6 +68,7 @@ describe('byok-opencode runtime config', () => {
     agentCapabilities.delete('byok-opencode');
     expect(byokOpenCodeAgentDef.helpArgs).toEqual(['run', '--help']);
     expect(byokOpenCodeAgentDef.capabilityFlags).toEqual({
+      '--auto': 'autoPermissions',
       '--dangerously-skip-permissions': 'skipPermissions',
     });
     expect(byokOpenCodeAgentDef.buildArgs('', [], [], {})).toEqual([
@@ -75,6 +76,18 @@ describe('byok-opencode runtime config', () => {
       '--format',
       'json',
     ]);
+
+    agentCapabilities.set('byok-opencode', { autoPermissions: true });
+    try {
+      expect(byokOpenCodeAgentDef.buildArgs('', [], [], {})).toEqual([
+        'run',
+        '--format',
+        'json',
+        '--auto',
+      ]);
+    } finally {
+      agentCapabilities.delete('byok-opencode');
+    }
 
     agentCapabilities.set('byok-opencode', { skipPermissions: true });
     try {
@@ -85,6 +98,22 @@ describe('byok-opencode runtime config', () => {
         '--dangerously-skip-permissions',
         '-m',
         'open-design-byok/gpt-5.5',
+      ]);
+    } finally {
+      agentCapabilities.delete('byok-opencode');
+    }
+  });
+
+  it('prefers the run capability probe over remembered OpenCode capabilities', () => {
+    agentCapabilities.set('byok-opencode', { autoPermissions: false, skipPermissions: true });
+    try {
+      expect(byokOpenCodeAgentDef.buildArgs('', [], [], {}, {
+        capabilities: { autoPermissions: true, skipPermissions: false },
+      })).toEqual([
+        'run',
+        '--format',
+        'json',
+        '--auto',
       ]);
     } finally {
       agentCapabilities.delete('byok-opencode');

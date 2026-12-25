@@ -22,6 +22,8 @@ type ServerDeployConfig = {
   downloadBase: string;
   downloader: string;
   repo: string;
+  serverKeyPassphrase: string;
+  serverKeyPath: string;
   serverIp: string;
   serverPwd: string;
   serverUser: string;
@@ -200,11 +202,35 @@ async function readServerDeployConfig(
     ? raw.downloader.trim()
     : "auto";
   const urlBase = typeof raw.urlBase === "string" ? raw.urlBase.trim().replace(/\/+$/, "") : "";
+  const rawServerKeyPath = typeof raw.serverKeyPath === "string" ? raw.serverKeyPath.trim() : "";
+  const serverKeyPath = rawServerKeyPath.length > 0
+    ? path.isAbsolute(rawServerKeyPath)
+      ? rawServerKeyPath
+      : path.resolve(path.dirname(resolvedPath), rawServerKeyPath)
+    : "";
+  const serverKeyPassphrase = typeof raw.serverKeyPassphrase === "string"
+    && raw.serverKeyPassphrase.length > 0
+    ? raw.serverKeyPassphrase
+    : "";
 
   if (serverIp.length === 0) throw new Error(`release config serverIp is required: ${resolvedPath}`);
   if (serverUser.length === 0) throw new Error(`release config serverUser is required: ${resolvedPath}`);
-  if (serverPwd.length === 0) throw new Error(`release config serverPwd is required: ${resolvedPath}`);
+  if (serverPwd.length === 0 && serverKeyPath.length === 0) {
+    throw new Error(`release config requires either serverKeyPath or serverPwd: ${resolvedPath}`);
+  }
   if (/[\r\n]/.test(serverPwd)) throw new Error(`release config serverPwd must be one line: ${resolvedPath}`);
+  if (/[\r\n]/.test(serverKeyPath)) {
+    throw new Error(`release config serverKeyPath must be one line: ${resolvedPath}`);
+  }
+  if (serverKeyPassphrase.length > 0 && serverKeyPath.length === 0) {
+    throw new Error(`release config serverKeyPassphrase requires serverKeyPath: ${resolvedPath}`);
+  }
+  if (/[\r\n]/.test(serverKeyPassphrase)) {
+    throw new Error(`release config serverKeyPassphrase must be one line: ${resolvedPath}`);
+  }
+  if (serverKeyPath.length > 0 && !existsSync(serverKeyPath)) {
+    throw new Error(`release config serverKeyPath does not exist: ${serverKeyPath}`);
+  }
   if (downloadBase.length === 0 || /[\r\n]/.test(downloadBase)) {
     throw new Error(`release config downloadBase is required and must be one line: ${resolvedPath}`);
   }
@@ -218,6 +244,8 @@ async function readServerDeployConfig(
     downloadBase,
     downloader,
     repo,
+    serverKeyPassphrase,
+    serverKeyPath,
     serverIp,
     serverPwd,
     serverUser,
@@ -396,7 +424,7 @@ async function buildUpdateRemoteScript(config: ServerDeployConfig): Promise<stri
 }
 
 function sanitizeOutput(value: string, config: ServerDeployConfig): string {
-  return [config.serverPwd, config.token]
+  return [config.serverPwd, config.serverKeyPassphrase, config.token]
     .filter(secret => secret.length > 0)
     .reduce((output, secret) => output.split(secret).join("[REDACTED]"), value);
 }
@@ -431,6 +459,11 @@ async function createAskpassExecutable(): Promise<AskpassExecutable> {
     "using System;",
     "static class AskPass {",
     "  static void Main() {",
+    "    var passphrase = Environment.GetEnvironmentVariable(\"HIDESIGN_SSH_KEY_PASSPHRASE\");",
+    "    if (!string.IsNullOrEmpty(passphrase)) {",
+    "      Console.Write(passphrase);",
+    "      return;",
+    "    }",
     "    var password = Environment.GetEnvironmentVariable(\"HIDESIGN_SERVER_PASSWORD\");",
     "    if (string.IsNullOrEmpty(password)) Environment.Exit(1);",
     "    Console.Write(password);",
@@ -461,7 +494,16 @@ function buildSshArguments(
   config: ServerDeployConfig,
   encodedCommand: string,
 ): Array<string> {
+  const authenticationArguments = config.serverKeyPath.length > 0
+    ? [
+      "-i", config.serverKeyPath,
+      "-o", "IdentitiesOnly=yes",
+      "-o", `PreferredAuthentications=${config.serverPwd.length > 0 ? "publickey,password" : "publickey"}`,
+    ]
+    : [];
+
   return [
+    ...authenticationArguments,
     "-o", "BatchMode=no",
     "-o", "StrictHostKeyChecking=accept-new",
     "-o", "ConnectTimeout=15",
@@ -485,6 +527,7 @@ async function spawnRemoteCommand(
       ...process.env,
       DISPLAY: ":0",
       HIDESIGN_SERVER_PASSWORD: config.serverPwd,
+      HIDESIGN_SSH_KEY_PASSPHRASE: config.serverKeyPassphrase,
       SSH_ASKPASS: askpass.path,
       SSH_ASKPASS_REQUIRE: "force",
     },
@@ -523,6 +566,13 @@ async function spawnLocalScp(
   askpass: AskpassExecutable,
 ): Promise<RemoteRunResult> {
   const scpArguments = [
+    ...(config.serverKeyPath.length > 0
+      ? [
+        "-i", config.serverKeyPath,
+        "-o", "IdentitiesOnly=yes",
+        "-o", `PreferredAuthentications=${config.serverPwd.length > 0 ? "publickey,password" : "publickey"}`,
+      ]
+      : []),
     "-o", "BatchMode=no",
     "-o", "StrictHostKeyChecking=accept-new",
     "-o", "ConnectTimeout=15",
@@ -537,6 +587,7 @@ async function spawnLocalScp(
       ...process.env,
       DISPLAY: ":0",
       HIDESIGN_SERVER_PASSWORD: config.serverPwd,
+      HIDESIGN_SSH_KEY_PASSPHRASE: config.serverKeyPassphrase,
       SSH_ASKPASS: askpass.path,
       SSH_ASKPASS_REQUIRE: "force",
     },
@@ -667,6 +718,7 @@ async function runDeployment(options: RunOptions): Promise<void> {
       optionalStage2UpdateScript: runsStage2Update ? OPTIONAL_STAGE_2_UPDATE_SCRIPT : null,
       releaseDirectory,
       runsStage2Update,
+      serverAuth: config.serverKeyPath.length > 0 ? "key" : "password",
       server: config.serverIp,
       successMarker: options.successMarker,
       timeoutMinutes: options.timeoutMinutes,

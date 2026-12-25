@@ -5,11 +5,13 @@ import { agentCapabilities } from './capabilities.js';
 import type { RuntimeAgentDef, RuntimeCapabilityMap } from './types.js';
 
 export const OPENCODE_SKIP_PERMISSIONS_FLAG = '--dangerously-skip-permissions';
+export const OPENCODE_AUTO_PERMISSIONS_FLAG = '--auto';
 export const OPENCODE_WORKSPACE_DIR_FLAG = '--dir';
 
 export const OPENCODE_PERMISSION_CAPABILITY = {
   helpArgs: ['run', '--help'],
   capabilityFlags: {
+    [OPENCODE_AUTO_PERMISSIONS_FLAG]: 'autoPermissions',
     [OPENCODE_SKIP_PERMISSIONS_FLAG]: 'skipPermissions',
   },
 } satisfies Pick<RuntimeAgentDef, 'helpArgs' | 'capabilityFlags'>;
@@ -19,6 +21,9 @@ export function appendOpenCodePermissionBypass(
   agentId: string,
   caps: RuntimeCapabilityMap | undefined = agentCapabilities.get(agentId),
 ): void {
+  if (caps?.autoPermissions) {
+    args.push(OPENCODE_AUTO_PERMISSIONS_FLAG);
+  }
   if (caps?.skipPermissions) {
     args.push(OPENCODE_SKIP_PERMISSIONS_FLAG);
   }

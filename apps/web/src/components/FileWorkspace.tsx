@@ -1754,6 +1754,7 @@ export function FileWorkspace({
   }, [slideNavRequest]);
 
   function openFile(name: string, options?: { forcePersist?: boolean }) {
+    if (rejectedModuleHtmlTabsRef.current.names.has(name)) return;
     if (name === activeTab) return;
     afterActiveManualEditSettles(() => {
       setUploadError(null);
