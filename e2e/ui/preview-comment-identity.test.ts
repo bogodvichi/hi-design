@@ -2188,6 +2188,146 @@ test('[P1] a live row dialog follows the verified record across ticks and reorde
   expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
 });
 
+function fixedGrid(ids: string[]) {
+  const header = '<thead><tr><th class="code">ID</th><th class="team"><div><div class="label">Team</div></div></th><th class="actions">Actions</th></tr></thead>';
+  return `<div class="el-table">
+    <table>${header}</table>
+    <div class="el-table__body-wrapper"><table><tbody>${ids.map(id =>
+      `<tr><td class="code">${id}</td><td class="team">Design</td><td class="actions">View</td></tr>`).join('')}</tbody></table></div>
+    <div class="el-table__fixed-right"><div style="height:0;overflow:hidden"><table>${header}</table></div>
+    <table><tbody>${ids.map(id => `<tr><td class="actions"><button data-open="${id}">View</button></td></tr>`).join('')}</tbody></table>
+    </div></div>`;
+}
+
+function fixedTable(ids: string[], other: string[] = []) {
+  return `<section id="list">${fixedGrid(ids)}${other.length ? fixedGrid(other) : ''}</section>
+    <div role="dialog" aria-label="Details" hidden><strong></strong> · <div class="el-table">
+    <table><thead><tr><th>Record</th></tr></thead></table><span class="probe">Empty</span></div></div>`;
+}
+
+const fixedScript = `<script>
+  for (const grid of document.querySelectorAll('#list .el-table')) {
+    grid.__vue__ = { $el:grid, store:{ states:{ columns:[
+      {id:'code', property:'id'}, {id:'team', property:'team'}, {id:'actions', fixed:'right'}
+    ] } } };
+  }
+  const panel = document.querySelector('[role=dialog]');
+  for (const button of document.querySelectorAll('#list button')) button.onclick = () => {
+    panel.querySelector('strong').textContent = button.dataset.open;
+    panel.hidden = false;
+  };
+</script>`;
+
+test('[P1] HUI fixed opener keeps its own table when the dialog mounts another table', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(fixedTable(['R101', 'R102']), fixedScript);
+  await ui.frame.locator('button').first().click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.steps[0]?.table?.row.cells[0]).toBe('R101');
+  await ui.render(fixedTable(['R102', 'R101']), fixedScript);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('strong')).toHaveText('R101');
+  await ui.render(fixedTable(['R101', 'R101']), fixedScript);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('[role=dialog]')).toBeHidden();
+});
+
+test('[P1] HUI fixed legacy click requires a unique record shared with the dialog', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(fixedTable(['R101', 'R102']), fixedScript);
+  await ui.frame.locator('button').first().click();
+  const saved = await ui.capture();
+  const { artifactAnchor, reference } = saved.position;
+  if (!reference?.fingerprint || !artifactAnchor?.owner || !artifactAnchor.display?.steps[0]?.table) {
+    throw new Error('Missing row opener or owner in the captured dialog');
+  }
+  delete artifactAnchor.display.steps[0].table.scope;
+  reference.unresolved = { sourceRevision: artifactAnchor.sourceRevision, owner: artifactAnchor.owner,
+    reason: 'entryAmbiguous', candidate: artifactAnchor.display };
+  delete saved.position.anchorId;
+  delete saved.position.artifactAnchor;
+  saved.selector = reference.fingerprint.selector;
+  await ui.render(fixedTable(['R101', 'R102']), fixedScript);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('strong')).toHaveText('R101');
+  for (const ids of [['R102', 'R103'], ['R101', 'R101']]) {
+    await ui.render(fixedTable(ids), fixedScript);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    await expect(ui.frame.locator('[role=dialog]')).toBeHidden();
+  }
+});
+
+test('[P1] HUI mirrored headers bind to the main column independently of data rows', async ({ page }) => {
+  const ui = await preview(page);
+  const label = '#list .el-table > table .label';
+  const pager = (page: number) => `<div class="el-pagination"><button aria-current="page">${page}</button></div>`;
+  await ui.render(fixedTable(['R101', 'R102']) + pager(1), fixedScript);
+  const saved = await ui.capture(label);
+  const { artifactAnchor, reference } = saved.position;
+  expect(artifactAnchor?.row?.columnKey).toBe('team');
+  expect(artifactAnchor?.row?.page).toBeUndefined();
+  const legacy = structuredClone(saved);
+  if (!reference?.fingerprint || !artifactAnchor?.owner) throw new Error('Missing header owner or fingerprint');
+  legacy.position.reference!.unresolved = { sourceRevision: artifactAnchor.sourceRevision,
+    owner: artifactAnchor.owner, reason: 'targetInsufficient' };
+  delete legacy.position.anchorId;
+  delete legacy.position.artifactAnchor;
+  legacy.selector = reference.fingerprint.selector;
+  for (const comment of [saved, legacy]) {
+    await ui.render(fixedTable([]) + pager(2), fixedScript);
+    const result = await ui.focus(comment, false, true);
+    expect(result.locationKind, comment === legacy ? 'legacy' : 'new').toBe('exact');
+    expect(await ui.frame.locator(label).evaluate((el, pt) => document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+    await ui.render(fixedTable(['R103']).replaceAll('>Team<', '>Office<'), fixedScript);
+    expect((await ui.focus(comment)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] HUI fixed openers remain scoped when another table contains the same actions', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string) => ui.render(fixedTable(['R101', 'R102'], [id]), fixedScript);
+  await render('R103');
+  await ui.frame.locator('button').first().click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.steps[0]?.table?.row.cells[0]).toBe('R101');
+  await render('R104');
+  await ui.verify(saved, true);
+  await render('R101');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('[role=dialog]')).toBeHidden();
+});
+
+test('[P1] HUI mirrored shortened header uses the displayed fixed cell', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = fixedTable(['R101']).replace(/<div style="height:0;overflow:hidden">.*?<\/div>\s*<table><tbody>/,
+    '<table><thead><tr><th class="actions">Actions</th></tr></thead></table><table><tbody>');
+  const fixed = '.el-table__fixed-right th';
+  await ui.render(markup, fixedScript);
+  const saved = await ui.capture(fixed);
+  expect(saved.position.artifactAnchor?.row?.headerRow).toBe(true);
+  await ui.render(markup, fixedScript);
+  const result = await ui.focus(saved, false, true);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator(fixed).evaluate((el, pt) => document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+});
+
+test('[P1] HUI fixed actions leave the marked data column visible after narrowing', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (width: number) => ui.render(`<style>
+    .el-table { position:relative; width:${width}px }
+    .el-table__body-wrapper { overflow:auto }
+    .el-table__body-wrapper table { width:620px; table-layout:fixed }
+    .el-table__fixed-right { position:absolute; top:0; bottom:0; right:0; width:140px; background:white }
+  </style>` + fixedTable(['R101']), fixedScript);
+  const field = '.el-table__body-wrapper td.team';
+  await render(800);
+  const saved = await ui.capture(field);
+  await render(380);
+  const result = await ui.focus(saved, false, true);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator(field).evaluate((el, pt) => document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+});
+
 test('[P1] a hidden table on an unidentified view takes the witnessed route on the first attempt', async ({ page }) => {
   const ui = await preview(page);
   const render = (item = 'Record A') => ui.render(`

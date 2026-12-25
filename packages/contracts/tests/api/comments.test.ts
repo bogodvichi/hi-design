@@ -56,6 +56,27 @@ it('round trips observed transitions for both pins and controls and rejects part
   expect(read({ ...replay, kind: 'point', hit: node.identity })).toBeUndefined();
 });
 
+it('keeps table header identity separate from paged records and preserves the opener region', () => {
+  const row = { cells: ['ID', 'Team'], column: 1, columnKey: 'team', headerRow: true };
+  const save = (evidence: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, row: evidence },
+  }).artifactAnchor;
+  expect(save(row)?.row).toEqual(row);
+  expect(save({ ...row, page: 2 })).toBeUndefined();
+  expect(save({ ...row, key: { property: 'id', value: 'R101' } })).toBeUndefined();
+
+  const scope = { tag: 'section', selector: '#list', key: { attribute: 'id', value: 'list' } };
+  const table = { sourceRevision, row: { cells: ['R101', 'View'], column: 1 }, scope };
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'View' },
+    container: { tag: 'dialog', selector: 'dialog', text: 'Details' }, table };
+  const read = (scope: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, display: { view: { hash: '', tabs: [] },
+      steps: [{ ...step, table: { ...table, scope } }] } },
+  }).artifactAnchor;
+  expect(read(scope)?.display?.steps[0]?.table).toEqual(table);
+  expect(read({ tag: 'section', selector: '#list', text: 'List' })).toBeUndefined();
+});
+
 it('preserves panel and field evidence for live verification of per-mount IDs', () => {
   const field = { selector: '#panel input', tag: 'input', key: { attribute: 'id', value: 'h-id-345-1' },
     placeholder: 'Find a book', label: 'Search', attributes: { 'aria-label': 'Search', type: 'text' } };

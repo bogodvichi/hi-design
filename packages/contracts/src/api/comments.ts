@@ -468,6 +468,8 @@ type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: str
 export interface PreviewCommentTableRow {
   cells: string[];
   header?: string;
+  /** The cells describe a column header tier, independent of rows and pagination. */
+  headerRow?: true;
   column: number;
   /** The target belongs to the keyed row's expansion, not the toggle cell. */
   expanded?: true;
@@ -493,7 +495,7 @@ export interface PreviewCommentDisplayStep {
   contentOwner?: PreviewCommentOwner;
   contentChoices?: PreviewCommentChoice[];
   owner?: PreviewCommentFingerprint;
-  table?: { sourceRevision: string; row: PreviewCommentTableRow };
+  table?: { sourceRevision: string; row: PreviewCommentTableRow; scope?: CommentScope };
   ownerRegion?: 'main' | 'left' | 'right';
   container?: PreviewCommentFingerprint;
   view?: PreviewCommentDisplayView;
@@ -686,6 +688,7 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
     || !Array.isArray(row.cells) || row.cells.length > 64
     || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
     || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length
+    || (row.headerRow !== undefined && (row.headerRow !== true || row.key || row.page !== undefined || row.nativeTable))
     || (row.expanded !== undefined && (row.expanded !== true || !row.key))
     || (row.header !== undefined && (!row.key || typeof row.header !== 'string' || !row.header.trim() || row.header.length > 160))
     || (row.tableKey !== undefined && !validMarkerKey(row.tableKey))
@@ -698,6 +701,7 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
   return {
     cells: [...row.cells], column: row.column,
     ...(nativeTable ? { nativeTable } : {}),
+    ...(row.headerRow ? { headerRow: true } : {}),
     ...(row.header ? { header: row.header } : {}),
     ...(row.expanded ? { expanded: true } : {}),
     ...(row.tableKey ? { tableKey: row.tableKey } : {}),
@@ -729,6 +733,8 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
     if (step.fromView !== undefined && (!fromView || !nextView || step.kind === 'view' || step.action !== 'click'
       || normalized.some(previous => previous.kind !== 'view'))) return undefined;
     const row = normalizeCommentRow(step.table?.row);
+    const scope = normalizeScope(step.table?.scope);
+    if (step.table?.scope !== undefined && !scope?.key) return;
     if (step.table !== undefined && (!row || typeof step.table?.sourceRevision !== 'string'
       || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(step.table.sourceRevision))) return undefined;
     if (!trigger || (step.owner !== undefined && !owner)
@@ -748,7 +754,7 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
       ...(contentKeys ? { contentKeys: [...contentKeys] } : {}),
       ...(contentOwner ? { contentOwner } : {}),
       ...(contentChoices ? { contentChoices } : {}),
-      ...(row && step.table ? { table: { sourceRevision: step.table.sourceRevision, row } } : {}),
+      ...(row && step.table ? { table: { sourceRevision: step.table.sourceRevision, row, ...(scope ? { scope } : {}) } } : {}),
       ...(owner ? { owner } : {}),
       ...(step.ownerRegion ? { ownerRegion: step.ownerRegion } : {}),
       ...(container ? { container } : {}), ...(nextView ? { view: nextView } : {}) });
