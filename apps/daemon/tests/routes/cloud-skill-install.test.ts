@@ -72,6 +72,21 @@ async function install() {
   return fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install`, { method: 'POST', headers });
 }
 
+it('keeps the original department on withdrawn Skill cards without restoring visibility', async () => {
+  remote.request.mockResolvedValueOnce({ payload: { code: 0, data: { resources: [
+    { id: 'withdrawn', scope: null, publicationStatus: 'unpublished', metadata: { communityUnpublishedScope: 'department:platform' } },
+    { id: 'historical', scope: 'department:former', publicationDepartment: { id: 'former', name: '原部门' } },
+  ] } } });
+  const response = await fetch(`${runtime.url}/api/workspace/skills/cloud?scope=community&owner_member_id=owner&include_unpublished=true`, {
+    headers: { ...headers, 'x-od-workspace-id': 'test-personal' },
+  });
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toMatchObject({ skills: [
+    { resourceId: 'withdrawn', scope: null, publicationStatus: 'unpublished', publicationDepartment: { id: 'platform' } },
+    { resourceId: 'historical', publicationDepartment: { id: 'former', name: '原部门' } },
+  ] });
+});
+
 it('lists HiDesign Skills before MaaS Skills in the default community order', async () => {
   const requestHeaders = { ...headers, 'x-od-workspace-id': 'test-personal' };
   remote.listMaasSkills.mockResolvedValueOnce({ workspaceId: 'maas-workspace', skills: [

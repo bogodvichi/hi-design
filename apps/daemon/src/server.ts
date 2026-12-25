@@ -309,7 +309,7 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
-import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
+import { listCloudResourceRecords, skillPublicationDepartment } from './collab/cloud-resource-catalog.js';
 import { canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
   prepareSkillFromZip,
@@ -7564,6 +7564,7 @@ export async function startServer({
         canManage: r.canManage,
         communityPublicationResourceId: r.communityPublicationResourceId,
         publicationStatus: r.publicationStatus,
+        publicationDepartment: skillPublicationDepartment(r),
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,

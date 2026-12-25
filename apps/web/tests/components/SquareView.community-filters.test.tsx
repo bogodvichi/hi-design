@@ -12,6 +12,31 @@ const organization = {
 };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it.each(['community', 'my-publishes'] as const)('distinguishes same-name Skill sources in %s without filtering by department', async (mode) => {
+  vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/workspace/directory') return Response.json({ items: [
+      { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
+    ] });
+    if (url.pathname !== '/api/workspace/skills/cloud') return Response.json({ skills: [] });
+    if (url.searchParams.get('source') === 'maas-skillhub') return Response.json({ skills: [
+      { resourceId: 'hub', title: 'Hub Skill', provider: 'maas-skillhub' },
+    ] });
+    const skill = { title: 'Icon Skill', provider: 'hdw', ownerMemberId: 'member', sourceLabel: 'HiDesign Community' };
+    return Response.json({ skills: [
+      { ...skill, resourceId: 'migrated', scope: 'department:gxrj.xt', publicationSourceType: 'legacy' },
+      { ...skill, resourceId: 'public', scope: 'public', publicationSourceType: 'local_import' },
+    ] });
+  }));
+  render(<I18nProvider initial="zh-CN"><SquareView tab="skill" mode={mode} /></I18nProvider>);
+  const cards = await screen.findAllByText('Icon Skill');
+  expect(cards).toHaveLength(2);
+  expect(cards[0]!.closest('article')).toHaveTextContent('来源：社区 / 技术平台部');
+  expect(within(cards[1]!.closest('article')!).getByText('来源：社区')).toBeTruthy();
+  if (mode === 'community') expect(await screen.findByText('来源：MaaS Skillhub')).toBeTruthy();
+});
+
 it('resolves the actual second-level department and does not invent one without login metadata', () => {
   expect(publicationDepartmentFromUserInfo(organization)).toEqual({ id: 'gxrj.xt', name: '技术平台部' });
   expect(publicationDepartmentFromUserInfo({ departmentDetail: '软件产品研发中心/技术平台部/设计体系管理组' }))

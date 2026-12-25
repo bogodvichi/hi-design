@@ -46,9 +46,7 @@ import { currentWorkspaceContextRequestToken } from '../collab/useWorkspaceConte
 import { isSkillLogoKey, SkillLogo } from './SkillLogo';
 import { readCommunitySkillCatalog, invalidateCommunitySkillCatalog, type CloudSkill } from '../runtime/community-skill-catalog';
 import { communityTextMatchesQuery } from '../utils/community-search';
-import { buildPath, navigate } from '../router';
-
-const personalSkillRoute = { kind: 'home', view: 'personal-all', tab: 'skill' } as const;
+import type { PublicationDepartment } from '../utils/community-publication-scope';
 
 // Build workspace headers from the string props the parent passes.
 function workspaceHeaders(
@@ -126,6 +124,7 @@ export function CloudSkillList({
  controlsPortalTarget,
  externalSearchQuery,
  communityRange = 'all',
+ department,
  picker = false,
  onBusyChange,
 }: {
@@ -141,6 +140,7 @@ export function CloudSkillList({
  controlsPortalTarget?: HTMLElement | null;
  externalSearchQuery?: string;
  communityRange?: 'all' | 'department';
+ department?: PublicationDepartment | null;
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
@@ -664,6 +664,16 @@ useEffect(() => {
     }
   }
 
+  function sourceLabel(skill: CloudSkill) {
+    if (skill.provider === 'maas-skillhub') return 'MaaS Skillhub';
+    const community = t('community.title');
+    const published = skill.publicationDepartment;
+    const id = published?.id ?? (skill.scope?.startsWith('department:') ? skill.scope.slice('department:'.length) : null);
+    if (!id) return community;
+    const name = published?.name || (department?.id === id ? department.name : id.split('/').at(1));
+    return `${community} / ${name || t('communitySkills.department')}`;
+  }
+
   const searchedSkills = useCommunityCatalog ? skills.filter((skill) => communityTextMatchesQuery([
     skill.title, skill.localId, skill.description, skill.publisherName, skill.sourceLabel,
   ], effectiveSearchQuery)) : skills;
@@ -931,27 +941,9 @@ useEffect(() => {
           const isReference = skill.publicationSourceType === 'reference' || !!skill.communitySourceResourceId;
           const isDirectPublication = skill.publicationSourceType === 'local_import'
             || (isCommunityPublicationScope(skill.scope) && !isReference);
-          let source: ReactNode = null;
-          if (mode === 'square') {
-            source = skill.sourceLabel || t('personalScope.cloudSkillSource');
-            if (skill.provider === 'maas-skillhub') {
-              source = t('communitySkills.source', { source: 'MaaS Skillhub' });
-            } else if (!isResourceOwner) {
-              source = t('communitySkills.source', { source: t('communitySkills.hiDesignCommunity') });
-            } else if (isReference) {
-              source = (
-                <a className={styles.cardSourceLink} href={buildPath(personalSkillRoute)} onClick={(event) => {
-                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  event.preventDefault();
-                  navigate(personalSkillRoute);
-                }}>
-                  {t('communitySkills.source', { source: t('personalFunc.all') })}
-                </a>
-              );
-            } else if (skill.publicationSourceType === 'local_import') {
-              source = t('communitySkills.source', { source: t('communitySkills.localUpload') });
-            }
-          }
+          const source = mode === 'square'
+            ? t('communitySkills.source', { source: sourceLabel(skill) })
+            : null;
           const openReplacement = () => setReplacement({ skill, identity: identityKey });
           return <ResourceCard key={cloudId} kind="skill" title={skill.title}
             publicationStatus={publicationStatus}

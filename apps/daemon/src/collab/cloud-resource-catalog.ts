@@ -3,6 +3,14 @@ import type { HdwCloudClient, HdwResourceRecord } from '../integrations/hdw-clou
 import { isCommunityPublicationScope } from '@open-design/contracts';
 import { isCommunityPublicationCopy } from './community-resource-copy.js';
 
+export function skillPublicationDepartment(resource: HdwResourceRecord & CloudResourceWorkspaceContext) {
+  // Older catalogs only include the scope, stored in metadata after withdrawal.
+  const scope = resource.publicationStatus === 'unpublished' ? resource.metadata?.communityUnpublishedScope : resource.scope;
+  if (!isCommunityPublicationScope(scope) || scope === 'public') return undefined;
+  const id = scope.slice('department:'.length);
+  return resource.publicationDepartment?.id === id ? resource.publicationDepartment : { id };
+}
+
 export async function listCloudResourceRecords(input: {
   kind: CommunityResourceKind;
   client: Pick<HdwCloudClient, 'listResources'> & Partial<Pick<HdwCloudClient, 'request'>>;

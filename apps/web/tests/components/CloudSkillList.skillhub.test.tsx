@@ -17,27 +17,35 @@ function jsonResponse(body: unknown): Response {
 }
 
 describe('CloudSkillList Skillhub integration', () => {
-  it.each(['取消发布', '删除'])('uses the source team identity for %s on My publishes', async (action) => {
+  it.each(['取消发布', '发布'])('keeps the source department and workspace identity for %s on My publishes', async (action) => {
+    const published = action === '取消发布';
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('/api/workspace/skills/cloud?')) return jsonResponse({ skills: [{
         resourceId: 'skill-team-analysis', localId: 'ued-requirement-analysis', title: 'ued-requirement-analysis', ownerMemberId: 'team-member',
         homeWorkspaceId: 'team-a', homeWorkspaceMemberId: 'team-member', homeWorkspaceType: 'team', canManage: true,
+        publicationStatus: published ? 'published' : 'unpublished', scope: published ? 'department:platform' : null,
+        publicationDepartment: { id: 'platform', name: '技术平台部' },
       }] });
       if (url === '/api/skills') return jsonResponse({ skills: [] });
       return jsonResponse({ ok: true });
     });
     globalThis.fetch = fetchMock as typeof fetch;
     render(<I18nProvider initial="zh-CN"><ToastProvider><CloudSkillList workspaceId="personal" workspaceMemberId="personal-member" workspaceType="team"
-      ownerMemberId="personal-member" mode="square" scope="public" /></ToastProvider></I18nProvider>);
+      ownerMemberId="personal-member" mode="square" scope="community" /></ToastProvider></I18nProvider>);
     const title = await screen.findByText('ued-requirement-analysis');
-    fireEvent.click(title.closest('article')!.querySelector('button')!);
+    const card = within(title.closest('article')!);
+    expect(card.getByText('来源：社区 / 技术平台部')).toBeTruthy();
+    fireEvent.click(card.getByRole('button', { name: '更多' }));
+    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: action }));
-    const dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: action }));
-    const path = '/api/workspace/skills/cloud/skill-team-analysis' + (action === '取消发布' ? '/unpublish' : '');
+    if (published) {
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: '下架' }));
+    }
+    const path = '/api/workspace/skills/cloud/skill-team-analysis/' + (published ? 'unpublish' : 'republish');
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(path, expect.objectContaining({
-      method: action === '取消发布' ? 'POST' : 'DELETE',
+      method: 'POST',
       headers: expect.objectContaining({ 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'team-member' }),
     })));
   });
@@ -322,7 +330,7 @@ describe('CloudSkillList Skillhub integration', () => {
     expect(await screen.findByText('Design Review')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '已安装的 Skill 与当前内容冲突，请联系团队管理员。',
+      '已安装的 Skill 与当前内容冲突，请联系项目管理员。',
     );
   });
 });

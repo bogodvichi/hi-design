@@ -198,7 +198,7 @@ describe('community Skill catalog reuse', () => {
     await settle();
     expect(screen.queryByText('Skillhub review')).toBeNull();
     expect(screen.queryByText('Community review')).toBeNull();
-    expect(screen.getByText('没有 Skill 的访问权限，请联系所有者或团队管理员。')).toBeTruthy();
+    expect(screen.getByText('没有 Skill 的访问权限，请联系所有者或项目管理员。')).toBeTruthy();
   });
 
   it('shares one catalog invalidation across mounted pickers and refreshes installation state independently', async () => {
