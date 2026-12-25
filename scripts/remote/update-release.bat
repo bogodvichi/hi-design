@@ -18,6 +18,16 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+function Format-ChinaDate {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $Value }
+    try {
+        return [DateTimeOffset]::Parse($Value).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd HH:mm')
+    } catch {
+        return $Value
+    }
+}
+
 try {
 
 # --- Configuration (from config.json next to this script) ---
@@ -105,7 +115,7 @@ foreach ($channel in $channels) {
         if (Test-Path -LiteralPath $metadataPath) {
             try {
                 $metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
-                if ($metadata.releaseDate) { $releaseDate = $metadata.releaseDate }
+                if ($metadata.releaseDate) { $releaseDate = Format-ChinaDate ([string]$metadata.releaseDate) }
             } catch {
                 Write-Host "  WARNING: Could not read metadata.json for $verName : $($_.Exception.Message)" -ForegroundColor Yellow
             }

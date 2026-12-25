@@ -44,7 +44,12 @@ export interface RegisterPluginMarketplaceRoutesDeps {
   marketplaceRegistryIdFromUrl: (url: string) => string | null;
   dataDir: string;
   /** Defaults to the HDW client; injectable so tests can serve archives offline. */
-  downloadCommunityArchive?: (name: string, version: string, dataDir: string) => Promise<Buffer | null>;
+  downloadCommunityArchive?: (
+    name: string,
+    version: string,
+    dataDir: string,
+    manifestUrl?: string,
+  ) => Promise<Buffer | null>;
   triggerCoverForProjectEntry?: (
     projectId: string,
     projectMeta: { name?: string; metadata?: Record<string, unknown> | null } | null,
@@ -283,9 +288,9 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
  const dataDir = deps.dataDir;
  const projectsDir = path.join(dataDir, 'projects');
   const previewLocks = new Map<string, Promise<void>>();
-  const downloadCommunityArchive = deps.downloadCommunityArchive ?? (async (name: string, version: string, dir: string) => {
+  const downloadCommunityArchive = deps.downloadCommunityArchive ?? (async (name: string, version: string, dir: string, manifestUrl?: string) => {
     const { downloadHdwCommunityArchive } = await import('../../http/hdw.js');
-    return downloadHdwCommunityArchive(name, version, dir);
+    return downloadHdwCommunityArchive(name, version, dir, manifestUrl);
   });
 
   /** Serializes "ensure extracted, then read" per cache directory. */
@@ -654,7 +659,7 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
 
       const preview = await withCommunityPreviewLock(cacheDir, () => loadCommunityPreview(
         cacheDir,
-        () => downloadCommunityArchive(pluginName, pluginVersion, dataDir),
+        () => downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url),
       ));
       if (preview.status === 'unavailable') {
         return res.status(502).json({ error: 'Failed to download archive from HDW' });
@@ -699,7 +704,7 @@ app.post('/api/marketplaces/:id/plugins/:name/remix', async (req, res) => {
     if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
 
     // Only the HDW community marketplace supports remix (archive download).
-    const { HDW_MARKETPLACE_ID, downloadHdwCommunityArchive } = await import('../../http/hdw.js');
+    const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
     if (req.params.id !== HDW_MARKETPLACE_ID) {
       return res.status(400).json({ error: 'remix is only supported for the HDW community marketplace' });
     }
@@ -719,7 +724,7 @@ app.post('/api/marketplaces/:id/plugins/:name/remix', async (req, res) => {
     let contentSource: string | null = null;
     if (!installedPlugin) {
       // Download the archive from HDW.
-      const archiveBuffer = await downloadHdwCommunityArchive(pluginName, pluginVersion, dataDir);
+      const archiveBuffer = await downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url);
       if (!archiveBuffer) {
         return res.status(502).json({ error: 'Failed to download archive from HDW' });
       }

@@ -7,8 +7,9 @@ import {
   HtmlPreviewStatusCache,
 } from '../../src/artifacts/html-preview-status.js';
 import {
-  isHiddenSourceHtmlPath,
   isOfflinePreviewableHtml,
+  hasModuleScriptHtml,
+  checkOfflinePreviewableHtml,
 } from '../../src/artifacts/offline-preview.js';
 
 const temporaryRoots: string[] = [];
@@ -44,6 +45,15 @@ describe('isOfflinePreviewableHtml', () => {
   it('rejects ES module scripts', () => {
     expect(isOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toBe(false);
     expect(isOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="MODULE">import "./app.js"</script>')).toBe(true);
+    expect(checkOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
+    expect(checkOfflinePreviewableHtml('<img src="/app.png">')).toEqual({
+      ok: false,
+      moduleHtml: false,
+    });
   });
 
   it('rejects root-absolute, backslash, drive and file references', () => {
@@ -75,20 +85,12 @@ describe('isOfflinePreviewableHtml', () => {
 });
 
 describe('html preview path classification', () => {
-  it('treats src/source pages as hidden unless they live in an output directory', () => {
-    expect(isHiddenSourceHtmlPath('src/pages/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('source/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('dist/src/index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('preview-dist/index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('src/app.ts')).toBe(false);
-  });
-
-  it('classifies output pages as always shareable and source pages as hidden', () => {
+  it('classifies output pages separately from checked pages regardless of source paths', () => {
     expect(classifyHtmlPreviewPath('preview-dist/index.html')).toBe('output');
     expect(classifyHtmlPreviewPath('dist/index.html')).toBe('output');
     expect(classifyHtmlPreviewPath('out/index.html')).toBe('output');
-    expect(classifyHtmlPreviewPath('src/index.html')).toBe('source');
+    expect(classifyHtmlPreviewPath('src/index.html')).toBe('check');
+    expect(classifyHtmlPreviewPath('source/index.html')).toBe('check');
     expect(classifyHtmlPreviewPath('index.html')).toBe('check');
     expect(classifyHtmlPreviewPath('style.css')).toBeNull();
   });
@@ -104,10 +106,19 @@ describe('HtmlPreviewStatusCache', () => {
       return Buffer.from('<script type="module" src="app.js"></script>');
     };
 
-    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toBe(false);
-    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toBe(false);
+    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
+    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
     expect(reads).toBe(1);
-    await expect(cache.check('task:1', 'index.html', { size: 11, mtime: 1 }, load)).resolves.toBe(false);
+    await expect(cache.check('task:1', 'index.html', { size: 11, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
     expect(reads).toBe(2);
   });
 
@@ -120,7 +131,8 @@ describe('HtmlPreviewStatusCache', () => {
     const restored = new HtmlPreviewStatusCache(root);
     await expect(restored.check('task:2', 'ok.html', { size: 3, mtime: 5 }, async () => {
       throw new Error('must use the cache');
-    })).resolves.toBe(true);
-    await expect(restored.check('task:2', 'missing.html', { size: 3, mtime: 5 }, async () => null)).resolves.toBe(true);
+    })).resolves.toEqual({ ok: true, moduleHtml: false });
+    await expect(restored.check('task:2', 'missing.html', { size: 3, mtime: 5 }, async () => null))
+      .resolves.toEqual({ ok: true, moduleHtml: false });
   });
 });

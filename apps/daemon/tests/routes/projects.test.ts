@@ -637,12 +637,14 @@ describe('GET /api/projects/:id resolvedDir', () => {
     expect((await write('index.html', '<!doctype html><h1>ok</h1>')).status).toBe(200);
     expect((await write('broken.html', '<script type="module" src="app.js"></script>')).status).toBe(200);
     expect((await write('src/source.html', '<h1>source</h1>')).status).toBe(200);
+    expect((await write('src/module.html', '<script type="module" src="./app.js"></script>')).status).toBe(200);
+    expect((await write('src/static-failure.html', '<img src="/app.png">')).status).toBe(200);
     expect((await write('preview-dist/index.html', '<script src="/assets/app.js"></script>')).status).toBe(200);
     expect((await write('notes.txt', 'hello')).status).toBe(200);
 
     const statusResp = await fetch(
       `${baseUrl}/api/projects/${projectId}/files/html-preview-status`
-      + '?files=index.html,broken.html,src/source.html,preview-dist/index.html,notes.txt',
+      + '?files=index.html,broken.html,src/source.html,src/module.html,src/static-failure.html,preview-dist/index.html,notes.txt',
     );
     expect(statusResp.status).toBe(200);
     expect(statusResp.headers.get('cache-control')).toBe('no-store');
@@ -650,9 +652,19 @@ describe('GET /api/projects/:id resolvedDir', () => {
       status: {
         'index.html': true,
         'broken.html': false,
-        'src/source.html': false,
+        'src/source.html': true,
+        'src/module.html': false,
+        'src/static-failure.html': false,
         'preview-dist/index.html': true,
       },
+        moduleHtml: {
+          'index.html': false,
+          'broken.html': true,
+          'src/source.html': false,
+          'src/module.html': true,
+          'src/static-failure.html': false,
+          'preview-dist/index.html': false,
+        },
     });
   });
 
@@ -1220,6 +1232,13 @@ describe('GET /api/projects/:id resolvedDir', () => {
     expect(postResp.status).toBe(200);
     const created = (await postResp.json()) as { folder: { path: string } };
     expect(created.folder.path).toContain('references');
+
+    const dataDir = process.env.OD_DATA_DIR;
+    if (!dataDir) throw new Error('OD_DATA_DIR is required for daemon route tests');
+    await writeFile(
+      path.join(dataDir, 'projects', projectId, 'references', 'README.md'),
+      '# Folder fixture',
+    );
 
     const listResp = await fetch(`${baseUrl}/api/projects/${projectId}/folders`);
     expect(listResp.status).toBe(200);

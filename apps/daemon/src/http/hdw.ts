@@ -1170,11 +1170,20 @@ export async function downloadHdwCommunityArchive(
   name: string,
   version: string,
   dataDir: string,
+  manifestUrl?: string,
 ): Promise<Buffer | null> {
+  // Community archives can be hundreds of MB; the 10s API timeout aborts
+  // large templates before their body has finished downloading.
+  const archiveDownloadTimeoutMs = 30 * 60 * 1000;
   try {
     const session = readSsoConfigFile(dataDir);
     const archivePath = `/community/plugins/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}/archive`;
-    const url = new URL(HDW_BASE + archivePath);
+    // Community manifests may be seeded from a different deployment tree than
+    // the process-level HDW base. Archives belong beside their manifest.
+    const manifest = manifestUrl ? new URL(manifestUrl) : new URL(HDW_BASE);
+    const manifestBasePath = manifest.pathname.replace(/\/community\/marketplace\/?$/, '');
+    const archiveBase = `${manifest.origin}${manifestBasePath}`;
+    const url = new URL(archiveBase + archivePath);
     const headers: Record<string, string> = {
       ...hdwSessionHeaders(),
       Accept: 'application/octet-stream',
@@ -1183,7 +1192,7 @@ export async function downloadHdwCommunityArchive(
     if (session?.cookies?.length) {
       headers.Cookie = session.cookies.map(cook => `${cook.name}=${cook.value}`).join('; ');
     }
-    const resp = await fetch(url, { redirect: 'error', headers, signal: AbortSignal.timeout(10_000) });
+    const resp = await fetch(url, { redirect: 'error', headers, signal: AbortSignal.timeout(archiveDownloadTimeoutMs) });
     if (!resp.ok) return null;
     const ab = await resp.arrayBuffer();
     return Buffer.from(ab);

@@ -5,6 +5,7 @@ import {
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
 import {
+  PublicFilePublishError,
   canPublishPublicFile,
   publicFilePublishFailureKey,
 } from '../src/collab/public-file-publish';
@@ -71,6 +72,14 @@ describe('publicFilePublishFailureKey', () => {
     expect(publicFilePublishFailureKey(new Error('WORKSPACE_IDENTITY_REQUIRED'))).toBe(
       'fileViewer.publishFileRequiresWorkspace',
     );
+  });
+
+  it('maps a static-unshareable HTML refusal to its own explanation', () => {
+    expect(
+      publicFilePublishFailureKey(
+        new PublicFilePublishError('offline check failed', 400, 'HTML_NOT_SHAREABLE'),
+      ),
+    ).toBe('fileViewer.publishFileUnshareable');
   });
 
   it('falls back to a generic failure for anything else', () => {

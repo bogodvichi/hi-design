@@ -12,7 +12,10 @@ import {
 } from "./lib/release-notifications.ts";
 
 type HiklinkResult = { ok: boolean; status: number };
-type ReleaseLinkConfig = ReleaseNotificationConfig & { recipients: string[] };
+type ReleaseLinkConfig = ReleaseNotificationConfig & {
+  recipients: string[];
+  token: string;
+};
 
 const { sendHiklinkMessage } = createRequire(import.meta.url)(
   "../hidesign-web/app/utils/hiklink.js",
@@ -33,6 +36,7 @@ async function readReleaseLinkConfig(configPath: string): Promise<ReleaseLinkCon
 
   const repo = typeof raw.repo === "string" ? raw.repo.trim() : "";
   const urlBase = typeof raw.urlBase === "string" ? raw.urlBase.trim().replace(/\/+$/, "") : "";
+  const token = typeof raw.token === "string" ? raw.token.trim() : "";
   const rawRecipients = raw.nofityUsers;
   const recipients = Array.isArray(rawRecipients)
     ? rawRecipients.filter((recipient): recipient is string => typeof recipient === "string")
@@ -51,7 +55,7 @@ async function readReleaseLinkConfig(configPath: string): Promise<ReleaseLinkCon
     throw new Error(`release config nofityUsers must contain at least one recipient: ${resolvedPath}`);
   }
 
-  return { repo, urlBase, recipients };
+  return { repo, urlBase, recipients, token };
 }
 
 function releaseTag(version: string): string {
@@ -66,8 +70,37 @@ function serverDownloadUrl(urlBase: string, channel: ReleaseNotificationOptions[
   return `${urlBase}/${channel}/versions/${releaseTag(version)}/index.html`;
 }
 
+type RemoteRelease = {
+  published_at?: string;
+};
+
+async function readReleasePublishedAt(
+  config: Pick<ReleaseLinkConfig, "repo" | "token">,
+  version: string,
+): Promise<string> {
+  const tag = releaseTag(version);
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "hi-design-release-notification",
+  };
+  if (config.token) headers.Authorization = `Bearer ${config.token}`;
+
+  const response = await fetch(`https://api.github.com/repos/${config.repo}/releases/tags/${encodeURIComponent(tag)}`, { headers });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`GitHub release lookup failed for ${tag}: HTTP ${response.status} ${body.slice(0, 300)}`);
+  }
+  const release = await response.json() as RemoteRelease;
+  if (!release.published_at) {
+    throw new Error(`GitHub release ${tag} does not have a published time`);
+  }
+  return release.published_at;
+}
+
 function buildMessage(
-  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend">,
+  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend"> & {
+    timestamp?: string;
+  },
   config: Pick<ReleaseLinkConfig, "repo" | "urlBase">,
 ) {
   return buildReleaseNotificationMessage(options, config);
@@ -118,7 +151,10 @@ async function notifyRecipient(
 
 async function notify(options: ReleaseNotificationOptions): Promise<void> {
   const config = await readReleaseLinkConfig(options.configPath);
-  const message = buildMessage(options, config);
+  const timestamp = options.step === 1
+    ? await readReleasePublishedAt(config, options.version.replace(/^v/, ""))
+    : new Date().toISOString();
+  const message = buildMessage({ ...options, timestamp }, config);
 
   if (options.dryRun) {
     console.log(JSON.stringify({

@@ -106,6 +106,12 @@ export interface ProjectFilesResponse {
  */
 export interface ProjectHtmlPreviewStatusResponse {
   status: Record<string, boolean>;
+  /**
+   * True when the page explicitly contains `<script type="module">`. This is
+   * separate from `status` so a static check failure can still remain visible
+   * while module pages are hidden from preview.
+   */
+  moduleHtml?: Record<string, boolean>;
 }
 
 /**

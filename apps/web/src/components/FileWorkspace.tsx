@@ -104,7 +104,6 @@ import {
   mergeGitContextFiles,
   workspaceFileSourceKey,
 } from './design-files/gitContextFiles';
-import { isHiddenSourceHtmlPath } from './project-file-html';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -1141,8 +1140,7 @@ export function FileWorkspace({
 
   const visibleFiles = useMemo(
     () => files.filter(
-      (file) => !isLiveArtifactImplementationPath(file.name)
-        && !isHiddenSourceHtmlPath(file.name),
+      (file) => !isLiveArtifactImplementationPath(file.name),
     ),
     [files],
   );

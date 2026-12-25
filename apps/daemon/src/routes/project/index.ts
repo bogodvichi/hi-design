@@ -9891,15 +9891,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const status: Record<string, boolean> = {};
+      const moduleHtml: Record<string, boolean> = {};
       await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (name) => {
         const pathClass = classifyHtmlPreviewPath(name);
-        if (pathClass === 'output') {
-          status[name] = true;
-          return;
-        }
-        if (pathClass !== 'check') {
-          // Source pages never surface; unknown extensions are not our call.
-          if (pathClass === 'source') status[name] = false;
+        if (!pathClass) {
           return;
         }
         try {
@@ -9909,12 +9904,14 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             name,
             project?.metadata ?? null,
           );
-          status[name] = await htmlPreviewStatusCache.check(
+          const result = await htmlPreviewStatusCache.check(
             `task:${project.id}`,
             name,
             { size: info.size, mtime: Math.trunc(info.mtime) },
             () => readFile(info.filePath),
           );
+          status[name] = pathClass === 'output' ? true : result.ok;
+          moduleHtml[name] = result.moduleHtml;
         } catch {
           // An unreadable path stays unclassified, so it remains visible
           // instead of disappearing on a transient filesystem error.
@@ -9922,7 +9919,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ status });
+      res.json({ status, moduleHtml });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }

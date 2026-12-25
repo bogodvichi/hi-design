@@ -527,6 +527,19 @@ export async function buildProjectArchive(projectsRoot, projectId, root, metadat
   return { buffer: await collectArchiveStream(stream), baseName };
 }
 
+/**
+ * Single-file share links use the same rule as prepared publications:
+ * deliverable output directories bypass the static check, and every other
+ * task-directory HTML page must be offline-previewable.
+ */
+export async function isShareableTaskHtmlFile(sourceDir, filePath, compiledDelivery?) {
+  const pathClass = classifyHtmlPreviewPath(filePath);
+  if (!pathClass || pathClass === 'output') return true;
+  if (compiledDelivery) return true;
+  const bytes = await readFile(await resolveSafeReal(sourceDir, filePath)).catch(() => null);
+  return Boolean(bytes) && isOfflinePreviewableHtml(bytes.toString('utf8'));
+}
+
 // The HTTP export path uses this streaming form. Unlike buildProjectArchive's
 // compatibility wrapper, it never holds every input file plus the finished ZIP
 // in daemon memory at once. All paths are collected and validated before the
@@ -604,6 +617,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   const htmlReview = options?.format === 'html-review';
   const interactionReview = options?.format === 'interaction-review';
   const reviewArchive = htmlReview || interactionReview;
+  const shareSafeHtml = options?.omitUnshareableHtml === true;
   const compiledReview = reviewArchive
     ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined, { allowSourceWhenOutputMissing: interactionReview })
     : null;
@@ -620,6 +634,9 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   }
   entries.push(...applicationEntries);
   entries.push(...dependencyEntries);
+  if (shareSafeHtml) {
+    await omitUnshareableHtmlEntries(projectRoot, entries);
+  }
   if (entries.length === 0) {
     const err = new Error('archive root is empty');
     err.code = 'ENOENT';
@@ -984,20 +1001,16 @@ export async function copyPreparedApplicationBuilds(sourceDir, targetDir, source
 }
 
 /**
- * A share or generated link carries only pages a receiver can open offline:
- * `src`/`source` pages are source code, and any other page still has to pass
- * the static file:// check. Compiled output directories stay shareable even
- * when they reference absolute paths. Checks run at share time only.
+ * A share or generated link carries only pages a receiver can open offline.
+ * Every non-output page has to pass the static file:// check; compiled output
+ * directories stay shareable even when they reference absolute paths. Checks
+ * run at share time only.
  */
 async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new Set()) {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     const pathClass = classifyHtmlPreviewPath(entry.relPath);
     if (!pathClass || pathClass === 'output') continue;
-    if (pathClass === 'source') {
-      entries.splice(index, 1);
-      continue;
-    }
     // The share also carries a standalone offline copy of this page.
     if (preparedPaths.has(entry.relPath)) continue;
     const bytes = entry.content !== undefined
@@ -1012,8 +1025,8 @@ async function omitUnshareableHtmlEntries(source, entries, preparedPaths = new S
 /**
  * Plain projects publish the task directory itself (no prepared publication
  * exists), so the share filter runs on the manifest entries. Same rule as
- * `omitUnshareableHtmlEntries`: deliverable directories stay, `src`/`source`
- * pages go, and every other page has to pass the static file:// check.
+ * `omitUnshareableHtmlEntries`: deliverable directories stay, and every other
+ * page has to pass the static file:// check.
  */
 export async function omitUnshareableHtmlManifestEntries(sourceDir, entries) {
   const kept = [];
@@ -1023,7 +1036,6 @@ export async function omitUnshareableHtmlManifestEntries(sourceDir, entries) {
       kept.push(entry);
       continue;
     }
-    if (pathClass === 'source') continue;
     const bytes = await readFile(await resolveSafeReal(sourceDir, entry.path)).catch(() => null);
     if (!bytes || isOfflinePreviewableHtml(bytes.toString('utf8'))) kept.push(entry);
   }

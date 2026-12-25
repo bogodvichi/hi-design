@@ -1053,21 +1053,40 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(container.querySelector(".df-preview-placeholder")).toBeNull();
   });
 
-  it("hides only pages the daemon classifies as not offline-previewable", async () => {
+  it("hides only module pages while showing static failures in any source directory", async () => {
     const fetchMock = vi.fn(async () => new Response(
-      JSON.stringify({ status: { "broken.html": false, "ok.html": true } }),
+      JSON.stringify({
+        status: {
+          "root-module.html": false,
+          "src/module.html": false,
+          "src/static-failure.html": false,
+          "src/page.html": true,
+          "ok.html": true,
+        },
+        moduleHtml: {
+          "root-module.html": true,
+          "src/module.html": true,
+          "src/static-failure.html": false,
+          "src/page.html": false,
+          "ok.html": false,
+        },
+      }),
       { status: 200 },
     ));
     vi.stubGlobal("fetch", fetchMock);
 
     await renderPanel([
-      file({ name: "broken.html", kind: "html", mime: "text/html" }),
+      file({ name: "root-module.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/module.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/static-failure.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/page.html", kind: "html", mime: "text/html" }),
       file({ name: "ok.html", kind: "html", mime: "text/html" }),
     ]);
 
-    await waitFor(() => {
-      expect(screen.queryByTestId("design-file-row-broken.html")).toBeNull();
-    });
+    await waitFor(() => expect(screen.getByTestId("design-file-row-src/static-failure.html")).toBeTruthy());
+    expect(screen.queryByTestId("design-file-row-root-module.html")).toBeNull();
+    expect(screen.queryByTestId("design-file-row-src/module.html")).toBeNull();
+    expect(screen.getByTestId("design-file-row-src/page.html")).toBeTruthy();
     expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
   });
 
@@ -1625,7 +1644,7 @@ describe("DesignFilesPanel artifact output directories", () => {
     expect(dirNames()).toEqual(["dist"]);
   });
 
-  it("hides src and source HTML pages while keeping compiled output pages with those directory names", async () => {
+  it("shows src and source HTML pages while keeping compiled output pages with those directory names", async () => {
     await renderPanel([
       file({ name: "src/index.html" }),
       file({ name: "source/index.html" }),
@@ -1634,11 +1653,11 @@ describe("DesignFilesPanel artifact output directories", () => {
       file({ name: "preview-dist/source/detail.html" }),
     ]);
 
-    expect(screen.queryByTestId("design-file-row-src/index.html")).toBeNull();
-    expect(screen.queryByTestId("design-file-row-source/index.html")).toBeNull();
+    expect(screen.getByTestId("design-file-row-src/index.html")).toBeTruthy();
+    expect(screen.getByTestId("design-file-row-source/index.html")).toBeTruthy();
     expect(
-      screen.queryByTestId("design-file-row-pages/src/detail.html"),
-    ).toBeNull();
+      screen.getByTestId("design-file-row-pages/src/detail.html"),
+    ).toBeTruthy();
     expect(
       screen.getByTestId("design-file-row-dist/src/index.html"),
     ).toBeTruthy();

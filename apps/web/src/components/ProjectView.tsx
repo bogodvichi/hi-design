@@ -223,7 +223,7 @@ import { filterImplicitProducedFiles } from '../produced-files';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
-import { isHiddenSourceHtmlPath, isProjectHtmlFile } from './project-file-html';
+import { isProjectHtmlFile } from './project-file-html';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
   workspaceIdentityCacheKey,
@@ -12178,7 +12178,6 @@ export function selectPrimaryProjectFile(files: ProjectFile[]): ProjectFile | nu
   const candidates = files
     .filter(
       (file) => !isProcessArtifactFile(file.name)
-        && !isHiddenSourceHtmlPath(file.name)
         && isProjectHtmlFile(file),
     )
     .map((file) => ({ file, rank: primaryProjectFileRank(file) }))

@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
-import { isHiddenSourceHtmlPath, isHtmlPath, isOfflinePreviewableHtml } from './offline-preview.js';
+import {
+  checkOfflinePreviewableHtml,
+  isHtmlPath,
+  type OfflinePreviewHtmlCheck,
+} from './offline-preview.js';
 
 /** Above this size a static parse costs more than the page is worth; keep it visible. */
 const MAX_CHECKED_HTML_BYTES = 5 * 1024 * 1024;
@@ -18,11 +22,11 @@ const PREVIEW_OUTPUT_DIRECTORY_SEGMENTS = new Set([
   'out',
 ]);
 
-export type HtmlPreviewPathClass = 'output' | 'source' | 'check';
+export type HtmlPreviewPathClass = 'output' | 'check';
 
 /**
- * Cheap path-only classification, so a status request never opens a file for
- * a deliverable or a hidden source page.
+ * Cheap path-only classification. A deliverable bypasses the share-side static
+ * check, while any other HTML page is checked on demand.
  */
 export function classifyHtmlPreviewPath(filePath: string): HtmlPreviewPathClass | null {
   if (!isHtmlPath(filePath)) return null;
@@ -30,17 +34,18 @@ export function classifyHtmlPreviewPath(filePath: string): HtmlPreviewPathClass 
   if (segments.slice(0, -1).some(segment => (
     PREVIEW_OUTPUT_DIRECTORY_SEGMENTS.has(segment.toLowerCase())
   ))) return 'output';
-  return isHiddenSourceHtmlPath(filePath) ? 'source' : 'check';
+  return 'check';
 }
 
 interface HtmlPreviewStatusRecord {
   size: number;
   mtime: number;
   ok: boolean;
+  moduleHtml: boolean;
 }
 
 interface HtmlPreviewStatusFile {
-  version: 1;
+  version: 2;
   entries: Record<string, HtmlPreviewStatusRecord>;
 }
 
@@ -67,18 +72,20 @@ export class HtmlPreviewStatusCache {
     key: string,
     identity: { size: number; mtime: number },
     load: () => Promise<Buffer | null>,
-  ): Promise<boolean> {
+  ): Promise<OfflinePreviewHtmlCheck> {
     const records = await this.recordsFor(scope);
     const cached = records.get(key);
     if (cached && cached.size === identity.size && cached.mtime === identity.mtime) {
-      return cached.ok;
+      return { ok: cached.ok, moduleHtml: cached.moduleHtml };
     }
     const bytes = identity.size > MAX_CHECKED_HTML_BYTES ? null : await load().catch(() => null);
-    const ok = bytes === null || isOfflinePreviewableHtml(bytes.toString('utf8'));
+    const result: OfflinePreviewHtmlCheck = bytes === null
+      ? { ok: true, moduleHtml: false }
+      : checkOfflinePreviewableHtml(bytes.toString('utf8'));
     if (records.size >= MAX_TRACKED_ENTRIES) records.clear();
-    records.set(key, { size: identity.size, mtime: identity.mtime, ok });
+    records.set(key, { size: identity.size, mtime: identity.mtime, ...result });
     this.dirtyScopes.add(scope);
-    return ok;
+    return result;
   }
 
   async flush(): Promise<void> {
@@ -91,7 +98,7 @@ export class HtmlPreviewStatusCache {
       await mkdir(path.dirname(file), { recursive: true });
       const temporary = `${file}.${process.pid}.tmp`;
       try {
-        await writeFile(temporary, JSON.stringify({ version: 1, entries } satisfies HtmlPreviewStatusFile), 'utf8');
+        await writeFile(temporary, JSON.stringify({ version: 2, entries } satisfies HtmlPreviewStatusFile), 'utf8');
         await rename(temporary, file);
       } catch {
         // A cache that cannot be written still answers from memory.
@@ -113,13 +120,14 @@ export class HtmlPreviewStatusCache {
     const records = new Map<string, HtmlPreviewStatusRecord>();
     try {
       const parsed = JSON.parse(await readFile(this.filePathFor(scope), 'utf8')) as Partial<HtmlPreviewStatusFile>;
-      if (parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
+      if (parsed.version === 2 && parsed.entries && typeof parsed.entries === 'object') {
         for (const [key, record] of Object.entries(parsed.entries)) {
           if (
             record
             && Number.isFinite(record.size)
             && Number.isFinite(record.mtime)
             && typeof record.ok === 'boolean'
+            && typeof record.moduleHtml === 'boolean'
           ) {
             records.set(key, record);
           }

@@ -94,13 +94,22 @@ export function parseReleaseNotificationOptions(
 }
 
 export function buildReleaseNotificationMessage(
-  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend">,
+  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend"> & {
+    timestamp?: string;
+  },
   config: ReleaseNotificationConfig,
 ): string {
   const channelLabel = options.channel === "beta" ? "Beta" : "Stable";
   const releaseVersion = options.version.replace(/^v/, "");
   const releaseTag = `v${releaseVersion}`;
-  const stage = options.step === 1 ? "GitHub 构建成功" : "服务器同步成功";
+  const stage = options.step === 1 ? "GitHub 构建成功" : "内网服务器同步成功";
+  const timeLabel = options.step === 1 ? "构建时间" : "同步时间";
+  const timeValue = options.timestamp
+    ? `${new Date(options.timestamp).toLocaleString("sv-SE", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      })} (UTC+8)`
+    : "未知";
   const link = options.step === 1
     ? `https://github.com/${config.repo}/releases/tag/${releaseTag}`
     : `${config.urlBase.replace(/\/+$/, "")}/${options.channel}/versions/${releaseTag}/index.html`;
@@ -110,8 +119,11 @@ export function buildReleaseNotificationMessage(
     lines.push("【模拟发送预览｜非正式通知】");
   }
   lines.push(
-    `【Hi Design发布通知】${options.step}/2 ${stage}：${channelLabel} ${releaseVersion}`,
-    link,
+    `🚀【Hi Design 发布通知 ${options.step}/2】`,
+    `✅ ${stage}`,
+    `📦 版本：${channelLabel} ${releaseVersion}`,
+    `🕒 ${timeLabel}：${timeValue}`,
+    `🔗 ${options.step === 1 ? "GitHub Release" : "下载地址"}：${link}`,
   );
   return lines.join("\n");
 }

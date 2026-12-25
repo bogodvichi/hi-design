@@ -23,6 +23,7 @@ import {
   projectFileUrl,
   projectGitContextRawUrl,
   projectRawUrl,
+  type ProjectHtmlPreviewStatusResult,
 } from '../providers/registry';
 import {
   appendResourceQuery,
@@ -43,7 +44,7 @@ import {
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { designFileNameParts } from './design-files/fileName';
 import { isGitContextFile } from './design-files/gitContextFiles';
-import { isHiddenSourceHtmlPath, isProjectHtmlFile } from './project-file-html';
+import { isProjectHtmlFile } from './project-file-html';
 import {
   buildArtifactOutputVisibility,
   isHiddenArtifactOutputDir,
@@ -62,6 +63,11 @@ import {
 } from './project-cover';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
+
+type HtmlPreviewStatus = {
+  ok: boolean | null;
+  moduleHtml: boolean | null;
+} | null;
 
 export interface DesignFilesNavState {
   kindFilter: Set<ProjectFileKind>;
@@ -453,11 +459,10 @@ export function DesignFilesPanel({
   // HTML cards are classified on demand. Only the pages currently listed are
   // sent for a static offline-preview check, and the daemon caches each
   // answer by size + mtime, so a large task directory never pays for a full
-  // scan and revisiting a folder does not repeat the work. A page stays off
-  // the grid until it has an answer, so one that fails the offline check
-  // never appears first and disappears afterwards; known answers stay
-  // visible while a refresh re-checks them.
-  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, boolean | null>>({});
+  // scan and revisiting a folder does not repeat the work. Pending pages
+  // render as skeletons; the static result stays browsable, while only an
+  // explicit module entry is hidden.
+  const [htmlPreviewStatus, setHtmlPreviewStatus] = useState<Record<string, HtmlPreviewStatus>>({});
   const htmlPreviewStatusRequestRef = useRef(0);
   const htmlPreviewWorkspaceRef = useRef(workspaceContext);
   htmlPreviewWorkspaceRef.current = workspaceContext;
@@ -484,8 +489,11 @@ export function DesignFilesPanel({
     // A stalled request must not hold the grid empty forever: give up and
     // keep the page visible (fail open), as any unreadable file would be.
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<Record<string, boolean>>((resolve) => {
-      timeoutId = setTimeout(() => resolve({}), HTML_PREVIEW_STATUS_TIMEOUT_MS);
+    const timeout = new Promise<ProjectHtmlPreviewStatusResult>((resolve) => {
+      timeoutId = setTimeout(
+        () => resolve({ status: {}, moduleHtml: {} }),
+        HTML_PREVIEW_STATUS_TIMEOUT_MS,
+      );
     });
     void Promise.all([
       Promise.race([
@@ -504,10 +512,15 @@ export function DesignFilesPanel({
       ]),
     ]).then(([taskStatus, gitStatus]) => {
       if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
-      const mergedStatus = { ...taskStatus, ...gitStatus };
+      const mergedStatus = { status: { ...taskStatus.status, ...gitStatus.status }, moduleHtml: { ...taskStatus.moduleHtml, ...gitStatus.moduleHtml } };
       setHtmlPreviewStatus((prev) => {
         const next = { ...prev };
-        for (const name of requestedPaths) next[name] = mergedStatus[name] ?? true;
+        for (const name of requestedPaths) {
+          next[name] = {
+            ok: mergedStatus.status[name] ?? true,
+            moduleHtml: mergedStatus.moduleHtml[name] === true,
+          };
+        }
         return next;
       });
     });
@@ -516,21 +529,19 @@ export function DesignFilesPanel({
       if (timeoutId) clearTimeout(timeoutId);
     };
   }, [files, projectId]);
-  // Only pages the daemon has approved reach the card grid and every share
-  // surface; an answer is awaited before the first paint of a page.
+  // Static-failing pages remain browsable; only explicit module pages hide.
   const displayFiles = useMemo(
     () => files.filter((file) => (
       file.type === 'dir'
       || !isProjectHtmlFile(file)
-      || htmlPreviewStatus[file.name] === true
+      || htmlPreviewStatus[file.name]?.moduleHtml !== true
     )),
     [files, htmlPreviewStatus],
   );
   const htmlPreviewPending = useMemo(
     () => files.some((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
-      && htmlPreviewStatus[file.name] !== true
-      && htmlPreviewStatus[file.name] !== false),
+      && htmlPreviewStatus[file.name] === null),
     [files, htmlPreviewStatus],
   );
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -555,7 +566,6 @@ export function DesignFilesPanel({
     const prefix = currentDir === '' ? '' : `${currentDir}/`;
     return files.filter((file) => file.type !== 'dir'
       && isProjectHtmlFile(file)
-      && !isHiddenSourceHtmlPath(file.name)
       && file.name.startsWith(prefix)
       && htmlPreviewStatus[file.name] === null);
   }, [files, currentDir, htmlPreviewStatus]);
@@ -626,7 +636,9 @@ export function DesignFilesPanel({
   const htmlGridEntries = useMemo(() => {
     if (pendingHtmlPages.length === 0) return null;
     const shown = filesAtCurrentDir.filter((file) => fileSection(file) === 'html');
-    return [...shown, ...pendingHtmlPages].sort((a, b) => b.mtime - a.mtime);
+    const byName = new Map(shown.map((file) => [file.name, file]));
+    for (const file of pendingHtmlPages) byName.set(file.name, file);
+    return [...byName.values()].sort((a, b) => b.mtime - a.mtime);
   }, [filesAtCurrentDir, pendingHtmlPages]);
 
   // Group files at the current level into semantic sections, ordered by
