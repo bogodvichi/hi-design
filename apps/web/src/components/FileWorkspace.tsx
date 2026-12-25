@@ -4096,6 +4096,7 @@ export function FileWorkspace({
           <DesignFilesPanel
             key={projectId}
             projectId={projectId}
+            conversationId={conversationId}
             projectName={projectName}
             previewService={previewService}
             filesRefreshKey={filesRefreshKey}

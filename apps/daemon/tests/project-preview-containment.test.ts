@@ -97,7 +97,8 @@ describe('project preview containment routes', () => {
     expect(list.files.map(file => file.name)).toEqual(['index.html']);
     const preview = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html`).then(res => res.json()) as ProjectPreviewUrlResponse;
     const taskDir = path.join(process.env.OD_DATA_DIR!, 'projects', taskId);
-    await symlink(path.join(taskDir, '.od-process/run-1'), path.join(taskDir, 'diagnostic-alias'), 'dir');
+    await symlink(path.join(taskDir, '.od-process/run-1'), path.join(taskDir, 'diagnostic-alias'),
+      process.platform === 'win32' ? 'junction' : 'dir');
     for (const url of [
       `${baseUrl}/api/projects/${taskId}/raw/${name}`,
       `${baseUrl}/api/projects/${taskId}/powered/${name}`,
@@ -285,6 +286,11 @@ describe('project preview containment routes', () => {
     const legacy = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html&runtime=application`);
     expect(legacy.status).toBe(200);
     expect(await legacy.json()).not.toHaveProperty('application');
+    const thumbnail = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html&runtime=thumbnail`);
+    const { application } = await thumbnail.json() as ProjectPreviewUrlResponse;
+    expect(new URL(application!.url).hostname).toMatch(/^od-preview-[a-f0-9]{32}\.localhost$/);
+    expect(application!.documentUrl).toContain(`/api/projects/${taskId}/preview/`);
+    expect(getProject(database, taskId)!.metadata?.applicationPreviewVersion).toBeUndefined();
     expect((await edit({ kind: 'prototype', applicationPreviewVersion: 1 })).status).toBe(400);
     expect(await (await fetch(`${baseUrl}/api/projects/${taskId}/raw/index.html`)).text()).toBe('<h1>Application</h1>');
   });
@@ -616,7 +622,7 @@ describe('project preview containment routes', () => {
     expect(missingAsset.headers.get('content-type')).toContain('application/json');
     const missingBody = await missingAsset.json() as { error?: { message?: string } };
     expect(missingBody.error?.message).toContain('ENOENT');
-    expect(missingBody.error?.message).toContain('assets/missing.png');
+    expect(missingBody.error?.message?.replaceAll('\\', '/')).toContain('assets/missing.png');
   });
 
   it('derives Workspace authority for headerless project previews and their runtime-created assets', async () => {

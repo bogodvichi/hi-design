@@ -24,6 +24,7 @@ import type {
   ProjectFolder,
 } from "../../src/types";
 import { VISUAL_STABILITY_STORAGE_KEY } from "../../src/utils/visualStability";
+import { __resetPreviewIsolationCache } from "../../src/runtime/powered-preview";
 import { workspaceContextFixture } from "../helpers/workspace-context";
 
 function folder(path: string): ProjectFolder {
@@ -1088,6 +1089,149 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(screen.queryByTestId("design-file-row-src/module.html")).toBeNull();
     expect(screen.getByTestId("design-file-row-src/page.html")).toBeTruthy();
     expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
+  });
+
+  it("keeps service-dependent pages openable and distinguishes them from offline pages", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ status: { "broken.html": false, "ok.html": true } }),
+      { status: 200 },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { onOpenFile } = await renderPanel([
+      file({ name: "broken.html", kind: "html", mime: "text/html" }),
+      file({ name: "ok.html", kind: "html", mime: "text/html" }),
+    ]);
+
+    const card = await screen.findByTestId("design-file-row-broken.html");
+    expect(card.textContent).toContain("Requires preview service");
+    expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Requires preview service");
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    expect(onOpenFile).toHaveBeenCalledWith("broken.html");
+  });
+
+  it("keeps the service page cover until its own isolated frame reports body content", async () => {
+    __resetPreviewIsolationCache();
+    const origin = "http://od-preview-01234567890123456789012345678901.localhost:17456";
+    const documentUrl = "/api/projects/test-project/preview/lease/index.html";
+    const request = vi.fn(async (url: string) => {
+      if (url === "/api/preview/isolation") return Response.json({ supported: true, baseOrigin: "http://127.0.0.1:17456" });
+      if (url.endsWith("preview-url?file=index.html&runtime=thumbnail")) return Response.json({
+        application: { url: origin + "/_od_bootstrap?scope=lease", baseHref: origin + "/_od/lease/", documentUrl },
+      });
+      return Response.json({ status: { "index.html": false } });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await renderPanel([file({ name: "index.html" })]);
+      const card = await screen.findByTestId("design-file-row-index.html");
+      await waitFor(() => expect(card.querySelector("iframe")).toBeTruthy());
+      const frame = card.querySelector("iframe")!;
+      const activate = vi.spyOn(frame.contentWindow!, "postMessage");
+      fireEvent(window, new MessageEvent("message", {
+        source: frame.contentWindow, origin, data: { type: "od:srcdoc-transport-ready" },
+      }));
+      expect(activate).toHaveBeenCalledWith(expect.objectContaining({
+        type: "od:srcdoc-transport-activate", html: expect.stringContaining(origin + "/_od/lease/index.html"),
+      }), origin);
+      const ready = { type: "od:thumbnail-ready" };
+      fireEvent.load(frame);
+      fireEvent(window, new MessageEvent("message", { source: window, origin, data: ready }));
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: ready }));
+      expect(frame.dataset.ready).toBeUndefined();
+      expect(card.querySelector(".df-card-thumb span")).toBeTruthy();
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin, data: ready }));
+      expect(frame.dataset.ready).toBe("true");
+      expect(card.querySelector(".df-card-thumb span")).toBeNull();
+      expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
+    } finally {
+      __resetPreviewIsolationCache();
+    }
+  });
+
+  it("starts the selected HTML, retries failure in place and keeps offline pages in the file viewer", async () => {
+    const name = "business/入住 #1.html";
+    const onOpenPreviewService = vi.fn();
+    const start = vi.fn()
+      .mockResolvedValueOnce(Response.json({ status: { preview: { state: "failed", error: "Not ready" } } }))
+      .mockResolvedValueOnce(Response.json({ status: { preview: { state: "running", url: "http://127.0.0.1:4210/" } } }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      url.endsWith("/developer-tools") ? start(JSON.parse(String(init?.body))) : Response.json({ status: { [name]: false, "ok.html": true } })));
+    const { onOpenFile } = await renderPanel([name, "ok.html"].map(name => file({ name, kind: "html", mime: "text/html" })),
+      { conversationId: "test-conversation", onOpenPreviewService });
+    const card = await screen.findByTestId("design-file-row-" + name);
+    fireEvent.click(screen.getByTestId("design-file-row-ok.html").querySelector(".df-card-thumb")!);
+    expect(onOpenFile).toHaveBeenCalledWith("ok.html");
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(name);
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const path = "/business/%E5%85%A5%E4%BD%8F%20%231.html";
+    await waitFor(() => expect(onOpenPreviewService).toHaveBeenCalledWith("http://127.0.0.1:4210" + path));
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenLastCalledWith({ action: "start", config: { static: true, path } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens each of the five original pages on the running preview server", async () => {
+    const names = ["index.html", "business/home.html", "business/stay.html", "business/check.html", "business/asset.html"];
+    const status = Object.fromEntries(names.map(name => [name, false]));
+    const onOpenPreviewService = vi.fn();
+    const request = vi.fn(async (_url: string) => Response.json({ status }));
+    vi.stubGlobal("fetch", request);
+    const { onOpenFile } = await renderPanel(names.map(name => file({ name, kind: "html", mime: "text/html" })), {
+      conversationId: "test-conversation", onOpenPreviewService,
+      previewService: { url: "http://127.0.0.1:4173/business/home.html", instanceKey: "2:restart" },
+    });
+    expect(screen.getByTestId("design-files-preview-service-card")).toBeTruthy();
+    for (const name of names) {
+      const card = screen.getByTestId(`design-file-row-${name}`);
+      expect(card.textContent).toContain("Requires preview service");
+      fireEvent.click(card.querySelector(".df-card-thumb")!);
+      expect(onOpenPreviewService).toHaveBeenLastCalledWith("http://127.0.0.1:4173/" + name);
+    }
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
+  });
+
+  it("keeps a known service label on refresh and cancels a duplicate launch when leaving the panel", async () => {
+    const onOpenPreviewService = vi.fn();
+    const name = "index.html";
+    const status = vi.fn()
+      .mockResolvedValueOnce(Response.json({ status: { [name]: false } }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const start = vi.fn((_signal: AbortSignal) => pending);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+      url.endsWith("/developer-tools") ? start(init.signal!) : status()));
+    const { rerender, unmount } = await renderPanel([file({ name, kind: "html", mime: "text/html" })],
+      { conversationId: "test-conversation", onOpenPreviewService });
+    const card = await screen.findByTestId("design-file-row-" + name);
+    const props = {
+      projectId: "test-project", conversationId: "test-conversation", onOpenPreviewService,
+      files: [file({ name, kind: "html", mime: "text/html" })], liveArtifacts: [],
+      onOpenFile: vi.fn(), onOpenLiveArtifact: vi.fn(), onRefreshFiles: vi.fn(),
+      onRenameFile: vi.fn(), onDeleteFile: vi.fn(), onDeleteFiles: vi.fn(),
+      onUpload: vi.fn(), onUploadFiles: vi.fn(), onPaste: vi.fn(), onNewSketch: vi.fn(),
+    };
+    await act(async () => { rerender(<DesignFilesPanel {...props} />); });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain("Requires preview service");
+    const button = card.querySelector(".df-card-thumb")!;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status").textContent).toContain(name);
+    unmount();
+    expect(start.mock.calls[0]?.[0].aborted).toBe(true);
+    await act(async () => {
+      finish(Response.json({ status: { preview: { state: "running", url: "http://127.0.0.1:4173/" } } }));
+    });
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
   });
 
   it("keeps pages visible when the on-demand status request fails", async () => {

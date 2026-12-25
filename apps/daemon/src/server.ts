@@ -26,6 +26,7 @@ import { classifyOpenCodeExternalDirectoryDenial } from './runtimes/opencode-per
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
+import { requestsStandaloneHtml, checkHtmlDelivery } from './artifacts/html-delivery.js';
 import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
 import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
@@ -10029,6 +10030,12 @@ const projectRouteResult = registerProjectRoutes(app, {
     // A live Run on the conversation owns its preview/compile failures: the
     // panel keeps "starting"/"compiling" until that Run is done.
     conversationId => (design.runs.list({ conversationId, status: 'active' }) as { id: string }[]).map(run => run.id),
+    async (conversationId, root, name) => {
+      const id = getConversation(db, conversationId)?.projectId;
+      const task = id && getProject(db, id);
+      if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== root) return null;
+      return projectFileDeps.readProjectFile(PROJECTS_DIR, id, name, task.metadata);
+    },
   );
   const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
@@ -14061,7 +14068,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && shouldObserveFirstPreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt)) {
       developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
     }
+    const standaloneHtml = runSessionMode === 'design' && !developmentAction && !sourceSyncScope
+      && !strategyTaskAtStart && !titleGeneration && !outputTargets.length
+      && requestsStandaloneHtml(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt);
     const requestWithProcessContext = [
+      standaloneHtml ? 'Delivery requirement retained for this turn: deliver portable HTML, including child pages. Verify the final entry using the file:// target before completion.' : '',
       userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id, importedFolderProcessRoot ?? undefined) : '', reuseContext,
     ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
@@ -18518,6 +18529,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ));
           finishStrategyAwarePhysicalRun('failed', 1, signal);
           return;
+        }
+        if (standaloneHtml && run.projectId && run.artifactPaths?.length && !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+          const task = getProject(db, run.projectId);
+          const delivery = await checkHtmlDelivery(run.artifactPaths, async name => {
+            const file = await projectFileDeps.readProjectFile(PROJECTS_DIR, run.projectId, name, task?.metadata);
+            return file.buffer.toString('utf8');
+          });
+          if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+          if (delivery) design.runs.setDeliverableValidation?.(run, delivery);
+          if (delivery && !delivery.valid) {
+            const offline = delivery.validation === 'html_requires_service';
+            const reason = typeof locale === 'string' && locale.startsWith('zh')
+              ? (offline ? '未通过离线 HTML 检查。文件已保留，可使用内置预览。请将模块和资源打包后再交付。' : '无法读取生成的 HTML，请检查文件是否存在。')
+              : (offline ? 'Offline HTML validation failed. Files are available for preview. Bundle modules and assets before delivery.' : 'Cannot read the generated HTML file.');
+            send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED', `${delivery.entryFile}: ${reason}`, { retryable: false }));
+            finishStrategyAwarePhysicalRun('failed', 1, signal);
+            return;
+          }
         }
         try {
           persistDeliveredAgentSessionState();

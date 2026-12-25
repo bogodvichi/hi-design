@@ -19,6 +19,7 @@ export type RunDeliverableValidation =
   | 'entry_missing'
   | 'entry_not_touched'
   | 'entry_unreadable'
+  | 'html_requires_service'
   | 'type_mismatch';
 
 export interface RunDeliverableValidationResult {

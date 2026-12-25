@@ -13,7 +13,7 @@ import type {
 } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
-import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
+import { closeStaticPreviewServer, startStaticPreviewServer, type PreviewResourceReader } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
 import { resolveNodeCommand, withNodeRuntimeEnv } from '../node-bin.js';
 import {
@@ -79,11 +79,23 @@ export const developerToolsFile = compiledArtifactPath;
  * pass the launch command through a shell. Shell policy may reject
  * ``start --config-file`` even though status/prompt-preview are allowed.
  */
-async function projectPreview(root: string, runtimeRoot?: string): Promise<PreviewLaunchConfig | undefined> {
+async function projectPreview(root: string, runtimeRoot?: string, inferStatic = false): Promise<PreviewLaunchConfig | undefined> {
   let file: string;
   try { file = await developerToolsFile(runtimeRoot ?? root, 'preview.config.json'); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      // Only an explicit preview action may infer a standalone launch. Never
+      // displace a saved recipe, package runner, or linked working tree.
+      if (!inferStatic || runtimeRoot) return undefined;
+      const packageFile = await stat(path.join(root, 'package.json')).catch((cause) => {
+        if (cause.code !== 'ENOENT') throw cause;
+        return null;
+      });
+      if (packageFile) return undefined;
+      const index = await developerToolsFile(root, 'index.html').catch(() => null);
+      if (!index || !(await stat(index)).isFile()) return undefined;
+      return staticLaunchConfig({ static: true });
+    }
     throw error;
   }
   const info = await stat(file);
@@ -194,6 +206,7 @@ export function createDeveloperToolsService(
   observePage?: (url: string) => Promise<RepresentativePageObservation>,
   releaseRuntimeSync?: (runtimeRoot: string) => Promise<void>,
   listActiveRunIds?: (conversationId: string) => readonly string[],
+  readPreviewResource?: (conversationId: string, root: string, file: string) => ReturnType<PreviewResourceReader>,
 ) {
   const entries = new Map<string, Entry>();
   const buildProcesses = new Map<string, TrackedBuildProcess>();
@@ -397,7 +410,11 @@ export function createDeveloperToolsService(
     Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
       generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
     try {
-      const preview = await startStaticPreviewServer({ root: cwd, spa: config.spa === true });
+      const preview = await startStaticPreviewServer({
+        root: cwd, spa: config.spa === true,
+        ...(!entry.runtimeRoot && config.cwd === '.' && readPreviewResource
+          ? { readResource: (file: string) => readPreviewResource(entry.key, entry.root, file) } : {}),
+      });
       entry.server = preview.server;
       controller.signal.throwIfAborted();
       const url = new URL(config.path!, preview.origin);
@@ -582,7 +599,7 @@ export function createDeveloperToolsService(
         // timeout again.
         if (!live && state !== 'running' && entry.status.preview.ownership !== 'external') {
           try {
-            const projectConfig = await projectPreview(root, runtimeRoot);
+            const projectConfig = await projectPreview(root, runtimeRoot, !entry.lastLaunch && !entry.runtimeRoot);
             const retry = state === 'stopped' || Boolean(entry.heldPreviewFailure) || projectConfig !== undefined;
             attemptedProjectConfig = projectConfig !== undefined;
             if (retry) {

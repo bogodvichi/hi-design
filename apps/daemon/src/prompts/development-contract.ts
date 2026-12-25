@@ -24,7 +24,13 @@ export function renderDevelopmentContract(input: { taskId: string; conversationI
   const preview = `${od} files preview ${JSON.stringify(input.taskId)} "<task-relative.html>" ${daemonArgs}`;
   const tools = `${od} dev-tools --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} ${daemonArgs}`;
   const browserApi = `${input.daemonUrl}${developerToolsApiPath(input.taskId, input.conversationId)}`;
-  return `## Built-in artifact preview and development tools
+  return `## HTML deliverables
+
+When the user requests a direct HTML deliverable instead of an application project, deliver a portable HTML entry that opens directly via file://. Preserve this requirement through clarification forms and Skill workflows. A Skill's preview-first workflow may be used during development. A temporary preview URL is never the final HTML deliverable. Name the actual task-relative entry in your reply.
+For a direct HTML request, author classic scripts or bundle ES modules, dynamic imports, import maps and local JSON into file-safe assets. Include required styles, fonts and scripts. Avoid crossorigin on local files. Keep navigation and all child pages working without a server. Verify with the task browser's file target, including child pages, before claiming offline delivery. If blocked, report the limitation. This does not authorize compiling an existing project or starting a service.
+If a service is required instead, explain why and use the managed preview workflow below with confirmation. Never substitute an ad hoc server or a temporary preview URL for a restartable managed service.
+
+## Built-in artifact preview and development tools
 
 Use the client's built-in artifact preview by default for generated or edited HTML, including pages with interactive scripts and local assets. To resolve its preview URL for verification, run \`${preview}\` with the actual file path and add \`--workspace\` and \`--workspace-member\` for a workspace-bound task. When browser access is available, open the returned preview, resolving relative URLs against the daemon URL. Browser automation being unavailable is not a reason to start a server. Use available checks and report what you could not verify.
 
@@ -48,7 +54,7 @@ Compiled HTML delivery through Developer tools uses the same build attempt and b
 
 For browser work during generation, use the client-provided task browser. The daemon runs Chromium on the host and keeps the same tab between operations. Keep the Skill's assertions, interactions and evidence requirements. If a Skill's verification script launches its own browser, run its browser checks through the task browser and report any checks you could not reproduce. Do not launch Chrome, Edge or Playwright inside the tool shell when this browser is available.
 
-Send one JSON operation per call with \`${tools} browser --config-file <task-process-json-or-stdin>\` for the verification explicitly required by a compile prompt, when preview status or page observation shows a rendering problem, or when the user asks for browser inspection. Open with \`{"operation":"open","target":{"kind":"preview"}}\` for the managed preview, \`{"operation":"open","target":{"kind":"file","file":"index.html"}}\` for offline file://, or \`{"operation":"open","target":{"kind":"iframe","file":"index.html"}}\` for the sandboxed document. The iframe uses the client document sandbox flags and its own origin. Do not add screenshots or interaction checks beyond the requested verification.
+Send one JSON operation per call with \`${tools} browser --config-file <task-process-json-or-stdin>\` for direct HTML delivery verification, for the verification explicitly required by a compile prompt, when preview status or page observation shows a rendering problem, or when the user asks for browser inspection. Open with \`{"operation":"open","target":{"kind":"preview"}}\` for the managed preview, \`{"operation":"open","target":{"kind":"file","file":"index.html"}}\` for offline file://, or \`{"operation":"open","target":{"kind":"iframe","file":"index.html"}}\` for the sandboxed document. The iframe uses the client document sandbox flags and its own origin. Do not add screenshots or interaction checks beyond the requested verification.
 
 Production scripts can POST \`{"action":"browser","command":<operation>}\` to \`${browserApi}\` with \`Content-Type: application/json\` and the Bearer token from \`OD_TOOL_TOKEN\` or, in a DeepSeek Harness tool shell, \`DSH_OD_TOOL_TOKEN\`. The wrapper accepts either. Check both names before reporting that authorization is unavailable. Keep the token in the environment. This lets a single script run all of its checks without starting a separate browser or subprocess for each step.
 

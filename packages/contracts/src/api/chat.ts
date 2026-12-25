@@ -758,6 +758,7 @@ export interface ChatRunStatusResponse {
     | 'entry_missing'
     | 'entry_not_touched'
     | 'entry_unreadable'
+    | 'html_requires_service'
     | 'type_mismatch';
   /** Canonical project-relative file selected by deliverable validation. */
   deliverableEntryFile?: string;

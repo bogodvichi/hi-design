@@ -10236,6 +10236,13 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         opaqueOrigin: true,
         expiresAt,
       };
+      // A card can render existing bytes on the task's read-only origin even
+      // for legacy HTML. Never build, start a service or migrate the task here.
+      if (req.query.runtime === 'thumbnail' && ctx.applicationPreviews
+        && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const application = ctx.applicationPreviews.prepare(project.id, scope, '.', meta.name);
+        if (application) body.application = application;
+      }
       if (req.query.runtime === 'application' && ctx.applicationPreviews
         && project.metadata?.applicationPreviewVersion === 1 && !project.metadata?.baseDir
         && /^text\/html(?:;|$)/i.test(meta.mime)) {

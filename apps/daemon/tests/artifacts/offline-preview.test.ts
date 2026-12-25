@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkHtmlDelivery, requestsStandaloneHtml } from '../../src/artifacts/html-delivery.js';
 import {
   classifyHtmlPreviewPath,
   HtmlPreviewStatusCache,
@@ -22,6 +23,34 @@ async function temporaryRoot(): Promise<string> {
 
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+describe('direct HTML delivery', () => {
+  it('preserves an explicit HTML request through a navigation choice only', () => {
+    const brief = '生成一个宿舍工作台，直接输出HTML成果物，不需要VUE工程。';
+    expect(requestsStandaloneHtml(brief)).toBe(true);
+    expect(requestsStandaloneHtml('[form answers — dorm-navigation]\n- 导航方式: 顶部悬浮导航 [value: top-floating]', brief)).toBe(true);
+    expect(requestsStandaloneHtml('改成 Vue 工程', brief)).toBe(false);
+    expect(requestsStandaloneHtml('不需要输出 HTML 成果物')).toBe(false);
+    expect(requestsStandaloneHtml('检查一下为什么生成的 HTML 成果物无法打开')).toBe(false);
+    expect(requestsStandaloneHtml('生成 HTML 页面，允许依赖本地服务')).toBe(false);
+    expect(requestsStandaloneHtml('Deliver a standalone HTML file')).toBe(true);
+    expect(requestsStandaloneHtml('Generate an HTML file')).toBe(true);
+    expect(requestsStandaloneHtml('输出 HTML，不需要依赖本地服务')).toBe(true);
+    expect(requestsStandaloneHtml('[form answers — preview-confirm]\n- 预览: 确认启动 [value: start-preview]', brief)).toBe(false);
+  });
+
+  it('checks touched business pages as well as the entry and skips internal files', async () => {
+    const read = async (name: string) => name === 'index.html' ? '<main>Home</main>'
+      : '<script type="module" src="list.js"></script>';
+    expect(await checkHtmlDelivery(['index.html', 'business/stay.html', 'src/app.html', '.od-process/tmp.html'], read))
+      .toEqual({ valid: false, validation: 'html_requires_service', entryFile: 'business/stay.html' });
+    expect(await checkHtmlDelivery(['index.html', 'src/app.html', '.od-resources/reference.html'], read))
+      .toMatchObject({ valid: true, entryFile: 'index.html' });
+    expect(await checkHtmlDelivery(['assets/cover.png'], read)).toBeNull();
+    expect(await checkHtmlDelivery(['index.html'], async () => { throw new Error('missing'); }))
+      .toMatchObject({ valid: false, validation: 'entry_unreadable' });
+  });
 });
 
 describe('isOfflinePreviewableHtml', () => {
