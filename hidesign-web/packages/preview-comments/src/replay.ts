@@ -741,6 +741,7 @@ export const REPLAY_OBSERVER = String.raw`
       }
     }
     if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
+    if (!detailMarginClear(el, hit, data.position)) return null;
     if (!hit || (surface ? hit !== el : !el.contains(hit))) return null;
     if (plan.hit && displayNode(hit).identity !== plan.hit && !(regionHit(hit)
       && inlineRegionTarget(plan, data.position) === el && displayNode(hit, undefined, true).identity === plan.hit)) {

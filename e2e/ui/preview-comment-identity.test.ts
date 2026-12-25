@@ -3337,3 +3337,118 @@ test('[P1] regrouped detail fields reject a reused value under another label or 
     expect.soft((await ui.focus(field, true)).locationKind).not.toBe('exact');
   }
 });
+
+// Earlier clients only saved the ordered text and its optional digest.
+function historicalDetails(saved: Message): Message {
+  return JSON.parse(JSON.stringify(saved, (key, value) =>
+    key === 'detailField' || key === 'detailHash' ? undefined : value));
+}
+
+test('[P1] regrouped detail fields resolve descendants only inside the original cell', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number, field = '<a><em class="probe">Harbor</em></a>') =>
+    ui.render(detailMarkup(columns).replace('North', '<em>Harbor</em>').replace('>Harbor</td>', '>' + field + '</td>'));
+  await render(3);
+  const saved = historicalDetails(await ui.capture());
+  expect(saved.position.anchorId).toBeTruthy();
+  await render(1);
+  await ui.verify(saved);
+  await render(2, '<em>Harbor</em><em>Harbor</em>');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+function groupedProfile(columns: number, otherColumns = columns) {
+  const first = detailMarkup(columns);
+  const second = detailMarkup(otherColumns).replaceAll('details', 'office').replace('Profile', 'Office')
+    .replace('North', 'West').replace('Editor', 'Admin');
+  return '<article aria-labelledby="person"><header><h2 id="person">Mira</h2>Staff 486</header>'
+    + first + second + '</article>';
+}
+
+test('[P1] regrouped details keep a profile target across multiple tables without accepting changed records', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(groupedProfile(3));
+  const name = await ui.capture('#person');
+  for (const columns of [2, 1]) {
+    await ui.render(groupedProfile(columns));
+    expect((await ui.focus(historicalDetails(name))).locationKind).toBe('exact');
+    await ui.render(groupedProfile(columns, 3));
+    expect((await ui.focus(name)).locationKind).toBe('exact');
+  }
+  for (const changed of [
+    groupedProfile(1).replace('486', '487'),
+    groupedProfile(2).replace('West', 'East'),
+    groupedProfile(3).replace('Team</th><th>Role', 'TeamR</th><th>ole'),
+  ]) {
+    await ui.render(changed);
+    expect((await ui.focus(name, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] regrouped details preserve both container margins and reject a second matching card', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number, duplicate = false) => ui.render(
+    groupedProfile(columns).repeat(duplicate ? 2 : 1),
+    '<style>main{padding:18px}article{padding:24px}h2{margin:0}</style>',
+  );
+  await render(3);
+  const card = historicalDetails(await ui.capture('article', { x: 7, y: 84 }));
+  const outside = await ui.capture('main', { x: 4, y: 120 });
+  for (const columns of [2, 1]) {
+    await render(columns);
+    await expect(ui.watch([{ ...card, id: 'card' }, { ...outside, id: 'outside' }]))
+      .resolves.toMatchObject({ hiddenCommentIds: [] });
+    for (const [selector, comment] of [['article', card], ['main', outside]] as const) {
+      const result = await ui.focus(comment);
+      expect(result.locationKind).toBe('exact');
+      expect(await ui.frame.locator(selector).evaluate((el, point) =>
+        document.elementFromPoint(point!.x, point!.y) === el, result.hoverPoint)).toBe(true);
+    }
+  }
+  await render(1, true);
+  expect((await ui.focus(card, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] regrouped detail fields distinguish equal values by label and reject exchanged associations', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(detailMarkup(1).replace('North', 'Harbor'));
+  const saved = await ui.capture('tr:last-child td');
+  expect(saved.position.anchorId).toBeTruthy();
+  await ui.render(detailMarkup(3).replace('North', 'Harbor'));
+  const result = await ui.focus(saved);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator('td').last().evaluate((el, pt) =>
+    document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+  await ui.render(detailMarkup(2).replace('North', 'Harbor').replace(/Site|Role/g, label => label === 'Role' ? 'Site' : 'Role'));
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] regrouped details never move a saved margin onto a control', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number, left: number) => ui.render(
+    groupedProfile(columns).replace('<header>', '<button aria-label="more"></button><header>'),
+    '<style>article{position:relative;padding:32px}button{position:absolute;top:0;left:' + left + 'px;width:32px;height:32px}</style>',
+  );
+  await render(3, 80);
+  const margin = await ui.capture('article', { x: 8, y: 8 });
+  await render(1, 0);
+  const result = await ui.focus(margin, true);
+  expect(result.locationKind).not.toBe('exact');
+});
+
+test('[P1] regrouped details keep the same inner padding when its content reflows', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number) => ui.render(
+    groupedProfile(columns).replaceAll(/<script>.*?<\/script>/g, '')
+      .replace('<header>', '<div><header>').replace('</article>', '</div></article>'),
+    '<style>main{padding:18px}article > div{padding:32px}</style>',
+  );
+  await render(1);
+  const margin = await ui.capture('article > div', { x: 8, y: 8 });
+  expect(margin.position.replay?.hit).toBeTruthy();
+  await render(2);
+  const result = await ui.focus(margin);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator('article > div').evaluate((el, pt) =>
+    document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+});
