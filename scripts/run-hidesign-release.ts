@@ -7,21 +7,27 @@ import path from "node:path";
 import process from "node:process";
 
 import {
-  DEFAULT_SERVER_SHORTCUT_ATTEMPTS,
-  DEFAULT_SERVER_SHORTCUT,
-  MAX_SERVER_SHORTCUT_ATTEMPTS,
-  getOptionalStage2UpdateShortcut,
+  DEFAULT_RELEASE_DEPLOYMENT_MODE,
+  DEFAULT_SERVER_DEPLOY_ATTEMPTS,
+  MAX_SERVER_DEPLOY_ATTEMPTS,
+  OPTIONAL_STAGE_2_UPDATE_SCRIPT,
+  isUpgradePackageAsset,
+  getDeploymentScriptName,
+  getDeploymentSuccessMarker,
+  parseReleaseDeploymentMode,
+  shouldRunStage2Update,
+  type ReleaseDeploymentMode,
 } from "./lib/release-shortcut.ts";
 
-type ServerShortcutConfig = {
-  configuredShortcuts: string[];
+type ServerDeployConfig = {
   downloadBase: string;
+  downloader: string;
   repo: string;
   serverIp: string;
   serverPwd: string;
   serverUser: string;
-  shortcutName: string;
   token: string;
+  urlBase: string;
 };
 
 type RemoteRunResult = {
@@ -33,9 +39,9 @@ type RunOptions = {
   attempts: number;
   channel: "beta" | "stable";
   configPath: string;
+  deploymentMode: ReleaseDeploymentMode;
   dryRun: boolean;
   retryDelaySeconds: number;
-  shortcutName: string | null;
   successMarker: string;
   timeoutMinutes: number;
   version: string;
@@ -47,16 +53,28 @@ type ExpectedAsset = {
   size: number;
 };
 
+type AskpassExecutable = {
+  cleanup: () => Promise<void>;
+  path: string;
+};
+
+type RemotePowerShellFile = {
+  name: string;
+  bodyBase64: string;
+};
+
 const DOWNLOAD_CHECK_FAILURE_MARKER = "DOWNLOAD_CHECK_FAILED:";
 const SHA256_CLEANUP_FAILURE_MARKER = "SHA256_CLEANUP_FAILED:";
+const DEPLOYMENT_SETUP_FAILURE_MARKER = "DEPLOYMENT_SETUP_FAILED:";
+const DEPLOYMENT_EXIT_CODE_MARKER = "DEPLOYMENT_EXIT_CODE:";
+const UPDATE_RELEASE_SUCCESS_MARKER = "Generated releases pages for";
 
-const DEFAULT_SUCCESS_MARKER = "All requested files copied to target directory.";
-const SETUP_FAILURE_MARKER = "SHORTCUT_SETUP_FAILED:";
 const FAILURE_MARKERS = [
   "ERROR:",
-  "download(s) failed.",
   "COPY FAILED",
+  "download(s) failed.",
   "FAILED (exit code",
+  "update-release.bat failed",
 ];
 
 function parseInteger(value: string, name: string, minimum: number, maximum: number): number {
@@ -71,7 +89,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
   const valueFlags = new Set([
     "--channel",
     "--config",
-    "--shortcut",
+    "--mode",
     "--attempts",
     "--retry-delay-seconds",
     "--success-marker",
@@ -79,14 +97,14 @@ function parseOptions(argv: readonly string[]): RunOptions {
     "--version",
   ]);
   const options: RunOptions = {
-    attempts: DEFAULT_SERVER_SHORTCUT_ATTEMPTS,
+    attempts: DEFAULT_SERVER_DEPLOY_ATTEMPTS,
     channel: "beta",
     configPath: process.env.HIDESIGN_RELEASE_CONFIG
       ?? path.resolve(import.meta.dirname, "..", ".config.json"),
+    deploymentMode: DEFAULT_RELEASE_DEPLOYMENT_MODE,
     dryRun: false,
     retryDelaySeconds: 10,
-    shortcutName: null,
-    successMarker: DEFAULT_SUCCESS_MARKER,
+    successMarker: "",
     timeoutMinutes: 180,
     version: "",
   };
@@ -100,9 +118,7 @@ function parseOptions(argv: readonly string[]): RunOptions {
     }
 
     const separator = argument.indexOf("=");
-    const name = separator === -1
-      ? argument
-      : argument.slice(0, separator);
+    const name = separator === -1 ? argument : argument.slice(0, separator);
     const inlineValue = separator === -1 ? "" : argument.slice(separator + 1);
     if (!valueFlags.has(name)) throw new Error(`unknown option: ${name}`);
 
@@ -119,12 +135,11 @@ function parseOptions(argv: readonly string[]): RunOptions {
       case "--config":
         options.configPath = value;
         break;
-      case "--shortcut":
-        options.shortcutName = value;
-        if (options.shortcutName.length === 0) throw new Error("--shortcut requires a non-empty value");
+      case "--mode":
+        options.deploymentMode = parseReleaseDeploymentMode(value);
         break;
       case "--attempts":
-        options.attempts = parseInteger(value, name, 1, MAX_SERVER_SHORTCUT_ATTEMPTS);
+        options.attempts = parseInteger(value, name, 1, MAX_SERVER_DEPLOY_ATTEMPTS);
         break;
       case "--retry-delay-seconds":
         options.retryDelaySeconds = parseInteger(value, name, 0, 300);
@@ -146,11 +161,15 @@ function parseOptions(argv: readonly string[]): RunOptions {
     }
   }
 
+  if (!options.successMarker) options.successMarker = getDeploymentSuccessMarker(options.deploymentMode);
   if (!options.version) throw new Error("--version is required");
   return options;
 }
 
-async function readServerShortcutConfig(configPath: string, requestedShortcut: string | null): Promise<ServerShortcutConfig> {
+async function readServerDeployConfig(
+  configPath: string,
+  deploymentMode: ReleaseDeploymentMode,
+): Promise<ServerDeployConfig> {
   const resolvedPath = path.resolve(configPath);
   let raw: Record<string, unknown>;
   try {
@@ -166,36 +185,33 @@ async function readServerShortcutConfig(configPath: string, requestedShortcut: s
   const repo = typeof raw.repo === "string" ? raw.repo.trim() : "";
   const token = typeof raw.token === "string" ? raw.token.trim() : "";
   const serverPwd = typeof raw.serverPwd === "string" && raw.serverPwd.length > 0 ? raw.serverPwd : "";
+  const downloader = typeof raw.downloader === "string" && raw.downloader.trim().length > 0
+    ? raw.downloader.trim()
+    : "auto";
+  const urlBase = typeof raw.urlBase === "string" ? raw.urlBase.trim().replace(/\/+$/, "") : "";
+
   if (serverIp.length === 0) throw new Error(`release config serverIp is required: ${resolvedPath}`);
   if (serverUser.length === 0) throw new Error(`release config serverUser is required: ${resolvedPath}`);
   if (serverPwd.length === 0) throw new Error(`release config serverPwd is required: ${resolvedPath}`);
   if (/[\r\n]/.test(serverPwd)) throw new Error(`release config serverPwd must be one line: ${resolvedPath}`);
-  if (downloadBase.length === 0 || /[\r\n]/.test(downloadBase)) throw new Error(`release config downloadBase is required and must be one line: ${resolvedPath}`);
+  if (downloadBase.length === 0 || /[\r\n]/.test(downloadBase)) {
+    throw new Error(`release config downloadBase is required and must be one line: ${resolvedPath}`);
+  }
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error(`release config repo must be owner/name: ${resolvedPath}`);
   if (token.length === 0) throw new Error(`release config token is required: ${resolvedPath}`);
-
-  const configuredShortcuts = Array.isArray(raw.serverDesktopShortcuts)
-    ? raw.serverDesktopShortcuts.filter((item): item is string => typeof item === "string")
-    : typeof raw.serverDesktopShortcuts === "string"
-      ? [raw.serverDesktopShortcuts]
-      : [];
-  const shortcutName = requestedShortcut ?? DEFAULT_SERVER_SHORTCUT;
-  if (shortcutName.length === 0) {
-    throw new Error(`serverDesktopShortcuts is empty: ${resolvedPath}`);
-  }
-  if (!configuredShortcuts.includes(shortcutName)) {
-    throw new Error(`shortcut is not allowed by serverDesktopShortcuts: ${shortcutName}`);
+  if (deploymentMode === "latest" && !/^https:\/\//.test(urlBase)) {
+    throw new Error(`release config urlBase must be an https URL for latest deployment: ${resolvedPath}`);
   }
 
   return {
-    configuredShortcuts,
     downloadBase,
+    downloader,
     repo,
     serverIp,
     serverPwd,
     serverUser,
-    shortcutName,
     token,
+    urlBase,
   };
 }
 
@@ -238,13 +254,17 @@ function assetDigest(asset: GitHubReleaseAsset): string | null {
   return /^[a-f0-9]{64}$/.test(digest) ? digest : null;
 }
 
-async function readExpectedReleaseAssets(config: ServerShortcutConfig, version: string): Promise<ExpectedAsset[]> {
+async function readExpectedReleaseAssets(
+  config: ServerDeployConfig,
+  version: string,
+  deploymentMode: ReleaseDeploymentMode,
+): Promise<ExpectedAsset[]> {
   const tag = releaseTag(version);
   const response = await fetch(`https://api.github.com/repos/${config.repo}/releases/tags/${encodeURIComponent(tag)}`, {
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${config.token}`,
-      "User-Agent": "hi-design-server-shortcut",
+      "User-Agent": "hi-design-release-deployment",
     },
   });
   if (!response.ok) {
@@ -257,6 +277,7 @@ async function readExpectedReleaseAssets(config: ServerShortcutConfig, version: 
 
   const expected = release.assets
     .filter(asset => asset.state === "uploaded" && !isSourceArchive(asset.name, version))
+    .filter(asset => deploymentMode === "latest" || !isUpgradePackageAsset(asset.name))
     .map(asset => {
       const sha256 = assetDigest(asset);
       if (sha256 == null) throw new Error(`GitHub asset ${asset.name} has no valid sha256 digest`);
@@ -269,7 +290,12 @@ async function readExpectedReleaseAssets(config: ServerShortcutConfig, version: 
   return expected;
 }
 
-function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" | "stable", version: string, assets: ExpectedAsset[]): string {
+function buildDownloadCheckScript(
+  config: ServerDeployConfig,
+  channel: "beta" | "stable",
+  version: string,
+  assets: ExpectedAsset[],
+): string {
   const expectedJson = Buffer.from(JSON.stringify({ assets }), "utf8").toString("base64");
   const tag = releaseTag(version);
 
@@ -277,7 +303,7 @@ function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" 
     "$ErrorActionPreference = 'Stop'",
     `$downloadRoot = ${quotePowerShellString(config.downloadBase)}`,
     `$releaseDirectory = Join-Path $downloadRoot (Join-Path ${quotePowerShellString(channel)} (Join-Path 'versions' ${quotePowerShellString(tag)}))`,
-    `if (-not (Test-Path -LiteralPath $releaseDirectory -PathType Container)) {`,
+    "if (-not (Test-Path -LiteralPath $releaseDirectory -PathType Container)) {",
     `  Write-Output ('${DOWNLOAD_CHECK_FAILURE_MARKER} release directory not found: {0}' -f $releaseDirectory)`,
     "  exit 2",
     "}",
@@ -311,7 +337,7 @@ function buildDownloadCheckScript(config: ServerShortcutConfig, channel: "beta" 
 }
 
 function buildSelectiveSha256CleanupScript(
-  config: ServerShortcutConfig,
+  config: ServerDeployConfig,
   channel: "beta" | "stable",
   version: string,
   assets: ExpectedAsset[],
@@ -367,73 +393,131 @@ function buildSelectiveSha256CleanupScript(
   ].join("\n");
 }
 
-function buildRemoteScript(shortcutName: string): string {
-  const shortcutFile = shortcutName.toLowerCase().endsWith(".lnk")
-    ? shortcutName
-    : `${shortcutName}.lnk`;
-  const quotedShortcutPath = quotePowerShellString(shortcutFile);
+async function readRemoteScriptBody(scriptName: string): Promise<string> {
+  const scriptPath = path.join(import.meta.dirname, "remote", scriptName);
+  const script = await readFile(scriptPath, "utf8");
+  const marker = "::PS_BODY";
+  const markerIndex = script.indexOf(marker);
+  if (markerIndex === -1) {
+    throw new Error(`remote deployment script has no PowerShell body: ${scriptName}`);
+  }
+  return script.slice(markerIndex + marker.length).replace(/^\r?\n/, "").trimEnd();
+}
+
+function encodePowerShellFile(body: string): string {
+  // Windows PowerShell 5.1 needs a UTF-8 BOM to reliably decode non-ASCII strings.
+  return Buffer.from(`\uFEFF${body}`, "utf8").toString("base64");
+}
+
+type RemotePowerShellRunnerOptions = {
+  config: ServerDeployConfig;
+  scriptFileName: string;
+  files: RemotePowerShellFile[];
+  releaseTag?: string;
+};
+
+function buildRemoteConfig(config: ServerDeployConfig, releaseTag?: string): string {
+  return Buffer.from(JSON.stringify({
+    downloadBase: config.downloadBase,
+    downloader: config.downloader,
+    ...(releaseTag ? { releaseTag } : {}),
+    repo: config.repo,
+    token: config.token,
+    urlBase: config.urlBase,
+  }), "utf8").toString("base64");
+}
+
+function buildRemotePowerShellRunnerScript(
+  { config, files, releaseTag, scriptFileName }: RemotePowerShellRunnerOptions,
+): string {
+  const fileEntries = files.map(file =>
+    `  ${quotePowerShellString(file.name)} = ${quotePowerShellString(file.bodyBase64)}`
+  ).join("\n");
 
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) ${quotedShortcutPath}`,
-    `if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {`,
-    `  Write-Output '${SETUP_FAILURE_MARKER} shortcut not found'`,
-    "  exit 1",
-    "}",
-    "$shell = New-Object -ComObject WScript.Shell",
-    "$shortcut = $shell.CreateShortcut($shortcutPath)",
-    "$targetPath = [string]$shortcut.TargetPath",
-    "$workingDirectory = [string]$shortcut.WorkingDirectory",
-    "if ([string]::IsNullOrWhiteSpace($targetPath)) {",
-    `  Write-Output '${SETUP_FAILURE_MARKER} shortcut target is empty'`,
-    "  exit 1",
-    "}",
-    "if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {",
-    `  Write-Output '${SETUP_FAILURE_MARKER} shortcut target does not exist'`,
-    "  exit 1",
-    "}",
-    "if ([string]::IsNullOrWhiteSpace($workingDirectory)) {",
-    "  $workingDirectory = Split-Path -Parent $targetPath",
-    "}",
-    "if (-not (Test-Path -LiteralPath $workingDirectory -PathType Container)) {",
-    `  Write-Output '${SETUP_FAILURE_MARKER} shortcut working directory does not exist'`,
-    "  exit 1",
-    "}",
-    "Write-Output ('Shortcut: {0}' -f $shortcutPath)",
-    "Write-Output ('Target: {0}' -f $targetPath)",
-    "Write-Output ('WorkingDirectory: {0}' -f $workingDirectory)",
-    "Set-Location -LiteralPath $workingDirectory",
-    "$shortcutArguments = [string]$shortcut.Arguments",
-    "$standardInputPath = Join-Path ([IO.Path]::GetTempPath()) ('hidesign-shortcut-input-' + [Guid]::NewGuid().ToString('N') + '.txt')",
-    "[IO.File]::WriteAllText($standardInputPath, '')",
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$tempDirectory = Join-Path ([IO.Path]::GetTempPath()) ('hidesign-release-' + [Guid]::NewGuid().ToString('N'))",
+    `$scriptFileName = ${quotePowerShellString(scriptFileName)}`,
+    "$exitCode = 1",
     "try {",
-    "  if ([string]::IsNullOrWhiteSpace($shortcutArguments)) {",
-    "    $process = Start-Process -FilePath $targetPath -WorkingDirectory $workingDirectory -NoNewWindow -PassThru -Wait -RedirectStandardInput $standardInputPath",
-    "  } else {",
-    "    $process = Start-Process -FilePath $targetPath -WorkingDirectory $workingDirectory -ArgumentList $shortcutArguments -NoNewWindow -PassThru -Wait -RedirectStandardInput $standardInputPath",
+    "  New-Item -ItemType Directory -Force -Path $tempDirectory | Out-Null",
+    "  $files = @{",
+    fileEntries,
     "  }",
-    "  $exitCode = if ($null -eq $process.ExitCode) { 0 } else { $process.ExitCode }",
+    "  foreach ($file in $files.GetEnumerator()) {",
+    "    $filePath = Join-Path $tempDirectory $file.Key",
+    "    [IO.File]::WriteAllBytes($filePath, [Convert]::FromBase64String($file.Value))",
+    "  }",
+    "  $configPath = Join-Path $tempDirectory 'config.json'",
+  `  $encodedConfig = ${quotePowerShellString(buildRemoteConfig(config, releaseTag))}`,
+    "  [IO.File]::WriteAllText($configPath, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedConfig)))",
+    "  [Environment]::SetEnvironmentVariable('SCRIPT_DIR', $tempDirectory, 'Process')",
+    "  $powershellExecutable = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
+    "  if (-not (Test-Path -LiteralPath $powershellExecutable -PathType Leaf)) {",
+    `    Write-Output '${DEPLOYMENT_SETUP_FAILURE_MARKER} powershell.exe not found'`,
+    "    exit 1",
+    "  }",
+    "  $scriptPath = Join-Path $tempDirectory $scriptFileName",
+    "  $deploymentProcess = Start-Process -FilePath $powershellExecutable -ArgumentList @(",
+    "    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath",
+    "  ) -WorkingDirectory $tempDirectory -NoNewWindow -PassThru -Wait",
+    "  $exitCode = if ($null -eq $deploymentProcess.ExitCode) { 0 } else { $deploymentProcess.ExitCode }",
+    `  Write-Output ('${DEPLOYMENT_EXIT_CODE_MARKER} {0}' -f $exitCode)`,
+    "} catch {",
+    `  Write-Output ('${DEPLOYMENT_SETUP_FAILURE_MARKER} {0}' -f $_.Exception.Message)`,
     "} finally {",
-    "  Remove-Item -LiteralPath $standardInputPath -Force -ErrorAction SilentlyContinue",
+    "  if (Test-Path -LiteralPath $tempDirectory) {",
+    "    Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue",
+    "  }",
     "}",
-    "Write-Output ('ExitCode: {0}' -f $exitCode)",
     "exit $exitCode",
     "",
   ].join("\n");
 }
 
-function sanitizeOutput(value: string, password: string): string {
-  return password.length > 0 ? value.split(password).join("[REDACTED]") : value;
+async function buildDeploymentRemoteScript(
+  config: ServerDeployConfig,
+  mode: ReleaseDeploymentMode,
+  version: string,
+): Promise<string> {
+  const scriptName = getDeploymentScriptName(mode);
+  const body = await readRemoteScriptBody(scriptName);
+  return buildRemotePowerShellRunnerScript({
+    config,
+    files: [{ bodyBase64: encodePowerShellFile(body), name: "deploy.ps1" }],
+    releaseTag: releaseTag(version),
+    scriptFileName: "deploy.ps1",
+  });
+}
+
+async function buildUpdateRemoteScript(config: ServerDeployConfig): Promise<string> {
+  const body = await readRemoteScriptBody(OPTIONAL_STAGE_2_UPDATE_SCRIPT);
+  return buildRemotePowerShellRunnerScript({
+    config,
+    files: [{ bodyBase64: encodePowerShellFile(body), name: "update.ps1" }],
+    scriptFileName: "update.ps1",
+  });
+}
+
+function sanitizeOutput(value: string, config: ServerDeployConfig): string {
+  return [config.serverPwd, config.token]
+    .filter(secret => secret.length > 0)
+    .reduce((output, secret) => output.split(secret).join("[REDACTED]"), value);
 }
 
 function hasFailureMarker(output: string): boolean {
   const normalized = output.toLowerCase();
-  return [...FAILURE_MARKERS, DOWNLOAD_CHECK_FAILURE_MARKER]
-    .some(marker => normalized.includes(marker.toLowerCase()));
+  return FAILURE_MARKERS.some(marker => normalized.includes(marker.toLowerCase()));
 }
 
-async function createAskpassExecutable(): Promise<{ cleanup: () => Promise<void>; path: string }> {
-  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "hidesign-server-shortcut-"));
+function isRetryableResult(result: RemoteRunResult): boolean {
+  if (result.output.includes(DEPLOYMENT_SETUP_FAILURE_MARKER)) return false;
+  return result.status !== 0 || hasFailureMarker(result.output);
+}
+
+async function createAskpassExecutable(): Promise<AskpassExecutable> {
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "hidesign-release-"));
   const sourcePath = path.join(temporaryDirectory, "askpass.cs");
   const executablePath = path.join(temporaryDirectory, "askpass.exe");
   const windowsDirectory = process.env.WINDIR || "C:\\Windows";
@@ -476,12 +560,11 @@ function sleep(milliseconds: number): Promise<void> {
 }
 
 async function runRemoteCommand(
-  config: ServerShortcutConfig,
+  config: ServerDeployConfig,
   remoteScript: string,
   timeoutMinutes: number,
+  askpass: AskpassExecutable,
 ): Promise<RemoteRunResult> {
-  // powershell.exe limits the length of a command passed on its command line.
-  // Keep that command tiny and send the actual script over stdin as base64.
   const encodedStdin = Buffer.from(remoteScript, "utf8").toString("base64");
   const stdinRunner = [
     "$encoded = [Console]::In.ReadToEnd().Trim()",
@@ -489,77 +572,85 @@ async function runRemoteCommand(
     "Invoke-Expression $script",
   ].join("; ");
   const encodedCommand = Buffer.from(stdinRunner, "utf16le").toString("base64");
-  const askpass = await createAskpassExecutable();
+  const sshArguments = [
+    "-o", "BatchMode=no",
+    "-o", "StrictHostKeyChecking=accept-new",
+    "-o", "ConnectTimeout=15",
+    "-o", "ServerAliveInterval=30",
+    "-o", "ServerAliveCountMax=4",
+    `${config.serverUser}@${config.serverIp}`,
+    "powershell.exe", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedCommand,
+  ];
+  const child = spawn("ssh", sshArguments, {
+    env: {
+      ...process.env,
+      DISPLAY: ":0",
+      HIDESIGN_SERVER_PASSWORD: config.serverPwd,
+      SSH_ASKPASS: askpass.path,
+      SSH_ASKPASS_REQUIRE: "force",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
 
-  try {
-    const sshArguments = [
-      "-o", "BatchMode=no",
-      "-o", "StrictHostKeyChecking=accept-new",
-      "-o", "ConnectTimeout=15",
-      "-o", "ServerAliveInterval=30",
-      "-o", "ServerAliveCountMax=4",
-      `${config.serverUser}@${config.serverIp}`,
-      "powershell.exe", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedCommand,
-    ];
-    const child = spawn("ssh", sshArguments, {
-      env: {
-        ...process.env,
-        DISPLAY: ":0",
-        HIDESIGN_SERVER_PASSWORD: config.serverPwd,
-        SSH_ASKPASS: askpass.path,
-        SSH_ASKPASS_REQUIRE: "force",
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
+  const stdoutChunks: Array<Buffer> = [];
+  const stderrChunks: Array<Buffer> = [];
+  child.stdout?.on("data", chunk => stdoutChunks.push(chunk as Buffer));
+  child.stderr?.on("data", chunk => stderrChunks.push(chunk as Buffer));
+  child.stdin?.end(encodedStdin, "ascii");
+  const timeout = setTimeout(() => child.kill("SIGKILL"), timeoutMinutes * 60_000);
+
+  return await new Promise<RemoteRunResult>((resolve, reject) => {
+    child.on("error", error => {
+      clearTimeout(timeout);
+      reject(error);
     });
-
-    const stdoutChunks: Array<Buffer> = [];
-    const stderrChunks: Array<Buffer> = [];
-    child.stdout?.on("data", chunk => stdoutChunks.push(chunk as Buffer));
-    child.stderr?.on("data", chunk => stderrChunks.push(chunk as Buffer));
-    child.stdin?.end(encodedStdin, "ascii");
-    const timeout = setTimeout(() => child.kill("SIGKILL"), timeoutMinutes * 60_000);
-
-    return await new Promise<RemoteRunResult>((resolve, reject) => {
-      child.on("error", error => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-      child.on("close", (code, signal) => {
-        clearTimeout(timeout);
-        resolve({
-          output: `${Buffer.concat(stdoutChunks).toString("utf8")}\n${Buffer.concat(stderrChunks).toString("utf8")}`,
-          status: code ?? (signal == null ? 1 : 124),
-        });
+    child.on("close", (code, signal) => {
+      clearTimeout(timeout);
+      resolve({
+        output: `${Buffer.concat(stdoutChunks).toString("utf8")}\n${Buffer.concat(stderrChunks).toString("utf8")}`,
+        status: code ?? (signal == null ? 1 : 124),
       });
     });
-  } finally {
-    await askpass.cleanup();
+  });
+}
+
+async function runStage2Update(config: ServerDeployConfig, timeoutMinutes: number, askpass: AskpassExecutable): Promise<void> {
+  console.log(`Running stage-2 update action: ${OPTIONAL_STAGE_2_UPDATE_SCRIPT}`);
+  const remoteScript = await buildUpdateRemoteScript(config);
+  const result = await runRemoteCommand(config, remoteScript, timeoutMinutes, askpass);
+  const output = sanitizeOutput(result.output, config);
+  if (output.trim().length > 0) console.log(output.trimEnd());
+
+  if (
+    result.status !== 0
+    || hasFailureMarker(output)
+    || !output.includes(UPDATE_RELEASE_SUCCESS_MARKER)
+  ) {
+    throw new Error("Optional stage-2 update action failed after deployment completed and verified");
   }
+  console.log(`Optional stage-2 update action completed successfully: ${OPTIONAL_STAGE_2_UPDATE_SCRIPT}`);
 }
 
-function isRetryableResult(result: RemoteRunResult): boolean {
-  if (result.output.includes(SETUP_FAILURE_MARKER)) return false;
-  return result.status !== 0 || hasFailureMarker(result.output);
-}
-
-async function runShortcut(options: RunOptions): Promise<void> {
-  const config = await readServerShortcutConfig(options.configPath, options.shortcutName);
-  const remoteScript = buildRemoteScript(config.shortcutName);
-  const optionalStage2UpdateShortcut = getOptionalStage2UpdateShortcut(config.shortcutName);
-  const releaseDirectory = `${config.downloadBase}\\${options.channel}\\versions\\${releaseTag(options.version)}`;
+async function runDeployment(options: RunOptions): Promise<void> {
+  const config = await readServerDeployConfig(options.configPath, options.deploymentMode);
+  const deploymentScriptName = getDeploymentScriptName(options.deploymentMode);
+  const runsStage2Update = shouldRunStage2Update(options.deploymentMode);
+  const downloadRoot = config.downloadBase.replace(/[\\/]+$/, "");
+  const releaseDirectory = `${downloadRoot}\\${options.channel}\\versions\\${releaseTag(options.version)}`;
 
   if (options.dryRun) {
     console.log(JSON.stringify({
       attempts: options.attempts,
       channel: options.channel,
       configPath: path.resolve(options.configPath),
+      deploymentMode: options.deploymentMode,
+      deploymentScript: deploymentScriptName,
       dryRun: true,
-      optionalStage2UpdateShortcut,
+      optionalStage2UpdateScript: runsStage2Update ? OPTIONAL_STAGE_2_UPDATE_SCRIPT : null,
       releaseDirectory,
-      remoteScript,
+      runsStage2Update,
       server: config.serverIp,
-      shortcut: config.shortcutName,
       successMarker: options.successMarker,
       timeoutMinutes: options.timeoutMinutes,
       user: config.serverUser,
@@ -567,68 +658,98 @@ async function runShortcut(options: RunOptions): Promise<void> {
     return;
   }
 
-  if (optionalStage2UpdateShortcut != null && !config.configuredShortcuts.includes(optionalStage2UpdateShortcut)) {
-    throw new Error(`optional stage-2 update shortcut is not allowed by serverDesktopShortcuts: ${optionalStage2UpdateShortcut}`);
-  }
+  const expectedAssets = await readExpectedReleaseAssets(config, options.version, options.deploymentMode);
+  const selectiveCleanupScript = buildSelectiveSha256CleanupScript(
+    config,
+    options.channel,
+    options.version,
+    expectedAssets,
+  );
+  const downloadCheckScript = buildDownloadCheckScript(
+    config,
+    options.channel,
+    options.version,
+    expectedAssets,
+  );
+  const remoteDeploymentScript = await buildDeploymentRemoteScript(
+    config,
+    options.deploymentMode,
+    options.version,
+  );
+  const askpass = await createAskpassExecutable();
 
-  const expectedAssets = await readExpectedReleaseAssets(config, options.version);
-  const downloadCheckScript = buildDownloadCheckScript(config, options.channel, options.version, expectedAssets);
-  const selectiveCleanupScript = buildSelectiveSha256CleanupScript(config, options.channel, options.version, expectedAssets);
+  try {
+    for (let attempt = 1; attempt <= options.attempts; attempt += 1) {
+      console.log(`Checking release assets before attempt ${attempt}; only SHA256-invalid files will be removed.`);
+      const cleanup = await runRemoteCommand(
+        config,
+        selectiveCleanupScript,
+        Math.max(options.timeoutMinutes, 30),
+        askpass,
+      );
+      const cleanupOutput = sanitizeOutput(cleanup.output, config);
+      if (cleanupOutput.trim().length > 0) console.log(cleanupOutput.trimEnd());
+      if (
+        cleanup.status !== 0
+        || !cleanupOutput.includes("SHA256_CLEANUP_OK")
+        || cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)
+      ) {
+        console.error(`Selective cleanup failed before attempt ${attempt}.`);
+        throw new Error(cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)
+          ? "Refusing to deploy because SHA256-invalid release assets could not be removed"
+          : "Refusing to deploy because selective release-asset cleanup could not be verified");
+      }
 
-  for (let attempt = 1; attempt <= options.attempts; attempt += 1) {
-    console.log(`Checking release assets before attempt ${attempt}; only SHA256-invalid files will be removed.`);
-    const cleanup = await runRemoteCommand(config, selectiveCleanupScript, Math.max(options.timeoutMinutes, 30));
-    const cleanupOutput = sanitizeOutput(cleanup.output, config.serverPwd);
-    if (cleanupOutput.trim().length > 0) console.log(cleanupOutput.trimEnd());
-    if (cleanup.status !== 0 || !cleanupOutput.includes("SHA256_CLEANUP_OK") || cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)) {
-      console.error(`Selective cleanup failed before attempt ${attempt}.`);
-      throw new Error(cleanupOutput.includes(SHA256_CLEANUP_FAILURE_MARKER)
-        ? "Refusing to deploy because SHA256-invalid release assets could not be removed"
-        : "Refusing to deploy because selective release-asset cleanup could not be verified");
-    }
+      console.log(`Deploying ${options.deploymentMode} release on attempt ${attempt}.`);
+      const result = await runRemoteCommand(config, remoteDeploymentScript, options.timeoutMinutes, askpass);
+      const output = sanitizeOutput(result.output, config);
+      if (output.trim().length > 0) console.log(output.trimEnd());
 
-    const result = await runRemoteCommand(config, remoteScript, options.timeoutMinutes);
-    const output = sanitizeOutput(result.output, config.serverPwd);
-    if (output.trim().length > 0) console.log(output.trimEnd());
-
-    if (result.status === 0 && !hasFailureMarker(output) && output.includes(options.successMarker)) {
-      const verification = await runRemoteCommand(config, downloadCheckScript, Math.max(options.timeoutMinutes, 30));
-      const verificationOutput = sanitizeOutput(verification.output, config.serverPwd);
-      if (verificationOutput.trim().length > 0) console.log(verificationOutput.trimEnd());
-      if (verification.status === 0 && !hasFailureMarker(verificationOutput) && verificationOutput.includes("Download verification passed for")) {
-        console.log(`Server shortcut completed successfully on attempt ${attempt}.`);
-        if (optionalStage2UpdateShortcut != null) {
-          console.log(`Stage 2 deployment completed and verified; running its optional update action: ${optionalStage2UpdateShortcut}`);
-          const optionalUpdateResult = await runRemoteCommand(
-            config,
-            buildRemoteScript(optionalStage2UpdateShortcut),
-            options.timeoutMinutes,
-          );
-          const optionalUpdateOutput = sanitizeOutput(optionalUpdateResult.output, config.serverPwd);
-          if (optionalUpdateOutput.trim().length > 0) console.log(optionalUpdateOutput.trimEnd());
-          if (optionalUpdateResult.status !== 0 || hasFailureMarker(optionalUpdateOutput)) {
-            throw new Error("Optional stage-2 update action failed after deployment completed and verified");
-          }
-          console.log(`Optional stage-2 update action completed successfully: ${optionalStage2UpdateShortcut}`);
+      if (
+        result.status === 0
+        && !hasFailureMarker(output)
+        && output.includes(options.successMarker)
+      ) {
+        const verification = await runRemoteCommand(
+          config,
+          downloadCheckScript,
+          Math.max(options.timeoutMinutes, 30),
+          askpass,
+        );
+        const verificationOutput = sanitizeOutput(verification.output, config);
+        if (verificationOutput.trim().length > 0) console.log(verificationOutput.trimEnd());
+        if (
+          verification.status === 0
+          && !hasFailureMarker(verificationOutput)
+          && verificationOutput.includes("Download verification passed for")
+        ) {
+          console.log(`Server deployment completed successfully on attempt ${attempt}.`);
+          if (runsStage2Update) await runStage2Update(config, options.timeoutMinutes, askpass);
+          return;
         }
-        return;
+
+        console.error(`Download verification failed on attempt ${attempt}.`);
+        if (attempt === options.attempts || !isRetryableResult(verification)) {
+          throw new Error("Server deployment succeeded, but downloaded release assets failed verification");
+        }
+      } else {
+        const reason = result.status !== 0 ? `exit code ${result.status}` : "success marker was not found";
+        console.error(`Server deployment attempt ${attempt} failed: ${reason}`);
+        if (attempt === options.attempts || !isRetryableResult(result)) {
+          throw new Error(`Server deployment failed: ${reason}`);
+        }
       }
-      console.error(`Download verification failed on attempt ${attempt}.`);
-      if (attempt === options.attempts || !isRetryableResult(verification)) {
-        throw new Error("Server shortcut succeeded, but downloaded release assets failed verification");
-      }
-    } else {
-      const reason = result.status !== 0 ? `exit code ${result.status}` : "success marker was not found";
-      console.error(`Server shortcut attempt ${attempt} failed: ${reason}`);
-      if (attempt === options.attempts || !isRetryableResult(result)) throw new Error(`Server shortcut failed: ${reason}`);
+
+      console.error(`Retrying the server deployment after attempt ${attempt} of ${options.attempts}.`);
+      await sleep(options.retryDelaySeconds * 1000);
     }
-    console.error(`Retrying the server shortcut after attempt ${attempt} of ${options.attempts}.`);
-    await sleep(options.retryDelaySeconds * 1000);
+  } finally {
+    await askpass.cleanup();
   }
 }
 
 try {
-  await runShortcut(parseOptions(process.argv.slice(2)));
+  await runDeployment(parseOptions(process.argv.slice(2)));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
