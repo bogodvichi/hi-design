@@ -2004,6 +2004,46 @@ process.stdin.on('end', () => {
       },
     );
   });
+  it('asks for page delivery on a Vue first turn that also requests a conversation title', async () => {
+    const projectId = randomUUID();
+    const created = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Page delivery' }),
+    });
+    expect(created.ok).toBe(true);
+    const { conversationId } = await created.json() as CreateProjectResponse;
+    const sqlite = new Database(resolve(process.env.OD_DATA_DIR!, 'app.sqlite'));
+    try {
+      updateProject(sqlite as never, projectId, { metadata: {
+        kind: 'other', framework: 'vue', vueArtifactCheck: { status: 'confirmed', source: 'daemon', checkedAt: Date.now() },
+      } });
+    } finally {
+      sqlite.close();
+    }
+    await withFakeAgent('opencode', `
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { prompt += chunk; });
+process.stdin.on('end', () => {
+  const asked = prompt.includes('<question-form id="page-delivery"') && !prompt.includes('Implement the Vue page');
+  console.log(JSON.stringify({ type: 'text', part: { text: asked ? 'asked-for-delivery' : 'missing-delivery-choice' } }));
+});
+`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode', projectId, conversationId, sessionMode: 'design',
+          message: '## user\n生成一个详情页', currentPrompt: '生成一个详情页',
+          titleGeneration: { enabled: true },
+        }),
+      });
+      expect(response.ok).toBe(true);
+      expect(await response.text()).toContain('asked-for-delivery');
+    });
+  });
+
   it('forwards only the user request when native mode has no selected skill', async () => {
     await withFakeAgent(
       'opencode',
