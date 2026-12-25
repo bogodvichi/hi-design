@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@/playwright/suite';
 import { openProjectFixture, expectAllProjectFilesActive, expectAllProjectFilesInactive, openAllProjectFiles } from '@/playwright/workspace';
 import type { Locator, Page, Response } from '@playwright/test';
@@ -63,16 +64,24 @@ test('[P1] workspace tab launcher searches files and opens the selected file pre
 });
 
 test('[P1] keyboard chat panel resize persists after reload', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Chat panel resize persistence');
-  await expectWorkspaceReady(page);
-
-  const conversationPath = new URL(page.url()).pathname.match(/\/projects\/[^/]+\/conversations\/[^/]+/)?.[0];
-  expect(conversationPath).toBeTruthy();
+  // The first-run tutorial would take keyboard focus from the resize handle.
+  await page.addInitScript(() => localStorage.setItem('hidesign:vue-guide:v1:e2e-user', 'shown'));
+  const projectId = randomUUID();
+  const created = await page.request.post('/api/projects', {
+    data: { id: projectId, name: 'Chat panel resize persistence', metadata: { kind: 'prototype', nameSource: 'user' } },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { conversationId } = await created.json() as { conversationId: string };
+  const conversationPath = `/projects/${projectId}/conversations/${conversationId}`;
+  const question = [
+    '<question-form id="layout" title="Confirm design requirements">',
+    JSON.stringify({ questions: [{ id: 'audience', label: 'Audience', type: 'text', required: true }] }),
+    '</question-form>',
+  ].join('\n');
   const todoSnapshot = await page.request.put(`/api${conversationPath}/messages/resize-todo-snapshot`, {
     data: {
       role: 'assistant',
-      content: 'I will check the workspace layout.',
+      content: question,
       runStatus: 'succeeded',
       createdAt: Date.now(),
       events: [{
@@ -80,12 +89,11 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
         id: 'resize-todo',
         name: 'TodoWrite',
         input: { todos: [{ content: 'Check workspace layout', status: 'pending' }] },
-      }],
+      }, { kind: 'text', text: question }],
     },
   });
   expect(todoSnapshot.ok(), await todoSnapshot.text()).toBeTruthy();
 
-  const projectId = currentProjectId(page);
   await page.route(`**/api/projects/${projectId}/linked-dir-access-requests`, (route) => route.fulfill({
     json: {
       requests: [{
@@ -96,10 +104,7 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
     },
   }));
 
-  await page.evaluate((key) => {
-    window.localStorage.removeItem(key);
-  }, CHAT_PANEL_WIDTH_STORAGE_KEY);
-  await page.reload();
+  await page.goto(conversationPath, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
 
   const handle = page.locator('.split-resize-handle');
@@ -121,7 +126,7 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   );
   expect(savedWidth).toBe(String(resizedWidth));
 
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
   const restoredWidth = await readChatPanelWidth(handle);
   expect(restoredWidth).toBe(resizedWidth);
@@ -134,6 +139,8 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   });
   const verticalBounds = await readVerticalBounds();
   const approval = page.getByTestId('linked-dir-access-request');
+  const form = pane.locator('.chat-log .question-form[data-form-id="layout"]');
+  await expectAlignedWithComposer(form);
   await expectAlignedWithComposer(approval);
   await page.getByTestId('design-files-toggle').click();
   await expect(page.getByTestId('file-workspace')).toBeHidden();
@@ -143,6 +150,7 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   expect(await readVerticalBounds()).toEqual(verticalBounds);
   const todoHeader = page.locator('.chat-pinned-todo .op-todo-head');
   await expectAlignedWithComposer(todoHeader);
+  await expectAlignedWithComposer(form);
   await expectAlignedWithComposer(approval);
   await page.getByTestId('design-files-toggle').click();
   await expect(page.getByTestId('file-workspace')).toBeVisible();
