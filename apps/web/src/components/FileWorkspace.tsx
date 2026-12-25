@@ -899,6 +899,21 @@ export function FileWorkspace({
   const workspaceContextRef = useRef(workspaceContext);
   workspaceContextRef.current = workspaceContext;
   const workspaceScopeKey = workspaceIdentityCacheKey(workspaceContext);
+  // A deep-linked module page can race its async classification: the parent
+  // opens it from the URL, this workspace deletes it, and a later open request
+  // for the same route adds it back. Remember rejected paths for this scope
+  // until the same file changes classification again.
+  const moduleHtmlTabScopeKey = `${projectId}\0${workspaceScopeKey}`;
+  const rejectedModuleHtmlTabsRef = useRef<{ key: string; names: Set<string> }>({
+    key: '',
+    names: new Set(),
+  });
+  if (rejectedModuleHtmlTabsRef.current.key !== moduleHtmlTabScopeKey) {
+    rejectedModuleHtmlTabsRef.current = {
+      key: moduleHtmlTabScopeKey,
+      names: new Set(),
+    };
+  }
   const gitContextProjectIdRef = useRef(projectId);
   if (gitContextProjectIdRef.current !== projectId) {
     gitContextProjectIdRef.current = projectId;
@@ -1222,6 +1237,14 @@ export function FileWorkspace({
           gitResult.status === 'fulfilled' && gitResult.value.moduleHtml[name] === true
         ))
         .map(({ name }) => name));
+      const nonModuleHtml = new Set(candidates
+        .filter(({ gitContext, name }) => {
+          const result = gitContext ? gitResult : taskResult;
+          return result.status === 'fulfilled' && result.value.moduleHtml[name] === false;
+        })
+        .map(({ name }) => name));
+      for (const name of moduleHtml) rejectedModuleHtmlTabsRef.current.names.add(name);
+      for (const name of nonModuleHtml) rejectedModuleHtmlTabsRef.current.names.delete(name);
       if (moduleHtml.size === 0) return;
       const current = tabsStateRef.current;
       const nextTabs = current.tabs.filter(name => !moduleHtml.has(name));
@@ -1626,6 +1649,7 @@ export function FileWorkspace({
     if (!openRequest) return;
     const name = openRequest.name;
     if (!name) return;
+    if (rejectedModuleHtmlTabsRef.current.names.has(name)) return;
     if (openRequest.focusOnly) {
       afterActiveManualEditSettles(() => {
         const current = tabsStateRef.current;

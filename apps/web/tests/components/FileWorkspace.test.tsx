@@ -1225,6 +1225,55 @@ describe('FileWorkspace launcher tab creation', () => {
     );
   });
 
+  it('does not reopen a remembered module tab while the routed file is removed', async () => {
+    vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
+      status: { 'module-entry.html': true, 'ordinary.html': false },
+      moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+    });
+    const onTabsStateChange = vi.fn();
+    function Harness({ openNonce }: { openNonce: number }) {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['ordinary.html'],
+        active: null,
+      });
+      return (
+        <FileWorkspace
+          projectId="module-entry-route-tabs"
+          projectKind="prototype"
+          files={['module-entry.html', 'ordinary.html'].map(name => workspaceFile(name))}
+          liveArtifacts={[]}
+          isDeck={false}
+          onRefreshFiles={vi.fn()}
+          openRequest={{ name: 'module-entry.html', nonce: openNonce }}
+          tabsState={state}
+          onTabsStateChange={next => {
+            setState(next);
+            onTabsStateChange(next);
+          }}
+        />
+      );
+    }
+    const { rerender } = render(<Harness openNonce={1} />);
+
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    }));
+    const stateUpdateCountAfterCleanup = onTabsStateChange.mock.calls.length;
+    rerender(<Harness openNonce={2} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onTabsStateChange).toHaveBeenCalledTimes(stateUpdateCountAfterCleanup);
+    expect(onTabsStateChange).toHaveBeenLastCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    });
+    expect(screen.queryByRole('tab', { name: /module-entry\.html/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /ordinary\.html/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('closes missing file URL previews while retaining web and ordinary file tab state', async () => {
     const onTabsStateChange = vi.fn();
     function Harness({ generation }: { generation: number }) {
