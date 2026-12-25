@@ -46,6 +46,7 @@ import {
   uploadProjectFiles,
   writeProjectTextFile,
   fetchProjectFolders,
+  fetchProjectHtmlPreviewStatus,
 } from '../../src/providers/registry';
 import type { ChatMessage, OpenTabsState, PreviewComment, ProjectFile, ProjectFolder } from '../../src/types';
 import {
@@ -91,6 +92,7 @@ vi.mock('../../src/providers/registry', async () => {
     writeProjectBase64File: vi.fn(),
     writeProjectTextFile: vi.fn(),
     fetchProjectFolders: vi.fn().mockResolvedValue([]),
+    fetchProjectHtmlPreviewStatus: vi.fn(),
   };
 });
 
@@ -253,6 +255,7 @@ vi.mock('../../src/components/DesignFilesPanel', async () => {
 const mockedFetchProjectFileText = vi.mocked(fetchProjectFileText);
 const mockedUploadProjectFiles = vi.mocked(uploadProjectFiles);
 const mockedWriteProjectTextFile = vi.mocked(writeProjectTextFile);
+const mockedFetchProjectHtmlPreviewStatus = vi.mocked(fetchProjectHtmlPreviewStatus);
 const chatCss = readFileSync(join(process.cwd(), 'src/styles/chat.css'), 'utf8');
 const routinesCss = readFileSync(join(process.cwd(), 'src/styles/viewer/routines.css'), 'utf8');
 
@@ -273,6 +276,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   mockedFetchProjectFileText.mockResolvedValue('');
+  mockedFetchProjectHtmlPreviewStatus.mockResolvedValue({ status: {}, moduleHtml: {} });
 });
 
 afterEach(() => {
@@ -1179,6 +1183,48 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  it('deletes a remembered tab when its HTML is a compiled module entry', async () => {
+    vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
+      status: { 'module-entry.html': true, 'ordinary.html': false },
+      moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+    });
+    const onTabsStateChange = vi.fn();
+    function Harness() {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['module-entry.html', 'ordinary.html'],
+        active: 'module-entry.html',
+      });
+      return (
+        <FileWorkspace
+          projectId="module-entry-tabs"
+          projectKind="prototype"
+          files={['module-entry.html', 'ordinary.html'].map(name => workspaceFile(name))}
+          liveArtifacts={[]}
+          isDeck={false}
+          onRefreshFiles={vi.fn()}
+          tabsState={state}
+          onTabsStateChange={next => {
+            setState(next);
+            onTabsStateChange(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    }));
+    expect(screen.queryByRole('tab', { name: /module-entry\.html/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /ordinary\.html/ }).getAttribute('aria-selected')).toBe('true');
+    expect(fetchProjectHtmlPreviewStatus).toHaveBeenCalledWith(
+      'module-entry-tabs',
+      ['module-entry.html', 'ordinary.html'],
+      expect.anything(),
+    );
+  });
+
   it('closes missing file URL previews while retaining web and ordinary file tab state', async () => {
     const onTabsStateChange = vi.fn();
     function Harness({ generation }: { generation: number }) {
