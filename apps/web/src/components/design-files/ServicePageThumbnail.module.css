@@ -1,3 +1,15 @@
+.snapshot {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+}
+
+.snapshot[data-ready='true'] {
+  opacity: 1;
+}
+
 .fallback {
   position: absolute;
   inset: 0;

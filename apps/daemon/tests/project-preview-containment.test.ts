@@ -139,6 +139,7 @@ describe('project preview containment routes', () => {
       `/api/projects/${taskId}/raw/bundle.js`,
       preview.url,
       `/api/projects/${taskId}/preview-url?file=index.html`,
+      `/api/projects/${taskId}/files/html-thumbnails?files=index.html`,
       `/api/projects/${taskId}/archive`,
     ]) {
       const response = await fetch(`${baseUrl}${route}`, { headers: { 'if-none-match': etag } });

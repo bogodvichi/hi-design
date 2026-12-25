@@ -1110,6 +1110,40 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(onOpenFile).toHaveBeenCalledWith("broken.html");
   });
 
+  it("batches completed module deliverables and reuses bitmaps when returning to Pages", async () => {
+    const names = ["index.html", "business/home.html"];
+    const modules = Object.fromEntries(names.map(name => [name, true]));
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("/files/html-thumbnails?")) {
+        return Response.json({ thumbnails: Object.fromEntries(names.map(name => [name, "data:image/png;base64,AA=="])) });
+      }
+      return Response.json({ status: Object.fromEntries(names.map(name => [name, false])), moduleHtml: modules });
+    });
+    vi.stubGlobal("fetch", request);
+    await renderPanel([
+      ...names.map(name => file({ name, artifactManifest: {
+        version: 1, kind: "html", entry: name, title: name, renderer: "html", status: "complete", exports: ["html"],
+      } })),
+      file({ name: "asset.png", kind: "image", mime: "image/png" }),
+    ]);
+    const verify = async () => {
+      for (const name of names) {
+        const card = await screen.findByTestId("design-file-row-" + name);
+        await waitFor(() => expect(card.querySelector("img")).toBeTruthy());
+        expect(card.querySelector("iframe")).toBeNull();
+        fireEvent.load(card.querySelector("img")!);
+        expect(card.querySelector("img")!.dataset.ready).toBe("true");
+      }
+    };
+    await verify();
+    clickTab("cat:image");
+    clickTab("cat:html");
+    await verify();
+    const loads = request.mock.calls.filter(([url]) => url.includes("/files/html-thumbnails?"));
+    expect(loads).toHaveLength(1);
+    expect(new URL(loads[0]![0], "http://localhost").searchParams.getAll("files").sort()).toEqual(names.sort());
+  });
+
   it("keeps the service page cover until its own isolated frame reports body content", async () => {
     __resetPreviewIsolationCache();
     const origin = "http://od-preview-01234567890123456789012345678901.localhost:17456";

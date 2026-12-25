@@ -1413,11 +1413,10 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       return null;
     }
   }
-  // Once Manual Edit has activated srcDoc, keep same-project HTML navigation
-  // in the host workspace. Letting the iframe navigate itself replaces this
-  // document (and therefore this bridge) with a raw URL response; a later Edit
-  // toggle then looks active in the toolbar but cannot draw/select anything.
-  document.addEventListener('click', function(ev){
+  // Let the page's own handlers (including document-level routers) cancel
+  // navigation first. Only hand unhandled links to the host so a raw HTML
+  // navigation cannot replace the preview document and its edit bridge.
+  window.addEventListener('click', function(ev){
     if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
     if (enabled ? !ev.altKey : ev.altKey) return;
     var origin = ev.target;
@@ -1431,7 +1430,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       search: destination.search,
       hash: destination.hash
     }, '*');
-  }, true);
+  });
   document.addEventListener('pointerover', function(ev){
     if (!enabled || ev.altKey) return;
     if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;

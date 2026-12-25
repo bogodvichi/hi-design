@@ -769,6 +769,33 @@ describe('manual edit bridge target normalization', () => {
     dom.window.close();
   });
 
+  it.each(['menu', 'document'])('leaves navigation handled by a %s listener inside the prototype', (handler) => {
+    const dom = new JSDOM(
+      `<base href="http://localhost/api/projects/project-1/preview/scope-1/">
+       <a href="business/move.html"><span>入住管理</span></a><iframe></iframe>${buildManualEditBridge(false)}`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    try {
+      const { document } = dom.window;
+      const post = vi.spyOn(dom.window.parent, 'postMessage').mockImplementation(() => {});
+      const menu = document.querySelector('a')!;
+      const content = document.querySelector('iframe')!;
+      const listener = handler === 'menu' ? menu : document;
+      listener.addEventListener('click', (event) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        content.src = menu.href;
+      });
+
+      document.querySelector('span')!.click();
+
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'od:preview-open-file' }), '*');
+      expect(content.src).toBe(menu.href);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it.each([false, true])('hands same-project HTML links to the host (editing %s)', (editing) => {
     const posts: Array<{ type?: string; fileName?: string }> = [];
     const dom = new JSDOM(
