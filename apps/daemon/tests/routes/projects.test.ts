@@ -648,6 +648,18 @@ describe('GET /api/projects/:id resolvedDir', () => {
     );
     expect(statusResp.status).toBe(200);
     expect(statusResp.headers.get('cache-control')).toBe('no-store');
+    // Create the literal file on disk as an agent would. Uploads sanitize commas.
+    const { resolvedDir } = await fetch(`${baseUrl}/api/projects/${projectId}`).then(response => response.json()) as { resolvedDir: string };
+    await mkdir(path.join(resolvedDir, 'pages'), { recursive: true });
+    await writeFile(path.join(resolvedDir, 'pages/missing,page.html'), '<script src="../main.js?v=1"></script>');
+    const detailedStatus = () => fetch(
+      `${baseUrl}/api/projects/${projectId}/files/html-preview-status?files=pages/missing%2Cpage.html&checkAssets=1`,
+    ).then(response => response.json());
+    expect(await detailedStatus()).toMatchObject({
+      status: { 'pages/missing,page.html': false }, missingAsset: { 'pages/missing,page.html': 'main.js' },
+    });
+    expect((await write('main.js', 'console.log("ready")')).status).toBe(200);
+    expect(await detailedStatus()).toMatchObject({ status: { 'pages/missing,page.html': true } });
     await expect(statusResp.json()).resolves.toEqual({
       status: {
         'index.html': true,

@@ -10,16 +10,12 @@
   opacity: 1;
 }
 
-.fallback {
+.unavailable {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--text-muted);
-  background: var(--bg-subtle, var(--bg));
-  font-size: 12px;
-  pointer-events: none;
+  background: var(--bg-subtle);
+}
+
+.notice {
+  color: color-mix(in srgb, var(--amber) 60%, var(--text-strong));
 }

@@ -1,4 +1,4 @@
-import type { CloudSkillUploadResponse } from '@open-design/contracts';
+import type { CloudSkillUploadResponse, ProjectHtmlPreviewStatusResponse } from '@open-design/contracts';
 import {
   buildProjectGitContextDirUrl,
   buildProjectGitContextFileUrl,
@@ -3279,6 +3279,7 @@ export async function fetchProjectHtmlPreviewStatus(
   files: readonly string[],
   options?: {
     signal?: AbortSignal;
+    checkAssets?: boolean;
     workspaceContext?: WorkspaceCollabContext | null;
   },
 ): Promise<ProjectHtmlPreviewStatusResult> {
@@ -3288,7 +3289,7 @@ export async function fetchProjectHtmlPreviewStatus(
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
       const resp = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}`,
+        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}${options?.checkAssets ? '&checkAssets=1' : ''}`,
         {
           signal: options?.signal,
           cache: 'no-store',
@@ -3298,10 +3299,8 @@ export async function fetchProjectHtmlPreviewStatus(
         },
       );
       if (!resp.ok) continue;
-      const json = (await resp.json()) as {
-        status?: Record<string, boolean>;
-        moduleHtml?: Record<string, boolean>;
-      };
+      const json = (await resp.json()) as ProjectHtmlPreviewStatusResponse;
+      if (json.missingAsset) result.missingAsset = json.missingAsset;
       if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
       if (json.moduleHtml && typeof json.moduleHtml === 'object') {
         Object.assign(result.moduleHtml, json.moduleHtml);
@@ -3353,12 +3352,9 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
   }
 }
 
-export interface ProjectHtmlPreviewStatusResult {
-  /** Full offline/share static check; preview does not gate on this. */
-  status: Record<string, boolean>;
-  /** Explicit module-script presence; preview hides these pages. */
+export type ProjectHtmlPreviewStatusResult = ProjectHtmlPreviewStatusResponse & {
   moduleHtml: Record<string, boolean>;
-}
+};
 
 function createEmptyHtmlPreviewStatus(): ProjectHtmlPreviewStatusResult {
   return { status: {}, moduleHtml: {} };

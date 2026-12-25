@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useProjectCollabContext } from '../../collab/collab-context';
-import { useT } from '../../i18n';
 import { resolveApplicationPreview } from '../../runtime/powered-preview';
-import { Icon } from '../Icon';
 import { useThumbnailVisibility } from './useThumbnailVisibility';
 import type { ServiceThumbnails } from './service-thumbnails';
 import styles from './ServicePageThumbnail.module.css';
@@ -33,23 +31,24 @@ interface Props {
 }
 
 export function ServicePageThumbnail({ projectId, file, enabled, thumbnails, hostRef, width, height, scale }: Props) {
-  const t = useT();
   const { workspaceContext } = useProjectCollabContext();
   const frame = useRef<HTMLIFrameElement>(null);
   const [url, setUrl] = useState<string>();
   const [image, setImage] = useState<string>();
-  const [ready, setReady] = useState(false);
+  const [state, setState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const ready = state === 'ready';
   const visible = useThumbnailVisibility(hostRef, '0px');
 
   useEffect(() => {
     if (!visible || !enabled) return;
     const controller = new AbortController();
-    setReady(false);
+    setState('loading');
     setImage(undefined);
     setUrl(undefined);
     const timer = setTimeout(() => {
       controller.abort();
       setUrl(undefined);
+      setState('unavailable');
     }, 60_000);
     void thumbnails.get(file).then(async snapshot => {
       if (controller.signal.aborted) return;
@@ -61,6 +60,7 @@ export function ServicePageThumbnail({ projectId, file, enabled, thumbnails, hos
       const result = await resolveApplicationPreview(projectId, file, undefined, workspaceContext, controller.signal, 'thumbnail');
       if (controller.signal.aborted) return;
       if (result.status !== 'ready') {
+        setState('unavailable');
         clearTimeout(timer);
         return;
       }
@@ -74,7 +74,7 @@ export function ServicePageThumbnail({ projectId, file, enabled, thumbnails, hos
         } else if (event.data?.type === 'od:thumbnail-ready') {
           clearTimeout(timer);
           controller.abort();
-          setReady(true);
+          setState('ready');
         }
       };
       window.addEventListener('message', onMessage, { signal: controller.signal });
@@ -88,17 +88,14 @@ export function ServicePageThumbnail({ projectId, file, enabled, thumbnails, hos
 
   return (
     <>
-      {!ready && <span className={styles.fallback} aria-hidden>
-        <Icon name="globe" size={24} />
-        <span>{t('common.openPreview')}</span>
-      </span>}
+      {!ready && <span className={enabled && state === 'loading' ? 'df-image-skeleton' : styles.unavailable} aria-hidden />}
       {image && <img
         className={styles.snapshot}
         src={image}
         alt=""
         data-ready={ready ? 'true' : undefined}
-        onLoad={() => setReady(true)}
-        onError={() => setImage(undefined)}
+        onLoad={() => setState('ready')}
+        onError={() => { setImage(undefined); setState('unavailable'); }}
       />}
       {url && <iframe
         ref={frame}

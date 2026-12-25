@@ -4531,9 +4531,23 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.gitContext.open': string;
   /** Saving a runner page (and its task-directory copy) failed. */
   'designFiles.gitContext.saveFailed': string;
-  'designFiles.requiresPreviewService': string;
-  'designFiles.startingPreview': string;
-  'designFiles.previewStartFailed': string;
+  'designFiles.cannotPreviewDirectly': string;
+  'htmlDelivery.title': string;
+  'htmlDelivery.module': string;
+  'htmlDelivery.path': string;
+  'htmlDelivery.missing': string;
+  'htmlDelivery.recommendation': string;
+  'htmlDelivery.prompt': string;
+  'htmlDelivery.send': string;
+  'htmlDelivery.sending': string;
+  'htmlDelivery.sent': string;
+  'htmlDelivery.rejected': string;
+  'htmlDelivery.retrySend': string;
+  'htmlDelivery.copy': string;
+  'htmlDelivery.copied': string;
+  'htmlDelivery.copyFailed': string;
+  'htmlDelivery.unavailable': string;
+  'htmlDelivery.readonly': string;
   'designFiles.previewServiceTitle': string;
   /** Subtitle of the service card while no preview URL is live. */
   'designFiles.previewServiceStopped': string;
