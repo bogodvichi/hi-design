@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import express from 'express';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  checkProjectGitConnection,
   isSupportedGitRemoteUrl,
   parseGitLsRemoteBranches,
   registerGitRemoteBranchRoutes,
@@ -39,6 +40,31 @@ describe('git remote branch route helpers', () => {
 
 const { execFile } = vi.hoisted(() => ({ execFile: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile }));
+
+describe('project Git connection', () => {
+  it.each([
+    ['fatal: Could not resolve host: example.com', 'network'],
+    ['fatal: Authentication failed for repository', 'authentication'],
+    ['fatal: The requested URL returned error: 403', 'unavailable'],
+    ['fatal: unable to access repository: Failed to connect', 'network'],
+    ['remote: The project you were looking for could not be found', 'unavailable'],
+    ['fatal: Authentication failed', 'authentication'],
+  ])('reports %s without leaking the remote error', async (stderr, status) => {
+    execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error(stderr), { stderr }));
+    });
+    await expect(checkProjectGitConnection('https://example.com/repo.git', 'main', new AbortController().signal))
+      .resolves.toEqual({ status });
+  });
+
+  it.each([['main', 'connected'], ['deleted', 'unavailable']])('checks the exact branch %s', async (branch, status) => {
+    execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(null, { stdout: 'abc123\trefs/heads/main\n' });
+    });
+    await expect(checkProjectGitConnection('https://example.com/repo.git', branch, new AbortController().signal))
+      .resolves.toEqual({ status });
+  });
+});
 
 describe('git remote branch request failures', () => {
   it.each([

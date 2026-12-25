@@ -509,6 +509,73 @@ function unreadableDropDataTransfer(fallbackFiles: File[] = []) {
   };
 }
 
+describe('FileWorkspace Git connection', () => {
+  it.each([
+    ['network', '暂时无法连接 Git 仓库，请检查网络连接。', '重新连接'],
+    ['authentication', 'Git仓库认证已失效，请重新认证。', '重新认证'],
+  ])('bounds connection checks and never refreshes the preview on %s failures', async (status, message, action) => {
+    vi.useFakeTimers();
+    const check = vi.fn(() => Response.json({ status }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? check() : Response.json({ state: 'unavailable', files: [] })));
+    const refresh = vi.fn();
+    await act(async () => {
+      render(
+        <I18nProvider initial="zh-CN">
+          <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
+            gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
+            onRefreshFiles={refresh} isDeck={false} tabsState={{ tabs: [], active: null }}
+            onTabsStateChange={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(within(screen.getByRole('alert')).getByRole('button', { name: action })).toBeEnabled();
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await tick(14_999);
+    expect(check).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 2 : 1);
+    await tick(59_999);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 2 : 1);
+    await tick(1);
+    await tick(300_000);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 3 : 1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same preview through a failed remote check, dismissal and reconnect', async () => {
+    const check = vi.fn().mockResolvedValueOnce('unavailable').mockResolvedValueOnce('connected');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? Response.json({ status: await check() })
+      : Response.json({ state: 'unavailable', files: [] })));
+    const refresh = vi.fn();
+    const file = workspaceFile('index.html');
+    const view = (key: number) => (
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="git-preview" projectKind="prototype" files={[file]} liveArtifacts={[]}
+          gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
+          filesRefreshKey={key} onRefreshFiles={refresh} isDeck={false} viewerOnly
+          tabsState={{ tabs: [file.name], active: file.name }} onTabsStateChange={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(view(1));
+    const message = '当前Git仓库无法访问，请联系项目管理员。';
+    await screen.findByText(message);
+    const frame = await screen.findByTestId('artifact-preview-frame-url-load');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '关闭' }));
+    rerender(view(2));
+    expect(screen.queryByText(message)).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: message }));
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByTestId('artifact-preview-frame-url-load')).toBe(frame);
+  });
+});
+
 describe('FileWorkspace upload input', () => {
   it('keeps the Design Files picker aligned with drag-and-drop file support', async () => {
     const markup = renderToStaticMarkup(

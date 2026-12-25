@@ -7291,6 +7291,7 @@ async function runProject(args) {
                     [--prompt "<text>" | --prompt-file <path|->] [--json]
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
+  od project git check <id> [--json]
   od project git pull <id> [--json]
                     Fetch the linked branch and refresh Git context without
                     overwriting task files.
@@ -7373,6 +7374,7 @@ Common options:
         PROJECT_RESOURCE_STRING_FLAGS,
       )[0];
       const gitActionPaths = {
+        check: 'check',
         pull: 'pull',
         commit: 'commit',
         push: 'push',
@@ -7390,7 +7392,7 @@ Common options:
         || !gitPath
       ) {
         console.error(
-          'Usage: od project git <pull|commit|push|commit-message> <id>'
+          'Usage: od project git <check|pull|commit|push|commit-message> <id>'
           + (action === 'commit' ? ' [--message "<text>"] [--all] [--refresh-context]' : '')
           + ' [--json]',
         );
@@ -7425,7 +7427,9 @@ Common options:
         workspaceHeaders,
       );
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
-      if (action === 'pull') {
+      if (action === 'check') {
+        console.log(`[project] Git connection: ${data.status}`);
+      } else if (action === 'pull') {
         console.log(`[project] fetched ${data.selectedBranch} at ${data.upstreamCommit} for ${projectId}`);
         // `runnerRefresh` distinguishes a completed no-op / failed refresh;
         // `runner` keeps older daemons and clients compatible.

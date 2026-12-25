@@ -160,6 +160,7 @@ import {
   removeProjectGitRuntimeRunner,
   removeProjectGitWorktree,
 } from '../../git-workspace.js';
+import { checkProjectGitConnection } from '../git-remote-branches.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -2224,8 +2225,12 @@ function markProjectGitWorktreeUnmaterialized(
   };
 }
 
+// The detail and inventory routes share a daemon. Coalesce concurrent reads
+// and leave a failed selection paused until its remote check succeeds.
+const gitWarmups = new WeakMap<object, Map<string, { binding: string; failed: boolean }>>();
+
 /**
- * Every Git-associated task must own the managed directory shape: `.worktree`
+ * Every writable Git task must own the managed directory shape: `.worktree`
  * holds `.git` and the task files, and the outer task root holds only daemon
  * state. A copied task inherits the source's repository/branch binding and
  * owns a worktree that already holds its files but not its repository, and an
@@ -2233,22 +2238,41 @@ function markProjectGitWorktreeUnmaterialized(
  * therefore settles its worktree exactly like a freshly created one: off the
  * response path, through the shared per-project queue, and idempotent — a task
  * whose shape is already correct is left untouched, and a failed clone leaves
- * the task unmaterialized for the next entry (or the first run) to retry.
+ * the task unmaterialized for a reconnect (or the first run) to retry.
  */
 function warmProjectGitWorktree(
-  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles'>,
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles' | 'db'>,
   projectId: string,
   metadata: unknown,
+  canWriteFiles?: () => Promise<boolean>,
+  reconnect = false,
 ): void {
   const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
   if (typeof activateProjectGitWorktree !== 'function') return;
   // Imported user folders own their own Git state and must never be warmed
   // into a daemon-managed worktree.
   if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
+  const selection = (metadata as ProjectMetadata).defaultGitBranch!;
+  const binding = JSON.stringify([selection.repositoryUrl, selection.branch, selection.worktreeState]);
+  let warmups = gitWarmups.get(ctx.db);
+  if (!warmups) {
+    warmups = new Map();
+    gitWarmups.set(ctx.db, warmups);
+  }
   void (async () => {
+    const attempt = { binding, failed: false };
     try {
+      // A read-only mirror holds published files without .git. Rebuilding it
+      // would remove the preview on every read if the remote is inaccessible.
+      if (canWriteFiles && !await canWriteFiles()) return;
+      const previous = warmups.get(projectId);
+      const sameSelection = previous?.binding === binding;
+      if (reconnect ? !sameSelection || !previous.failed : sameSelection) return;
+      warmups.set(projectId, attempt);
       await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
+      if (warmups.get(projectId) === attempt) warmups.delete(projectId);
     } catch (error) {
+      attempt.failed = true;
       console.warn(
         `[project-git-worktree] activation on task entry failed for ${projectId}:`,
         error,
@@ -6761,6 +6785,26 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     }
   });
 
+  app.post('/api/projects/:id/git/check', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || !projectVisibleForLocations(project, await configuredProjectLocations())) {
+      return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+    }
+    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+    const selection = project.metadata?.defaultGitBranch;
+    if (!selection) return sendApiError(res, 400, 'GIT_WORKSPACE_NOT_ACTIVE', 'No Git branch selected');
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    const result = await checkProjectGitConnection(
+      selection.repositoryUrl.trim(), selection.branch.trim(), controller.signal,
+    );
+    if (result.status === 'connected' && !controller.signal.aborted) {
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }), true);
+    }
+    if (!controller.signal.aborted) res.json(result);
+  });
+
   app.get('/api/projects/:id', async (req, res) => {
     const project = getProject(db, req.params.id);
     const locations = await configuredProjectLocations();
@@ -6798,7 +6842,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     // Entering a task settles the managed worktree it still owes — a copy that
     // was never synced, or one whose files were stranded beside `.worktree` —
     // instead of waiting for the first run.
-    warmProjectGitWorktree(ctx, project.id, project.metadata);
+    warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+      authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
@@ -9859,7 +9904,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       // The workspace is the surface a copied task is entered through, so this
       // read settles a worktree the task still owes. It runs off the response
       // path; the inventory below answers from the current task root meanwhile.
-      warmProjectGitWorktree(ctx, project.id, project.metadata);
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
       const files = await listFiles(PROJECTS_DIR, req.params.id, {
         since: Number.isFinite(since) ? since : undefined,
         metadata: project?.metadata,

@@ -11872,7 +11872,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           projectId={project.id}
           projectName={currentProject.name}
           projectFramework={currentProject.metadata?.framework ?? null}
-          gitContextEnabled={Boolean(currentProject.metadata?.defaultGitBranch)}
+          gitBranch={currentProject.metadata?.defaultGitBranch}
           viewerOnly={projectViewerOnlyPresentation}
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}
@@ -11880,6 +11880,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           downloadFailed={projectCollab.downloadFailed}
           onRetryDownload={projectCollab.retryDownload}
           fileSyncBadge={fileSyncBadge}
+          collabFileSyncBadge={collabFileSyncBadge}
           projectKind={projectKindFromMetadataToTracking(currentProject.metadata) ?? 'prototype'}
           rootDirName={(() => {
             const baseDir = currentProject.metadata?.baseDir;

@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode } from '@open-design/contracts';
+import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode, ProjectGitConnectionResponse } from '@open-design/contracts';
 import type { Express, RequestHandler } from 'express';
 
 import { gitRemoteUrlAttempts } from '../services/git-remote-url.js';
@@ -49,7 +49,7 @@ function classifyGitError(error: ExecFileException & { stderr?: string }): GitRe
     return 'GIT_REMOTE_TIMEOUT';
   }
   if (/could not read (?:user ?name|password)/i.test(stderr)) return 'GIT_HTTP_CREDENTIALS_REQUIRED';
-  if (/HTTP Basic: Access denied|Authentication failed for|requested URL returned error: 401/i.test(stderr)) {
+  if (/HTTP Basic: Access denied|Authentication failed|requested URL returned error: 401/i.test(stderr)) {
     return 'GIT_HTTP_AUTH_FAILED';
   }
   if (/permission denied \((?:publickey|password|keyboard-interactive)|too many authentication failures/i.test(stderr)) {
@@ -68,6 +68,62 @@ function classifyGitError(error: ExecFileException & { stderr?: string }): GitRe
     return 'GIT_REMOTE_CONNECTION_FAILED';
   }
   return 'GIT_COMMAND_FAILED';
+}
+
+async function listRemoteHeads(
+  remoteUrl: string,
+  signal: AbortSignal,
+  credentialPrompt: boolean,
+  branch?: string,
+): Promise<string[]> {
+  const { stdout } = await execFileAsync(
+    'git',
+    ['ls-remote', '--heads', '--', remoteUrl, ...(branch ? [`refs/heads/${branch}`] : [])],
+    {
+      env: {
+        ...process.env,
+        LC_ALL: 'C',
+        // Git itself has no TTY here; GCM can still show its desktop prompt when opted in.
+        GIT_ASKPASS: '',
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: credentialPrompt ? 'auto' : 'never',
+        SSH_ASKPASS_REQUIRE: 'never',
+      },
+      signal,
+      timeout: branch ? 15_000 : 120_000,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  return parseGitLsRemoteBranches(stdout);
+}
+
+export async function checkProjectGitConnection(
+  url: string,
+  branch: string,
+  signal: AbortSignal,
+): Promise<ProjectGitConnectionResponse> {
+  if (!isSupportedGitRemoteUrl(url) || !branch) return { status: 'unavailable' };
+  let code: GitRemoteBranchesErrorCode = 'GIT_COMMAND_FAILED';
+  for (const remoteUrl of gitRemoteUrlAttempts(url)) {
+    try {
+      const heads = await listRemoteHeads(remoteUrl, signal, false, branch);
+      return { status: heads.includes(branch) ? 'connected' : 'unavailable' };
+    } catch (error) {
+      if (signal.aborted) break;
+      code = classifyGitError(error as ExecFileException & { stderr?: string });
+    }
+  }
+  switch (code) {
+    case 'GIT_HTTP_CREDENTIALS_REQUIRED':
+    case 'GIT_HTTP_AUTH_FAILED':
+    case 'GIT_SSH_AUTH_FAILED':
+      return { status: 'authentication' };
+    case 'GIT_REMOTE_CONNECTION_FAILED':
+    case 'GIT_REMOTE_TIMEOUT':
+      return { status: 'network' };
+    default:
+      return { status: 'unavailable' };
+  }
 }
 
 export function registerGitRemoteBranchRoutes(
@@ -94,28 +150,11 @@ export function registerGitRemoteBranchRoutes(
     let lastError: unknown;
     for (const remoteUrl of gitRemoteUrlAttempts(url)) {
       try {
-        const { stdout } = await execFileAsync(
-          'git',
-          ['ls-remote', '--heads', '--', remoteUrl],
-          {
-            env: {
-              ...process.env,
-              LC_ALL: 'C',
-              // Git itself has no TTY here; GCM can still show its desktop prompt when opted in.
-              GIT_ASKPASS: '',
-              GIT_TERMINAL_PROMPT: '0',
-              GCM_INTERACTIVE: credentialPrompt ? 'auto' : 'never',
-              SSH_ASKPASS_REQUIRE: 'never',
-            },
-            signal: controller.signal,
-            timeout: 120_000,
-            maxBuffer: 4 * 1024 * 1024,
-          },
-        );
+        const branches = await listRemoteHeads(remoteUrl, controller.signal, credentialPrompt);
         return res.json({
           ok: true,
           url,
-          branches: parseGitLsRemoteBranches(stdout),
+          branches,
         });
       } catch (error) {
         if (controller.signal.aborted) return;

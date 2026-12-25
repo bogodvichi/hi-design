@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { startServer } from '../../src/server.js';
-import { registerProjectRoutes } from '../../src/routes/project/index.js';
+import { registerProjectFileRoutes, registerProjectRoutes } from '../../src/routes/project/index.js';
 import { projectResourceIdFor } from '../../src/integrations/vela-team-projects.js';
 import { verifyWorkspaceRequestContext } from '../../src/collab/request-workspace-context.js';
 import {
@@ -564,6 +564,53 @@ describe('workspace project routes', () => {
       headers: headers('member-view'),
     });
     expect(invalid.status).toBe(400);
+  });
+
+  it.each([
+    { creator: null, activations: 0 },
+    { creator: 'other-member', activations: 0 },
+    { creator: 'current-member', activations: 3 },
+    { creator: 'current-member', offline: true, activations: 1 },
+  ])('keeps shared Git previews stable on repeated reads (creator $creator, offline $offline)', async ({ creator, activations, offline }) => {
+    const projectId = 'shared-git-preview';
+    const deps = workspaceProjectRouteDeps({
+      workspaceId,
+      projectId,
+      dbDeleteProject: vi.fn(),
+      removeProjectDir: vi.fn(),
+      workspaceRowOverrides: {
+        visibility: 'team',
+        createdByWorkspaceMemberId: creator,
+        syncState: 'synced',
+      },
+    });
+    const metadata = {
+      defaultGitBranch: { repositoryUrl: 'https://example.invalid/team/repo.git', branch: 'main' },
+    };
+    deps.projectStore.getProject = () => ({ id: projectId, name: 'Preview', metadata });
+    const activate = vi.fn();
+    if (offline) activate.mockRejectedValue(new Error('repository unavailable'));
+    deps.projectFiles.activateProjectGitWorktree = activate;
+    deps.projectFiles.listFiles = () => [{ name: 'index.html' }];
+    const app = express();
+    registerProjectRoutes(app, deps);
+    registerProjectFileRoutes(app, {
+      ...deps, uploads: {}, node: {}, documents: {}, artifacts: {}, projectPreviewScopes: {},
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const routeServer = await listen(app);
+    try {
+      for (const suffix of ['', '/files', '/files']) {
+        const response = await fetch(`${routeServer.url}/api/projects/${projectId}${suffix}`, {
+          headers: headers('current-member'),
+        });
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        if (suffix) expect(body).toMatchObject({ files: [{ name: 'index.html' }] });
+      }
+      expect(activate).toHaveBeenCalledTimes(activations);
+    } finally {
+      await close(routeServer.server);
+    }
   });
 
   it('keeps a failed Team publish in the Team view for its creator only', async () => {

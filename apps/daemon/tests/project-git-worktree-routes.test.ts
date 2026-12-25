@@ -3,12 +3,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { openDatabase } from '../src/db.js';
 import { prepareProjectGitWorktree } from '../src/git-workspace.js';
-import { getProject, updateProject } from '../src/db.js';
+import { ensureWorkspaceProject, getProject, insertProject, updateProject } from '../src/db.js';
 import { startServer } from '../src/server.js';
 
 const execFileAsync = promisify(execFile);
@@ -176,6 +178,46 @@ describe('project routes materialize selected git branches', () => {
       }).catch(() => {});
     }
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+  });
+
+  it.each(['.worktree', '.'])('checks a shared repository without replacing the local preview in %s or retrying on reads', async (location) => {
+    let requests = 0;
+    const remote = createServer((_req, res) => {
+      requests++;
+      res.writeHead(404).end('repository not found');
+    });
+    remote.listen(0, '127.0.0.1');
+    await once(remote, 'listening');
+    try {
+      const address = remote.address();
+      if (!address || typeof address === 'string') throw new Error('missing Git fixture port');
+      const id = randomUUID();
+      const db = openDatabase(process.cwd(), { dataDir });
+      const metadata = { defaultGitBranch: {
+        repositoryUrl: `http://127.0.0.1:${address.port}/missing.git`, branch: 'main',
+      } };
+      insertProject(db, { id, name: 'Shared preview', metadata, createdAt: 1, updatedAt: 1 });
+      ensureWorkspaceProject(db, { projectId: id, workspaceId: 'team', visibility: 'team', syncState: 'synced' });
+      const dir = resolve(projectsRoot, id, location);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(resolve(dir, 'index.html'), '<h1>Published</h1>');
+      const url = `${baseUrl}/api/projects/${id}`;
+      const headers = { 'x-od-workspace-id': 'team', 'x-od-workspace-member-id': 'viewer' };
+      const check = await fetch(`${url}/git/check`, { method: 'POST', headers });
+      expect(check.status).toBe(200);
+      expect(await check.json()).toEqual({ status: 'unavailable' });
+      expect(requests).toBeGreaterThan(0);
+      const afterCheck = requests;
+      for (let i = 0; i < 5; i++) {
+        expect((await fetch(url, { headers })).status).toBe(200);
+        expect(await (await fetch(`${url}/files`, { headers })).json())
+          .toMatchObject({ files: [{ name: 'index.html' }] });
+        expect(await (await fetch(`${url}/raw/index.html`, { headers })).text()).toContain('Published');
+      }
+      expect(requests).toBe(afterCheck);
+    } finally {
+      remote.close();
+    }
   });
 
   it('initializes the selected branch worktree right after creation', async () => {

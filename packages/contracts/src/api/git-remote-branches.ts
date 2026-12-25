@@ -22,3 +22,8 @@ export interface GitRemoteBranchesError {
   error: GitRemoteBranchesErrorCode;
   message: string;
 }
+
+/** Result of a read-only check of the task's configured remote branch. */
+export interface ProjectGitConnectionResponse {
+  status: 'connected' | 'unavailable' | 'authentication' | 'network';
+}

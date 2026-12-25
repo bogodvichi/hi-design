@@ -4405,6 +4405,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.readonlyNotice': string;
   'workspace.readonlyNoticeBy': string;
   'workspace.fileSyncDownloading': string;
+  'workspace.gitUnavailable': string;
+  'workspace.gitNetwork': string;
+  'workspace.gitAuthentication': string;
+  'workspace.gitReconnect': string;
+  'workspace.gitReauthenticate': string;
   'workspace.fileSyncFailed': string;
   'workspace.fileSyncUploading': string;
   'workspace.deleteSelectedFilesConfirm': string;

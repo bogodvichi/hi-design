@@ -17,6 +17,32 @@
   font-size: 12px;
 }
 
+.gitWarning {
+  min-height: 34px;
+  padding: 3px 10px 4px 14px;
+  border-color: color-mix(in srgb, var(--amber) 16%, var(--bg));
+  background: color-mix(in srgb, var(--amber-bg) 40%, var(--bg));
+  color: var(--text);
+  line-height: 20px;
+}
+
+.gitWarningIcon {
+  flex: none;
+  color: var(--amber);
+}
+
+.gitWarning > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitWarning > button {
+  min-width: 26px;
+  height: 26px;
+  color: var(--text-muted);
+}
+
 .tabMenu {
   position: fixed;
   z-index: 2000;
