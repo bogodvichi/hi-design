@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { startServer } from '../../src/server.js';
 import { registerProjectFileRoutes, registerProjectRoutes } from '../../src/routes/project/index.js';
+import * as gitRemote from '../../src/routes/git-remote-branches.js';
 import { projectResourceIdFor } from '../../src/integrations/vela-team-projects.js';
 import { verifyWorkspaceRequestContext } from '../../src/collab/request-workspace-context.js';
 import {
@@ -571,7 +572,8 @@ describe('workspace project routes', () => {
     { creator: 'other-member', activations: 0 },
     { creator: 'current-member', activations: 3 },
     { creator: 'current-member', offline: true, activations: 1 },
-  ])('keeps shared Git previews stable on repeated reads (creator $creator, offline $offline)', async ({ creator, activations, offline }) => {
+    { creator: 'current-member', copy: true, activations: 0 },
+  ])('keeps shared Git previews stable on repeated reads (creator $creator, offline $offline, copy $copy)', async ({ creator, activations, offline, copy }) => {
     const projectId = 'shared-git-preview';
     const deps = workspaceProjectRouteDeps({
       workspaceId,
@@ -585,7 +587,10 @@ describe('workspace project routes', () => {
       },
     });
     const metadata = {
-      defaultGitBranch: { repositoryUrl: 'https://example.invalid/team/repo.git', branch: 'main' },
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.invalid/team/repo.git', branch: 'main',
+        ...(copy ? { worktreeState: 'unmaterialized' as const } : {}),
+      },
     };
     deps.projectStore.getProject = () => ({ id: projectId, name: 'Preview', metadata });
     const activate = vi.fn();
@@ -608,6 +613,22 @@ describe('workspace project routes', () => {
         if (suffix) expect(body).toMatchObject({ files: [{ name: 'index.html' }] });
       }
       expect(activate).toHaveBeenCalledTimes(activations);
+      if (copy) {
+        const probe = vi.spyOn(gitRemote, 'checkProjectGitConnection')
+          .mockResolvedValueOnce({ status: 'unavailable' })
+          .mockResolvedValueOnce({ status: 'connected' });
+        try {
+          for (const count of [0, 1]) {
+            const response = await fetch(`${routeServer.url}/api/projects/${projectId}/git/check`, {
+              method: 'POST', headers: headers('current-member'),
+            });
+            expect(response.status).toBe(200);
+            expect(activate).toHaveBeenCalledTimes(count);
+          }
+        } finally {
+          probe.mockRestore();
+        }
+      }
     } finally {
       await close(routeServer.server);
     }

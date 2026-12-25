@@ -160,7 +160,7 @@ import {
   removeProjectGitRuntimeRunner,
   removeProjectGitWorktree,
 } from '../../git-workspace.js';
-import { checkProjectGitConnection } from '../git-remote-branches.js';
+import { checkProjectGitConnection, isSupportedGitRemoteUrl } from '../git-remote-branches.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -2245,7 +2245,7 @@ function warmProjectGitWorktree(
   projectId: string,
   metadata: unknown,
   canWriteFiles?: () => Promise<boolean>,
-  reconnect = false,
+  remoteConnected = false,
 ): void {
   const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
   if (typeof activateProjectGitWorktree !== 'function') return;
@@ -2253,6 +2253,11 @@ function warmProjectGitWorktree(
   // into a daemon-managed worktree.
   if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
   const selection = (metadata as ProjectMetadata).defaultGitBranch!;
+  // Copies already contain their local preview. For remote repositories only
+  // the successful connection check should start the first checkout.
+  const remoteCopy = selection.worktreeState === 'unmaterialized'
+    && isSupportedGitRemoteUrl(selection.repositoryUrl);
+  if (remoteCopy && !remoteConnected) return;
   const binding = JSON.stringify([selection.repositoryUrl, selection.branch, selection.worktreeState]);
   let warmups = gitWarmups.get(ctx.db);
   if (!warmups) {
@@ -2267,7 +2272,8 @@ function warmProjectGitWorktree(
       if (canWriteFiles && !await canWriteFiles()) return;
       const previous = warmups.get(projectId);
       const sameSelection = previous?.binding === binding;
-      if (reconnect ? !sameSelection || !previous.failed : sameSelection) return;
+      if (sameSelection && !(remoteConnected && previous.failed)) return;
+      if (!sameSelection && remoteConnected && !remoteCopy) return;
       warmups.set(projectId, attempt);
       await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
       if (warmups.get(projectId) === attempt) warmups.delete(projectId);
@@ -2506,10 +2512,12 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     sharedCoverDigest?: string | null,
   ): Promise<{ digest: string | null; availableOnHdw: boolean }> {
     const binding = getWorkspaceProjectByProjectId(db, source.id);
+    // Copy access has already been verified. A catalog lookup for the card
+    // thumbnail must not roll back files that were copied locally.
     const catalogDigest = sharedCoverDigest !== undefined
       ? sharedCoverDigest
       : binding?.visibility === 'team'
-        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id))?.coverDigest
+        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id).catch(() => null))?.coverDigest
         : null;
     let cover = (await readProjectCover(PROJECTS_DIR, source.id, source.metadata))?.buffer ?? null;
     let digest = cover ? createHash('sha256').update(cover).digest('hex') : null;

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { list } from 'postcss';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { act, useState } from 'react';
+import { act, StrictMode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -521,12 +521,14 @@ describe('FileWorkspace Git connection', () => {
     const refresh = vi.fn();
     await act(async () => {
       render(
-        <I18nProvider initial="zh-CN">
-          <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
-            gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
-            onRefreshFiles={refresh} isDeck={false} tabsState={{ tabs: [], active: null }}
-            onTabsStateChange={vi.fn()} />
-        </I18nProvider>,
+        <StrictMode>
+          <I18nProvider initial="zh-CN">
+            <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
+              gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main', worktreeState: 'unmaterialized' }}
+              onRefreshFiles={refresh} isDeck={false} tabsState={{ tabs: [], active: null }}
+              onTabsStateChange={vi.fn()} />
+          </I18nProvider>
+        </StrictMode>,
       );
     });
     expect(screen.getByText(message)).toBeInTheDocument();

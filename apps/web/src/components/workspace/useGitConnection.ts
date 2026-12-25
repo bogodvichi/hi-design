@@ -55,7 +55,10 @@ export function useGitConnection(
       const delay = networkRetryDelays[attempts++];
       if (status === 'network' && delay !== undefined) timer = window.setTimeout(probe, delay);
     }
-    void probe();
+    // Skip mounts discarded during the same render (including Strict Mode replay).
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void probe();
+    });
     return () => {
       controller.abort();
       window.clearTimeout(timer);
