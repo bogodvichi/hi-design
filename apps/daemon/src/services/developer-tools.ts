@@ -842,9 +842,17 @@ export function createDeveloperToolsService(
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
-    async abandonBuildIfNotStarted(key: string, root: string, reason: string) {
+    async abandonBuildIfNotStarted(
+      key: string,
+      root: string,
+      reason: string,
+      owner: { runId?: string; allowUnowned?: boolean },
+    ) {
       if (buildProcesses.has(key) || startedBuilds.has(key)) return snapshot(entryFor(key, root));
-      return this.abandonBuild(key, root, reason);
+      const entry = entryFor(key, root);
+      entry.status.build = await abandonCompiledArtifact(root, key, reason, owner);
+      if (entry.status.build?.status === 'failed') delete entry.heldBuildFailure;
+      return snapshot(entry);
     },
     stopBuildProcess(key: string) {
       return stopBuildProcess(key);

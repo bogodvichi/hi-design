@@ -20,7 +20,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   LegacyMigrationError,
-  cleanupLegacyDataDirAfterSuccessfulStart,
   dataDirHasExistingPayload,
   dataDirIsEmptyOrFresh,
   legacyDirHasPayload,
@@ -217,6 +216,8 @@ describe('migrateLegacyDataDirSync', () => {
     expect(
       fs.readFileSync(path.join(dataDir, 'artifacts', 'a1', 'final.html'), 'utf8'),
     ).toBe('<html>a</html>');
+    expect(fs.existsSync(legacyDir)).toBe(true);
+    expect(fs.readFileSync(path.join(legacyDir, 'app.sqlite'), 'utf8')).toBe('fake-sqlite');
     expect(log.entries.some((e) => e.message.includes('migrating legacy data'))).toBe(true);
     expect(log.entries.some((e) => e.message.includes('migration complete'))).toBe(true);
   });
@@ -576,57 +577,5 @@ describe('dataDirHasExistingPayload', () => {
     }
 
     expect(dataDirHasExistingPayload(dataDir)).toEqual(EXPANDED_PAYLOAD_ENTRIES);
-  });
-});
-
-describe('cleanupLegacyDataDirAfterSuccessfulStart', () => {
-  let dataDir: string;
-  let legacyDir: string;
-
-  beforeEach(() => {
-    dataDir = mkdtempSync(path.join(os.tmpdir(), 'od-cleanup-data-'));
-    legacyDir = mkdtempSync(path.join(os.tmpdir(), 'od-cleanup-legacy-'));
-  });
-
-  afterEach(async () => {
-    await rm(dataDir, { recursive: true, force: true });
-    await rm(legacyDir, { recursive: true, force: true });
-  });
-
-  it('removes the legacy dir when the migration marker and new app.sqlite exist', async () => {
-    fs.writeFileSync(path.join(dataDir, '.migrated-from'), JSON.stringify({ legacyDir }));
-    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
-    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
-
-    await cleanupLegacyDataDirAfterSuccessfulStart(legacyDir, dataDir);
-
-    expect(fs.existsSync(legacyDir)).toBe(false);
-  });
-
-  it('keeps the legacy dir when no migration marker is present', () => {
-    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
-    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
-
-    cleanupLegacyDataDirAfterSuccessfulStart(legacyDir, dataDir);
-
-    expect(fs.existsSync(legacyDir)).toBe(true);
-  });
-
-  it('reads the legacy dir from the migration marker on the next boot', async () => {
-    fs.writeFileSync(path.join(dataDir, '.migrated-from'), JSON.stringify({ legacyDir }));
-    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
-    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
-
-    await expect(cleanupLegacyDataDirAfterSuccessfulStart(undefined, dataDir)).resolves.toBeUndefined();
-    expect(fs.existsSync(legacyDir)).toBe(false);
-  });
-
-  it('keeps the legacy dir when the marker has no usable source path', async () => {
-    fs.writeFileSync(path.join(dataDir, '.migrated-from'), '{}');
-    fs.writeFileSync(path.join(dataDir, 'app.sqlite'), '');
-    fs.writeFileSync(path.join(legacyDir, 'app.sqlite'), '');
-
-    await expect(cleanupLegacyDataDirAfterSuccessfulStart(undefined, dataDir)).resolves.toBeUndefined();
-    expect(fs.existsSync(legacyDir)).toBe(true);
   });
 });

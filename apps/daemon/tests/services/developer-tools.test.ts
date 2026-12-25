@@ -427,7 +427,7 @@ it('does not abandon a build whose daemon-owned command has started', async () =
     await new Promise(resolve => setTimeout(resolve, 100));
 
     const duringRun = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(duringRun.build).toMatchObject({ id: buildId, status: 'building' });
     await service.stopBuildProcess('build');
@@ -457,13 +457,13 @@ it('keeps a started build protected after its command exits until it is reported
     expect(status.build).toMatchObject({ id: buildId, status: 'building' });
 
     const afterExit = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(afterExit.build).toMatchObject({ id: buildId, status: 'building' });
 
     await expect(service.stopBuildProcess('build')).resolves.toBe(true);
     const retired = await service.abandonBuildIfNotStarted(
-      'build', root, 'Run ended before the build completed',
+      'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(retired.build).toMatchObject({
       id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
@@ -471,6 +471,65 @@ it('keeps a started build protected after its command exits until it is reported
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('retires an unstarted build only when its owning Run finalizes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'owned-build-task-'));
+  let activeRuns = ['build-run'];
+  const service = createDeveloperToolsService(undefined, undefined, undefined, () => activeRuns);
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html', runId: 'build-run',
+    })).build!.id;
+    service.noteAgentAttempt('build', root, 'build-run');
+    await service.failBuild('build', root, buildId, 'compiler failed');
+    expect(service.heldBuildFailure('build', root)).toEqual({ buildId, error: 'compiler failed' });
+
+    const fromPreviewRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: false },
+    );
+    expect(fromPreviewRun.build).toMatchObject({ id: buildId, status: 'building' });
+    expect(service.heldBuildFailure('build', root)).toEqual({ buildId, error: 'compiler failed' });
+
+    activeRuns = [];
+    const fromBuildRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: false },
+    );
+    expect(fromBuildRun.build).toMatchObject({
+      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+    });
+    expect(service.heldBuildFailure('build', root)).toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('does not let a preview Run retire a legacy build receipt without Run ownership', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'legacy-build-task-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+
+    const fromPreviewRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: false },
+    );
+    expect(fromPreviewRun.build).toMatchObject({ id: buildId, status: 'building' });
+
+    const fromBuildRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: true },
+    );
+    expect(fromBuildRun.build).toMatchObject({
+      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 

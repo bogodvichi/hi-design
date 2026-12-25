@@ -289,7 +289,6 @@ import {
   fetchVelaRemoteModelsWithRetry,
 } from './runtimes/defs/amr.js';
 import {
-  cleanupLegacyDataDirAfterSuccessfulStart,
   migrateLegacyDataDirSync,
 } from './migration/index.js';
 import { autoImportInstalledProjects, drainPendingCoverTasks, enqueuePendingCoverTasks } from './migration/auto-import-installed.js';
@@ -12853,17 +12852,29 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // command has not started. Once the real command starts, the command no
     // longer belongs to the Run lifecycle and is stopped by the UI button.
     const retirePendingBuild = run.onFinalize;
-    run.onFinalize = () => {
-      retirePendingBuild?.();
-      // A hidden run owns the visible conversation's compile receipt, so a
-      // stopped source sync retires that receipt instead of its own.
-      const receiptConversationId = sourceSyncScope?.visibleConversationId ?? run.conversationId;
-      if (cwd && typeof receiptConversationId === 'string' && receiptConversationId) {
-        void developerTools.abandonBuildIfNotStarted(
-          receiptConversationId,
-          cwd,
-          RUN_STOPPED_BUILD_ERROR,
-        ).catch(() => { /* best-effort */ });
+    run.onFinalize = async () => {
+      try {
+        await retirePendingBuild?.();
+      } catch {
+        // The earlier run-finalization hook is best-effort; build cleanup
+        // below must still run on every terminal path.
+      } finally {
+        // A hidden run owns the visible conversation's compile receipt, so a
+        // stopped source sync targets that receipt instead of its own. Build
+        // ownership is checked separately, so it still cannot retire a compile
+        // owned by another Run.
+        const receiptConversationId = sourceSyncScope?.visibleConversationId ?? run.conversationId;
+        if (cwd && typeof receiptConversationId === 'string' && receiptConversationId) {
+          await developerTools.abandonBuildIfNotStarted(
+            receiptConversationId,
+            cwd,
+            RUN_STOPPED_BUILD_ERROR,
+            {
+              runId: run.id,
+              allowUnowned: !sourceSyncScope && chatBody.developmentAction === 'build',
+            },
+          ).catch(() => { /* best-effort */ });
+        }
       }
     };
     const runtimeToolPrompt = nativePromptCore
@@ -19677,12 +19688,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           shutdown: shutdownDaemonRuns,
           routeInventory: getRouteRegistrationInventory(app),
         } : url);
-        // The daemon is confirmed running on the new data root. If a legacy
-        // migration ran at boot, the old directory is now redundant.
-        void cleanupLegacyDataDirAfterSuccessfulStart(
-          process.env.OD_LEGACY_DATA_DIR,
-          RUNTIME_DATA_DIR,
-        );
         communityCatalogReady = seedHdwCommunityMarketplace();
       });
     } catch (error) {
