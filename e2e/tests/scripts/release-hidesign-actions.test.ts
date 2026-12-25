@@ -7,6 +7,7 @@ import {
   assertConfirmedVersion,
   defaultConfigPath,
   parseCommandLine,
+  resolveOverwriteIntent,
   resolveSmokeModes,
   suggestNextVersion,
 } from "../../../scripts/release-hidesign-actions.ts";
@@ -63,6 +64,18 @@ describe("Hi Design release dispatcher CLI", () => {
     expect(() => parseCommandLine([""])).toThrow("expected command plan or run");
     expect(() => parseCommandLine(["plan", "--unexpected"])).toThrow("unknown option: --unexpected");
     expect(() => parseCommandLine(["plan", "--channel"])).toThrow("--channel requires a value");
+  });
+
+  it("parses overwrite as a boolean-only option", () => {
+    const parsed = parseCommandLine(["run", "--channel=beta", "--version=0.20.4-beta.1", "--overwrite"]);
+    expect(parsed.options.overwrite).toBe(true);
+    expect(() => parseCommandLine(["plan", "--overwrite=true"])).toThrow("--overwrite does not accept a value");
+  });
+
+  it("treats an explicit version as the overwrite intent", () => {
+    expect(resolveOverwriteIntent({ overwrite: false, version: "0.20.4-beta.1" })).toBe(true);
+    expect(resolveOverwriteIntent({ overwrite: true })).toBe(true);
+    expect(resolveOverwriteIntent({ overwrite: false })).toBe(false);
   });
 
   it("allows --yes only when a version was explicitly supplied", () => {
