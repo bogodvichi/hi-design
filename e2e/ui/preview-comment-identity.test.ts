@@ -3381,8 +3381,103 @@ test('[P1] regrouped detail fields reject a reused value under another label or 
 // Earlier clients only saved the ordered text and its optional digest.
 function historicalDetails(saved: Message): Message {
   return JSON.parse(JSON.stringify(saved, (key, value) =>
-    key === 'detailField' || key === 'detailHash' ? undefined : value));
+    key === 'detail' || key === 'detailField' || key === 'detailHash' ? undefined : value));
 }
+
+test('[P1] detail fields survive regrouping across row groups and merged columns', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (columns: number) => {
+    const fields = [['Team', 'North'], ['Role', 'Editor'], ['Status', 'Active'], ['Site', 'Harbor'],
+      ['Manager', 'Kim'], ['Employment', 'Full time'], ['Notes', 'None']];
+    let rows = '';
+    for (let i = 0; i < fields.length; i += columns) {
+      const group = fields.slice(i, i + columns);
+      const row = (tag: string, index: number) => '<tr>' + group.map((field, j) => {
+        const span = j === group.length - 1 ? columns - j : 1;
+        return '<' + tag + ' colspan="' + span + '">' + field[index] + '</' + tag + '>';
+      }).join('') + '</tr>';
+      rows += '<tbody>' + row('th', 0) + row('td', 1) + '</tbody>';
+    }
+    return ui.render('<section><h3>Job</h3><table>' + rows + '</table></section>');
+  };
+  for (const from of [3, 1, 2, 4]) {
+    await render(from);
+    const saved = await ui.capture('td:text-is("Full time")');
+    expect(saved.position.anchorId).toBeTruthy();
+    for (const to of [1, 2, 3, 4]) {
+      if (to === from) continue;
+      await render(to);
+      const comments = [saved, historicalDetails(saved)];
+      await expect(ui.watch(comments.map((item, id) => ({ ...item, id: String(id) }))))
+        .resolves.toMatchObject({ hiddenCommentIds: [] });
+      for (const item of comments) {
+        const result = await ui.focus(item);
+        expect(result.locationKind, from + ' to ' + to).toBe('exact');
+        expect(await ui.frame.locator('td:text-is("Full time")').evaluate((el, pt) =>
+          document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+      }
+    }
+  }
+});
+
+test('[P1] detail fields follow the same labelled value between tables, lists and cards', async ({ page }) => {
+  const ui = await preview(page);
+  const pairs = [['Team', 'North'], ['Role', 'Editor'], ['Site', 'North']];
+  const views = [
+    '<table><tr><th>Team</th><th>Role</th><th>Site</th></tr>'
+      + '<tr><td>North</td><td>Editor</td><td class="probe">North</td></tr></table>',
+    '<dl>' + pairs.map(([name, value]) =>
+      '<div><dt>' + name + '</dt><dd class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</dd></div>').join('') + '</dl>',
+    '<div style="display:grid">' + pairs.map(([name, value]) =>
+      '<div><strong>' + name + '</strong><div class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</div></div>').join('') + '</div>',
+    '<table>' + pairs.map(([name, value]) =>
+      '<tr><th>' + name + '</th><td class="' + (name === 'Site' ? 'probe' : '') + '">' + value + '</td></tr>').join('') + '</table>',
+  ];
+  const render = (body: string) => ui.render('<section><h3>Staff 486</h3>' + body + '</section>');
+  for (const view of views) {
+    await render(view);
+    const field = await ui.capture();
+    expect(field.position.anchorId).toBeTruthy();
+    for (const next of views) {
+      if (next === view) continue;
+      await render('<div>' + next + '</div>');
+      await expect(ui.watch([{ ...field, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+      await ui.verify(field);
+    }
+    for (const other of [views[1]!.replace('Site', 'Team'), views[2]!.replace('Site', 'Office'),
+      views[0]!.replace('Editor', 'Manager')]) {
+      await render(other);
+      expect((await ui.focus(field, true)).locationKind).not.toBe('exact');
+    }
+  }
+});
+
+test('[P1] legacy single-column detail values survive a switch to flex without accepting a second record', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(detailMarkup(1));
+  const saved = historicalDetails(await ui.capture('td:text-is("Harbor")'));
+  const card = '<section aria-labelledby="details"><h3 id="details">Profile</h3><div style="display:flex">'
+    + '<div><b>Team</b> <span>North</span></div><div><b>Role</b> <span>Editor</span></div>'
+    + '<div><b>Site</b> <span class="probe">Harbor</span></div></div></section>';
+  await ui.render(card);
+  await ui.verify(saved);
+  await ui.render(card + card);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] historic definition values require their original term when the list becomes a table', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<script>document.querySelector("main").removeAttribute("id")</script>'
+    + '<section aria-labelledby="details"><h3 id="details">Profile</h3><dl>'
+    + '<div><dt>Team</dt><dd>North</dd></div><div><dt>Role</dt><dd>Editor</dd></div>'
+    + '<div><dt>Site</dt><dd>Harbor</dd></div></dl></section>');
+  const saved = historicalDetails(await ui.capture('dd:text-is("Harbor")'));
+  expect(saved.position.anchorId).toBeTruthy();
+  await ui.render(detailMarkup(3).replace('<td>Harbor', '<td class="probe">Harbor'));
+  await ui.verify(saved);
+  await ui.render(detailMarkup(2).replace('Site', 'Office'));
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
 
 test('[P1] regrouped detail fields resolve descendants only inside the original cell', async ({ page }) => {
   const ui = await preview(page);

@@ -2658,42 +2658,94 @@ function meaningfulDomFallbackTarget(el) {
     }
     return text;
   }
-  // Vertical descriptions use alternating rows of labels and values.
-  // Record grids and their page controls retain their own identity rules.
+  // Extract pairs inside each row group. Never join a dangling label to
+  // another group, or interpret a collection of paged records as a detail.
   function detailFields(table){
-    if (table.tBodies.length !== 1 || table.tHead || table.tFoot || table.querySelector('table')
+    if (!table.tBodies.length || table.tHead || table.tFoot || table.querySelector('table')
       || hui.tableHost(table) || nativeTablePager(table)) return;
-    var rows = table.tBodies[0].rows, fields = [], names = new Set();
-    if (!rows.length || rows.length % 2) return;
-    for (var i = 0; i < rows.length; i += 2) {
-      var labels = rows[i].cells, values = rows[i + 1].cells;
-      if (!labels.length || labels.length !== values.length) return;
-      for (var j = 0; j < labels.length; j++) {
-        var label = labels[j], value = values[j], name = commentTargetContent(label);
-        if (label.localName !== 'th' || value.localName !== 'td') return;
-        if (label.colSpan !== value.colSpan || label.rowSpan !== 1 || value.rowSpan !== 1 || !name || names.has(name)) return null;
-        names.add(name);
-        fields.push({ th:label, td:value, name:name, value:commentTargetContent(value) });
+    var pairs = [];
+    for (var body of table.tBodies) {
+      for (var i = 0; i < body.rows.length; i++) {
+        var cells = Array.from(body.rows[i].cells);
+        if (!cells.length || cells[0].localName !== 'th') return;
+        if (cells[1]?.localName === 'td') {
+          for (var j = 0; j < cells.length; j += 2) {
+            if (cells[j].localName !== 'th' || cells[j + 1]?.localName !== 'td') return;
+            pairs.push([cells[j], cells[j + 1]]);
+          }
+        } else {
+          var values = body.rows[++i]?.cells;
+          if (!values || cells.length !== values.length) return;
+          for (var j = 0; j < cells.length; j++) {
+            if (cells[j].localName !== 'th' || values[j].localName !== 'td') return;
+            if (cells[j].colSpan !== values[j].colSpan) return null;
+            pairs.push([cells[j], values[j]]);
+          }
+        }
       }
     }
+    if (pairs.some(pair => pair.some(cell => cell.rowSpan !== 1))) return null;
+    return pairedFields(pairs);
+  }
+  function pairedFields(pairs){
+    if (!pairs.length) return;
+    var fields = [], names = new Set();
+    for (var [label, value] of pairs) {
+      var name = commentTargetContent(label);
+      if (!name || names.has(name)) return null;
+      names.add(name);
+      fields.push({ label:label, content:value, name:name, value:commentTargetContent(value) });
+    }
     return fields;
+  }
+  // A definition list has explicit terms. For unlabelled layout containers
+  // require repeated two-part items, not an arbitrary pair of adjacent texts.
+  function descriptionFields(node){
+    if (!node.children.length) return;
+    var list = node.localName === 'dl';
+    var items = node.children;
+    var flat = items[0].matches('dt,[role="term"]');
+    if (!flat && !list && (items.length < 2 || items[0].children.length !== 2)) return;
+    if (!flat && !list && !items[0].firstElementChild.matches('[role="term"]')
+      && !/^(inline-)?(grid|flex)$/.test(getComputedStyle(node).display)) return;
+    if (node.closest('table,[role="grid"],[role="row"],form')
+      || node.querySelector('table,dl,[role="grid"],[role="row"],input,select,textarea')) return;
+    var pairs = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (!flat && item.children.length !== 2) return;
+      var label = flat ? item : item.children[0], value = flat ? items[++i] : item.children[1];
+      if (!value || !commentTargetContent(label)) return;
+      // Live measurements already have a term, unit and observation check.
+      // A static field digest would invalidate them on every tick.
+      var text = commentTargetContent(value);
+      if (readingShape(text) !== text) return;
+      if (list || flat || label.matches('[role="term"]')) {
+        if (!label.matches('dt,[role="term"]') || !value.matches('dd,[role="definition"]')) return;
+      } else if (recordKey(item) || item.localName !== items[0].localName
+        || label.localName !== items[0].children[0].localName || value.localName !== items[0].children[1].localName
+        || !text) return;
+      pairs.push([label, value]);
+    }
+    if (pairs.flat().map(regionText).join('').replace(/\\s/g, '') !== regionText(node).replace(/\\s/g, '')) return;
+    return pairedFields(pairs);
   }
   // Keep every non-table caption in DOM order, including the surrounding
   // record. Only the grouping of the verified label/value pairs can vary.
   function detailSnapshot(region){
-    if (!region.querySelector('table > tbody > tr > th')) return;
     var groups = [], parts = [''], invalid = false;
     function read(node){
       if (node.nodeType === 3) { parts[groups.length] += node.nodeValue; return; }
       if (node.nodeType !== 1 || node.matches(privateText)) return;
-      if (node.localName === 'table') {
-        var fields = detailFields(node);
-        if (fields === null) invalid = true;
-        if (fields) {
-          groups.push({ table:node, fields:fields });
-          parts.push('');
-          return;
-        }
+      var table = node.localName === 'table';
+      var fields = table ? detailFields(node) : descriptionFields(node);
+      if (fields === null) invalid = true;
+      if (fields) {
+        groups.push({ table:table ? node : null, fields:fields });
+        parts.push('');
+        return;
+      }
+      if (table) {
         parts[groups.length] += regionText(node);
         return;
       }
@@ -2709,12 +2761,15 @@ function meaningfulDomFallbackTarget(el) {
     return automaticAnchorId([parts, groups]).slice(5);
   }
   function detailLayout(region, identity, table){
-    if (!identity?.text || !identity.detailHash && matchesFingerprint(region, identity)) return;
+    if (!identity?.text || table !== null && !identity.detailHash && matchesFingerprint(region, identity)) return;
     var snapshot = detailSnapshot(region);
     if (!snapshot) return snapshot;
     if (scopeElement(identity) !== region || !matchesAttributes(region, identity)
       || identity.label && commentLabel(region) !== identity.label) return null;
-    var selected = table && snapshot.groups.find(group => group.table === table);
+    // A presentation switch may remove the original table. Only a single
+    // verified description can substitute for that missing boundary.
+    var selected = table === null ? snapshot.groups.length === 1 && snapshot.groups[0]
+      : table && snapshot.groups.find(group => group.table === table);
     if (table && !selected) return;
     if (identity.detailHash) {
       if (detailHash(snapshot) !== identity.detailHash) return null;
@@ -4715,22 +4770,68 @@ function meaningfulDomFallbackTarget(el) {
     });
     return rows.length === 1 ? rows[0] : null;
   }
-  function detailCell(evidence, table){
+  var detailRegionSelector = 'section,article,[role="region"]';
+  function descriptionTarget(evidence, root){
+    var target = evidence.target, detail = evidence.detail;
+    if (evidence.sourceRevision !== artifactSourceRevision || evidence.display || evidence.objectView) return;
+    var chain = legacyObjectReferences.get(evidence);
+    var identity = chain?.find(item => ['section','article'].includes(item.identity.tag)
+      || item.identity.attributes?.role === 'region')?.identity;
+    var region = scopeElement(identity);
+    if (!region || root && !root.contains(region) || !identity.text
+      || evidence.scope && !scopeElement(evidence.scope)?.contains(region)) return;
+    var layout = detailLayout(region, identity, null);
+    if (!layout?.fields) return layout === null ? null : undefined;
+    // A moved wrapper must not let two records with identical captions exchange pins.
+    var current = detailFingerprint(region);
+    if (!current || uniqueScopeTarget(document, current) !== region) return null;
+    if (evidence.row) return detailCell(evidence, null, layout);
+    if (!detail) {
+      // Earlier definition lists saved the enclosing pair, without a field name.
+      var pair = chain[0].identity;
+      if (layout.columns !== 1 || pair.textHash || !target.selector.startsWith(pair.selector + ' > ')) return;
+      var matches = layout.fields.filter(item => item.name + item.value === pair.text);
+      if (matches.length !== 1) return null;
+      return fieldTarget(target.tag === 'dt' ? matches[0].label : matches[0].content, target, true);
+    }
+    if (!identity.detailHash) return null;
+    var field = layout.fields.find(item => item.name === detail.field);
+    var node = detail.part === 'label' ? field?.label : field?.content;
+    return node && fieldTarget(node, target, detail.self);
+  }
+  function fieldTarget(node, target, self){
+    if (!self) return uniqueScopeTarget(node, target);
+    if (!commentElementRendered(node)) return null;
+    if (node.localName !== target.tag) {
+      // Only the passive label/value wrapper may change type, never a control.
+      if (!target.text || target.key || target.attributes || target.resourceHash || target.placeholder
+        || target.label || target.childTags || !passiveHit(node)) return null;
+      target = { ...target, tag:node.localName };
+    }
+    return matchesFingerprint(node, target) ? node : null;
+  }
+  function detailCell(evidence, table, layout){
     var saved = evidence.row, target = evidence.target;
     if (saved.key || saved.page || saved.header || saved.tableKey || evidence.sourceRevision !== artifactSourceRevision) return;
     var chain = legacyObjectReferences.get(evidence);
     var cell = ['th','td'].includes(target.tag) ? target : chain?.find(item =>
       ['th','td'].includes(item.identity.tag) && target.selector.startsWith(item.identity.selector + ' > '))?.identity;
-    var region = table.closest('section,article,[role="region"]');
-    if (!cell || !region) return saved.detailField ? null : undefined;
-    var tag = cell.tag;
-    var selector = domSelectorFor(region);
-    var identity = chain?.find(item => item.identity.selector === selector)?.identity;
-    var layout = detailLayout(region, identity, table);
+    if (!cell) return saved.detailField ? null : undefined;
+    var tag = cell.tag === 'th' ? 'label' : 'content';
+    if (table) {
+      var region = table.closest(detailRegionSelector);
+      if (!region) return saved.detailField ? null : undefined;
+      var selector = domSelectorFor(region);
+      var identity = chain?.find(item => item.identity.selector === selector)?.identity;
+      layout = detailLayout(region, identity, table);
+    }
+    function verify(node){
+      if (!node || !fieldTarget(node, cell, true)) return null;
+      return cell === target ? node : fieldTarget(node, target, false);
+    }
     if (saved.detailField) {
       var field = layout?.fields.find(item => item.name === saved.detailField);
-      if (!field || !matchesFingerprint(field[tag], cell)) return null;
-      return nativeCellTarget(field[tag], target);
+      return verify(field?.[tag]);
     }
     if (layout === undefined) return;
     if (!layout?.columns) return null;
@@ -4744,8 +4845,7 @@ function meaningfulDomFallbackTarget(el) {
       if (found) return null;
       found = group[saved.column]?.[tag];
     }
-    if (!found || !matchesFingerprint(found, cell)) return null;
-    return nativeCellTarget(found, target);
+    return verify(found);
   }
   function nativeCellTarget(cell, target){
     if (!cell?.matches('td, th, [role="cell"], [role="gridcell"]') || commentElementHidden(cell)) return null;
@@ -4784,13 +4884,14 @@ function meaningfulDomFallbackTarget(el) {
     if (!!row !== !!rowBound) return null;
     return row ? row.parentElement : element;
   }
-  function matchesContext(evidence, target, binding, entry){
+  function matchesContext(evidence, target, binding, entry, description){
     // A legacy row can lack cell evidence. Never extend this exception to descendants
     // or to an identically labelled row outside its original table and page context.
     var legacyRow = !evidence?.row && !entry && target?.localName === 'tr' && evidence?.target?.tag === 'tr'
       && evidence.target.text && target.closest('table') === nativeEvidenceTable(evidence)
       && !!unscopedContext(evidence);
-    var subject = ownerSubject(target, evidence?.row || legacyRow, entry);
+    var rowBound = description ? target.closest('tr') : evidence?.row || legacyRow;
+    var subject = ownerSubject(target, rowBound, entry);
     if (!subject || !matchesObjectView(evidence, subject)) return false;
     var live = captureOwner(subject);
     if (live === false) return false;
@@ -4869,6 +4970,18 @@ function meaningfulDomFallbackTarget(el) {
     if (owner !== evidence.owner) evidence = { ...evidence, owner:owner };
     var binding = owner && readOwner(owner);
     if (binding && !binding.root) return null;
+    var saved = evidence.row;
+    var missingTable = saved && !saved.key && !saved.page && !saved.tableKey && !saved.header
+      && !saved.headerRow && !saved.columnKey && !saved.nativeTable && !saved.category && !saved.expanded
+      && evidence.target.selector.includes(' > tbody:') && !nativeEvidenceTable(evidence);
+    var definition = !saved && !evidence.detail && ['dt','dd'].includes(evidence.target.tag)
+      && !queryCommentElement(evidence.target.selector);
+    if (evidence.detail || missingTable || definition) {
+      var field = descriptionTarget(evidence, binding?.root);
+      if (field !== undefined || evidence.detail || saved?.detailField) {
+        return field && matchesContext(evidence, field, binding, undefined, true) ? field : null;
+      }
+    }
     var target = resolveArtifactTarget(evidence, binding?.root);
     return matchesContext(evidence, target, binding) ? target : null;
   }
@@ -5124,11 +5237,24 @@ function meaningfulDomFallbackTarget(el) {
     if (scope) evidence.scope = scope;
     var rowEvidence = row && captureTableRow(evidence, row, cell, target);
     if (row && !rowEvidence) return null;
+    if (!row && !display && !opening && !el.closest('table')) {
+      var region = el.closest(detailRegionSelector);
+      var snapshot = region && reference.ancestorChain?.some(item => item.identity.detailHash
+        && item.identity.selector === domSelectorFor(region)) && detailSnapshot(region);
+      if (snapshot && snapshot.groups.length === 1) {
+        for (var field of snapshot.groups[0].fields) {
+          var label = field.label.contains(el), node = label ? field.label : field.content;
+          if (node.contains(el) && (el !== node || passiveHit(el)) && field.name.length <= 160) {
+            evidence.detail = { field:field.name, part:label ? 'label' : 'value', self:node === el };
+          }
+        }
+      }
+    }
     if (rowEvidence && !entry && !rowEvidence.key && !rowEvidence.page && !hui.tableHost(row)) {
       var table = row.closest('table');
-      var region = table?.closest('section,article,[role="region"]');
+      var region = table?.closest(detailRegionSelector);
       if (region && reference.ancestorChain?.some(item => item.identity.detailHash && item.identity.selector === domSelectorFor(region))) {
-        var field = detailFields(table)?.find(item => item.th === cell || item.td === cell);
+        var field = detailFields(table)?.find(item => item.label === cell || item.content === cell);
         if (field && field.name.length <= 160) rowEvidence.detailField = field.name;
       }
     }

@@ -556,7 +556,7 @@ export const REPLAY_OBSERVER = String.raw`
     var anchor = data.position.artifactAnchor;
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
-    if (anchor?.row) return declaredCommentTarget(data.position).el === el;
+    if (anchor?.row || anchor?.detail) return declaredCommentTarget(data.position).el === el;
     if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
       && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
