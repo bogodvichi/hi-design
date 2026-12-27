@@ -22,6 +22,7 @@ import { PreviewHeader, PreviewHeaderButton, PreviewHeaderDivider } from './Prev
 import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
+import type { ChatActionCard } from '@open-design/contracts';
 import {
   getOpenDesignHost,
   getLatestHostPreviewNavigationFailure,
@@ -1596,7 +1597,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   htmlDelivery?: HtmlDeliveryActions;
-  onAppendEditPrompt?: (prompt: string) => void;
+  onAppendEditPrompt?: (prompt: string, actionCard?: ChatActionCard) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
@@ -7472,7 +7473,7 @@ function HtmlViewer({
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
-  onAppendEditPrompt?: (prompt: string) => void;
+  onAppendEditPrompt?: (prompt: string, actionCard?: ChatActionCard) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
@@ -14127,7 +14128,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       ...fileVariables(file.name, sourceRef.current ?? ''), ...editFileVariables,
     ], locale, { omitEmpty: true });
     if (!records) return 'empty';
-    appendSourceSyncDraft([t('manualEdit.sourceSync.prompt'), records].join('\n\n'));
+    appendSourceSyncDraft([t('manualEdit.sourceSync.prompt'), records].join('\n\n'), 'source-edit');
     setDraftedEditId(manualEditHistoryRef.current[0]!.id);
     return true;
   }

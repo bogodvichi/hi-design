@@ -64,6 +64,7 @@ import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
 import type {
   AppliedPluginSnapshot,
+  ChatActionCard,
   LinkedDirAccessDecision,
   RunContextSelection,
   WorkspaceContextItem,
@@ -307,6 +308,7 @@ export interface ComposerDraftSignal {
   nonce: number;
   conversationId?: string;
   append?: boolean;
+  actionCard?: ChatActionCard;
   onApplied?: () => void;
 }
 
@@ -1528,8 +1530,10 @@ export function ChatPane({
     if (composerDraftSignal.conversationId && composerDraftSignal.conversationId !== activeConversationId) return;
     if (lastDraftSignalNonceRef.current === composerDraftSignal.nonce) return;
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
-    if (composerDraftSignal.append) composerRef.current.setDraft(composerDraftSignal.text, { append: true });
-    else composerRef.current.setDraft(composerDraftSignal.text);
+    composerRef.current.setDraft(composerDraftSignal.text, {
+      ...(composerDraftSignal.append ? { append: true } : {}),
+      ...(composerDraftSignal.actionCard ? { actionCard: composerDraftSignal.actionCard } : {}),
+    });
     composerDraftSignal.onApplied?.();
   }, [activeConversationId, composerDraftSignal, composerVisible]);
 

@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatActionCard, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -315,6 +315,7 @@ interface Props {
 export interface ChatComposerDraftOptions {
   entryFrom?: ChatAnalyticsEntryFrom;
   append?: boolean;
+  actionCard?: ChatActionCard;
 }
 
 /** Which of the two standalone quick-pill popovers is open, if either. */
@@ -663,6 +664,9 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
     // it flushes. The Mark draw-overlay tags 'mark' synchronously; without this
     // the flush effect would report the run as the default composer entry.
     const streamingAnnotationSendEntryFromRef = useRef<ChatSendMeta['entryFrom']>(undefined);
+    // The next composer send consumes this presentation-only card. It is set
+    // by parent-driven source-sync prefill and must not leak to later turns.
+    const pendingActionCardRef = useRef<ChatSendMeta['actionCard']>(undefined);
     const [streamingAnnotationSendPending, setStreamingAnnotationSendPendingState] = useState(false);
     // Skills selected for this turn. Inline @ picks follow the editor token;
     // plus-menu picks are context-only and remain until their chip is removed.
@@ -1300,6 +1304,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
           if (options?.append && draftRef.current) text = draftRef.current + '\n' + text;
           draftRef.current = text;
           pendingEntryFromRef.current = options?.entryFrom ?? null;
+          pendingActionCardRef.current = options?.actionCard;
           setDraft(text);
           editorRef.current?.setText(text);
           editorRef.current?.focus();
@@ -1398,6 +1403,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
 
     function reset() {
       pendingEntryFromRef.current = null;
+      pendingActionCardRef.current = undefined;
       const linkedWorkspaceContexts = stagedWorkspaceContexts.filter((item) => (
         Boolean(item.absolutePath?.trim()) && Boolean(workspaceLinkedDirAdds[item.id])
       ));
@@ -1483,12 +1489,16 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
     function finishComposedSend(
       outcome: ChatSendOutcome | Promise<ChatSendOutcome>,
       pendingEntryFrom?: ChatSendMeta['entryFrom'] | null,
+      pendingActionCard?: ChatSendMeta['actionCard'],
     ) {
       void Promise.resolve(outcome).then(
         (result) => {
           if (result === 'restore-draft') {
             if (pendingEntryFrom && !pendingEntryFromRef.current) {
               pendingEntryFromRef.current = pendingEntryFrom;
+            }
+            if (pendingActionCard && !pendingActionCardRef.current) {
+              pendingActionCardRef.current = pendingActionCard;
             }
             return;
           }
@@ -1497,6 +1507,9 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
         () => {
           if (pendingEntryFrom && !pendingEntryFromRef.current) {
             pendingEntryFromRef.current = pendingEntryFrom;
+          }
+          if (pendingActionCard && !pendingActionCardRef.current) {
+            pendingActionCardRef.current = pendingActionCard;
           }
         },
       ).finally(() => {
@@ -1507,11 +1520,12 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
     function beginComposedSend(
       send: () => ChatSendOutcome | Promise<ChatSendOutcome>,
       pendingEntryFrom?: ChatSendMeta['entryFrom'] | null,
+      pendingActionCard?: ChatSendMeta['actionCard'],
     ): boolean {
       if (composedSendPendingRef.current) return false;
       composedSendPendingRef.current = true;
       try {
-        finishComposedSend(send(), pendingEntryFrom);
+        finishComposedSend(send(), pendingEntryFrom, pendingActionCard);
         return true;
       } catch (error) {
         composedSendPendingRef.current = false;
@@ -1536,8 +1550,11 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       // fields, then clear it so it only colors the immediate next send.
       const pendingEntryFrom = pendingEntryFromRef.current;
       pendingEntryFromRef.current = null;
+      const pendingActionCard = pendingActionCardRef.current;
+      pendingActionCardRef.current = undefined;
       const effectiveMetaShape: ChatSendMeta = {
         ...(meta ?? {}),
+        ...(pendingActionCard && !meta?.actionCard ? { actionCard: pendingActionCard } : {}),
         ...(currentFile ? { context: { ...meta?.context, currentFile } } : {}),
         ...(pendingEntryFrom && !meta?.entryFrom ? { entryFrom: pendingEntryFrom } : {}),
       };
@@ -1546,6 +1563,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       return beginComposedSend(
         () => onSend(prompt, attachments, nextCommentAttachments, effectiveMeta),
         pendingEntryFrom,
+        pendingActionCard,
       );
     }
 

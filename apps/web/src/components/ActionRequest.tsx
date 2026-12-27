@@ -17,6 +17,7 @@ const PRESENTATION = {
   'git-pull': { title: 'homeGitBranch.pullTitle', icon: 'download' },
   'git-commit': { title: 'homeGitBranch.commitTitle', icon: 'check' },
   'git-push': { title: 'homeGitBranch.pushTitle', icon: 'upload' },
+  'source-edit': { title: 'manualEdit.sourceSync.cardTitle', icon: 'file-code' },
 } satisfies Record<ChatMessageActionKind, { title: keyof Dict; icon: IconName }>;
 
 export function chatMessageActionKind(message: ActionMessageLike): ChatMessageActionKind | null {

@@ -5,6 +5,7 @@ import { forwardRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatPane } from '../../src/components/ChatPane';
+import type { ChatActionCard } from '@open-design/contracts';
 import type { AppConfig, ChatMessage } from '../../src/types';
 
 const translate = (key: string) => key;
@@ -29,7 +30,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function gitUserMessage(actionCard: 'git-pull' | 'git-commit' | 'git-push'): ChatMessage {
+function gitUserMessage(actionCard: ChatActionCard): ChatMessage {
   return {
     id: `msg-${actionCard}`,
     role: 'user',
@@ -88,5 +89,20 @@ describe('ChatPane git action cards', () => {
     const { container } = renderChat([{ id: 'msg-plain', role: 'user', content: 'just chat', createdAt: 1 }]);
     expect(container.querySelector('[data-user-action-card]')).toBeNull();
     expect(container.textContent).toContain('just chat');
+  });
+
+  it('renders the manual source-sync prompt as a collapsed source-edit card', () => {
+    const { container } = renderChat([gitUserMessage('source-edit')]);
+    const card = container.querySelector('[data-user-action-card="source-edit"]');
+    expect(card?.textContent).toContain('manualEdit.sourceSync.cardTitle');
+
+    const toggle = screen.getByRole('button', { name: 'developerTools.instructions' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!);
+    expect(details?.hidden).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(details?.hidden).toBe(false);
+    expect(details?.textContent).toContain('Sync the selected branch');
   });
 });
