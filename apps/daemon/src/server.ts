@@ -12848,9 +12848,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         activeChatRunHandles.delete(sinkRunId);
       };
     }
-    // A stopped run may retire only a compile receipt whose daemon-owned build
-    // command has not started. Once the real command starts, the command no
-    // longer belongs to the Run lifecycle and is stopped by the UI button.
+    // A stopped build run may withdraw its unclaimed prompt-build preparation
+    // or retire an unstarted build receipt. Once the real command starts, the
+    // command no longer belongs to the Run lifecycle and is stopped by the UI.
     const retirePendingBuild = run.onFinalize;
     run.onFinalize = async () => {
       try {

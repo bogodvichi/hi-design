@@ -617,7 +617,7 @@ process.stdin.on('end', () => {
     });
   });
 
-  it('retires an unstarted compile only for its build Run', async () => {
+  it('withdraws an unstarted compile preparation only for its build Run', async () => {
     const projectId = `proj-${randomUUID()}`;
     const created = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -678,11 +678,9 @@ process.stdin.on('end', () => {
       expect(buildRun.ok).toBe(true);
       await buildRun.text();
       const afterBuild = await fetch(developerToolsUrl).then(response => response.json()) as {
-        status: { build?: { id: string; status: string; error?: string | null } };
+        status: { build?: { id: string; status: string; error?: string | null } | null };
       };
-      expect(afterBuild.status.build).toMatchObject({
-        id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
-      });
+      expect(afterBuild.status.build).toBeNull();
     });
   });
 
