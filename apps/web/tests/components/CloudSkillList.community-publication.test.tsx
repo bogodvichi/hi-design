@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudSkillList } from '../../src/components/CloudSkillList';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { I18nProvider } from '../../src/i18n';
-import { parseRoute } from '../../src/router';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -57,37 +56,11 @@ function openMenu(title: string) {
   fireEvent.click(within(article!).getByRole('button', { name: '更多' }));
 }
 
-it('keeps the source information and personal Skill link for the publisher', async () => {
-  const previousPath = window.location.pathname;
-  const previousState = window.history.state;
-  window.history.replaceState(null, '', '/my-publishes/skill');
-  try {
-    fixture();
-    const reference = (await screen.findByText('Referenced Skill')).closest('article')!;
-    const uploaded = (await screen.findByText('Uploaded Skill')).closest('article')!;
-    const legacy = (await screen.findByText('Legacy Skill')).closest('article')!;
-    const source = within(reference).getByRole('link', { name: '来源：个人所有' });
-    expect(source).toHaveAttribute('href', '/personal-all/skill');
-    expect(within(uploaded).getByText('来源：本地上传')).toBeTruthy();
-    expect(within(uploaded).queryByRole('link')).toBeNull();
-    expect(within(legacy).getByText('HiDesign Community')).toBeTruthy();
-    expect(within(legacy).queryByRole('link')).toBeNull();
-
-    fireEvent.click(source);
-    await waitFor(() => expect(parseRoute(window.location.pathname)).toEqual({
-      kind: 'home', view: 'personal-all', tab: 'skill',
-    }));
-  } finally {
-    window.history.replaceState(previousState, '', previousPath);
-  }
-});
-
-it('shows HiDesign Community as the source for another user’s publications', async () => {
-  fixture('square', false, 'viewer');
+it.each(['publisher', 'viewer'])('shows the same public source to the %s regardless of upload method', async (member) => {
+  fixture('square', false, member);
   for (const title of ['Referenced Skill', 'Uploaded Skill', 'Legacy Skill']) {
     const card = (await screen.findByText(title)).closest('article')!;
-    const source = within(card).getByText('来源：HiDesign 社区');
-    expect(source.closest('a')).toBeNull();
+    expect(within(card).getByText('来源：社区').closest('a')).toBeNull();
   }
 });
 
@@ -98,6 +71,7 @@ describe('community Skill publication menus', () => {
       if (url.startsWith('/api/workspace/skills/cloud?')) return Response.json({ skills: [{
         resourceId: 'withdrawn', localId: 'hui-design-demo', title: 'hui-design-demo',
         ownerMemberId: 'publisher', canManage: true, publicationStatus: 'unpublished',
+        scope: 'community-unpublished', publicationDepartment: { id: 'previous', name: '原部门' },
       }] });
       if (url === '/api/workspace/skills/cloud/withdrawn/republish') {
         return Response.json({ error: 'SKILL_COMMUNITY_NAME_CONFLICT' }, { status: 409 });
@@ -106,10 +80,11 @@ describe('community Skill publication menus', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<I18nProvider initial="zh-CN"><ToastProvider><CloudSkillList
-      mode="square" scope="community" ownerMemberId="publisher"
+      mode="square" scope="community" ownerMemberId="publisher" department={{ id: 'current', name: '当前部门' }}
       workspaceId="team" workspaceMemberId="publisher" workspaceType="team"
     /></ToastProvider></I18nProvider>);
     await screen.findByText('hui-design-demo');
+    expect(screen.getByText('来源：社区 / 原部门')).toBeTruthy();
     openMenu('hui-design-demo');
     fireEvent.click(screen.getByRole('menuitem', { name: '发布' }));
     expect(await screen.findByText('该名称已在社区使用')).toBeTruthy();

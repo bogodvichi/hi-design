@@ -716,7 +716,7 @@ jobs:
           {
             "channel": "beta",
             "betaVersion": "$VERSION",
-            "releaseDate": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "releaseDate": "$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)",
             "platforms": {
               "mac": {
                 "enabled": true,

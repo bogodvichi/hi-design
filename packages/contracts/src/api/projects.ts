@@ -383,6 +383,8 @@ export interface ProjectMetadata {
     status: 'pending' | 'confirmed' | 'not-applicable' | 'unresolved';
     checkedAt?: number;
     source?: 'daemon';
+    /** The scanner ignored staged tools, resources and process files. */
+    excludesInternalDirectories?: true;
     message?: string;
   };
   overviewFileMoves?: WorkspaceOverviewFileMove[];

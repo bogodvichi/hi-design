@@ -18,31 +18,8 @@ const RESOURCE_ATTRIBUTES: ReadonlyArray<readonly [selector: string, attributes:
   ['feimage', ['href', 'xlink:href']],
 ];
 
-const SOURCE_DIRECTORY_SEGMENTS = new Set(['src', 'source']);
-const OUTPUT_DIRECTORY_SEGMENTS = new Set([
-  '.output',
-  'build',
-  'dist',
-  'out',
-  'output',
-  'preview-dist',
-]);
-
 export function isHtmlPath(filePath: string): boolean {
   return /\.(?:html?|xhtml)$/iu.test(filePath);
-}
-
-/**
- * Task-directory HTML under a `src` or `source` directory is source code.
- * Compiled output wins over an ancestor with one of those names, so
- * `dist/src/page.html` stays a deliverable.
- */
-export function isHiddenSourceHtmlPath(filePath: string): boolean {
-  if (!isHtmlPath(filePath)) return false;
-  const segments = filePath.replace(/\\/gu, '/').split('/').filter(Boolean);
-  const directories = segments.slice(0, -1);
-  if (directories.some(segment => OUTPUT_DIRECTORY_SEGMENTS.has(segment.toLowerCase()))) return false;
-  return directories.some(segment => SOURCE_DIRECTORY_SEGMENTS.has(segment.toLowerCase()));
 }
 
 function isAllowedReference(value: string): boolean {
@@ -107,15 +84,24 @@ function assertCssReferences(css: string): void {
   }
 }
 
-/** Static check for HTML that can open directly from a file:// URL. */
+/**
+ * A TypeScript module entry cannot run in any browser; other module forms
+ * (inline or compiled `.js`) work from a static HTTP server.
+ */
+function hasTsModuleEntry(document: ReturnType<typeof load>): boolean {
+  return document('script[type="module" i][src]').toArray().some(node => {
+    const src = (document(node).attr('src') ?? '').trim();
+    const pathname = src.replace(/[?#].*$/, '');
+    return /\.ts$/i.test(pathname);
+  });
+}
+
+/** Static check for HTML that can open from a static HTTP server. */
 export function assertOfflinePreviewableHtml(html: string): void {
   const document = load(html);
-  document('script').each((_, node) => {
-    const type = document(node).attr('type')?.trim().toLowerCase();
-    if (type === 'module') {
-      throw new Error('Offline-previewable HTML must use classic scripts, without ES modules');
-    }
-  });
+  if (hasTsModuleEntry(document)) {
+    throw new Error('Offline-previewable HTML must not reference TypeScript module entries');
+  }
 
   for (const [selector, attributes] of RESOURCE_ATTRIBUTES) {
     document(selector).each((_, node) => {
@@ -144,4 +130,22 @@ export function isOfflinePreviewableHtml(html: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** A TypeScript module entry hides a page from the grid and blocks sharing. */
+export function hasModuleScriptHtml(html: string): boolean {
+  return hasTsModuleEntry(load(html));
+}
+
+export interface OfflinePreviewHtmlCheck {
+  ok: boolean;
+  moduleHtml: boolean;
+}
+
+export function checkOfflinePreviewableHtml(html: string): OfflinePreviewHtmlCheck {
+  const moduleHtml = hasModuleScriptHtml(html);
+  return {
+    ok: !moduleHtml && isOfflinePreviewableHtml(html),
+    moduleHtml,
+  };
 }

@@ -527,6 +527,55 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain('pointer-events: none !important');
   });
 
+  it.each(['raw', 'preview/current-scope'])('prepares local HTML frames under %s across folders and source changes', async route => {
+    const root = `https://app.test/api/projects/demo/${route}/`;
+    const baseHref = root + '方案 Copy/入口/深层/';
+    const html = buildSrcdoc('<html><head></head><body></body></html>', { baseHref, selectionBridge: true, editBridge: true });
+    const { window } = new JSDOM(html, { url: 'https://app.test/', runScripts: 'outside-only' });
+    try {
+      const read = vi.fn(async () => new Response('<h1>Page A</h1>', { headers: { 'Content-Type': 'text/html' } }));
+      window.fetch = read;
+      window.eval(window.document.querySelector('script[data-od-nested-preview-tools]')!.textContent!);
+      window.document.body.innerHTML = `
+        <iframe src="/api/projects/other/raw/page-a.html"></iframe>
+        <iframe src="/api/projects/demo/preview/linked/token/page-a.html"></iframe>
+        ${route === 'raw' ? '' : '<iframe src="/api/projects/demo/preview/other-scope/page-a.html"></iframe>'}
+        <iframe src="https://outside.test/api/projects/demo/raw/page-a.html"></iframe>
+        <iframe sandbox src="page-a.html"></iframe>
+        <iframe id="viewer" src="/api/projects/demo/raw/page-a.html"></iframe>`;
+      const frame = window.document.querySelector<HTMLIFrameElement>('#viewer')!;
+      const check = async (expected: string) => {
+        await vi.waitFor(() => expect(frame.srcdoc).toContain(`<base href="${expected}"`));
+        expect(frame.srcdoc).toContain('data-od-selection-bridge');
+        expect(frame.srcdoc).toContain('data-od-edit-bridge');
+        expect(read).toHaveBeenLastCalledWith(expected, { redirect: 'error' });
+      };
+      await check(root + 'page-a.html');
+      expect(frame.getAttribute('src')).toBe('/api/projects/demo/raw/page-a.html');
+      frame.src = '../素材 1/详情.HTM?tab=1#intro';
+      await check(encodeURI(root + '方案 Copy/入口/素材 1/详情.HTM?tab=1#intro'));
+      frame.src = '/api/projects/demo/preview/current-scope/pages/page-b.html';
+      await check('https://app.test/api/projects/demo/preview/current-scope/pages/page-b.html');
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { window.close(); }
+  });
+
+  it.each(['raw', 'preview/current-scope', 'git-context/raw'])('prepares local HTML frames with an authored base under %s', async route => {
+    const baseHref = `https://app.test/api/projects/demo/${route}/设计稿/入口/`;
+    const html = buildSrcdoc('<html><head><base href="../子页/"></head><body></body></html>', { baseHref, editBridge: true });
+    const { window } = new JSDOM(html, { url: 'https://app.test/', runScripts: 'outside-only' });
+    try {
+      const read = vi.fn(async () => new Response('<h1>Content</h1>', { headers: { 'Content-Type': 'text/html' } }));
+      window.fetch = read;
+      window.eval(window.document.querySelector('script[data-od-nested-preview-tools]')!.textContent!);
+      window.document.body.innerHTML = '<iframe src="./新页面.html"></iframe>';
+      const frame = window.document.querySelector('iframe')!;
+      await vi.waitFor(() => expect(frame.srcdoc).toContain('data-od-edit-bridge'));
+      expect(read).toHaveBeenCalledWith(encodeURI(`https://app.test/api/projects/demo/${route}/设计稿/子页/新页面.html`), { redirect: 'error' });
+      expect(window.document.querySelector('base')?.getAttribute('href')).toBe('../子页/');
+    } finally { window.close(); }
+  });
+
   it('keeps nested preview tools hidden when authored CSS makes scripts visible', () => {
     const srcdoc = buildSrcdoc(
       `<!doctype html><html><head><style>script { display: block !important; }</style></head>

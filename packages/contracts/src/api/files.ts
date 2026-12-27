@@ -105,7 +105,15 @@ export interface ProjectFilesResponse {
  * older daemon or an unreadable file never hides a page by accident.
  */
 export interface ProjectHtmlPreviewStatusResponse {
+  /** First missing project-relative script, stylesheet or frame for a single-page check. */
+  missingAsset?: Record<string, string>;
   status: Record<string, boolean>;
+  /**
+   * True when the page explicitly contains `<script type="module">`. This is
+   * separate from `status` so a static check failure can still remain visible
+   * while module pages are hidden from preview.
+   */
+  moduleHtml?: Record<string, boolean>;
 }
 
 /**
@@ -389,6 +397,11 @@ export interface ProjectExportManifestResponse {
   artifacts: ProjectExportManifestArtifact[];
 }
 
+export interface HtmlThumbnailsResponse {
+  /** Only successfully rendered entries, keyed by task-relative HTML path. */
+  thumbnails: Record<string, string>;
+}
+
 export interface ProjectPreviewUrlResponse {
   url: string;
   file: string;
@@ -403,7 +416,7 @@ export interface ProjectPreviewUrlResponse {
   publishedSource?: string;
   /** Scoped URLs for static runtime imports of an authored module entry. */
   modulePreloadDependencies?: { module: string; imports: string[] }[];
-  /** Optional task-isolated application transport; requested with runtime=application. */
+  /** Task-isolated transport for runtime=application or read-only runtime=thumbnail. */
   application?: {
     url: string;
     baseHref: string;

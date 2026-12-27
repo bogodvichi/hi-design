@@ -2123,6 +2123,60 @@ describe('collab sync routes', () => {
     }
   });
 
+  it('refuses public HTML links only for module pages', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
+    tempDirs.push(dir);
+    await writeFile(path.join(dir, 'broken.html'), '<script type="module" src="/app.js"></script>');
+    await writeFile(path.join(dir, 'unresolvable.html'), '<img src="/app.png">');
+    await mkdir(path.join(dir, 'src'), { recursive: true });
+    await writeFile(path.join(dir, 'src', 'secret.html'), '<h1>source</h1>');
+    await writeFile(path.join(dir, 'src', 'module.html'), '<script type="module" src="./app.js"></script>');
+    let pushedPublicFiles = 0;
+    vi.mocked(readVelaControlApiContext).mockReturnValue({
+      profile: 'test',
+      apiUrl: 'https://hub.example.test',
+      controlKey: 'ctrl-test',
+      user: null,
+      configMtimeMs: null,
+    });
+    vi.mocked(runVelaResourceCommand).mockImplementation(async (args) => {
+      if (args[0] === 'push') {
+        pushedPublicFiles += 1;
+        const pushedPath = pushedPublicFiles === 1 ? path.join('src', 'secret.html') : 'unresolvable.html';
+        expect(await readFile(path.join(args[3]!, pushedPath), 'utf8')).toBe(
+          pushedPublicFiles === 1 ? '<h1>source</h1>' : '<img src="/app.png">',
+        );
+      }
+      if (args[0] === 'snapshot') {
+        return JSON.stringify({
+          slug: 'source-secret-slug',
+          name: 'secret.html',
+          kind: 'file',
+          versionId: 'v1',
+          createdAt: new Date(1).toISOString(),
+        });
+      }
+      return JSON.stringify({ version: 1 });
+    });
+    const api = await startSyncServer(fixedShareContextProvider(true), {
+      resolveProjectDir: () => dir,
+      resolveSharedProject: async () => null,
+    });
+
+    const broken = await api.json('/api/projects/p1/files/broken.html/publish-public', { method: 'POST' });
+    const source = await api.json('/api/projects/p1/files/src%2Fsecret.html/publish-public', { method: 'POST' });
+    const unresolvable = await api.json('/api/projects/p1/files/unresolvable.html/publish-public', { method: 'POST' });
+    const sourceModule = await api.json('/api/projects/p1/files/src%2Fmodule.html/publish-public', { method: 'POST' });
+
+    expect(broken.status).toBe(400);
+    expect(broken.body.error).toBe('HTML_NOT_SHAREABLE');
+    expect(source.status).toBe(200);
+    expect(unresolvable.status).toBe(200);
+    expect(sourceModule.status).toBe(400);
+    expect(sourceModule.body.error).toBe('HTML_NOT_SHAREABLE');
+    expect(pushedPublicFiles).toBe(2);
+  });
+
   it('explains, rather than bare-codes, a public file publish with no workspace at all', async () => {
     // The gate was widened, not removed. A signed-out caller (or a context read
     // that came back empty) has no id to publish under and no member id to own

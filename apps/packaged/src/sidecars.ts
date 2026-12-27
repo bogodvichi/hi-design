@@ -97,7 +97,14 @@ const PACKAGED_DESKTOP_HANDOFF_ENV_KEYS = [
   "OD_UPDATE_PLATFORM",
 ] as const;
 
+// Electron enumerates Windows environment keys with their original casing.
+// Only the daemon launches the isolated task browser.
+const DAEMON_BROWSER_ENV = new Set([
+  "PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA", "OD_BROWSER_EXECUTABLE_PATH",
+]);
+
 function shouldForwardPackagedChildEnv(key: string, includeProviderSecrets = false): boolean {
+  if (includeProviderSecrets && DAEMON_BROWSER_ENV.has(key.toUpperCase())) return true;
   return (
     PACKAGED_CHILD_ENV_ALLOWLIST.includes(
       key as (typeof PACKAGED_CHILD_ENV_ALLOWLIST)[number],

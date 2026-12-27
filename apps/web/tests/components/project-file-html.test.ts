@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { ProjectFile } from '../../src/types';
 import {
   isCompiledOutputHtmlPath,
-  isHiddenSourceHtmlPath,
   isProjectHtmlFile,
 } from '../../src/components/project-file-html';
 
@@ -31,7 +30,6 @@ describe('isProjectHtmlFile', () => {
     expect(isProjectHtmlFile(file)).toBe(true);
   });
 });
-
 describe('isCompiledOutputHtmlPath', () => {
   it('accepts HTML deliverables directly under the task root preview-dist', () => {
     expect(isCompiledOutputHtmlPath('preview-dist/index.html')).toBe(true);
@@ -55,30 +53,5 @@ describe('isCompiledOutputHtmlPath', () => {
     expect(isCompiledOutputHtmlPath('')).toBe(false);
     expect(isCompiledOutputHtmlPath(null)).toBe(false);
     expect(isCompiledOutputHtmlPath(undefined)).toBe(false);
-  });
-});
-
-describe('isHiddenSourceHtmlPath', () => {
-  it('hides HTML beneath src or source directories', () => {
-    expect(isHiddenSourceHtmlPath('src/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('source/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('pages/src/detail.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('src\\pages\\detail.htm')).toBe(true);
-    expect(isHiddenSourceHtmlPath('SRC/Pages/INDEX.XHTML')).toBe(true);
-  });
-
-  it('keeps root HTML and non-HTML files visible', () => {
-    expect(isHiddenSourceHtmlPath('index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('src/app.js')).toBe(false);
-    expect(isHiddenSourceHtmlPath('src')).toBe(false);
-    expect(isHiddenSourceHtmlPath('')).toBe(false);
-    expect(isHiddenSourceHtmlPath(null)).toBe(false);
-    expect(isHiddenSourceHtmlPath(undefined)).toBe(false);
-  });
-
-  it('keeps HTML in compiled output directories even when they contain a source-named subtree', () => {
-    expect(isHiddenSourceHtmlPath('dist/src/index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('preview-dist/source/detail.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('pages/out/src/deck.xhtml')).toBe(false);
   });
 });

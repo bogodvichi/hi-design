@@ -6,7 +6,7 @@
 // makes it different (nothing is written to the task directory by the viewer;
 // the daemon writes the runner/task pair).
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FileViewer } from '../../src/components/FileViewer';
@@ -197,6 +197,31 @@ describe('FileViewer repository (runner) pages', () => {
     expect(calls.some((call) => call.url.includes('/api/projects/project-1/raw/docs/home.html'))).toBe(false);
     // The srcDoc base resolves relative assets against the runner directory.
     expect(frame.srcdoc).toContain('/api/projects/project-1/git-context/raw/docs/');
+  });
+
+  it('opens a loaded repository page fullscreen without enabling task-only actions', async () => {
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={runnerPage()}
+      gitContextAssetPaths={RUNNER_ASSET_PATHS} onManualEditExitHandlerChange={() => {}} />);
+    const present = screen.getByRole('button', { name: 'Fullscreen preview' });
+    expect(present).toBeDisabled();
+    const frame = await previewFrame();
+    await waitFor(() => expect(frame.srcdoc).toContain('data-od-id="hero"'));
+    expect(present).toBeEnabled();
+    fireEvent.click(present);
+
+    const dialog = screen.getByRole('dialog');
+    const fullscreen = within(dialog).getByTitle('present') as HTMLIFrameElement;
+    expect(fullscreen.srcdoc).toContain('data-od-id="hero"');
+    expect(fullscreen.srcdoc).toContain('/git-context/raw/docs/');
+    expect(within(dialog).getByRole('button', { name: 'Share' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByTestId('present-exit'));
+    expect(dialog).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(screen.getByRole('menuitem', { name: 'Fullscreen preview' })).toBeEnabled();
+    for (const name of ['Open in browser', 'Export', 'Review', 'Push to Pixso', 'Version history']) {
+      expect(screen.queryByRole('menuitem', { name })).toBeNull();
+    }
   });
 
   it('lets a task-directory asset win and fills the gaps from the runner', async () => {

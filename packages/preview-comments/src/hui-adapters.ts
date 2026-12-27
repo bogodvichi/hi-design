@@ -234,7 +234,8 @@ export const HUI_ADAPTERS = String.raw`
       if (region === 'main') return row;
       var host = tableHost(row);
       if (!host) return null;
-      var primary = tableRows(host), mirrors = tableRows(host, region);
+      var header = row.parentElement.matches('thead');
+      var primary = tableRows(host, 'main', header), mirrors = tableRows(host, region, header);
       return primary.length === mirrors.length ? primary[mirrors.indexOf(row)] : null;
     }
     // A sidebar can swap the data behind one mounted table without changing
@@ -318,12 +319,26 @@ export const HUI_ADAPTERS = String.raw`
       var cell = row?.cells?.length === 1 && row.cells[0];
       return cell && cell.matches('td.h-table__expanded-cell, td.el-table__expanded-cell') ? cell : null;
     }
-    function tableRows(host, region = 'main'){
-      var rows = region === 'main' ? host.querySelectorAll(selectors.bodyRows) : [];
-      if (!rows.length) rows = host.querySelectorAll('tbody > tr, [role="row"]');
+    function tableRows(host, region = 'main', header = false){
+      var rows = header ? host.querySelectorAll('thead > tr') : region === 'main' ? host.querySelectorAll(selectors.bodyRows) : [];
+      if (!header && !rows.length) rows = host.querySelectorAll('tbody > tr, [role="row"]:not(thead *)');
       return Array.from(rows).filter(function(row){
         return !expansionCell(row) && tableHost(row) === host && displayRowRegion(row) === region;
       });
+    }
+    // The scrolling grid extends behind its fixed copies. Only the exposed
+    // part can receive a hit, even when the whole cell is inside clientWidth.
+    function tableViewport(target, scroller, left, width){
+      var host = target.closest(selectors.tables);
+      if (!host || !host.contains(scroller) || displayRowRegion(target) !== 'main') return { left, width };
+      var right = left + width;
+      for (var mirror of host.querySelectorAll('.el-table__fixed, .el-table__fixed-right')) {
+        if (mirror.closest(selectors.tables) !== host || !commentElementRendered(mirror)) continue;
+        var box = mirror.getBoundingClientRect();
+        if (mirror.matches('.el-table__fixed-right')) right = Math.min(right, box.left);
+        else left = Math.max(left, box.right);
+      }
+      return { left, width:right - left };
     }
     function currentPageControl(root){
       var current = Array.from(root.querySelectorAll('[aria-current="page"]')).filter(commentElementRendered);
@@ -398,7 +413,7 @@ export const HUI_ADAPTERS = String.raw`
         columns:tableColumns(vm.store), rowKey:vm.rowKey,
         expand:vm.toggleRowExpansion?.bind(vm),
         fixedRow:function(side, rows, row){
-          var mirrors = tableRows(host, side);
+          var mirrors = tableRows(host, side === true ? 'left' : side, row.parentElement.matches('thead'));
           return mirrors.length === rows.length ? mirrors[rows.indexOf(row)] : null;
         },
         get data(){ return vm.data; },
@@ -538,7 +553,7 @@ export const HUI_ADAPTERS = String.raw`
     }
     return {
       control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey, vueIdentityKey,
-      table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, categoryForTab, pageControls, displayedPage, displayRowRegion, displayPrimaryRow, navigationPageKey,
+      table, tableHost, tableHosts, tableRows, tableViewport, expansionCell, tableCategory, categoryForTab, pageControls, displayedPage, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,
     };

@@ -108,6 +108,8 @@ export interface CloudResourceWorkspaceContext {
   communityPublicationResourceId?: string;
   /** Included when listing the signed-in author's community publications. */
   publicationStatus?: CommunityPublicationStatus;
+  /** Display only. Withdrawn Skills retain their former department without granting access. */
+  publicationDepartment?: { id: string; name?: string };
 }
 
 /** Team directory metadata and this daemon's installation are independent. */

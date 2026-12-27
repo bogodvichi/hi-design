@@ -1,8 +1,5 @@
 import type { ProjectFile } from '../../types';
-import {
-  isHiddenSourceHtmlPath,
-  isProjectHtmlFile,
-} from '../project-file-html';
+import { isProjectHtmlFile } from '../project-file-html';
 
 /**
  * Directory names that may hold compiled deliverables at any depth under a
@@ -62,7 +59,6 @@ export function buildArtifactOutputVisibility(
   const visibleOutputDirs = new Set<string>();
   for (const file of files) {
     if (isHiddenArtifactOutputFile(file)) continue;
-    if (isHiddenSourceHtmlPath(file.name)) continue;
     visibleFiles.push(file);
     if (!isArtifactOutputFilePath(file.name) || !isProjectHtmlFile(file)) continue;
     const parts = segments(file.name);

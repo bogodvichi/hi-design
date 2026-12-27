@@ -797,6 +797,10 @@
   flex: 0 1 auto;
 }
 .home-hero__execution-switcher .inline-switcher {
+  /* Position the popover against the full footer so a wider run button
+     can move the chip without pushing the menu past the left edge. */
+  position: static;
+  anchor-name: --composer-model;
   min-width: 104px;
   /* Sizes to the chip below, which now carries a status dot + the model name.
      Left at the old 36px icon square, this wrapper capped the chip before its
@@ -889,15 +893,22 @@
   flex: 0 0 auto;
 }
 .home-hero__execution-switcher .inline-switcher__popover {
-  /* Keep the right edge stable when the selected model changes chip width. */
+  --picker-width: 260px;
   left: auto;
   right: 0;
   z-index: 1503;
-  /* Compact home-hero variant: narrower + tighter than the shared 320px popover
-     since it only lists agents (no mode segment / model row). */
-  width: 260px;
+  width: min(var(--picker-width), 100%);
+  min-width: 0;
   padding: var(--spacing-10);
   gap: var(--spacing-8);
+}
+@supports (anchor-name: --composer-model) {
+  .home-hero__execution-switcher .inline-switcher__popover {
+    right: clamp(0px, anchor(--composer-model right), 100% - var(--picker-width));
+  }
+  .home-hero__execution-switcher .inline-switcher__popover--up {
+    bottom: calc(anchor(--composer-model top) + 8px);
+  }
 }
 .home-hero__execution-switcher .inline-switcher__agent-grid {
   grid-template-columns: 1fr;

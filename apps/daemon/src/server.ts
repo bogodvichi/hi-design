@@ -26,6 +26,7 @@ import { classifyOpenCodeExternalDirectoryDenial } from './runtimes/opencode-per
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
+import { requestsStandaloneHtml, checkHtmlDelivery } from './artifacts/html-delivery.js';
 import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
 import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
@@ -151,6 +152,7 @@ import {
   removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
+import { gitPlatformDataRoots } from './git-cache-paths.js';
 import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
@@ -307,7 +309,7 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
-import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
+import { listCloudResourceRecords, skillPublicationDepartment } from './collab/cloud-resource-catalog.js';
 import { canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
   prepareSkillFromZip,
@@ -1365,6 +1367,7 @@ const RUNTIME_DATA_DIR_CANONICAL = (() => {
     return RUNTIME_DATA_DIR;
   }
 })();
+const GIT_PLATFORM_OUTPUT_ROOTS = gitPlatformDataRoots(RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
 // One-shot legacy data migration. When OD_LEGACY_DATA_DIR is set and the
 // new data root is fresh (no app.sqlite), copy the 0.3.x .od/ payload
 // across before SQLite opens. Synchronous on purpose: openDatabase below
@@ -7561,6 +7564,7 @@ export async function startServer({
         canManage: r.canManage,
         communityPublicationResourceId: r.communityPublicationResourceId,
         publicationStatus: r.publicationStatus,
+        publicationDepartment: skillPublicationDepartment(r),
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,
@@ -10029,6 +10033,12 @@ const projectRouteResult = registerProjectRoutes(app, {
     // A live Run on the conversation owns its preview/compile failures: the
     // panel keeps "starting"/"compiling" until that Run is done.
     conversationId => (design.runs.list({ conversationId, status: 'active' }) as { id: string }[]).map(run => run.id),
+    async (conversationId, root, name) => {
+      const id = getConversation(db, conversationId)?.projectId;
+      const task = id && getProject(db, id);
+      if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== root) return null;
+      return projectFileDeps.readProjectFile(PROJECTS_DIR, id, name, task.metadata);
+    },
   );
   const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
@@ -11896,7 +11906,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       detectSkillPluginCandidateOnRunSuccess(...args);
     };
 
-  const startChatRun = async (chatBody, run) => {
+  const startChatRun = async (chatBody, run, { unattended = false } = {}) => {
     // A source-sync run is the daemon's own maintenance turn: it edits the
     // linked branch's source and rebuilds, and must leave no chat-shaped
     // trace in the user's task. The scope comes from the run object the
@@ -12621,7 +12631,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       })();
       return managedProjectGitNormalization;
     };
-    const internalOutputRoots = [cwd, managedProjectGitRoot, projectGitRuntimeRoot].filter(Boolean)
+    const advertisedProjectGitRuntimeRoot = projectRecord && hasGitWorktreeMetadata(projectRecord.metadata)
+      ? developerToolsGitContext({
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+          projectId: projectRecord.id,
+          metadata: projectRecord.metadata,
+        })?.runtimeRoot ?? null
+      : null;
+    const internalOutputRoots = [
+      cwd,
+      managedProjectGitRoot,
+      projectGitRuntimeRoot,
+      advertisedProjectGitRuntimeRoot,
+      ...GIT_PLATFORM_OUTPUT_ROOTS,
+    ].filter(Boolean)
       .flatMap(root => [root, ...(validateLinkedDirs([root]).dirs ?? [])]);
     const isInternalOutput = (location: string) => internalOutputRoots.some(root =>
       root === location || isInsideDirectory(root, location),
@@ -12633,7 +12657,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     };
     const approvedWritableDirs = directoryAction.writableDirs;
     for (const dir of approvedWritableDirs) {
-      const target = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      const target = resolveWritableLinkedDir(
+        dir,
+        RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+        internalOutputRoots,
+      );
       if ('error' in target || target.canonical !== dir) {
         return failRun('INVALID_LINKED_DIR', 'The approved directory is no longer available.');
       }
@@ -12676,7 +12704,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const effectiveWritableDirs = [...new Set(approvedWritableDirs)];
     if (!requiresDirectoryWriteApproval()) {
       for (const dir of linkedDirs) {
-        const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        const resolved = resolveWritableLinkedDir(
+          dir,
+          RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
+        );
         if (!('error' in resolved) && resolved.canonical === dir) effectiveWritableDirs.push(dir);
       }
       for (const { root } of outputTargets) {
@@ -12685,6 +12717,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         const existingTarget = resolveWritableLinkedDir(
           existing,
           RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
         );
         if ('error' in existingTarget) {
           return failRun('INVALID_LINKED_DIR', `The output directory is not available: ${existingTarget.error}`);
@@ -12700,7 +12733,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             `The output directory could not be created: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        const resolved = resolveWritableLinkedDir(root, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+        const resolved = resolveWritableLinkedDir(
+          root,
+          RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+          internalOutputRoots,
+        );
         if ('error' in resolved || resolved.canonical !== root) {
           return failRun('INVALID_LINKED_DIR', 'The output directory is no longer available.');
         }
@@ -12719,7 +12756,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const askForDirectoryWrite = (target: string) => {
       if (!requiresDirectoryWriteApproval()) return false;
       const dir = existingWriteDirectory(target);
-      const resolved = resolveWritableLinkedDir(dir, RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR);
+      const resolved = resolveWritableLinkedDir(
+        dir,
+        RUNTIME_DATA_DIR_CANONICAL || RUNTIME_DATA_DIR,
+        internalOutputRoots,
+      );
       if ('error' in resolved || !requiresDirectoryApproval(resolved.canonical)) return false;
       const { request, created } = createLinkedDirAccessRequest({
         projectId: run.projectId, conversationId: run.conversationId, assistantMessageId: run.assistantMessageId,
@@ -12962,9 +13003,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
-      runSessionMode === 'design' && !strategyTaskAtStart && !titleGeneration && !chatBody.developmentAction
+      // The web client requests a title alongside the first design turn.
+      runSessionMode === 'design' && !strategyTaskAtStart && titleGeneration !== true && !chatBody.developmentAction
         && !skillId && !skillIds?.length && !run.appliedPluginSnapshotId
-        ? renderPageDeliveryHint(projectRecord?.metadata, message, currentPrompt) : '',
+        ? renderPageDeliveryHint(projectRecord?.metadata, message, currentPrompt, { unattended }) : '',
       writableDirs.length > 0 || safeCommentAttachments.length > 0 ? FILE_COPY_EDIT_GUIDANCE : '',
       developmentContract,
     ].filter(Boolean).join('\n\n');
@@ -14061,7 +14103,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && shouldObserveFirstPreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt)) {
       developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
     }
+    const standaloneHtml = runSessionMode === 'design' && !developmentAction && !sourceSyncScope
+      && !strategyTaskAtStart && !titleGeneration && !outputTargets.length
+      && requestsStandaloneHtml(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt);
     const requestWithProcessContext = [
+      standaloneHtml ? 'Delivery requirement retained for this turn: deliver portable HTML, including child pages. Verify the final entry using the file:// target before completion.' : '',
       userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id, importedFolderProcessRoot ?? undefined) : '', reuseContext,
     ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
@@ -14561,7 +14607,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       };
     };
     const spawnRetryAttempt = (retryChatBody = chatBody) => {
-      void startChatRun(retryChatBody, run).catch((err) => {
+      void startChatRun(retryChatBody, run, { unattended }).catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
         design.runs.emit(
           run,
@@ -18519,6 +18565,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           finishStrategyAwarePhysicalRun('failed', 1, signal);
           return;
         }
+        if (standaloneHtml && run.projectId && run.artifactPaths?.length && !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+          const task = getProject(db, run.projectId);
+          const delivery = await checkHtmlDelivery(run.artifactPaths, async name => {
+            const file = await projectFileDeps.readProjectFile(PROJECTS_DIR, run.projectId, name, task?.metadata);
+            return file.buffer.toString('utf8');
+          });
+          if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+          if (delivery) design.runs.setDeliverableValidation?.(run, delivery);
+          if (delivery && !delivery.valid) {
+            const offline = delivery.validation === 'html_requires_service';
+            const reason = typeof locale === 'string' && locale.startsWith('zh')
+              ? (offline ? '未通过离线 HTML 检查。文件已保留，可使用内置预览。请将模块和资源打包后再交付。' : '无法读取生成的 HTML，请检查文件是否存在。')
+              : (offline ? 'Offline HTML validation failed. Files are available for preview. Bundle modules and assets before delivery.' : 'Cannot read the generated HTML file.');
+            send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED', `${delivery.entryFile}: ${reason}`, { retryable: false }));
+            finishStrategyAwarePhysicalRun('failed', 1, signal);
+            return;
+          }
+        }
         try {
           persistDeliveredAgentSessionState();
         } catch (err) {
@@ -19385,7 +19449,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           `You are running an unattended scheduled routine named "${routine.name}".`,
           'Do not ask follow-up questions, do not emit <question-form>, and do not wait for user input. Pick reasonable defaults and finish the task.',
         ].join('\n'),
-      }, run));
+      }, run, { unattended: true }));
     };
 
     // Tear-down for the case where the durable routine_run row was never

@@ -1460,10 +1460,15 @@
   border-radius: var(--radius);
 }
 .app .chat-log {
+  --chat-log-inline-inset: var(--spacing-20);
   gap: 14px;
-  padding: 18px var(--spacing-20) 20px;
+  padding: 18px var(--chat-log-inline-inset) 20px;
   /* The sidebar owns one continuous surface behind the transcript. */
   background: transparent;
+}
+/* Align inline questions with the visible input while keeping prose inset. */
+.app .chat-log .question-form {
+  margin-inline: calc(var(--project-composer-inset) + var(--project-composer-shell-inset) - var(--chat-log-inline-inset));
 }
 /* Cancel the 14px flex gap so the idle spacer adds no trailing space. */
 .app .chat-log-tail-spacer {

@@ -223,7 +223,7 @@ import { filterImplicitProducedFiles } from '../produced-files';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
-import { isHiddenSourceHtmlPath, isProjectHtmlFile } from './project-file-html';
+import { isProjectHtmlFile } from './project-file-html';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
   workspaceIdentityCacheKey,
@@ -9635,6 +9635,18 @@ const coalescedCoverRefresh = useCoalescedCallback(
     messagesInitialized,
   ]);
 
+  const htmlDelivery = useMemo(() => ({
+    disabled: currentConversationQueueDisabled || developmentPreparation !== null,
+    send: !activeConversationId || projectViewerOnlyPresentation || projectMutationReadOnly ? undefined
+      : async (prompt: string) => {
+        if (currentConversationQueueDisabled || developmentPreparation !== null) return false;
+        const accepted = await handleSend(prompt, [], [], { queueOnly: true });
+        if (accepted) setWorkspaceFocused(false);
+        return accepted;
+      },
+  }), [activeConversationId, currentConversationQueueDisabled, developmentPreparation, handleSend,
+    projectViewerOnlyPresentation, projectMutationReadOnly]);
+
   const handleSendBoardCommentAttachments = useCallback(
     async (
       commentAttachments: ChatCommentAttachment[],
@@ -11872,7 +11884,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           projectId={project.id}
           projectName={currentProject.name}
           projectFramework={currentProject.metadata?.framework ?? null}
-          gitContextEnabled={Boolean(currentProject.metadata?.defaultGitBranch)}
+          gitBranch={currentProject.metadata?.defaultGitBranch}
           viewerOnly={projectViewerOnlyPresentation}
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}
@@ -11880,6 +11892,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           downloadFailed={projectCollab.downloadFailed}
           onRetryDownload={projectCollab.retryDownload}
           fileSyncBadge={fileSyncBadge}
+          collabFileSyncBadge={collabFileSyncBadge}
           projectKind={projectKindFromMetadataToTracking(currentProject.metadata) ?? 'prototype'}
           rootDirName={(() => {
             const baseDir = currentProject.metadata?.baseDir;
@@ -11928,6 +11941,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             projectViewerOnlyPresentation || projectMutationReadOnly ? undefined : handleSendBoardCommentAttachments
           }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
+          htmlDelivery={htmlDelivery}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
           onAppendEditPrompt={!activeConversationId || projectViewerOnlyPresentation || projectMutationReadOnly ? undefined : handleAppendEditPrompt}
           onDevelopmentPrompt={handleDevelopmentPrompt}
@@ -12178,7 +12192,6 @@ export function selectPrimaryProjectFile(files: ProjectFile[]): ProjectFile | nu
   const candidates = files
     .filter(
       (file) => !isProcessArtifactFile(file.name)
-        && !isHiddenSourceHtmlPath(file.name)
         && isProjectHtmlFile(file),
     )
     .map((file) => ({ file, rank: primaryProjectFileRank(file) }))

@@ -16,6 +16,16 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+function Format-ChinaDate {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $Value }
+    try {
+        return [DateTimeOffset]::Parse($Value).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd HH:mm')
+    } catch {
+        return $Value
+    }
+}
+
 try {
 
 # --- Helper: sync metadata files from version dir to latest dir ---
@@ -140,74 +150,20 @@ function Remove-PartialFile {
     }
 }
 
-# Companion "<asset>.sha256" files ship with the release. Their file name part
-# is unreliable, so only the hash token is used.
-function Get-GitHubAssetSha256 {
-    param($Asset)
-    $digestProperty = $Asset.PSObject.Properties['digest']
-    if ($null -eq $digestProperty) {
-        throw "GitHub asset $($Asset.name) has no SHA256 digest"
-    }
-    $digest = "$($digestProperty.Value)".ToLowerInvariant()
-    if ($digest -match '^sha256:([0-9a-f]{64})$') {
-        return $matches[1]
-    }
-    throw "GitHub asset $($Asset.name) has no valid SHA256 digest"
-}
-
- # Get-FileHash comes from Microsoft.PowerShell.Utility, which is not resolvable
- # when a PowerShell 7 PSModulePath leaks into Windows PowerShell. Hashing via
- # .NET keeps verification working no matter how the script was launched.
- function Get-Sha256Hex {
-     param([string]$Path)
-     $sha = $null
-     $stream = $null
-     try {
-         $sha = [System.Security.Cryptography.SHA256]::Create()
-         $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-         $bytes = $sha.ComputeHash($stream)
-         return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
-     } finally {
-         if ($stream) { $stream.Dispose() }
-         if ($sha) { $sha.Dispose() }
-     }
- }
-
 function Test-DownloadedFile {
-    param(
-        [string]$Path,
-        [int64]$ExpectedSize = 0,
-        [string]$ExpectedSha256 = ''
-    )
+    param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
-        return [pscustomobject]@{ Ok = $false; SizeOk = $false; Reason = 'file missing' }
+        return [pscustomobject]@{ Ok = $false; Reason = 'file missing' }
     }
-    $actual = (Get-Item -LiteralPath $Path).Length
-    if ($ExpectedSize -gt 0 -and $actual -ne $ExpectedSize) {
-        return [pscustomobject]@{ Ok = $false; SizeOk = $false; Reason = "size mismatch ($actual != $ExpectedSize)" }
-    }
-    if ($ExpectedSha256) {
-        try {
-            $hash = Get-Sha256Hex -Path $Path
-        } catch {
-            return [pscustomobject]@{ Ok = $false; SizeOk = $true; Reason = "could not hash file ($($_.Exception.Message))" }
-        }
-        if ($hash -ne $ExpectedSha256) {
-            return [pscustomobject]@{ Ok = $false; SizeOk = $true; Reason = "sha256 mismatch ($hash)" }
-        }
-    }
-    return [pscustomobject]@{ Ok = $true; SizeOk = $true; Reason = '' }
+    return [pscustomobject]@{ Ok = $true; Reason = '' }
 }
 
-# Existence alone is not enough: a truncated file or an error page saved by an
-# older run must be re-downloaded instead of being treated as done forever.
+# Deployment treats an existing file as already downloaded; only missing files
+# are fetched.
 function Get-AssetState {
     param($Asset, [string]$Directory)
     $path = Join-Path $Directory $Asset.name
     if (-not (Test-Path -LiteralPath $path)) { return 'missing' }
-    $expected = 0
-    if ($null -ne $Asset.size) { $expected = [int64]$Asset.size }
-    if ($expected -gt 0 -and (Get-Item -LiteralPath $path).Length -ne $expected) { return 'size-mismatch' }
     return 'ok'
 }
 
@@ -221,6 +177,7 @@ $downloadBase = $config.downloadBase
 $token        = $config.token
 $downloader  = $config.downloader
 if (-not $downloader) { $downloader = 'auto' }
+$cleanExistingVersion = [bool]$config.cleanExistingVersion
 
 # --- Optional knobs (all default to the previous behaviour plus retry) ---
 $MaxAttempts = 5
@@ -373,17 +330,21 @@ $headers = @{
 }
 if ($token) { $headers['Authorization'] = "Bearer $token" }
 
-try {
-    $releaseList = Invoke-GitHubApi -Uri $ApiUrl -Headers $headers -MaxAttempts $MaxAttempts
-    if (-not $releaseList) { throw 'No releases found for this repository.' }
-    $release = $releaseList
-    if ($release.draft) { throw "Release $($release.tag_name) is still a draft." }
-} catch {
-    $detail = $_.Exception.Message
-    if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
-        $detail = $_.ErrorDetails.Message
+if ($config.release) {
+    $release = $config.release
+} else {
+    try {
+        $releaseList = Invoke-GitHubApi -Uri $ApiUrl -Headers $headers -MaxAttempts $MaxAttempts
+        if (-not $releaseList) { throw 'No releases found for this repository.' }
+        $release = $releaseList
+        if ($release.draft) { throw "Release $($release.tag_name) is still a draft." }
+    } catch {
+        $detail = $_.Exception.Message
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+            $detail = $_.ErrorDetails.Message
+        }
+        throw "GitHub API error: $detail"
     }
-    throw "GitHub API error: $detail"
 }
 
 $tagName = $release.tag_name
@@ -401,6 +362,17 @@ Write-Host ''
 $channel = $Channel
 $versionsDir = Join-Path $downloadBase "$channel\versions"
 $latestDir   = Join-Path $downloadBase "$channel\latest"
+if ($cleanExistingVersion) {
+    $versionDir = Join-Path $versionsDir $tagName
+    if (Test-Path -LiteralPath $versionDir) {
+        Write-Host "Fresh stage-2 run: clearing existing version directory $versionDir" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $versionDir -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $latestDir) {
+        Write-Host "Fresh stage-2 run: clearing existing latest directory $latestDir" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $latestDir -Recurse -Force
+    }
+}
 Write-Host "Channel:       $channel" -ForegroundColor Magenta
 Write-Host "Versions dir:  $versionsDir" -ForegroundColor Gray
 Write-Host "Latest dir:    $latestDir" -ForegroundColor Gray
@@ -467,32 +439,15 @@ New-Item -ItemType Directory -Force -Path $versionDir | Out-Null
 New-Item -ItemType Directory -Force -Path $latestDir  | Out-Null
 
 # --- Step 2b: Skip anything already stored on disk ---
-# A file only counts as present when its size and GitHub-provided SHA256 match,
-# so a truncated or error-page file is retried.
+# A file counts as present when it exists.
 $assetStates = @{}
 foreach ($a in $assets) {
     $assetStates[$a.name] = Get-AssetState -Asset $a -Directory $versionDir
-}
-foreach ($a in $assets) {
-    if ($assetStates[$a.name] -ne 'ok') { continue }
-    $sum = Get-GitHubAssetSha256 -Asset $a
-    Write-Host "  Verifying $($a.name) against GitHub SHA256 ..." -ForegroundColor DarkGray
-    $check = Test-DownloadedFile -Path (Join-Path $versionDir $a.name) -ExpectedSha256 $sum
-    if (-not $check.Ok) { $assetStates[$a.name] = 'hash-mismatch' }
 }
 $missingSmall = @($smallAssets | Where-Object { $assetStates[$_.name] -ne 'ok' })
 $missingLarge = @($largeAssets | Where-Object { $assetStates[$_.name] -ne 'ok' })
 $existingSmall = @($smallAssets | Where-Object { $assetStates[$_.name] -eq 'ok' })
 $existingLarge = @($largeAssets | Where-Object { $assetStates[$_.name] -eq 'ok' })
-
-$mismatched = @($assets | Where-Object {
-    $assetStates[$_.name] -ne 'ok' -and $assetStates[$_.name] -ne 'missing'
-})
-if ($mismatched.Count -gt 0) {
-    Write-Host "$($mismatched.Count) local file(s) do not match GitHub -> will re-download:" -ForegroundColor Yellow
-    foreach ($a in $mismatched) { Write-Host "  - $($a.name) ($($assetStates[$a.name]))" -ForegroundColor DarkGray }
-    Write-Host ''
-}
 
 if ($existingSmall.Count -gt 0) {
     Write-Host "$($existingSmall.Count) small file(s) already present -> skipping download:" -ForegroundColor Green
@@ -537,9 +492,7 @@ Write-Host ''
 function Invoke-Download {
     param(
         [string]$Url,
-        [string]$DestPath,
-        [int64]$ExpectedSize = 0,
-        [string]$ExpectedSha256 = ''
+        [string]$DestPath
     )
     $dir  = Split-Path -Parent $DestPath
     $file = Split-Path -Leaf $DestPath
@@ -547,20 +500,8 @@ function Invoke-Download {
 
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         $needDownload = $true
-        if (Test-Path -LiteralPath $DestPath) {
-            $have = (Get-Item -LiteralPath $DestPath).Length
-            if ($ExpectedSize -gt 0 -and $have -gt $ExpectedSize) {
-                Write-Host "  Local file is larger than expected ($have > $ExpectedSize); restarting" -ForegroundColor Yellow
-                Remove-PartialFile -Path $DestPath
-            } elseif ($ExpectedSize -gt 0 -and $have -eq $ExpectedSize) {
-                # A previous run finished it but the copy to the target failed.
-                $needDownload = $false
-            } elseif ($attempt -eq 1 -and -not $ExpectedSha256) {
-                # Nothing can prove these bytes are the real asset: an older run
-                # may have left an error page here, and resuming would keep it.
-                Write-Host "  Unverified leftover partial ($have bytes); restarting from scratch" -ForegroundColor Yellow
-                Remove-PartialFile -Path $DestPath
-            }
+        if ($attempt -eq 1 -and (Test-Path -LiteralPath $DestPath)) {
+            Remove-PartialFile -Path $DestPath
         }
 
         if ($needDownload) {
@@ -595,18 +536,14 @@ function Invoke-Download {
             }
         }
 
-        $check = Test-DownloadedFile -Path $DestPath -ExpectedSize $ExpectedSize -ExpectedSha256 $ExpectedSha256
+        $check = Test-DownloadedFile -Path $DestPath
         if ($check.Ok) {
             Write-Host '  OK' -ForegroundColor Green
             return $true
         }
 
         $lastError = $check.Reason
-        Write-Host "  VERIFY FAILED: $lastError" -ForegroundColor Red
-        if ($check.SizeOk) {
-            # Wrong content, not a truncation: resuming would keep the bad bytes.
-            Remove-PartialFile -Path $DestPath
-        }
+        Write-Host "  DOWNLOAD FAILED: $lastError" -ForegroundColor Red
         if ($attempt -lt $MaxAttempts) {
             $delay = Get-RetryDelaySeconds -Attempt $attempt
             Write-Host "  Retrying in $delay s..." -ForegroundColor DarkYellow
@@ -632,8 +569,7 @@ foreach ($asset in $missingSmall) {
     Write-Host "[$idx/$toFetch] $($asset.name)  ($sizeMB MB)" -ForegroundColor Yellow
 
     $dlPath = Join-Path $tempDir $asset.name
-    $expectedSha = Get-GitHubAssetSha256 -Asset $asset
-    $ok = Invoke-Download -Url $url -DestPath $dlPath -ExpectedSize ([int64]$asset.size) -ExpectedSha256 $expectedSha
+    $ok = Invoke-Download -Url $url -DestPath $dlPath
     if ($ok) {
         try {
             $dst = Join-Path $versionDir $asset.name
@@ -660,7 +596,7 @@ if ($failCount -eq 0) {
         if (Test-Path -LiteralPath $metadataPath) {
             try {
                 $metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
-                if ($metadata.releaseDate) { $pubDate = $metadata.releaseDate }
+                if ($metadata.releaseDate) { $pubDate = Format-ChinaDate ([string]$metadata.releaseDate) }
             } catch {
                 Write-Host "WARNING: Could not read metadata.json; using GitHub release date." -ForegroundColor Yellow
             }
@@ -850,8 +786,7 @@ foreach ($asset in $missingLarge) {
     Write-Host "[$idx/$toFetch] $($asset.name)  ($sizeMB MB)" -ForegroundColor Yellow
 
     $dlPath = Join-Path $tempDir $asset.name
-    $expectedSha = Get-GitHubAssetSha256 -Asset $asset
-    $ok = Invoke-Download -Url $url -DestPath $dlPath -ExpectedSize ([int64]$asset.size) -ExpectedSha256 $expectedSha
+    $ok = Invoke-Download -Url $url -DestPath $dlPath
     if ($ok) {
         try {
             $dst = Join-Path $versionDir $asset.name

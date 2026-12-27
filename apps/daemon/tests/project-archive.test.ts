@@ -107,7 +107,7 @@ describe('buildProjectArchive', () => {
   });
 
 
-  it('omits source and non-offline HTML from publication files', async () => {
+  it('omits source module HTML from publication files while keeping static-failing and compiled deliverables', async () => {
     const dir = path.join(projectsRoot, projectId);
     await mkdir(path.join(dir, 'vue-app', 'dist'), { recursive: true });
     await writeFile(path.join(dir, 'vue-app', 'package.json'), '{"devDependencies":{"vite":"6.1.0"}}');
@@ -119,6 +119,7 @@ describe('buildProjectArchive', () => {
       path.join(dir, 'vue-app', 'dist', 'index.html'),
       '<script type="module" src="./assets/app.js"></script>',
     );
+    await writeFile(path.join(dir, 'unresolvable.html'), '<img src="/app.png">');
     await mkdir(path.join(dir, 'src'), { recursive: true });
     await writeFile(path.join(dir, 'src', 'secret.html'), '<h1>source</h1>');
 
@@ -136,8 +137,11 @@ describe('buildProjectArchive', () => {
       readFile(path.join(publication!.dir, 'vue-app', 'dist', 'index.html'), 'utf8'),
     ).resolves.toContain('assets/app.js');
     await expect(
+      readFile(path.join(publication!.dir, 'unresolvable.html'), 'utf8'),
+    ).resolves.toContain('/app.png');
+    await expect(
       readFile(path.join(publication!.dir, 'src', 'secret.html'), 'utf8'),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    ).resolves.toContain('source');
     await expect(
       readFile(path.join(publication!.dir, 'vue-app', 'index.html'), 'utf8'),
     ).rejects.toMatchObject({ code: 'ENOENT' });
@@ -291,6 +295,34 @@ describe('buildProjectArchive', () => {
     // dotfiles and .artifact.json sidecars are filtered, matching listFiles
     expect(fileEntries.find((n) => n.includes('.hidden'))).toBeUndefined();
     expect(fileEntries.find((n) => n.endsWith('.artifact.json'))).toBeUndefined();
+  });
+
+  it('omits source/check module HTML, but keeps static-failing and output pages, when a community archive omits module pages', async () => {
+    const dir = path.join(projectsRoot, projectId);
+    await writeFile(path.join(dir, 'broken.html'), '<script type="module" src="/app.js"></script>');
+    await writeFile(path.join(dir, 'unresolvable.html'), '<img src="/app.png">');
+    await mkdir(path.join(dir, 'src'), { recursive: true });
+    await writeFile(path.join(dir, 'src', 'secret.html'), '<h1>source</h1>');
+    await mkdir(path.join(dir, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(dir, 'preview-dist', 'index.html'), '<script src="/assets/app.js"></script>');
+    await writeFile(path.join(dir, 'preview-dist', 'module.html'), '<script type="module" src="./app.js"></script>');
+
+    const ordinary = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '')).buffer);
+    expect(await ordinary.file('broken.html')?.async('string')).toContain('module');
+    expect(await ordinary.file('unresolvable.html')?.async('string')).toContain('/app.png');
+    expect(ordinary.file('src/secret.html')).not.toBeNull();
+
+    const shareSafe = await JSZip.loadAsync(
+      await collectStream((await createProjectArchiveStream(projectsRoot, projectId, '', undefined, {
+        omitModuleHtml: true,
+      })).stream),
+    );
+    expect(await shareSafe.file('broken.html')?.async('string')).toBeUndefined();
+    expect(await shareSafe.file('unresolvable.html')?.async('string')).toContain('/app.png');
+    expect(await shareSafe.file('src/secret.html')?.async('string')).toContain('source');
+    expect(await shareSafe.file('preview-dist/index.html')?.async('string')).toContain('/assets/app.js');
+    expect(await shareSafe.file('preview-dist/module.html')?.async('string')).toContain('module');
+    expect(await shareSafe.file('ui-design/index.html')?.async('string')).toContain('hi');
   });
 
   it('blocks runnable export and sharing when a recognized application has no build, while retaining source files', async () => {

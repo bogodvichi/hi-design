@@ -3,6 +3,10 @@ import type { Server } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 
+export type PreviewResourceReader = (
+  file: string,
+) => Promise<{ buffer: Buffer; mime: string } | null>;
+
 export interface StaticPreviewHandle {
   server: Server;
   port: number;
@@ -13,9 +17,29 @@ export interface StaticPreviewHandle {
  * Serve one directory on a daemon-owned loopback port. Each preview gets its
  * own Express instance so request handling stays isolated from the main API.
  */
-export async function startStaticPreviewServer(options: { root: string; spa: boolean }): Promise<StaticPreviewHandle> {
+export async function startStaticPreviewServer(options: { root: string; spa: boolean; readResource?: PreviewResourceReader }): Promise<StaticPreviewHandle> {
   const app = express();
   app.disable('x-powered-by');
+  // Do not enable dotfiles on express.static. Only registered task resources
+  // may cross this boundary, through the same authorization as file preview.
+  app.get('/.od-resources/*resource', async (request, response) => {
+    if (request.headers['sec-fetch-site'] === 'cross-site') {
+      response.sendStatus(403);
+      return;
+    }
+    const parts = request.params.resource;
+    if (!Array.isArray(parts) || parts.some(part => !part || part.startsWith('.') || /[\\/:\0]/u.test(part))) {
+      response.sendStatus(404);
+      return;
+    }
+    const resource = await options.readResource?.('.od-resources/' + parts.join('/')).catch(() => null);
+    if (!resource) {
+      response.sendStatus(404);
+      return;
+    }
+    response.set('Cache-Control', 'no-store').set('Cross-Origin-Resource-Policy', 'same-origin')
+      .set('Content-Type', resource.mime).send(resource.buffer);
+  });
   app.use(express.static(options.root, {
     dotfiles: 'ignore', etag: true, lastModified: true, index: 'index.html', fallthrough: true,
   }));

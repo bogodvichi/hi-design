@@ -495,8 +495,9 @@ export function userTurnBodies(message: string | null | undefined): string[] {
   return userSections.map(section => section.join('\n'));
 }
 
-const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面)/;
+const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面|(?<!\.)\bhtml5?\b\s*(?:文件)?(?=[，,。！!]|$))/i;
 const PAGE_ASSET = /^[^，,。！？\n]*(?:效果图|背景图|配图|截图|静态图|设计图|图片|海报|PNG|JPEG|JPG)(?=[，,。！!\s]|$)/im;
+const PAGE_DELIVERY_ANSWERS = /^\[form answers\s*[—:-]\s*page-delivery\](?:\r?\n|$)/i;
 
 function isFormTurn(body: string): boolean {
   return FORM_ANSWERS_HEADER.test(body.split('\n', 1)[0] ?? '');
@@ -504,9 +505,10 @@ function isFormTurn(body: string): boolean {
 
 // A layout such as "概览详情" answers a question about the page. Only walk
 // back through consecutive forms, never through an intervening user request.
-export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
+function pageCreationInputs(message?: string, currentPrompt?: string): string[] | undefined {
   let turns = userTurnBodies(currentPrompt ?? message);
   let turn = turns.pop()?.trim();
+  const answers: string[] = [];
   if (currentPrompt && currentPrompt !== message && turn && isFormTurn(turn)) {
     turns = userTurnBodies(message);
     if (turns.at(-1)?.trim() === turn) turns.pop();
@@ -514,18 +516,62 @@ export function isPageCreationTurn(message?: string, currentPrompt?: string): bo
   while (turn && isFormTurn(turn)) {
     const choices = narrowFormAnswerSignalText(turn).trim();
     if (!choices || PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(choices)
-      || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return false;
+      || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return;
+    // The dedicated choice is authoritative even if a resumed client omits
+    // the original brief or a later answer mentions a topic like "Vue 教程".
+    if (PAGE_DELIVERY_ANSWERS.test(turn)) return [turn];
+    answers.push(choices);
     turn = turns.pop()?.trim();
   }
-  return !!turn && PAGE_CREATION.test(turn) && !PAGE_ASSET.test(turn) && !isProjectGitConversationOnly(turn);
+  if (!turn || !PAGE_CREATION.test(turn) || PAGE_ASSET.test(turn) || isProjectGitConversationOnly(turn)) return;
+  return [...answers, turn];
 }
 
-export function renderPageDeliveryHint(metadata: ProjectMetadata | undefined, message?: string, currentPrompt?: string): string {
-  if (!metadata || metadata.intent || (metadata.kind !== 'other' && metadata.kind !== 'prototype')
-    || !isPageCreationTurn(message, currentPrompt)) return '';
-  const delivery = metadata.framework === 'vue'
-    ? 'Implement the Vue page in the existing project using its components and routing conventions.'
-    : 'Follow the existing project framework. For a standalone prototype, deliver runnable HTML.';
+export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
+  return !!pageCreationInputs(message, currentPrompt);
+}
+
+const PAGE_DELIVERY_QUESTION = `Page delivery is unresolved. The detected framework is not a user choice. Before using repository code, loading design skills or writing files, emit this form and wait for the user's answer. Localize the visible text, preserve the IDs and option values, and do not preselect an option. Append any other necessary, unanswered brief questions to the same form after this question.
+<question-form id="page-delivery" title="确认页面需求">
+{"questions":[{"id":"delivery","type":"radio","label":"这个页面要怎么交付？","required":true,"help":"跳过此题将生成独立 HTML 文件。","options":[{"label":"独立 HTML 文件","description":"直接用浏览器打开，无需修改工程代码。","value":"standalone-html"},{"label":"在现有 Vue 工程中实现","description":"沿用工程的组件和路由，生成页面源码。","value":"existing-vue"}]}]}
+</question-form>`;
+
+// Newest answers first. The web serializer keeps option values but drops
+// question IDs, so a skipped delivery choice is identified by its position.
+function pageDeliveryChoice(inputs: string[]): 'html' | 'vue' | 'custom' | undefined {
+  for (const input of inputs) {
+    const deliveryForm = PAGE_DELIVERY_ANSWERS.test(input);
+    const text = deliveryForm ? narrowFormAnswerSignalText(input).trim().split('\n', 1)[0]! : input;
+    const selected = /\[value: (standalone-html|existing-vue)\]$/m.exec(text)?.[1];
+    if (selected) return selected === 'standalone-html' ? 'html' : 'vue';
+    if (deliveryForm && text === '(skipped)') return 'html';
+    if (/(?:没有|不要|不用|无需|不需要|别)\s*(?:使用|用)?\s*vue\b/i.test(text)) return 'html';
+    if (/(?:编译|打包|构建|不要|不用|无需|不需要|别)\s*(?:为|成|生成|输出|使用)?\s*html5?\b/i.test(text)) return 'vue';
+    const vue = /\bvue\b|(?:沿用|使用|接入|集成到|在)(?:当前|现有|已有)工程/i.test(text);
+    const html = /(?<!\.)\bhtml5?\b/i.test(text);
+    if (vue !== html) return vue ? 'vue' : 'html';
+    if (deliveryForm) return 'custom';
+    if (vue && html) return;
+  }
+}
+
+export function renderPageDeliveryHint(
+  metadata: ProjectMetadata | undefined, message?: string, currentPrompt?: string,
+  { unattended = false } = {},
+): string {
+  if (!metadata || metadata.intent || (metadata.kind !== 'other' && metadata.kind !== 'prototype')) return '';
+  const inputs = pageCreationInputs(message, currentPrompt);
+  if (!inputs) return '';
+  const choice = pageDeliveryChoice(inputs);
+  if (choice === 'custom') return 'Page delivery: Follow the user’s custom delivery choice from the submitted form.';
+  if (!choice && metadata.framework === 'vue' && !unattended && !metadata.skipDiscoveryBrief && !metadata.examplePrompt) {
+    return PAGE_DELIVERY_QUESTION;
+  }
+  const delivery = choice === 'html'
+    ? 'Deliver one standalone HTML file that opens directly in a browser, with inline CSS and JavaScript. Choose an unused descriptive filename (e.g. project-detail.html) and preserve all existing files, including index.html, unless the user explicitly requested an edit. Only use repository code, framework tooling or design skills if the user explicitly requests them.'
+    : metadata.framework === 'vue'
+      ? 'Implement the Vue page in the existing project using its components and routing conventions.'
+      : 'Follow the existing project framework. For a standalone prototype, deliver runnable HTML.';
   return `Page delivery: ${delivery} Save the source files in the task workspace. Images may support the page. Only deliver a static image alone when the user explicitly requests one.`;
 }
 

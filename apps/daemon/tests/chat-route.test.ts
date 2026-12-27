@@ -865,6 +865,40 @@ process.stdin.on('end', () => {
     });
   });
 
+  it('treats the advertised preview runtime as an internal output target', async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const runner = gitContextRunnerPath(process.env.OD_DATA_DIR!, repositoryUrl, 'main', projectId);
+    const currentPrompt = `启动预览服务，预览辅助文件写入 "${runner}"。`;
+
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'preview-runtime-ok' } }));
+  console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 1, output: 1 } } }));
+  process.exit(0);
+});
+`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode',
+          projectId,
+          message: currentPrompt,
+          currentPrompt,
+          developmentAction: 'preview',
+        }),
+      });
+      const events = await response.text();
+      expect(events).toContain('preview-runtime-ok');
+      expect(events).not.toContain('INVALID_LINKED_DIR');
+      expect(events).toContain('Preview startup did not complete.');
+      expect(existsSync(join(runner, 'README.md'))).toBe(true);
+    });
+  }, 60_000);
+
   it('does not advertise a git runtime runner for repository reading', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for pending worktree runner permission tests');
@@ -2071,6 +2105,46 @@ process.stdin.on('end', () => {
       },
     );
   });
+  it('asks for page delivery on a Vue first turn that also requests a conversation title', async () => {
+    const projectId = randomUUID();
+    const created = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Page delivery' }),
+    });
+    expect(created.ok).toBe(true);
+    const { conversationId } = await created.json() as CreateProjectResponse;
+    const sqlite = new Database(resolve(process.env.OD_DATA_DIR!, 'app.sqlite'));
+    try {
+      updateProject(sqlite as never, projectId, { metadata: {
+        kind: 'other', framework: 'vue', vueArtifactCheck: { status: 'confirmed', source: 'daemon', checkedAt: Date.now() },
+      } });
+    } finally {
+      sqlite.close();
+    }
+    await withFakeAgent('opencode', `
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { prompt += chunk; });
+process.stdin.on('end', () => {
+  const asked = prompt.includes('<question-form id="page-delivery"') && !prompt.includes('Implement the Vue page');
+  console.log(JSON.stringify({ type: 'text', part: { text: asked ? 'asked-for-delivery' : 'missing-delivery-choice' } }));
+});
+`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'opencode', projectId, conversationId, sessionMode: 'design',
+          message: '## user\n生成一个详情页', currentPrompt: '生成一个详情页',
+          titleGeneration: { enabled: true },
+        }),
+      });
+      expect(response.ok).toBe(true);
+      expect(await response.text()).toContain('asked-for-delivery');
+    });
+  });
+
   it('forwards only the user request when native mode has no selected skill', async () => {
     await withFakeAgent(
       'opencode',

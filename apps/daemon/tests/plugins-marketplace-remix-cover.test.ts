@@ -55,6 +55,68 @@ async function makeInstalledPlugin(root: string): Promise<InstalledPluginRecord>
 }
 
 describe('HDW marketplace project remix', () => {
+  it('downloads remix archives from the marketplace manifest base', async () => {
+    const root = await makeTempRoot('od-marketplace-remix-base-');
+    const dataDir = path.join(root, 'data');
+    const db = openDatabase(root, { dataDir });
+    const manifestUrl = 'https://hdw.example/hik-plugin/hidesign-web-offical/hdw/api/community/marketplace';
+    const pluginName = 'd733db2c08d6ca27c959a39566a0dfcc';
+    const seeded = ensureMarketplaceManifest(db, {
+      id: 'hdw-community',
+      url: manifestUrl,
+      trust: 'trusted',
+      manifestText: JSON.stringify({
+        specVersion: '1.0.0',
+        name: 'hdw-community',
+        version: '1.0.0',
+        plugins: [{
+          name: pluginName,
+          title: 'Legacy deployment project',
+          source: 'github:legacy/community-project',
+          version: '0.0.0',
+        }],
+      }),
+    });
+    if (!seeded.ok) throw new Error('marketplace fixture failed to seed');
+
+    const nativeFetch = globalThis.fetch;
+    const fetchCalls: string[] = [];
+    const fetcher: typeof fetch = (input, init) => {
+      const url = String(input);
+      if (!url.startsWith('https://hdw.example/')) return nativeFetch(input, init);
+      fetchCalls.push(url);
+      return Promise.resolve(Response.json({ error: 'not_found' }, { status: 404 }));
+    };
+    vi.stubGlobal('fetch', fetcher);
+
+    const app = express();
+    app.use(express.json());
+    registerPluginMarketplaceRoutes(app, {
+      db,
+      bundledMarketplaceEntries: [],
+      createMarketplaceFetcher: () => async () => ({
+        ok: false,
+        status: 500,
+        text: async () => '',
+      }),
+      marketplaceRegistryIdFromUrl: () => null,
+      dataDir,
+    });
+    const server = await listen(app);
+    try {
+      const response = await fetch(
+        `${server.url}/api/marketplaces/hdw-community/plugins/${pluginName}/remix`,
+        { method: 'POST' },
+      );
+      expect(response.status).toBe(502);
+      expect(fetchCalls).toEqual([
+        `${manifestUrl.replace(/\/community\/marketplace$/, '')}/community/plugins/${pluginName}/versions/0.0.0/archive`,
+      ]);
+    } finally {
+      await close(server.server);
+    }
+  });
+
   it.each(['', '?username=alice'])('repairs cached cover and avatar URLs when the catalog is offline%s', async (query) => {
     const root = await makeTempRoot('od-marketplace-cached-cover-');
     const dataDir = path.join(root, 'data');

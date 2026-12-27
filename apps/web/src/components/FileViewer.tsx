@@ -1,3 +1,4 @@
+import { HtmlDeliveryPreview, type HtmlDeliveryActions } from './HtmlDeliveryPreview';
 import { DeleteCommentButton } from './DeleteCommentButton';
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
@@ -1594,6 +1595,7 @@ interface Props {
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  htmlDelivery?: HtmlDeliveryActions;
   onAppendEditPrompt?: (prompt: string) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
@@ -1679,6 +1681,7 @@ function FileViewerContent({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  htmlDelivery,
   onAppendEditPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
@@ -1760,7 +1763,7 @@ function FileViewerContent({
   }
 
   if (rendererMatch?.renderer.id === 'html' || rendererMatch?.renderer.id === 'deck-html') {
-    return (
+    const viewer = (
       <HtmlViewer
         projectId={projectId}
         projectKind={projectKind}
@@ -1812,6 +1815,22 @@ function FileViewerContent({
         onManualEditExitHandlerChange={onManualEditExitHandlerChange}
         manualEditEntryAllowed={manualEditEntryAllowed}
       />
+    );
+    if (!htmlDelivery || rendererMatch.renderer.id !== 'html' || liveHtml !== undefined || isGitContextFile(file)
+      || isCompiledOutputHtmlPath(file.path || file.name) || file.artifactManifest?.status === 'streaming'
+      || overviewComments || externalCommentToolbar) return viewer;
+    return (
+      <HtmlDeliveryPreview
+        key={JSON.stringify([projectId, previewConversationId, workspaceIdentityCacheKey(projectCollabContext.workspaceContext), file.name])}
+        projectId={projectId}
+        name={file.name}
+        revision={JSON.stringify([file.mtime, file.size, filesRefreshKey])}
+        active={workspaceActive}
+        viewerOnly={viewerOnly}
+        actions={viewerOnly || mutationBlocked ? { disabled: true } : htmlDelivery}
+      >
+        {viewer}
+      </HtmlDeliveryPreview>
     );
   }
   if (rendererMatch?.renderer.id === 'react-component') {
@@ -15707,10 +15726,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  // Repository pages expose no task-only actions: present, share, download,
-  // and export all operate on a task-directory artifact that does not exist
-  // yet.
-  const showPresent = artifactActionAvailable && !gitContextFile;
+  // Fullscreen reuses the loaded preview. The browser route needs a task file.
+  const showBrowserPreview = !gitContextFile && /\.html?$/i.test(file.name);
   const exportTitle = file.name.replace(/\.html?$/i, '') || file.name;
   const artifactKind = file.artifactManifest?.kind ?? file.artifactKind ?? null;
   const rendererId = file.artifactManifest?.renderer ?? null;
@@ -17184,8 +17201,8 @@ async function openReviewListModal() {
             hoverDisabled: Boolean(editBlockedReason),
             title: editBlockedReason ?? editHint,
             onClick: activateManualEditTool } : undefined}
-          present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
-            disabled: !showPresent,
+          present={showPreviewToolbarControls && (workspaceHtmlToolbar || artifactActionAvailable) ? {
+            disabled: !artifactActionAvailable,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
@@ -17379,10 +17396,10 @@ async function openReviewListModal() {
                   ) : null}
                       </div> }] : []),
             ],
-            showPresent ? [
+            artifactActionAvailable ? [
               { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={16} />,
                 onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
-              ...(/\.html?$/i.test(file.name) ? [{
+              ...(showBrowserPreview ? [{
                 id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
                 icon: <RemixIcon name="external-link-line" size={16} />,
                 onSelect: () => { void openBrowserPreview(); },

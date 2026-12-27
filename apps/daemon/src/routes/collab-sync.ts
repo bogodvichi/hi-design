@@ -58,6 +58,7 @@ import {
   type PublicFilePublicationStore,
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
+import { isShareableTaskHtmlFile } from '../projects.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
 import {
@@ -1541,6 +1542,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     try {
       const sourceFile = await resolvePublicSourceFile(projectDir, filePath);
       const compiled = await resolveCompiledDelivery(projectDir, filePath);
+      if (!(await isShareableTaskHtmlFile(projectDir, filePath, compiled))) {
+        return res.status(400).json({ error: 'HTML_NOT_SHAREABLE' });
+      }
       data = compiled?.buffer ?? await readFile(sourceFile);
     } catch (error) {
       if (error instanceof CompiledArtifactUnavailableError) return res.status(409).json({ error: { code: error.code, message: error.message } });

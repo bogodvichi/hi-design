@@ -5,8 +5,9 @@ export const NESTED_TARGET_KEYS = ['data-od-id', 'data-row-key', 'data-row-id', 
 export const NESTED_TARGET_VALUE = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const step = ' > [a-z][a-z0-9-]*:nth-of-type\\([1-9][0-9]*\\)';
 const keyed = ' [a-z][a-z0-9-]*\\[(?:' + NESTED_TARGET_KEYS.join('|') + ')="' + NESTED_TARGET_VALUE.source.slice(1, -1) + '"\\]';
-const runtimePath = new RegExp('^(?:iframe#[a-zA-Z_][a-zA-Z0-9_-]{0,100} > body' + keyed + '(?:' + step
-  + ')*|(?:iframe#[a-zA-Z_][a-zA-Z0-9_-]{0,100} > )?body(?:' + step + ')+)$');
+const frameStep = '(?:iframe#[a-zA-Z_][a-zA-Z0-9_-]{0,100} > )';
+const runtimePath = new RegExp('^(?:' + frameStep + '+body' + keyed + '(?:' + step
+  + ')*|' + frameStep + '*body(?:' + step + ')+)$');
 
 /** Runtime targets use a separate address space so they never patch a source DOM path. */
 export function manualEditRuntimeSelector(id: string): string | null {

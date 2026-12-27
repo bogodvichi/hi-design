@@ -1,4 +1,4 @@
-import type { CloudSkillUploadResponse } from '@open-design/contracts';
+import type { CloudSkillUploadResponse, ProjectHtmlPreviewStatusResponse } from '@open-design/contracts';
 import {
   buildProjectGitContextDirUrl,
   buildProjectGitContextFileUrl,
@@ -3279,16 +3279,17 @@ export async function fetchProjectHtmlPreviewStatus(
   files: readonly string[],
   options?: {
     signal?: AbortSignal;
+    checkAssets?: boolean;
     workspaceContext?: WorkspaceCollabContext | null;
   },
-): Promise<Record<string, boolean>> {
-  if (files.length === 0) return {};
+): Promise<ProjectHtmlPreviewStatusResult> {
+  if (files.length === 0) return createEmptyHtmlPreviewStatus();
   try {
-    const status: Record<string, boolean> = {};
+    const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
       const resp = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}`,
+        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}${options?.checkAssets ? '&checkAssets=1' : ''}`,
         {
           signal: options?.signal,
           cache: 'no-store',
@@ -3298,12 +3299,16 @@ export async function fetchProjectHtmlPreviewStatus(
         },
       );
       if (!resp.ok) continue;
-      const json = (await resp.json()) as { status?: Record<string, boolean> };
-      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+      const json = (await resp.json()) as ProjectHtmlPreviewStatusResponse;
+      if (json.missingAsset) result.missingAsset = json.missingAsset;
+      if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
+      if (json.moduleHtml && typeof json.moduleHtml === 'object') {
+        Object.assign(result.moduleHtml, json.moduleHtml);
+      }
     }
-    return status;
+    return result;
   } catch {
-    return {};
+    return createEmptyHtmlPreviewStatus();
   }
 }
 
@@ -3315,10 +3320,10 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
     signal?: AbortSignal;
     workspaceContext?: WorkspaceCollabContext | null;
   },
-): Promise<Record<string, boolean>> {
-  if (files.length === 0) return {};
+): Promise<ProjectHtmlPreviewStatusResult> {
+  if (files.length === 0) return createEmptyHtmlPreviewStatus();
   try {
-    const status: Record<string, boolean> = {};
+    const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
       const resp = await fetch(
@@ -3332,13 +3337,27 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
         },
       );
       if (!resp.ok) continue;
-      const json = (await resp.json()) as { status?: Record<string, boolean> };
-      if (json.status && typeof json.status === 'object') Object.assign(status, json.status);
+      const json = (await resp.json()) as {
+        status?: Record<string, boolean>;
+        moduleHtml?: Record<string, boolean>;
+      };
+      if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
+      if (json.moduleHtml && typeof json.moduleHtml === 'object') {
+        Object.assign(result.moduleHtml, json.moduleHtml);
+      }
     }
-    return status;
+    return result;
   } catch {
-    return {};
+    return createEmptyHtmlPreviewStatus();
   }
+}
+
+export type ProjectHtmlPreviewStatusResult = ProjectHtmlPreviewStatusResponse & {
+  moduleHtml: Record<string, boolean>;
+};
+
+function createEmptyHtmlPreviewStatus(): ProjectHtmlPreviewStatusResult {
+  return { status: {}, moduleHtml: {} };
 }
 
 /** Keep one status request inside common URL and header limits. */

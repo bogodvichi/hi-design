@@ -1059,6 +1059,9 @@ button.df-card-thumb:focus:not(:disabled) {
   inset: 0;
   overflow: hidden;
 }
+.df-card-thumb--unavailable {
+  background: var(--bg-subtle);
+}
 .df-page-card-meta {
   display: flex;
   flex-direction: column;

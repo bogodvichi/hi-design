@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import ArtifactBrowserPreview from '../../src/components/ArtifactBrowserPreview';
 import { artifactPreviewHref, artifactPreviewNewTabMode, openArtifactPreview } from '../../src/runtime/artifact-preview-link';
 import type { ProjectEvent } from '../../src/providers/project-events';
 
-const { fetchProjectFiles, fetchPreviewComments, subscribeToProjectEvents, viewer } = vi.hoisted(() => ({
+const { fetchProjectFiles, fetchPreviewComments, fetchProjectHtmlPreviewStatus, subscribeToProjectEvents, viewer } = vi.hoisted(() => ({
   fetchProjectFiles: vi.fn(),
   fetchPreviewComments: vi.fn(),
+  fetchProjectHtmlPreviewStatus: vi.fn(),
   subscribeToProjectEvents: vi.fn(),
   viewer: vi.fn<(props: Parameters<typeof import('../../src/components/FileViewer').FileViewer>[0]) => React.ReactNode>(),
 }));
-vi.mock('../../src/providers/registry', () => ({ fetchProjectFiles, fetchPreviewComments }));
+vi.mock('../../src/providers/registry', () => ({ fetchProjectFiles, fetchPreviewComments, fetchProjectHtmlPreviewStatus }));
 vi.mock('../../src/providers/project-events', () => ({ useProjectFileEvents: subscribeToProjectEvents }));
 vi.mock('../../src/components/FileViewer', () => ({ FileViewer: viewer }));
 vi.mock('../../src/collab/useProjectCollab', () => ({
@@ -38,6 +39,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetAllMocks();
+});
+
+beforeEach(() => {
+  fetchProjectHtmlPreviewStatus.mockResolvedValue({ status: {}, moduleHtml: {} });
 });
 test('opens the direct preview in a new web tab and detaches the opener', async () => {
   const href = artifactPreviewHref('task-1', 'index.html', null);
@@ -115,6 +120,30 @@ test('mounts the task FileViewer with the selected file, slide, and synced comme
   await waitFor(() => expect(screen.getByTestId('shared-file-viewer')).toHaveTextContent(nextFile.name));
   expect(viewer.mock.lastCall?.[0].commentActivationRequest?.commentId).toBe(nextComment.id);
   expect(new URLSearchParams(window.location.search).get('conversation')).toBe('conversation-1');
+});
+
+test('hides only module HTML pages from the standalone preview', async () => {
+  const moduleFile = { name: 'module.html', kind: 'html', mtime: 1, size: 123, mime: 'text/html' };
+  const pageFile = { name: 'page.html', kind: 'html', mtime: 2, size: 123, mime: 'text/html' };
+  window.history.replaceState(null, '', artifactPreviewHref('task-1', moduleFile.name, null, {
+    conversationId: 'conversation-1',
+  }));
+  fetchProjectFiles.mockResolvedValue([moduleFile, pageFile]);
+  fetchProjectHtmlPreviewStatus.mockResolvedValue({
+    status: { [moduleFile.name]: false, [pageFile.name]: true },
+    moduleHtml: { [moduleFile.name]: true, [pageFile.name]: false },
+  });
+  viewer.mockImplementation(props => <div data-testid="shared-file-viewer">{props.file.name}</div>);
+
+  render(<ArtifactBrowserPreview />);
+
+  await waitFor(() => expect(fetchProjectHtmlPreviewStatus).toHaveBeenCalledWith(
+    'task-1',
+    [moduleFile.name, pageFile.name],
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  ));
+  await screen.findByText('fileViewer.previewUnavailable');
+  expect(viewer).not.toHaveBeenCalled();
 });
 
 test('routes a design file opened in a new tab to the FileViewer share dialog', async () => {

@@ -1529,7 +1529,7 @@ describe('project git routes', () => {
       }
     });
 
-    it('hides repository pages inside src or source directories while only the repository has them', async () => {
+    it('shows repository pages inside src or source directories while only the repository has them', async () => {
       const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
       // Daemon namespaces are never task source, even when they hold `src`.
       await mkdir(path.join(taskRoot, '.od-preview', 'src'), { recursive: true });
@@ -1543,13 +1543,15 @@ describe('project git routes', () => {
         files: { relativePath: string }[];
         assetPaths: string[];
       };
-      // Pages under `src` or `source` stay out of the session view while the
-      // task directory has no such directory, while any other directory name
-      // stays listed even when it resembles source.
+      // Path names no longer hide repository pages; module detection is a
+      // separate content result and ordinary source directories remain shown.
       expect(body.files.map(file => file.relativePath)).toEqual([
         'docs/Sources/case.html',
         'pages/index.html',
         'pages/nested/detail.html',
+        'pages/source/detail.html',
+        'src/index.html',
+        'src/pages/detail.html',
       ]);
       // Hiding is a listing decision: linked resources and an already-open
       // page keep resolving, so nothing that renders today breaks.
@@ -1565,7 +1567,7 @@ describe('project git routes', () => {
       expect(raw.status).toBe(200);
     });
 
-    it('hides repository src and source pages even when the task directory holds source', async () => {
+    it('shows repository src and source pages even when the task directory holds source', async () => {
       const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
       await mkdir(path.join(taskRoot, 'source'), { recursive: true });
       const base = await listen(app);
@@ -1577,26 +1579,28 @@ describe('project git routes', () => {
         files: { relativePath: string }[];
         assetPaths: string[];
       };
-      // Source pages never become session preview cards, at any depth, even
-      // when the task directory itself holds a src or source directory.
+      // Source directories do not override the content-only preview rule.
       expect(body.files.map(file => file.relativePath)).toEqual([
         'docs/Sources/case.html',
         'pages/index.html',
         'pages/nested/detail.html',
+        'pages/source/detail.html',
+        'src/index.html',
+        'src/pages/detail.html',
       ]);
       expect(body.files.map(file => file.relativePath))
-        .not.toContain('src/index.html');
+        .toContain('src/index.html');
       expect(body.files.map(file => file.relativePath))
-        .not.toContain('pages/source/detail.html');
+        .toContain('pages/source/detail.html');
       expect(body.files.map(file => file.relativePath))
-        .not.toContain('src/pages/detail.html');
+        .toContain('src/pages/detail.html');
       // Compiled output stays a task artifact, never a repository page.
       expect(body.files.map(file => file.relativePath))
         .not.toContain('preview-dist/index.html');
       expect(body.assetPaths).toContain('src/app.js');
     });
 
-    it('hides repository source pages when a nested task directory holds src', async () => {
+    it('shows repository source pages when a nested task directory holds src', async () => {
       const { app, taskRoot } = await createObjectContextFixture({ sourcePages: true });
       await mkdir(path.join(taskRoot, 'app', 'src'), { recursive: true });
       const base = await listen(app);
@@ -1607,9 +1611,9 @@ describe('project git routes', () => {
       const body = await response.json() as {
         files: { relativePath: string }[];
       };
-      expect(body.files.map(file => file.relativePath)).not.toContain('src/index.html');
-      expect(body.files.map(file => file.relativePath)).not.toContain('pages/source/detail.html');
-      expect(body.files.map(file => file.relativePath)).not.toContain('src/pages/detail.html');
+      expect(body.files.map(file => file.relativePath)).toContain('src/index.html');
+      expect(body.files.map(file => file.relativePath)).toContain('pages/source/detail.html');
+      expect(body.files.map(file => file.relativePath)).toContain('src/pages/detail.html');
     });
 
     it('serves object-cache HTML and resources without materializing them', async () => {

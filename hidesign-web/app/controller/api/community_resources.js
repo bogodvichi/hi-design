@@ -5,6 +5,12 @@ const { createKnex } = require('../../utils/knex');
 const { getSharedSpaceMemberId } = require('../../utils/ids');
 const migration = require('../../utils/community-resource-migration');
 
+function skillDepartmentId(row) {
+  const scope = !row.scope || row.scope === 'community-unpublished'
+    ? row.metadata.communityUnpublishedScope : row.scope;
+  return typeof scope === 'string' && scope.startsWith('department:') ? scope.slice('department:'.length) : null;
+}
+
 class CommunityResourcesController extends Controller {
   getKnex() { return this.database ||= createKnex(this.app.config.db); }
 
@@ -53,12 +59,35 @@ class CommunityResourcesController extends Controller {
           }
         });
       if (mine === 'true') query = query.where('owner.username', username);
-      const rows = await query.select('r.*', 'owner.username as owner_username', 'owner.displayname as owner_displayname', 'm.source_workspace_id', 'rv.version', 'rv.id as version_id').orderBy('r.updated_at', 'desc');
+      const rows = await query.select('r.*', 'owner.username as owner_username', 'owner.displayname as owner_displayname', 'm.source_workspace_id',
+        'm.department_id', 'm.department_name', 'rv.version', 'rv.id as version_id').orderBy('r.updated_at', 'desc');
+      // My publications can include departments the publisher has since left.
+      const missing = new Set();
+      for (const row of rows) {
+        row.metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata || {};
+        if (kind !== 'skill') continue;
+        const id = skillDepartmentId(row);
+        if (!id) continue;
+        const name = id === profile?.department_id ? profile.department_name
+          : id === row.department_id ? row.department_name : undefined;
+        row.publicationDepartment = { id, name };
+        if (!name) missing.add(id);
+      }
+      if (missing.size) {
+        const departments = await k('community_user_organizations').whereIn('department_id', [...missing])
+          .distinctOn('department_id').select('department_id', 'department_name')
+          .orderBy('department_id').orderBy('verified_at', 'desc');
+        const names = new Map(departments.map(item => [item.department_id, item.department_name]));
+        for (const { publicationDepartment } of rows) {
+          if (publicationDepartment && !publicationDepartment.name) publicationDepartment.name = names.get(publicationDepartment.id);
+        }
+      }
       const stats = rows.length ? await k('community_resource_stats').where({ resource_type: kind }).whereIn('resource_id', rows.map(row => row.id)) : [];
       const members = rows.length ? await k('workspace_members').where({ username }).whereIn('workspace_id', rows.map(row => row.workspace_id)) : [];
       return { resources: rows.map(row => ({
         id: row.id, kind: row.kind, ownerMemberId: row.owner_member_id, ownerDisplayName: row.owner_displayname,
-        metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata || {},
+        metadata: row.metadata,
+        publicationDepartment: row.publicationDepartment,
         version: row.version || null, versionId: row.version_id || null,
         scope: row.scope, createdAt: row.created_at, updatedAt: row.updated_at,
         ...(showUnpublished ? {

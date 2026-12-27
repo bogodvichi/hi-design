@@ -12,6 +12,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
+import { __resetPreviewIsolationCache } from "../../src/runtime/powered-preview";
 import { CollabProvider } from "../../src/collab/collab-context";
 import {
   DesignFilesPanel,
@@ -1053,22 +1054,192 @@ describe("DesignFilesPanel page thumbnails", () => {
     expect(container.querySelector(".df-preview-placeholder")).toBeNull();
   });
 
-  it("hides only pages the daemon classifies as not offline-previewable", async () => {
+  it("hides only module pages while showing static failures in any source directory", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({
+        status: {
+          "root-module.html": false,
+          "src/module.html": false,
+          "src/static-failure.html": false,
+          "src/page.html": true,
+          "ok.html": true,
+        },
+        moduleHtml: {
+          "root-module.html": true,
+          "src/module.html": true,
+          "src/static-failure.html": false,
+          "src/page.html": false,
+          "ok.html": false,
+        },
+      }),
+      { status: 200 },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await renderPanel([
+      file({ name: "root-module.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/module.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/static-failure.html", kind: "html", mime: "text/html" }),
+      file({ name: "src/page.html", kind: "html", mime: "text/html" }),
+      file({ name: "ok.html", kind: "html", mime: "text/html" }),
+    ]);
+
+    await waitFor(() => expect(screen.getByTestId("design-file-row-src/static-failure.html")).toBeTruthy());
+    const staticFailure = screen.getByTestId("design-file-row-src/static-failure.html");
+    const failingThumb = staticFailure.querySelector(".df-card-thumb");
+    expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
+    expect(failingThumb?.querySelector("span")).toBeTruthy();
+    expect(failingThumb?.querySelector("iframe")).toBeNull();
+    expect(screen.queryByTestId("design-file-row-root-module.html")).toBeNull();
+    expect(screen.queryByTestId("design-file-row-src/module.html")).toBeNull();
+    expect(screen.getByTestId("design-file-row-src/page.html")).toBeTruthy();
+    expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
+  });
+
+  it("keeps service-dependent pages openable and distinguishes them from offline pages", async () => {
     const fetchMock = vi.fn(async () => new Response(
       JSON.stringify({ status: { "broken.html": false, "ok.html": true } }),
       { status: 200 },
     ));
     vi.stubGlobal("fetch", fetchMock);
 
-    await renderPanel([
+    const { onOpenFile } = await renderPanel([
       file({ name: "broken.html", kind: "html", mime: "text/html" }),
       file({ name: "ok.html", kind: "html", mime: "text/html" }),
     ]);
 
-    await waitFor(() => {
-      expect(screen.queryByTestId("design-file-row-broken.html")).toBeNull();
+    const card = await screen.findByTestId("design-file-row-broken.html");
+    expect(card.textContent).toContain("Cannot preview directly");
+    expect(card.querySelector(".df-card-sub span")?.textContent).toBe("Cannot preview directly");
+    expect(card.querySelector(".df-card-thumb")?.textContent).toBe("");
+    expect(card.querySelector(".df-card-thumb svg")).toBeNull();
+    expect(screen.getByTestId("design-file-row-ok.html").textContent).not.toContain("Cannot preview directly");
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    expect(onOpenFile).toHaveBeenCalledWith("broken.html");
+  });
+
+  it("batches completed module deliverables and reuses bitmaps when returning to Pages", async () => {
+    const names = ["index.html", "business/home.html"];
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("/files/html-thumbnails?")) {
+        return Response.json({ thumbnails: Object.fromEntries(names.map(name => [name, "data:image/png;base64,AA=="])) });
+      }
+      return Response.json({ status: Object.fromEntries(names.map(name => [name, false])), moduleHtml: {} });
     });
-    expect(screen.getByTestId("design-file-row-ok.html")).toBeTruthy();
+    vi.stubGlobal("fetch", request);
+    await renderPanel([
+      ...names.map(name => file({ name, artifactManifest: {
+        version: 1, kind: "html", entry: name, title: name, renderer: "html", status: "complete", exports: ["html"],
+      } })),
+      file({ name: "asset.png", kind: "image", mime: "image/png" }),
+    ]);
+    const verify = async () => {
+      for (const name of names) {
+        const card = await screen.findByTestId("design-file-row-" + name);
+        await waitFor(() => expect(card.querySelector("img")).toBeTruthy());
+        expect(card.querySelector("iframe")).toBeNull();
+        expect(card.querySelector(".df-image-skeleton")).toBeTruthy();
+        fireEvent.load(card.querySelector("img")!);
+        expect(card.querySelector(".df-image-skeleton")).toBeNull();
+        expect(card.querySelector("img")!.dataset.ready).toBe("true");
+      }
+    };
+    await verify();
+    clickTab("cat:image");
+    clickTab("cat:html");
+    await verify();
+    const loads = request.mock.calls.filter(([url]) => url.includes("/files/html-thumbnails?"));
+    expect(loads).toHaveLength(1);
+    expect(new URL(loads[0]![0], "http://localhost").searchParams.getAll("files").sort()).toEqual(names.sort());
+  });
+
+  it("keeps the service page cover until its own isolated frame reports body content", async () => {
+    __resetPreviewIsolationCache();
+    const origin = "http://od-preview-01234567890123456789012345678901.localhost:17456";
+    const documentUrl = "/api/projects/test-project/preview/lease/index.html";
+    const request = vi.fn(async (url: string) => {
+      if (url === "/api/preview/isolation") return Response.json({ supported: true, baseOrigin: "http://127.0.0.1:17456" });
+      if (url.endsWith("preview-url?file=index.html&runtime=thumbnail")) return Response.json({
+        application: { url: origin + "/_od_bootstrap?scope=lease", baseHref: origin + "/_od/lease/", documentUrl },
+      });
+      return Response.json({ status: { "index.html": false } });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await renderPanel([file({ name: "index.html" })]);
+      const card = await screen.findByTestId("design-file-row-index.html");
+      await waitFor(() => expect(card.querySelector("iframe")).toBeTruthy());
+      const frame = card.querySelector("iframe")!;
+      const activate = vi.spyOn(frame.contentWindow!, "postMessage");
+      fireEvent(window, new MessageEvent("message", {
+        source: frame.contentWindow, origin, data: { type: "od:srcdoc-transport-ready" },
+      }));
+      expect(activate).toHaveBeenCalledWith(expect.objectContaining({
+        type: "od:srcdoc-transport-activate", html: expect.stringContaining(origin + "/_od/lease/index.html"),
+      }), origin);
+      const ready = { type: "od:thumbnail-ready" };
+      fireEvent.load(frame);
+      fireEvent(window, new MessageEvent("message", { source: window, origin, data: ready }));
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: ready }));
+      expect(frame.dataset.ready).toBeUndefined();
+      expect(card.querySelector(".df-card-thumb .df-image-skeleton")).toBeTruthy();
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, origin, data: ready }));
+      expect(frame.dataset.ready).toBe("true");
+      expect(card.querySelector(".df-card-thumb span")).toBeNull();
+      expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
+    } finally {
+      __resetPreviewIsolationCache();
+    }
+  });
+
+  it("keeps special characters in HTML file names and opens offline files as usual", async () => {
+    const name = "business/入住 #1.html";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: { [name]: false, "ok.html": true } })));
+    const { onOpenFile } = await renderPanel([name, "ok.html"].map(value =>
+      file({ name: value, kind: "html", mime: "text/html" })), {
+      conversationId: "test-conversation", onOpenPreviewService: vi.fn(),
+    });
+    for (const path of ["ok.html", name]) {
+      const card = await screen.findByTestId("design-file-row-" + path);
+      fireEvent.click(card.querySelector(".df-card-thumb")!);
+      expect(onOpenFile).toHaveBeenLastCalledWith(path);
+    }
+    expect(onOpenFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens all five original pages as files without reusing the Vue server", async () => {
+    const names = ["index.html", "business/home.html", "business/stay.html", "business/check.html", "business/asset.html"];
+    const status = Object.fromEntries(names.map(name => [name, false]));
+    const onOpenPreviewService = vi.fn();
+    const request = vi.fn(async (_url: string) => Response.json({ status }));
+    vi.stubGlobal("fetch", request);
+    const { onOpenFile } = await renderPanel(names.map(name => file({ name, kind: "html", mime: "text/html" })), {
+      conversationId: "test-conversation", onOpenPreviewService,
+      previewService: { url: "http://127.0.0.1:4173/business/home.html", instanceKey: "2:restart" },
+    });
+    expect(screen.getByTestId("design-files-preview-service-card")).toBeTruthy();
+    for (const name of names) {
+      const card = screen.getByTestId(`design-file-row-${name}`);
+      expect(card.textContent).toContain("Cannot preview directly");
+      fireEvent.click(card.querySelector(".df-card-thumb")!);
+      expect(onOpenFile).toHaveBeenLastCalledWith(name);
+    }
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
+  });
+
+  it("opens a non-offline page as a file without starting a static server", async () => {
+    const request = vi.fn(async (_url: string) => Response.json({ status: { "index.html": false } }));
+    vi.stubGlobal("fetch", request);
+    const onOpenPreviewService = vi.fn();
+    const { onOpenFile } = await renderPanel([file({ name: "index.html", kind: "html", mime: "text/html" })],
+      { conversationId: "test-conversation", onOpenPreviewService });
+    const card = await screen.findByTestId("design-file-row-index.html");
+    expect(card.textContent).toContain("Cannot preview directly");
+    fireEvent.click(card.querySelector(".df-card-thumb")!);
+    expect(onOpenFile).toHaveBeenCalledWith("index.html");
+    expect(onOpenPreviewService).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([url]) => url.endsWith("/developer-tools"))).toBe(false);
   });
 
   it("keeps pages visible when the on-demand status request fails", async () => {
@@ -1625,7 +1796,7 @@ describe("DesignFilesPanel artifact output directories", () => {
     expect(dirNames()).toEqual(["dist"]);
   });
 
-  it("hides src and source HTML pages while keeping compiled output pages with those directory names", async () => {
+  it("shows src and source HTML pages while keeping compiled output pages with those directory names", async () => {
     await renderPanel([
       file({ name: "src/index.html" }),
       file({ name: "source/index.html" }),
@@ -1634,11 +1805,11 @@ describe("DesignFilesPanel artifact output directories", () => {
       file({ name: "preview-dist/source/detail.html" }),
     ]);
 
-    expect(screen.queryByTestId("design-file-row-src/index.html")).toBeNull();
-    expect(screen.queryByTestId("design-file-row-source/index.html")).toBeNull();
+    expect(screen.getByTestId("design-file-row-src/index.html")).toBeTruthy();
+    expect(screen.getByTestId("design-file-row-source/index.html")).toBeTruthy();
     expect(
-      screen.queryByTestId("design-file-row-pages/src/detail.html"),
-    ).toBeNull();
+      screen.getByTestId("design-file-row-pages/src/detail.html"),
+    ).toBeTruthy();
     expect(
       screen.getByTestId("design-file-row-dist/src/index.html"),
     ).toBeTruthy();
@@ -1712,6 +1883,34 @@ describe("DesignFilesPanel Git runner pages", () => {
     expect(
       fetchMock.mock.calls.some(call => String(call[0]).includes("/git-context/raw/")),
     ).toBe(false);
+  });
+
+  it("shows an unavailable cover for a static-failing Git-context page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("/git-context/html-preview-status")) {
+        return new Response(JSON.stringify({ status: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        status: {
+          "docs/about.html": true,
+          "docs/home.html": false,
+        },
+      }), { status: 200 });
+    }));
+    const { container } = await renderPanel(mergedFiles([]));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("design-file-row-docs/about.html")).toBeTruthy();
+    });
+    const failingCard = screen.getByTestId("design-file-row-docs/home.html");
+    const failingThumb = failingCard.querySelector(".df-card-thumb");
+    expect(failingThumb?.classList.contains("df-card-thumb--unavailable")).toBe(true);
+    expect(failingThumb?.querySelector("span")).toBeTruthy();
+    expect(failingThumb?.querySelector("iframe")).toBeNull();
+    expect(
+      container.querySelector('[data-source="git"] .df-card-thumb iframe'),
+    ).toBeTruthy();
   });
 
   it("keeps a task page at the same path and drops its runner twin", async () => {

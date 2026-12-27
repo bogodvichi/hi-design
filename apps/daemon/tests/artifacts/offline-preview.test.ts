@@ -2,13 +2,15 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkHtmlDelivery, requestsStandaloneHtml } from '../../src/artifacts/html-delivery.js';
 import {
   classifyHtmlPreviewPath,
   HtmlPreviewStatusCache,
 } from '../../src/artifacts/html-preview-status.js';
 import {
-  isHiddenSourceHtmlPath,
   isOfflinePreviewableHtml,
+  hasModuleScriptHtml,
+  checkOfflinePreviewableHtml,
 } from '../../src/artifacts/offline-preview.js';
 
 const temporaryRoots: string[] = [];
@@ -21,6 +23,34 @@ async function temporaryRoot(): Promise<string> {
 
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+describe('direct HTML delivery', () => {
+  it('preserves an explicit HTML request through a navigation choice only', () => {
+    const brief = '生成一个宿舍工作台，直接输出HTML成果物，不需要VUE工程。';
+    expect(requestsStandaloneHtml(brief)).toBe(true);
+    expect(requestsStandaloneHtml('[form answers — dorm-navigation]\n- 导航方式: 顶部悬浮导航 [value: top-floating]', brief)).toBe(true);
+    expect(requestsStandaloneHtml('改成 Vue 工程', brief)).toBe(false);
+    expect(requestsStandaloneHtml('不需要输出 HTML 成果物')).toBe(false);
+    expect(requestsStandaloneHtml('检查一下为什么生成的 HTML 成果物无法打开')).toBe(false);
+    expect(requestsStandaloneHtml('生成 HTML 页面，允许依赖本地服务')).toBe(false);
+    expect(requestsStandaloneHtml('Deliver a standalone HTML file')).toBe(true);
+    expect(requestsStandaloneHtml('Generate an HTML file')).toBe(true);
+    expect(requestsStandaloneHtml('输出 HTML，不需要依赖本地服务')).toBe(true);
+    expect(requestsStandaloneHtml('[form answers — preview-confirm]\n- 预览: 确认启动 [value: start-preview]', brief)).toBe(false);
+  });
+
+  it('checks touched business pages as well as the entry and skips internal files', async () => {
+    const read = async (name: string) => name === 'index.html' ? '<main>Home</main>'
+      : '<script type="module" src="list.ts"></script>';
+    expect(await checkHtmlDelivery(['index.html', 'business/stay.html', 'src/app.html', '.od-process/tmp.html'], read))
+      .toEqual({ valid: false, validation: 'html_requires_service', entryFile: 'business/stay.html' });
+    expect(await checkHtmlDelivery(['index.html', 'src/app.html', '.od-resources/reference.html'], read))
+      .toMatchObject({ valid: true, entryFile: 'index.html' });
+    expect(await checkHtmlDelivery(['assets/cover.png'], read)).toBeNull();
+    expect(await checkHtmlDelivery(['index.html'], async () => { throw new Error('missing'); }))
+      .toMatchObject({ valid: false, validation: 'entry_unreadable' });
+  });
 });
 
 describe('isOfflinePreviewableHtml', () => {
@@ -41,9 +71,32 @@ describe('isOfflinePreviewableHtml', () => {
       </body></html>`)).toBe(true);
   });
 
-  it('rejects ES module scripts', () => {
-    expect(isOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toBe(false);
-    expect(isOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toBe(false);
+  it('rejects ES module scripts for the static check but hides only .ts module entries', () => {
+    expect(isOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toBe(true);
+    expect(isOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toBe(true);
+    expect(isOfflinePreviewableHtml('<script type="module" src="app.ts"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="MODULE">import "./app.js"</script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module" src="app.ts"></script>')).toBe(true);
+    expect(hasModuleScriptHtml('<script type="module" src="./src/main.ts?v=1"></script>')).toBe(true);
+    expect(hasModuleScriptHtml('<script type="module" src="app.js"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module" src="app.jsx"></script>')).toBe(false);
+    expect(hasModuleScriptHtml('<script type="module">import "./app.ts"</script>')).toBe(false);
+    expect(checkOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toEqual({
+      ok: true,
+      moduleHtml: false,
+    });
+    expect(checkOfflinePreviewableHtml('<script type="module" src="src/main.ts"></script>')).toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
+    expect(checkOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toEqual({
+      ok: true,
+      moduleHtml: false,
+    });
+    expect(checkOfflinePreviewableHtml('<img src="/app.png">')).toEqual({
+      ok: false,
+      moduleHtml: false,
+    });
   });
 
   it('rejects root-absolute, backslash, drive and file references', () => {
@@ -75,20 +128,12 @@ describe('isOfflinePreviewableHtml', () => {
 });
 
 describe('html preview path classification', () => {
-  it('treats src/source pages as hidden unless they live in an output directory', () => {
-    expect(isHiddenSourceHtmlPath('src/pages/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('source/index.html')).toBe(true);
-    expect(isHiddenSourceHtmlPath('dist/src/index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('preview-dist/index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('index.html')).toBe(false);
-    expect(isHiddenSourceHtmlPath('src/app.ts')).toBe(false);
-  });
-
-  it('classifies output pages as always shareable and source pages as hidden', () => {
+  it('classifies output pages separately from checked pages regardless of source paths', () => {
     expect(classifyHtmlPreviewPath('preview-dist/index.html')).toBe('output');
     expect(classifyHtmlPreviewPath('dist/index.html')).toBe('output');
     expect(classifyHtmlPreviewPath('out/index.html')).toBe('output');
-    expect(classifyHtmlPreviewPath('src/index.html')).toBe('source');
+    expect(classifyHtmlPreviewPath('src/index.html')).toBe('check');
+    expect(classifyHtmlPreviewPath('source/index.html')).toBe('check');
     expect(classifyHtmlPreviewPath('index.html')).toBe('check');
     expect(classifyHtmlPreviewPath('style.css')).toBeNull();
   });
@@ -101,13 +146,22 @@ describe('HtmlPreviewStatusCache', () => {
     let reads = 0;
     const load = async () => {
       reads += 1;
-      return Buffer.from('<script type="module" src="app.js"></script>');
+      return Buffer.from('<script type="module" src="app.ts"></script>');
     };
 
-    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toBe(false);
-    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toBe(false);
+    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
+    await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
     expect(reads).toBe(1);
-    await expect(cache.check('task:1', 'index.html', { size: 11, mtime: 1 }, load)).resolves.toBe(false);
+    await expect(cache.check('task:1', 'index.html', { size: 11, mtime: 1 }, load)).resolves.toEqual({
+      ok: false,
+      moduleHtml: true,
+    });
     expect(reads).toBe(2);
   });
 
@@ -120,7 +174,8 @@ describe('HtmlPreviewStatusCache', () => {
     const restored = new HtmlPreviewStatusCache(root);
     await expect(restored.check('task:2', 'ok.html', { size: 3, mtime: 5 }, async () => {
       throw new Error('must use the cache');
-    })).resolves.toBe(true);
-    await expect(restored.check('task:2', 'missing.html', { size: 3, mtime: 5 }, async () => null)).resolves.toBe(true);
+    })).resolves.toEqual({ ok: true, moduleHtml: false });
+    await expect(restored.check('task:2', 'missing.html', { size: 3, mtime: 5 }, async () => null))
+      .resolves.toEqual({ ok: true, moduleHtml: false });
   });
 });

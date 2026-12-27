@@ -38,8 +38,10 @@ import { createProjectArtifactFile } from '../../artifacts/create.js';
 import { resolveBuiltPreviewHtml, resolveBuiltPreviewDocument } from '../../artifacts/built-preview.js';
 import { prepareApplicationBuild } from '../../artifacts/application-build.js';
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
+import { captureHtmlThumbnails, thumbnailBatchSize } from '../../browser/html-thumbnails.js';
+import { createHtmlThumbnailCache } from '../../artifacts/html-thumbnail-cache.js';
 import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
-import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
+import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, dependencyForPath, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
 import {
   copyPreparedApplicationBuilds,
   hasGitWorktreeMetadata,
@@ -48,7 +50,7 @@ import {
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from '../../projects.js';
-import { classifyHtmlPreviewPath, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
+import { classifyHtmlPreviewPath, firstMissingHtmlAsset, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
@@ -160,6 +162,7 @@ import {
   removeProjectGitRuntimeRunner,
   removeProjectGitWorktree,
 } from '../../git-workspace.js';
+import { checkProjectGitConnection, isSupportedGitRemoteUrl } from '../git-remote-branches.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -2224,8 +2227,12 @@ function markProjectGitWorktreeUnmaterialized(
   };
 }
 
+// The detail and inventory routes share a daemon. Coalesce concurrent reads
+// and leave a failed selection paused until its remote check succeeds.
+const gitWarmups = new WeakMap<object, Map<string, { binding: string; failed: boolean }>>();
+
 /**
- * Every Git-associated task must own the managed directory shape: `.worktree`
+ * Every writable Git task must own the managed directory shape: `.worktree`
  * holds `.git` and the task files, and the outer task root holds only daemon
  * state. A copied task inherits the source's repository/branch binding and
  * owns a worktree that already holds its files but not its repository, and an
@@ -2233,22 +2240,47 @@ function markProjectGitWorktreeUnmaterialized(
  * therefore settles its worktree exactly like a freshly created one: off the
  * response path, through the shared per-project queue, and idempotent — a task
  * whose shape is already correct is left untouched, and a failed clone leaves
- * the task unmaterialized for the next entry (or the first run) to retry.
+ * the task unmaterialized for a reconnect (or the first run) to retry.
  */
 function warmProjectGitWorktree(
-  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles'>,
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles' | 'db'>,
   projectId: string,
   metadata: unknown,
+  canWriteFiles?: () => Promise<boolean>,
+  remoteConnected = false,
 ): void {
   const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
   if (typeof activateProjectGitWorktree !== 'function') return;
   // Imported user folders own their own Git state and must never be warmed
   // into a daemon-managed worktree.
   if (!hasGitWorktreeMetadata(metadata as ProjectMetadata | null | undefined)) return;
+  const selection = (metadata as ProjectMetadata).defaultGitBranch!;
+  // Copies already contain their local preview. For remote repositories only
+  // the successful connection check should start the first checkout.
+  const remoteCopy = selection.worktreeState === 'unmaterialized'
+    && isSupportedGitRemoteUrl(selection.repositoryUrl);
+  if (remoteCopy && !remoteConnected) return;
+  const binding = JSON.stringify([selection.repositoryUrl, selection.branch, selection.worktreeState]);
+  let warmups = gitWarmups.get(ctx.db);
+  if (!warmups) {
+    warmups = new Map();
+    gitWarmups.set(ctx.db, warmups);
+  }
   void (async () => {
+    const attempt = { binding, failed: false };
     try {
+      // A read-only mirror holds published files without .git. Rebuilding it
+      // would remove the preview on every read if the remote is inaccessible.
+      if (canWriteFiles && !await canWriteFiles()) return;
+      const previous = warmups.get(projectId);
+      const sameSelection = previous?.binding === binding;
+      if (sameSelection && !(remoteConnected && previous.failed)) return;
+      if (!sameSelection && remoteConnected && !remoteCopy) return;
+      warmups.set(projectId, attempt);
       await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
+      if (warmups.get(projectId) === attempt) warmups.delete(projectId);
     } catch (error) {
+      attempt.failed = true;
       console.warn(
         `[project-git-worktree] activation on task entry failed for ${projectId}:`,
         error,
@@ -2482,10 +2514,12 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     sharedCoverDigest?: string | null,
   ): Promise<{ digest: string | null; availableOnHdw: boolean }> {
     const binding = getWorkspaceProjectByProjectId(db, source.id);
+    // Copy access has already been verified. A catalog lookup for the card
+    // thumbnail must not roll back files that were copied locally.
     const catalogDigest = sharedCoverDigest !== undefined
       ? sharedCoverDigest
       : binding?.visibility === 'team'
-        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id))?.coverDigest
+        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id).catch(() => null))?.coverDigest
         : null;
     let cover = (await readProjectCover(PROJECTS_DIR, source.id, source.metadata))?.buffer ?? null;
     let digest = cover ? createHash('sha256').update(cover).digest('hex') : null;
@@ -6761,6 +6795,26 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     }
   });
 
+  app.post('/api/projects/:id/git/check', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || !projectVisibleForLocations(project, await configuredProjectLocations())) {
+      return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+    }
+    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+    const selection = project.metadata?.defaultGitBranch;
+    if (!selection) return sendApiError(res, 400, 'GIT_WORKSPACE_NOT_ACTIVE', 'No Git branch selected');
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    const result = await checkProjectGitConnection(
+      selection.repositoryUrl.trim(), selection.branch.trim(), controller.signal,
+    );
+    if (result.status === 'connected' && !controller.signal.aborted) {
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }), true);
+    }
+    if (!controller.signal.aborted) res.json(result);
+  });
+
   app.get('/api/projects/:id', async (req, res) => {
     const project = getProject(db, req.params.id);
     const locations = await configuredProjectLocations();
@@ -6798,7 +6852,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     // Entering a task settles the managed worktree it still owes — a copy that
     // was never synced, or one whose files were stranded beside `.worktree` —
     // instead of waiting for the first run.
-    warmProjectGitWorktree(ctx, project.id, project.metadata);
+    warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+      authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
@@ -8480,6 +8535,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   // a project's tokens, so this scope needs them alongside PROJECTS_DIR.
   const { PROJECTS_DIR, DESIGN_SYSTEMS_DIR, USER_DESIGN_SYSTEMS_DIR, RUNTIME_DATA_DIR } = ctx.paths;
   const htmlPreviewStatusCache = new HtmlPreviewStatusCache(RUNTIME_DATA_DIR);
+  const renderThumbnails = createHtmlThumbnailCache();
   /**
    * Push one freshly written task file into this task's Git runner.
    *
@@ -9859,7 +9915,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       // The workspace is the surface a copied task is entered through, so this
       // read settles a worktree the task still owes. It runs off the response
       // path; the inventory below answers from the current task root meanwhile.
-      warmProjectGitWorktree(ctx, project.id, project.metadata);
+      warmProjectGitWorktree(ctx, project.id, project.metadata, () =>
+        authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles', silent: true }));
       const files = await listFiles(PROJECTS_DIR, req.params.id, {
         since: Number.isFinite(since) ? since : undefined,
         metadata: project?.metadata,
@@ -9879,6 +9936,61 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
+  // Render one bounded batch, without distributing scoped resource URLs or
+  // caching grants. Recheck the current task and its grants before publication.
+  app.get('/api/projects/:id/files/html-thumbnails', async (req, res) => {
+    const files = [...new Set([req.query.files].flat().filter((item): item is string => typeof item === 'string'))].sort();
+    const safe = (name: string) => name.length <= 1024 && !/[\\:\0]/.test(name)
+      && !isTaskProcessPath(name) && !isProjectFileVersionPath(name)
+      && name.split('/').every(part => part && !part.startsWith('.') && part !== 'node_modules');
+    if (!files.length || files.length > thumbnailBatchSize || files.some(file => !safe(file) || !/\.html?$/i.test(file))) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid HTML thumbnail batch');
+    }
+    try {
+      const project = getProject(db, req.params.id);
+      if (!project) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+      if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+      res.setHeader('Cache-Control', 'no-store');
+      if (project.metadata?.baseDir) return res.json({ thumbnails: {} });
+      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+      const bindings = project.metadata?.runtimeDependencies ?? [];
+      const actor = ctx.dependencyActorIdentity?.();
+      const authority = await checkDependencyAccess(project.metadata);
+      const key = createHash('sha256').update(JSON.stringify([
+        project.id, root, actor, workspaceProjectContextFromRequest(req), bindings, files,
+      ])).digest('hex');
+      const read = async (name: string) => {
+        if (name.startsWith('.od-resources/')) {
+          const binding = dependencyForPath(name, bindings);
+          const file = binding?.files.find(item => name === `${binding.root}/${item.path}`);
+          if (!file || binding?.kind !== 'runtime' || file.size > 8 * 1024 * 1024) return null;
+          const buffer = await readPinnedPreviewRuntimeFile(root, name, { binding, file });
+          return buffer ? { buffer, mime: mimeFor(name) } : null;
+        }
+        if (!safe(name) || !/\.(?:html?|m?js|css|json|svg|webp|png|jpg|jpeg|gif|ico|woff2?|ttf|otf)$/i.test(name)) return null;
+        const info = await resolveProjectFilePath(PROJECTS_DIR, project.id, name, project.metadata).catch(() => null);
+        if (!info || info.name !== name || info.size > 8 * 1024 * 1024) return null;
+        const file = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata);
+        return file.name === name ? { buffer: file.buffer, mime: file.mime } : null;
+      };
+      const thumbnails = await renderThumbnails(key, read, load =>
+        captureHtmlThumbnails(path.join(RUNTIME_DATA_DIR, 'tmp'), files, load, AbortSignal.timeout(16_000)));
+      if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+      await authority.recheck();
+      const current = getProject(db, project.id);
+      if (!current || current.metadata?.baseDir || ctx.dependencyActorIdentity?.() !== actor
+        || JSON.stringify(current.metadata?.runtimeDependencies ?? []) !== JSON.stringify(bindings)
+        || resolveProjectDir(PROJECTS_DIR, project.id, current.metadata) !== root) {
+        return sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+      }
+      authority.assertIdentity();
+      return res.json({ thumbnails });
+    } catch (error) {
+      if (sendDependencyAccessFailure(error, res, sendApiError)) return;
+      return res.json({ thumbnails: {} });
+    }
+  });
+
   // Static offline-preview classification is requested for the pages a
   // folder is about to show, never for the whole tree up front: parsing every
   // HTML file during listing would scale with task size. Answers persist by
@@ -9891,15 +10003,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const status: Record<string, boolean> = {};
-      await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (name) => {
+      const moduleHtml: Record<string, boolean> = {};
+      // Detailed checks address one literal filename. The older batch API
+      // also accepts a comma-separated string for multiple paths.
+      const paths = req.query.checkAssets === '1' && typeof req.query.files === 'string'
+        ? [req.query.files] : requestedHtmlPreviewPaths(req.query.files);
+      const missingAsset: Record<string, string> = {};
+      await Promise.all(paths.map(async (name) => {
         const pathClass = classifyHtmlPreviewPath(name);
-        if (pathClass === 'output') {
-          status[name] = true;
-          return;
-        }
-        if (pathClass !== 'check') {
-          // Source pages never surface; unknown extensions are not our call.
-          if (pathClass === 'source') status[name] = false;
+        if (!pathClass) {
           return;
         }
         try {
@@ -9909,12 +10021,19 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             name,
             project?.metadata ?? null,
           );
-          status[name] = await htmlPreviewStatusCache.check(
+          const result = await htmlPreviewStatusCache.check(
             `task:${project.id}`,
             name,
             { size: info.size, mtime: Math.trunc(info.mtime) },
             () => readFile(info.filePath),
           );
+          if (req.query.checkAssets === '1' && paths.length === 1 && pathClass === 'check' && result.ok) {
+            const missing = await firstMissingHtmlAsset(name, info.size, () => readFile(info.filePath),
+              asset => resolveProjectFilePath(PROJECTS_DIR, project.id, asset, project.metadata));
+            if (missing) missingAsset[name] = missing;
+          }
+          status[name] = pathClass === 'output' || (result.ok && !missingAsset[name]);
+          moduleHtml[name] = result.moduleHtml;
         } catch {
           // An unreadable path stays unclassified, so it remains visible
           // instead of disappearing on a transient filesystem error.
@@ -9922,7 +10041,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ status });
+      res.json({ status, moduleHtml, ...(Object.keys(missingAsset).length ? { missingAsset } : {}) });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }
@@ -10185,6 +10304,13 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         opaqueOrigin: true,
         expiresAt,
       };
+      // A card can render existing bytes on the task's read-only origin even
+      // for legacy HTML. Never build, start a service or migrate the task here.
+      if (req.query.runtime === 'thumbnail' && ctx.applicationPreviews
+        && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const application = ctx.applicationPreviews.prepare(project.id, scope, '.', meta.name);
+        if (application) body.application = application;
+      }
       if (req.query.runtime === 'application' && ctx.applicationPreviews
         && project.metadata?.applicationPreviewVersion === 1 && !project.metadata?.baseDir
         && /^text\/html(?:;|$)/i.test(meta.mime)) {

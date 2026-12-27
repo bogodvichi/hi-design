@@ -1,8 +1,10 @@
+import type { HtmlDeliveryActions } from './HtmlDeliveryPreview';
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { memo, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type CSSProperties, type ReactNode } from 'react';
 import { Button, FileTabsViewport } from '@open-design/components';
 import { FileTabNavigation } from './workspace/file-tab-navigation';
+import { useGitConnection } from './workspace/useGitConnection';
 import fileTabStyles from './FileTab.module.css';
 import workspaceStyles from './FileWorkspace.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
@@ -26,7 +28,7 @@ import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useModalConfirmation } from './useModalConfirmation';
 import { isMacPlatform } from '../utils/platform';
-import { checkOfflinePreviewFileExists, deleteProjectFile, fetchProjectFileText, fetchProjectFolders, fetchProjectGitContextFiles, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
+import { checkOfflinePreviewFileExists, deleteProjectFile, fetchProjectFileText, fetchProjectFolders, fetchProjectGitContextFiles, fetchProjectGitContextHtmlPreviewStatus, fetchProjectHtmlPreviewStatus, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type ProjectHtmlPreviewStatusResult, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
 import type { Dict } from '../i18n/types';
 import { STAGE_ATTACHMENT_EVENT, type StageAttachmentEventDetail } from './ChatComposer';
 import { registerNavigationGuard } from '../router';
@@ -80,6 +82,7 @@ import {
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
+import { useServiceThumbnails } from './design-files/service-thumbnails';
 import { createTerminal, killTerminal, moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
@@ -99,12 +102,12 @@ import { DEVELOPMENT_PREVIEW_TAB_ID, type DevelopmentPreviewEditing } from './de
 import { fileTabLabels } from './design-files/fileName';
 import { fileDisplayType, sectionLabel, type FileDisplayType } from './design-files/fileSection';
 import { FileSectionIcon } from './design-files/FileSectionIcon';
+import { isProjectHtmlFile } from './project-file-html';
 import {
   isGitContextFile,
   mergeGitContextFiles,
   workspaceFileSourceKey,
 } from './design-files/gitContextFiles';
-import { isHiddenSourceHtmlPath } from './project-file-html';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -116,6 +119,7 @@ import {
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
 import { PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { FileSyncBadge, type FileSyncBadgeState } from '../collab/FileSyncBadge';
 import { Toast } from './Toast';
@@ -138,6 +142,8 @@ import type { ChatMessage } from '../types';
 import type { CommentSendResult } from './comment-send-result';
 
 const SketchEditor = lazy(() => import('./SketchEditor').then(module => ({ default: module.SketchEditor })));
+
+const EMPTY_HTML_PREVIEW_STATUS: ProjectHtmlPreviewStatusResult = { status: {}, moduleHtml: {} };
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
@@ -183,8 +189,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
-  /** True when this task has a Git branch whose repository pages are shown. */
-  gitContextEnabled?: boolean;
+  gitBranch?: ProjectMetadata['defaultGitBranch'];
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
   // default-storage projects.
@@ -252,6 +257,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  htmlDelivery?: HtmlDeliveryActions;
   onAppendEditPrompt?: (prompt: string) => void;
   onDevelopmentPrompt?: (
     prompt: string,
@@ -379,6 +385,7 @@ interface Props {
    * have not yet been published. Null once caught up / not a shared project.
    */
   fileSyncBadge?: FileSyncBadgeState | null;
+  collabFileSyncBadge?: FileSyncBadgeState | null;
 }
 
 function noop(): void {}
@@ -695,7 +702,7 @@ export function FileWorkspace({
   projectKind,
   projectName,
   projectFramework,
-  gitContextEnabled = false,
+  gitBranch,
   rootDirName,
   previewServiceUrl,
   previewService,
@@ -735,6 +742,7 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
+  htmlDelivery,
   onAppendEditPrompt,
   onDevelopmentPrompt,
   onDevelopmentError,
@@ -795,13 +803,19 @@ export function FileWorkspace({
   readonlyNotice,
   downloadFailed = false,
   onRetryDownload,
-  fileSyncBadge = null,
+  fileSyncBadge: requestedSyncBadge = null,
+  collabFileSyncBadge = null,
 }: Props) {
   const refreshFilesWithoutResult = useCallback(async () => {
     await onRefreshFiles();
   }, [onRefreshFiles]);
   const { locale, t } = useI18n();
   const { workspaceContext } = useProjectCollabContext();
+  const gitContextEnabled = Boolean(gitBranch);
+  const gitConnection = useGitConnection(projectId, gitBranch, workspaceContext);
+  const gitNotice = gitConnection.message ? t(gitConnection.message) : null;
+  const gitWarning = gitConnection.state === 'warning' || gitConnection.state === 'failed';
+  const fileSyncBadge = gitNotice && gitConnection.state !== 'connected' ? collabFileSyncBadge : requestedSyncBadge;
   const iframeKeepAlivePool = useIframeKeepAlivePool();
   const analytics = useAnalytics();
   // P1 page_view page_name=file_manager — once per project the user lands
@@ -888,6 +902,21 @@ export function FileWorkspace({
   const workspaceContextRef = useRef(workspaceContext);
   workspaceContextRef.current = workspaceContext;
   const workspaceScopeKey = workspaceIdentityCacheKey(workspaceContext);
+  // A deep-linked module page can race its async classification: the parent
+  // opens it from the URL, this workspace deletes it, and a later open request
+  // for the same route adds it back. Remember rejected paths for this scope
+  // until the same file changes classification again.
+  const moduleHtmlTabScopeKey = `${projectId}\0${workspaceScopeKey}`;
+  const rejectedModuleHtmlTabsRef = useRef<{ key: string; names: Set<string> }>({
+    key: '',
+    names: new Set(),
+  });
+  if (rejectedModuleHtmlTabsRef.current.key !== moduleHtmlTabScopeKey) {
+    rejectedModuleHtmlTabsRef.current = {
+      key: moduleHtmlTabScopeKey,
+      names: new Set(),
+    };
+  }
   const gitContextProjectIdRef = useRef(projectId);
   if (gitContextProjectIdRef.current !== projectId) {
     gitContextProjectIdRef.current = projectId;
@@ -1141,8 +1170,7 @@ export function FileWorkspace({
 
   const visibleFiles = useMemo(
     () => files.filter(
-      (file) => !isLiveArtifactImplementationPath(file.name)
-        && !isHiddenSourceHtmlPath(file.name),
+      (file) => !isLiveArtifactImplementationPath(file.name),
     ),
     [files],
   );
@@ -1156,6 +1184,24 @@ export function FileWorkspace({
     }),
     [gitContextCaseInsensitivePaths, gitContextFiles, visibleFiles],
   );
+  const pageThumbnails = useServiceThumbnails(projectId, conversationId, workspaceContext, workspaceFiles);
+  const moduleHtmlTabCandidates = useMemo(() => {
+    return persistedTabs.flatMap((name) => {
+      const file = workspaceFiles.find(candidate => candidate.name === name && candidate.type !== 'dir');
+      if (!file || !isProjectHtmlFile(file)) return [];
+      return [{
+        name,
+        gitContext: isGitContextFile(file),
+        size: file.size,
+        mtime: file.mtime,
+      }];
+    });
+  }, [persistedTabs, workspaceFiles]);
+  const moduleHtmlTabCandidatesRef = useRef(moduleHtmlTabCandidates);
+  moduleHtmlTabCandidatesRef.current = moduleHtmlTabCandidates;
+  const moduleHtmlTabCandidatesKey = moduleHtmlTabCandidates.map(({
+    name, gitContext, size, mtime,
+  }) => `${name}\0${gitContext ? '1' : '0'}\0${size}\0${mtime}`).join('\x01');
   const commentPagePaths = useMemo(() => {
     const paths = new Set<string>();
     for (const file of workspaceFiles) {
@@ -1165,6 +1211,56 @@ export function FileWorkspace({
     }
     return paths;
   }, [workspaceFiles, isDeck]);
+
+  // A restored `.html` tab can outlive its page after the page is re-classified
+  // as a compiled `.ts` module entry. Ask the daemon only for persisted HTML
+  // tabs, then drop exactly the tabs whose `moduleHtml` answer is true.
+  useEffect(() => {
+    const candidates = moduleHtmlTabCandidatesRef.current;
+    if (candidates.length === 0) return;
+    const taskPaths = candidates.filter(candidate => !candidate.gitContext).map(({ name }) => name);
+    const gitPaths = candidates.filter(candidate => candidate.gitContext).map(({ name }) => name);
+    const controller = new AbortController();
+    const options = { signal: controller.signal, workspaceContext: workspaceContextRef.current };
+    void Promise.allSettled([
+      taskPaths.length > 0
+        ? fetchProjectHtmlPreviewStatus(projectId, taskPaths, options)
+        : Promise.resolve(EMPTY_HTML_PREVIEW_STATUS),
+      gitPaths.length > 0
+        ? fetchProjectGitContextHtmlPreviewStatus(projectId, gitPaths, options)
+        : Promise.resolve(EMPTY_HTML_PREVIEW_STATUS),
+    ]).then(([taskResult, gitResult]) => {
+      if (controller.signal.aborted
+        || activeProjectIdRef.current !== projectId
+        || workspaceIdentityCacheKey(workspaceContextRef.current) !== workspaceScopeKey) return;
+      const moduleHtml = new Set(candidates
+        .filter(({ name }) => (
+          taskResult.status === 'fulfilled' && taskResult.value.moduleHtml[name] === true
+        ) || (
+          gitResult.status === 'fulfilled' && gitResult.value.moduleHtml[name] === true
+        ))
+        .map(({ name }) => name));
+      const nonModuleHtml = new Set(candidates
+        .filter(({ gitContext, name }) => {
+          const result = gitContext ? gitResult : taskResult;
+          return result.status === 'fulfilled' && result.value.moduleHtml[name] === false;
+        })
+        .map(({ name }) => name));
+      for (const name of moduleHtml) rejectedModuleHtmlTabsRef.current.names.add(name);
+      for (const name of nonModuleHtml) rejectedModuleHtmlTabsRef.current.names.delete(name);
+      if (moduleHtml.size === 0) return;
+      const current = tabsStateRef.current;
+      const nextTabs = current.tabs.filter(name => !moduleHtml.has(name));
+      if (nextTabs.length === current.tabs.length) return;
+      const closingActive = activeTabRef.current !== null && moduleHtml.has(activeTabRef.current);
+      const nextActive = closingActive
+        ? nextTabs[nextTabs.length - 1] ?? null
+        : current.active !== null && moduleHtml.has(current.active) ? null : current.active;
+      commitTabsState(workspaceTabsState(nextTabs, nextActive));
+      if (closingActive) setActiveTab(nextActive ?? defaultRootTab);
+    });
+    return () => controller.abort();
+  }, [defaultRootTab, moduleHtmlTabCandidatesKey, projectId, workspaceScopeKey]);
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
@@ -1556,6 +1652,7 @@ export function FileWorkspace({
     if (!openRequest) return;
     const name = openRequest.name;
     if (!name) return;
+    if (rejectedModuleHtmlTabsRef.current.names.has(name)) return;
     if (openRequest.focusOnly) {
       afterActiveManualEditSettles(() => {
         const current = tabsStateRef.current;
@@ -1657,6 +1754,7 @@ export function FileWorkspace({
   }, [slideNavRequest]);
 
   function openFile(name: string, options?: { forcePersist?: boolean }) {
+    if (rejectedModuleHtmlTabsRef.current.names.has(name)) return;
     if (name === activeTab) return;
     afterActiveManualEditSettles(() => {
       setUploadError(null);
@@ -2982,6 +3080,7 @@ export function FileWorkspace({
       }
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
+      htmlDelivery={htmlDelivery}
       onAppendEditPrompt={onAppendEditPrompt}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
@@ -3853,6 +3952,12 @@ export function FileWorkspace({
         {/* Pinned to the right for project/file actions; the tab launcher sits
             next to the file tabs so its spatial relationship stays clear. */}
         <div className="ws-tabs-actions">
+          {gitNotice && gitConnection.dismissed ? (
+            <Button variant="ghost" size="icon" className={panelControls.button} aria-label={gitNotice} title={gitNotice}
+              onClick={() => gitConnection.setDismissed(false)}>
+              <Icon name="alert-triangle" size={16} className={workspaceStyles.gitWarningIcon} />
+            </Button>
+          ) : null}
           {!initialMaterializationPending && fileActionsBefore ? (
             <div className="ws-tabs-file-actions-before">{fileActionsBefore}</div>
           ) : null}
@@ -3934,8 +4039,33 @@ export function FileWorkspace({
       ) : null}
       {readonlyNotice && !initialMaterializationPending ? (
         <div className="workspace-readonly-notice" role="status">
-          <Icon name="lock" size={14} />
+          <Icon name="lock" size={16} />
           <span>{readonlyNotice}</span>
+        </div>
+      ) : null}
+      {gitNotice && !gitConnection.dismissed ? (
+        <div className={`${workspaceStyles.syncError} ${workspaceStyles.gitWarning}`}
+          data-state={gitConnection.state} role={gitWarning ? 'alert' : 'status'}>
+          {gitConnection.state === 'connected' ? (
+            <RemixIcon name="checkbox-circle-line" size={16} className={workspaceStyles.gitWarningIcon} />
+          ) : (
+            <Icon name={gitConnection.state === 'connecting' ? 'spinner' : 'alert-triangle'} size={16} className={workspaceStyles.gitWarningIcon} />
+          )}
+          <span>
+            {gitConnection.state === 'failed' ? <strong>{t('workspace.gitConnectionFailed')}</strong> : null}
+            {gitNotice}{' '}
+            {gitWarning ? (
+              <Button variant="link-text" underline disabled={gitConnection.checking} onClick={gitConnection.reconnect}>
+                {t(gitConnection.message === 'workspace.gitAuthentication' ? 'workspace.gitReauthenticate' : 'workspace.gitReconnect')}
+              </Button>
+            ) : null}
+          </span>
+          {gitConnection.state !== 'connecting' ? (
+            <Button variant="ghost" size="icon" aria-label={t('common.close')}
+              onClick={() => gitConnection.setDismissed(true)}>
+              <Icon name="close" size={16} />
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div className="ws-body">
@@ -4057,8 +4187,10 @@ export function FileWorkspace({
           />
         ) : designFilesTabActive ? (
           <DesignFilesPanel
+            pageThumbnails={pageThumbnails}
             key={projectId}
             projectId={projectId}
+            conversationId={conversationId}
             projectName={projectName}
             previewService={previewService}
             filesRefreshKey={filesRefreshKey}

@@ -1,4 +1,5 @@
 import { opencodeByokModelId } from '../byok-opencode.js';
+import { agentCapabilities } from '../capabilities.js';
 import {
   OPENCODE_PERMISSION_CAPABILITY,
   appendOpenCodePermissionBypass,
@@ -19,7 +20,11 @@ export const byokOpenCodeAgentDef = {
   buildArgs: (_prompt, imagePaths, _extra, options = {}, runtimeContext = {}) => {
     const args = ['run', '--format', 'json'];
     appendOpenCodeWorkspaceDir(args, runtimeContext.cwd);
-    appendOpenCodePermissionBypass(args, 'byok-opencode');
+    appendOpenCodePermissionBypass(
+      args,
+      'byok-opencode',
+      runtimeContext.capabilities ?? agentCapabilities.get('byok-opencode'),
+    );
     appendOpenCodeResumeSession(args, runtimeContext.resumeSessionId);
     const model = opencodeByokModelId(options.model);
     if (model) args.push('-m', model);

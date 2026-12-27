@@ -164,7 +164,7 @@ describe('manual edit bridge target normalization', () => {
       const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
       expect(tree.nodes.map(({ tag, depth }: { tag: string; depth: number }) => [tag, depth])).toEqual([
         ['faq-list', 0], ['details', 1], ['summary', 2], ['p', 2], ['details', 1], ['summary', 2], ['p', 2],
-        ['form', 1], ['fieldset', 2], ['legend', 3],
+        ['form', 1], ['fieldset', 2], ['legend', 3], ['svg', 1],
       ]);
       dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-pick', id: tree.nodes[4].id } }));
       expect(document.querySelector('[data-od-edit-selected]')).toBe(document.querySelectorAll('details')[1]);
@@ -767,6 +767,33 @@ describe('manual edit bridge target normalization', () => {
     expect(layer.querySelector('.od-edit-guide-box-hover')).not.toBeNull();
 
     dom.window.close();
+  });
+
+  it.each(['menu', 'document'])('leaves navigation handled by a %s listener inside the prototype', (handler) => {
+    const dom = new JSDOM(
+      `<base href="http://localhost/api/projects/project-1/preview/scope-1/">
+       <a href="business/move.html"><span>入住管理</span></a><iframe></iframe>${buildManualEditBridge(false)}`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    try {
+      const { document } = dom.window;
+      const post = vi.spyOn(dom.window.parent, 'postMessage').mockImplementation(() => {});
+      const menu = document.querySelector('a')!;
+      const content = document.querySelector('iframe')!;
+      const listener = handler === 'menu' ? menu : document;
+      listener.addEventListener('click', (event) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        content.src = menu.href;
+      });
+
+      document.querySelector('span')!.click();
+
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'od:preview-open-file' }), '*');
+      expect(content.src).toBe(menu.href);
+    } finally {
+      dom.window.close();
+    }
   });
 
   it.each([false, true])('hands same-project HTML links to the host (editing %s)', (editing) => {

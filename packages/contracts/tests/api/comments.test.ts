@@ -33,6 +33,10 @@ it('round trips observed transitions for both pins and controls and rejects part
     offset: { x: 0.3, y: 0.2 }, kind: 'element' };
   const read = (plan: unknown) => normalizePreviewCommentMarker({ replay: plan }).replay;
   expect(read({ ...replay, script: 'ignored' })).toEqual(replay);
+  const frame = { ...replay, target: { ...node, tag: 'iframe' }, child: replay };
+  expect(read({ ...frame, child: { ...replay, script: 'ignored' } })).toEqual(frame);
+  expect(read({ ...frame, child: { ...replay, view: 'invalid' } })).toBeUndefined();
+  expect(read({ ...replay, child: replay })).toBeUndefined();
   const regional = (region: string) => read({ ...replay, steps: [{ ...step, control: { ...node, region } }] });
   expect(regional('3333333333333333')?.steps[0]?.control.region).toBe('3333333333333333');
   expect(regional('section')).toBeUndefined();
@@ -54,6 +58,27 @@ it('round trips observed transitions for both pins and controls and rejects part
   expect(read({ ...replay, steps: [{ ...step, before: 'URL' }] })).toBeUndefined();
   expect(read({ ...replay, hit: node.identity })?.hit).toBe(node.identity);
   expect(read({ ...replay, kind: 'point', hit: node.identity })).toBeUndefined();
+});
+
+it('keeps table header identity separate from paged records and preserves the opener region', () => {
+  const row = { cells: ['ID', 'Team'], column: 1, columnKey: 'team', headerRow: true };
+  const save = (evidence: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, row: evidence },
+  }).artifactAnchor;
+  expect(save(row)?.row).toEqual(row);
+  expect(save({ ...row, page: 2 })).toBeUndefined();
+  expect(save({ ...row, key: { property: 'id', value: 'R101' } })).toBeUndefined();
+
+  const scope = { tag: 'section', selector: '#list', key: { attribute: 'id', value: 'list' } };
+  const table = { sourceRevision, row: { cells: ['R101', 'View'], column: 1 }, scope };
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'View' },
+    container: { tag: 'dialog', selector: 'dialog', text: 'Details' }, table };
+  const read = (scope: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, display: { view: { hash: '', tabs: [] },
+      steps: [{ ...step, table: { ...table, scope } }] } },
+  }).artifactAnchor;
+  expect(read(scope)?.display?.steps[0]?.table).toEqual(table);
+  expect(read({ tag: 'section', selector: '#list', text: 'List' })).toBeUndefined();
 });
 
 it('preserves panel and field evidence for live verification of per-mount IDs', () => {
@@ -191,4 +216,29 @@ it('preserves both sides of an object transition and rejects incomplete evidence
     expect(invalid.anchorId).toBeUndefined();
     expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
   }
+});
+
+it('keeps detail field and region identities independent of the displayed column count', () => {
+  const region = { tag: 'section', selector: 'section', text: 'TeamNorth', detailHash: '0123456789abcdef' };
+  const row = { cells: ['North'], column: 0, detailField: 'Team' };
+  const save = (field: unknown, scope: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, row: field, target: { tag: 'td', selector: 'td', text: 'North' } },
+    reference: { ...marker.reference, ancestorChain: [{ identity: scope, anchorOffset: { x: 0, y: 0 } }] },
+  });
+  expect(save(row, region).artifactAnchor?.row).toEqual(row);
+  expect(save(row, region).reference?.ancestorChain[0]?.identity).toEqual(region);
+  expect(save({ ...row, page: 2 }, region).artifactAnchor).toBeUndefined();
+  expect(save({ ...row, detailField: ' ' }, region).artifactAnchor).toBeUndefined();
+  expect(save(row, { ...region, detailHash: 'invalid' }).reference?.ancestorChain[0]).toBeUndefined();
+});
+
+it('preserves the label or value of a description independently of record rows', () => {
+  const detail = { field: 'Site', part: 'value', self: true };
+  const save = (data: unknown, row?: unknown) => normalizePreviewCommentMarker({
+    ...marker, artifactAnchor: { ...marker.artifactAnchor, detail: data, row },
+  }).artifactAnchor;
+  expect(save(detail)?.detail).toEqual(detail);
+  expect(save({ ...detail, field: '' })).toBeUndefined();
+  expect(save({ ...detail, part: 'other' })).toBeUndefined();
+  expect(save(detail, { cells: ['North'], column: 0, page: 1 })).toBeUndefined();
 });

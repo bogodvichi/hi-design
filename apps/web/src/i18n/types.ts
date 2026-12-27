@@ -2399,8 +2399,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communitySkills.sortPopular': string;
   'communitySkills.sortUpdated': string;
   'communitySkills.source': string;
-  'communitySkills.localUpload': string;
-  'communitySkills.hiDesignCommunity': string;
+  'communitySkills.department': string;
   'pluginsHome.sortAria': string;
   'pluginsHome.sortHot': string;
   'pluginsHome.sortNewest': string;
@@ -4405,6 +4404,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.readonlyNotice': string;
   'workspace.readonlyNoticeBy': string;
   'workspace.fileSyncDownloading': string;
+  'workspace.gitUnavailable': string;
+  'workspace.gitNetwork': string;
+  'workspace.gitAuthentication': string;
+  'workspace.gitReconnect': string;
+  'workspace.gitConnecting': string;
+  'workspace.gitConnected': string;
+  'workspace.gitConnectionFailed': string;
+  'workspace.gitCheckFailed': string;
+  'workspace.gitReauthenticate': string;
   'workspace.fileSyncFailed': string;
   'workspace.fileSyncUploading': string;
   'workspace.deleteSelectedFilesConfirm': string;
@@ -4522,6 +4530,23 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.gitContext.open': string;
   /** Saving a runner page (and its task-directory copy) failed. */
   'designFiles.gitContext.saveFailed': string;
+  'designFiles.cannotPreviewDirectly': string;
+  'htmlDelivery.title': string;
+  'htmlDelivery.module': string;
+  'htmlDelivery.path': string;
+  'htmlDelivery.missing': string;
+  'htmlDelivery.recommendation': string;
+  'htmlDelivery.prompt': string;
+  'htmlDelivery.send': string;
+  'htmlDelivery.sending': string;
+  'htmlDelivery.sent': string;
+  'htmlDelivery.rejected': string;
+  'htmlDelivery.retrySend': string;
+  'htmlDelivery.copy': string;
+  'htmlDelivery.copied': string;
+  'htmlDelivery.copyFailed': string;
+  'htmlDelivery.unavailable': string;
+  'htmlDelivery.readonly': string;
   'designFiles.previewServiceTitle': string;
   /** Subtitle of the service card while no preview URL is live. */
   'designFiles.previewServiceStopped': string;

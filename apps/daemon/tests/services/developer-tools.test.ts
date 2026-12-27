@@ -12,6 +12,45 @@ import { developerToolsPrompt } from '../../src/prompts/developer-tools.js';
 import { renderDevelopmentContract } from '../../src/prompts/development-contract.js';
 import { createServer, get } from 'node:http';
 
+it('starts standalone HTML only on request and can restart with authorized runtime assets', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'html-preview-'));
+  const readResource = vi.fn(async (_id: string, _dir: string, file: string) =>
+    file === '.od-resources/demo/app.js' ? { buffer: Buffer.from('export default 1'), mime: 'text/javascript' } : null);
+  const service = createDeveloperToolsService(undefined, undefined, undefined, undefined, readResource);
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src=".od-resources/demo/app.js"></script>');
+    await mkdir(path.join(root, '.od-process'));
+    await writeFile(path.join(root, '.od-process', 'private.txt'), 'private');
+    expect((await service.status('c', root)).preview.generation).toBe(0);
+    const { status } = await service.preparePreview('c', root);
+    expect(status.preview).toMatchObject({ state: 'running', ownership: 'managed', canRestart: true });
+    const origin = status.preview.url!;
+    expect(await fetch(new URL('.od-resources/demo/app.js', origin)).then(r => r.text())).toBe('export default 1');
+    expect((await fetch(new URL('.od-resources/demo/other.js', origin))).status).toBe(404);
+    expect((await fetch(new URL('.od-process/private.txt', origin))).status).toBe(404);
+    expect(readResource).toHaveBeenCalledWith('c', root, '.od-resources/demo/app.js');
+    await service.stop('c', root);
+    expect((await service.restart('c', root)).preview.state).toBe('running');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not infer a static launch over a package or a linked runtime', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-source-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/src/main.ts"></script>');
+    expect((await service.preparePreview('runner', root, root)).status.preview.generation).toBe(0);
+    await writeFile(path.join(root, 'package.json'), '{}');
+    expect((await service.preparePreview('app', root)).status.preview.generation).toBe(0);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('starts the first preview from the task Vite recipe and reuses a concurrent launch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'first-vite-preview-'));
   const service = createDeveloperToolsService();
@@ -650,6 +689,36 @@ it('serves SPA fallback and rejects dotfiles and traversal outside the built-in 
   }
 });
 
+it('does not restore a previous HTML card launch over a project preview', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'html-card-restart-'));
+  let receipt = JSON.stringify({ static: true, cwd: '.', path: '/business/home.html' });
+  const db = {
+    prepare: () => ({
+      get: () => ({ config_json: receipt }),
+      run: (_key: string, _root: string, config: string) => { receipt = config; },
+    }),
+  } as unknown as SqliteDb;
+  const service = createDeveloperToolsService(db);
+  try {
+    await writeFile(path.join(root, 'package.json'), '{}');
+    expect((await service.status('card', root)).preview.canRestart).toBe(false);
+    expect((await service.preparePreview('card', root)).status.preview.state).toBe('stopped');
+    // Explicit static launches saved by the new client remain restartable.
+    await writeFile(path.join(root, 'manual.html'), '<p>Manual</p>');
+    expect((await service.start('card', root, { static: true, path: '/manual.html' })).preview.state).toBe('running');
+    await service.stop('card', root);
+    const restored = createDeveloperToolsService(db);
+    try {
+      expect((await restored.status('card', root)).preview.canRestart).toBe(true);
+    } finally {
+      await restored.shutdown();
+    }
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('restarts a Git runtime preview after daemon restart', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-runtime-'));
@@ -1079,6 +1148,10 @@ it('prefers built-in HTML preview and reserves managed services for unmet runtim
   expect(hint).toContain("Use the client's built-in artifact preview by default for generated or edited HTML");
   expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
   expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
+  expect(hint).toContain('HTML deliverables');
+  expect(hint).toContain('file://');
+  expect(hint).toContain('temporary preview URL');
+  expect(hint).toContain('ES modules');
   expect(hint).toContain('only when the built-in preview cannot provide a required runtime capability');
   expect(hint).toContain('ask for explicit confirmation with one concise `<question-form>` and stop the turn');
   expect(hint).toContain('id="preview-confirm"');

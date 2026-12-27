@@ -149,7 +149,7 @@ describe('mergeGitContextFiles', () => {
     expect(isGitContextFile(merged[0]!)).toBe(false);
   });
 
-  it('never surfaces repository pages inside src or source directories', () => {
+  it('shows repository pages inside src or source directories', () => {
     const merged = mergeGitContextFiles(
       [],
       [
@@ -164,6 +164,8 @@ describe('mergeGitContextFiles', () => {
     );
 
     expect(merged.map((file) => file.name)).toEqual([
+      'src/index.html',
+      'pages/source/detail.html',
       'docs\\Sources\\case.HTM',
       'source-code/index.html',
       'srcs/index.html',
@@ -171,7 +173,7 @@ describe('mergeGitContextFiles', () => {
     ]);
   });
 
-  it('keeps changed repository source and preview-dist pages hidden', () => {
+  it('keeps changed repository preview-dist pages hidden while showing source paths', () => {
     const merged = mergeGitContextFiles(
       [],
       [
@@ -186,6 +188,9 @@ describe('mergeGitContextFiles', () => {
     );
 
     expect(merged.map((file) => file.name)).toEqual([
+      'src/index.html',
+      'pages/source/detail.html',
+      'src/pages/detail.html',
       'docs/Sources/case.html',
     ]);
   });
@@ -204,10 +209,10 @@ describe('isGitContextPagePath', () => {
     expect(isGitContextPagePath('preview-distribution/index.html')).toBe(true);
   });
 
-  it('drops pages inside src or source directories even when an older daemon lists them', () => {
-    expect(isGitContextPagePath('src/index.html')).toBe(false);
-    expect(isGitContextPagePath('pages/source/detail.html')).toBe(false);
-    expect(isGitContextPagePath('src/pages/detail.html')).toBe(false);
+  it('accepts pages inside src or source directories', () => {
+    expect(isGitContextPagePath('src/index.html')).toBe(true);
+    expect(isGitContextPagePath('pages/source/detail.html')).toBe(true);
+    expect(isGitContextPagePath('src/pages/detail.html')).toBe(true);
     expect(isGitContextPagePath('docs\\Sources\\case.HTM')).toBe(true);
     expect(isGitContextPagePath('sources/index.html')).toBe(true);
     expect(isGitContextPagePath('source-code/index.html')).toBe(true);

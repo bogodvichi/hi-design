@@ -41,9 +41,13 @@ export async function inspectProjectVueAfterConversation(input: {
 }): Promise<InspectProjectVueArtifactsResult | null> {
   return await withWorkspaceInspection(input.projectId, async () => {
     const project = getProject(input.db, input.projectId);
-    // Confirmed Vue projects never need another scan. A `not-applicable`
-    // verdict may predate a freshly generated Vue skeleton, so keep checking.
-    if (!project || isConfirmedVueProjectMetadata(project.metadata)) return null;
+    if (!project) return null;
+    // One rescan repairs older classifications polluted by a staged demo.
+    // A negative verdict may predate a newly generated Vue skeleton.
+    const metadata = project.metadata;
+    const legacyDependencies = metadata?.runtimeDependencies?.length
+      && !metadata.vueArtifactCheck?.excludesInternalDirectories;
+    if (isConfirmedVueProjectMetadata(metadata) && !legacyDependencies) return null;
 
     const projectRoot = input.projectRoot ?? resolveProjectDir(
       input.projectsRoot,

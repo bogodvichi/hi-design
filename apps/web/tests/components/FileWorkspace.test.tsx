@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { list } from 'postcss';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { act, useState } from 'react';
+import { act, StrictMode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,6 +46,7 @@ import {
   uploadProjectFiles,
   writeProjectTextFile,
   fetchProjectFolders,
+  fetchProjectHtmlPreviewStatus,
 } from '../../src/providers/registry';
 import type { ChatMessage, OpenTabsState, PreviewComment, ProjectFile, ProjectFolder } from '../../src/types';
 import {
@@ -91,6 +92,7 @@ vi.mock('../../src/providers/registry', async () => {
     writeProjectBase64File: vi.fn(),
     writeProjectTextFile: vi.fn(),
     fetchProjectFolders: vi.fn().mockResolvedValue([]),
+    fetchProjectHtmlPreviewStatus: vi.fn(),
   };
 });
 
@@ -253,6 +255,7 @@ vi.mock('../../src/components/DesignFilesPanel', async () => {
 const mockedFetchProjectFileText = vi.mocked(fetchProjectFileText);
 const mockedUploadProjectFiles = vi.mocked(uploadProjectFiles);
 const mockedWriteProjectTextFile = vi.mocked(writeProjectTextFile);
+const mockedFetchProjectHtmlPreviewStatus = vi.mocked(fetchProjectHtmlPreviewStatus);
 const chatCss = readFileSync(join(process.cwd(), 'src/styles/chat.css'), 'utf8');
 const routinesCss = readFileSync(join(process.cwd(), 'src/styles/viewer/routines.css'), 'utf8');
 
@@ -273,6 +276,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   mockedFetchProjectFileText.mockResolvedValue('');
+  mockedFetchProjectHtmlPreviewStatus.mockResolvedValue({ status: {}, moduleHtml: {} });
 });
 
 afterEach(() => {
@@ -508,6 +512,118 @@ function unreadableDropDataTransfer(fallbackFiles: File[] = []) {
     ],
   };
 }
+
+describe('FileWorkspace Git connection', () => {
+  it.each([
+    ['network', '暂时无法连接 Git 仓库，请检查网络连接。', '重新连接'],
+    ['authentication', 'Git仓库认证已失效，请重新认证。', '重新认证'],
+  ])('bounds connection checks and never refreshes the preview on %s failures', async (status, message, action) => {
+    vi.useFakeTimers();
+    const check = vi.fn(() => Response.json({ status }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? check() : Response.json({ state: 'unavailable', files: [] })));
+    const refresh = vi.fn();
+    await act(async () => {
+      render(
+        <StrictMode>
+          <I18nProvider initial="zh-CN">
+            <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
+              gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main', worktreeState: 'unmaterialized' }}
+              onRefreshFiles={refresh} isDeck={false} tabsState={{ tabs: [], active: null }}
+              onTabsStateChange={vi.fn()} />
+          </I18nProvider>
+        </StrictMode>,
+      );
+    });
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(within(screen.getByRole('alert')).getByRole('button', { name: action })).toBeEnabled();
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await tick(14_999);
+    expect(check).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 2 : 1);
+    await tick(59_999);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 2 : 1);
+    await tick(1);
+    await tick(300_000);
+    expect(check).toHaveBeenCalledTimes(status === 'network' ? 3 : 1);
+    expect(screen.queryByText('连接失败')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await tick(349);
+    expect(screen.getByText('连接中…')).toBeInTheDocument();
+    await tick(1);
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText('连接失败')).toBeInTheDocument();
+    expect(alert.getByText(message)).toBeInTheDocument();
+    expect(alert.getByRole('button', { name: action })).toBeEnabled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps a retry action when a manual check cannot reach the service', async () => {
+    const check = vi.fn().mockResolvedValueOnce(Response.json({ status: 'unavailable' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? check() : Response.json({ state: 'unavailable', files: [] })));
+    render(
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="offline" projectKind="prototype" files={[]} liveArtifacts={[]}
+          gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
+          onRefreshFiles={vi.fn()} isDeck={false} tabsState={{ tabs: [], active: null }}
+          onTabsStateChange={vi.fn()} />
+      </I18nProvider>,
+    );
+    const retry = await screen.findByRole('button', { name: '重新连接' });
+    vi.useFakeTimers();
+    fireEvent.click(retry);
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+    expect(screen.getByText('连接失败')).toBeInTheDocument();
+    expect(screen.getByText('暂时无法检查 Git 仓库连接，请稍后重试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新连接' })).toBeEnabled();
+  });
+
+  it('keeps the same preview through a failed remote check, dismissal and reconnect', async () => {
+    let finish!: (status: string) => void;
+    const check = vi.fn().mockResolvedValueOnce('unavailable')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/git/check')
+      ? Response.json({ status: await check() })
+      : Response.json({ state: 'unavailable', files: [] })));
+    const refresh = vi.fn();
+    const file = workspaceFile('index.html');
+    const view = (key: number) => (
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="git-preview" projectKind="prototype" files={[file]} liveArtifacts={[]}
+          gitBranch={{ repositoryUrl: 'https://example.invalid/repo.git', branch: 'main' }}
+          filesRefreshKey={key} onRefreshFiles={refresh} isDeck={false} viewerOnly
+          tabsState={{ tabs: [file.name], active: file.name }} onTabsStateChange={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(view(1));
+    const message = '当前Git仓库无法访问，请联系项目管理员。';
+    await screen.findByText(message);
+    const frame = await screen.findByTestId('artifact-preview-frame-url-load');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '关闭' }));
+    rerender(view(2));
+    expect(screen.queryByText(message)).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: message }));
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByText('连接中…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新连接' })).toBeNull();
+    expect(screen.queryByText(message)).toBeNull();
+    await act(async () => { finish('connected'); });
+    const success = screen.getByText('Git 仓库连接成功。');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_499); });
+    expect(success).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(success).not.toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByTestId('artifact-preview-frame-url-load')).toBe(frame);
+  });
+});
 
 describe('FileWorkspace upload input', () => {
   it('keeps the Design Files picker aligned with drag-and-drop file support', async () => {
@@ -1067,6 +1183,97 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  it('deletes a remembered tab when its HTML is a compiled module entry', async () => {
+    vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
+      status: { 'module-entry.html': true, 'ordinary.html': false },
+      moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+    });
+    const onTabsStateChange = vi.fn();
+    function Harness() {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['module-entry.html', 'ordinary.html'],
+        active: 'module-entry.html',
+      });
+      return (
+        <FileWorkspace
+          projectId="module-entry-tabs"
+          projectKind="prototype"
+          files={['module-entry.html', 'ordinary.html'].map(name => workspaceFile(name))}
+          liveArtifacts={[]}
+          isDeck={false}
+          onRefreshFiles={vi.fn()}
+          tabsState={state}
+          onTabsStateChange={next => {
+            setState(next);
+            onTabsStateChange(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    }));
+    expect(screen.queryByRole('tab', { name: /module-entry\.html/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /ordinary\.html/ }).getAttribute('aria-selected')).toBe('true');
+    expect(fetchProjectHtmlPreviewStatus).toHaveBeenCalledWith(
+      'module-entry-tabs',
+      ['module-entry.html', 'ordinary.html'],
+      expect.anything(),
+    );
+  });
+
+  it('does not reopen a remembered module tab while the routed file is removed', async () => {
+    vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
+      status: { 'module-entry.html': true, 'ordinary.html': false },
+      moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+    });
+    const onTabsStateChange = vi.fn();
+    function Harness({ openNonce }: { openNonce: number }) {
+      const [state, setState] = useState<OpenTabsState>({
+        tabs: ['ordinary.html'],
+        active: null,
+      });
+      return (
+        <FileWorkspace
+          projectId="module-entry-route-tabs"
+          projectKind="prototype"
+          files={['module-entry.html', 'ordinary.html'].map(name => workspaceFile(name))}
+          liveArtifacts={[]}
+          isDeck={false}
+          onRefreshFiles={vi.fn()}
+          openRequest={{ name: 'module-entry.html', nonce: openNonce }}
+          tabsState={state}
+          onTabsStateChange={next => {
+            setState(next);
+            onTabsStateChange(next);
+          }}
+        />
+      );
+    }
+    const { rerender } = render(<Harness openNonce={1} />);
+
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    }));
+    const stateUpdateCountAfterCleanup = onTabsStateChange.mock.calls.length;
+    rerender(<Harness openNonce={2} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onTabsStateChange).toHaveBeenCalledTimes(stateUpdateCountAfterCleanup);
+    expect(onTabsStateChange).toHaveBeenLastCalledWith({
+      tabs: ['ordinary.html'],
+      active: 'ordinary.html',
+    });
+    expect(screen.queryByRole('tab', { name: /module-entry\.html/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /ordinary\.html/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('closes missing file URL previews while retaining web and ordinary file tab state', async () => {
     const onTabsStateChange = vi.fn();
     function Harness({ generation }: { generation: number }) {

@@ -87,6 +87,7 @@ type FocusResult = {
   locationKind?: string;
   pageId?: string;
   anchorUnavailable?: boolean;
+  frameLocated?: boolean;
   homeRequired?: boolean;
   hidden?: boolean;
 };
@@ -261,7 +262,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         }
       }
       clearTimeout(timer);
-      const confirmed = state.pendingOriginal ? null : pending && valid && !data.hidden ? pending : visible;
+      const confirmed = state.pendingOriginal ? null : pending && (valid && !data.hidden || data.frameLocated) ? pending : visible;
       const key = identity(comment);
       const sourceRevision = position.artifactAnchor?.sourceRevision ?? position.replay?.sourceRevision;
       if (confirmed && sourceRevision && valid && !data.hidden && data.locationKind === 'exact') {
@@ -298,6 +299,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 
 export function commentFocusLabel(result: FocusResult) {
   if (result.locationKind === 'exact' || result.locationKind === 'historical') return null;
+  if (result.frameLocated) return null;
   if (result.locationReason === 'targetRemoved') return 'anchorTargetRemoved';
   if (result.locationKind === 'reference') return 'anchorReferenceArea';
   return result.locationKind === 'text' || result.hidden || result.anchorUnavailable ? 'anchorUnavailable' : null;

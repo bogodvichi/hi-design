@@ -21,6 +21,7 @@ import {
   type VueRepositoryCacheInput,
 } from './vue-repository-cache.js';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
+import { isProjectGitExcludedPath } from '../project-ignored-dirs.js';
 
 export const VUE_ARTIFACT_SCAN_MAX_ENTRIES = 20_000;
 export const VUE_ARTIFACT_SCAN_TIMEOUT_MS = 1_500;
@@ -198,6 +199,7 @@ export function copyVueArtifactMetadata(metadata: unknown): Record<string, unkno
     framework: frameworkOf(source),
     vueArtifactCheck: {
       status: check.status,
+      ...(check.excludesInternalDirectories === true ? { excludesInternalDirectories: true } : {}),
       ...(typeof check.checkedAt === 'number' ? { checkedAt: check.checkedAt } : {}),
       source: 'daemon',
       ...(typeof check.message === 'string' && check.message
@@ -308,7 +310,7 @@ async function scanSourceTree(
       const relative = sourceTreeEntryPath(current, entry.name);
       const lowerName = entry.name.toLowerCase();
 
-      if (entry.kind === 'directory' && IGNORED_DIRECTORY_NAMES.has(lowerName)) {
+      if (entry.kind === 'directory' && (IGNORED_DIRECTORY_NAMES.has(lowerName) || isProjectGitExcludedPath(lowerName))) {
         continue;
       }
       if (entry.kind === 'other') {
@@ -514,6 +516,7 @@ export async function inspectProjectVueArtifacts(
 
   nextMetadata.vueArtifactCheck = {
     status: detection.status,
+    excludesInternalDirectories: true,
     checkedAt: Date.now(),
     source,
     ...(detection.message ? { message: detection.message } : {}),

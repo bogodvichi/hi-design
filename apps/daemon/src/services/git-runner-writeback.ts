@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 
 import { isIgnoredProjectDirName, isProjectGitExcludedPath } from '../project-ignored-dirs.js';
 import { isTaskTempFilePath, readTaskTempFilePaths } from '../task-temp-files.js';
+import { GIT_RUNNER_WRITEBACK_DIR_NAME } from '../git-cache-paths.js';
 import { gitContextFileRevision, resolveGitContextTaskFile } from './git-context-files.js';
 import { withProjectGitRuntimeRunnerOperation } from './project-git-runtime-operation.js';
 
@@ -14,7 +15,6 @@ const execFileAsync = promisify(execFile);
 const GIT_COMMAND_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const STATE_DIRECTORY_NAME = 'git-runner-writeback';
 const STATE_VERSION = 1;
 
 /**
@@ -138,7 +138,7 @@ function assertSafeProjectId(projectId: string): void {
 }
 
 function writebackStateFile(dataDir: string, projectId: string): string {
-  return path.join(dataDir, STATE_DIRECTORY_NAME, `${projectId}.json`);
+  return path.join(dataDir, GIT_RUNNER_WRITEBACK_DIR_NAME, `${projectId}.json`);
 }
 
 function isWritebackRecord(value: unknown): value is WritebackRecord {

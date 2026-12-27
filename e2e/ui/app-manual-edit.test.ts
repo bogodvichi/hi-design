@@ -512,6 +512,282 @@ test.beforeEach(async ({ page }) => {
   }));
 });
 
+test('[P1] comments and manual editing select elements in a local HTML iframe', async ({ page }, testInfo) => {
+  const taskId = await createProjectViaApi(page, 'Local content frame');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'assets/home.js', "document.querySelector('h1').textContent = 'Overview'");
+  await seedProjectFile(page, taskId, '业务-页面/子目录/首页.html',
+    `<!doctype html><main><h1></h1>
+      <div class="task" style="cursor:pointer"><span>Alert</span><span>Room 101</span><button>Open</button></div>
+    </main><script src="../../assets/home.js"></script>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><html><body>
+    <header>Navigation</header>
+    <iframe srcdoc="<div class='card' style='padding:8px'>
+      <svg aria-hidden='true' width='40' height='24'><rect width='40' height='24'/></svg>
+      <h2>Embedded heading</h2></div>"></iframe>
+    <script>
+      window.fetch = async () => new Response('{}');
+      const frame = document.createElement('iframe');
+      frame.id = 'preview_home';
+      frame.src = new URL('业务-页面/子目录/首页.html', document.baseURI).href;
+      document.body.append(frame);
+    </script></body></html>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const preview = artifactPreviewFrame(page);
+  const content = preview.frameLocator('#preview_home');
+  const heading = content.getByRole('heading', { name: 'Overview' });
+  await expect(heading).toBeVisible();
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(content.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  const subject = content.getByText('Room 101');
+  await subject.hover();
+  const hint = content.locator('[data-od-comment-alt-hint]');
+  await expect(hint).toBeVisible();
+  await page.keyboard.down('Alt');
+  await expect(hint).toBeHidden();
+  await subject.click();
+  await page.keyboard.up('Alt');
+  const composer = page.getByTestId('comment-popover');
+  await expect(composer).toContainText('span');
+  await expect(composer.getByTestId('comment-popover-input')).toBeEditable();
+  await page.screenshot({ path: testInfo.outputPath('iframe-comment.png') });
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  const embedded = preview.frameLocator('iframe:not([src])');
+  const targets = [
+    { node: embedded.locator('.card'), label: 'div.card', position: { x: 4, y: 4 } },
+    { node: embedded.locator('svg'), label: 'svg' },
+    { node: embedded.getByRole('heading', { name: 'Embedded heading' }), label: 'h2' },
+  ];
+  for (const { node, label, position } of targets) {
+    await node.click(position ? { position } : {});
+    await expect(composer).toContainText(label);
+    await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  }
+  await comments.click();
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await heading.click();
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await page.screenshot({ path: testInfo.outputPath('iframe-edit.png') });
+  for (const { node, position } of targets) {
+    await node.click(position ? { position } : {});
+    await expect(node).toHaveAttribute('data-od-edit-selected', 'true');
+  }
+});
+
+test('[P1] comments restore an iframe created by the portal menu', async ({ page }) => {
+  const taskId = await createProjectViaApi(page, 'Lazy frame');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'list.html', `<!doctype html><body>
+    <main><h1>Records</h1><span>Selected row</span><button onclick="document.querySelector('dialog').showModal()">Details</button></main>
+    <dialog><span>Record details</span></dialog></body>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><body>
+    <button id="menu" role="menuitem"><span>Manage</span></button>
+    <div id="options" hidden>
+      <button id="open" role="menuitem">View records</button>
+      <button id="leave" role="menuitem">Other</button>
+    </div>
+    <script>
+      const trigger = document.querySelector('#menu');
+      const options = document.querySelector('#options');
+      function toggle(open) {
+        trigger.setAttribute('aria-expanded', String(open));
+        options.hidden = !open;
+      }
+      trigger.querySelector('span').onmouseover = () => toggle(true);
+      document.querySelector('#leave').onmouseover = () => toggle(false);
+      document.querySelector('#open').onclick = () => {
+        // Keyboard or replay activation can close the menu before mouseout.
+        if (!options.matches(':hover')) toggle(false);
+        const frame = document.createElement('iframe');
+        frame.id = 'records';
+        frame.src = 'list.html';
+        document.body.append(frame);
+      };
+    </script></body>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const preview = artifactPreviewFrame(page);
+  await preview.getByText('Manage', { exact: true }).hover();
+  await preview.getByRole('menuitem', { name: 'View records' }).click();
+  const child = preview.frameLocator('#records');
+  await expect(child.getByText('Selected row')).toBeVisible();
+  // Hovering this item immediately hides the menu under the pointer.
+  await preview.getByRole('menuitem', { name: 'Other' }).hover({ force: true });
+  await child.getByText('Selected row').click();
+  const composer = page.getByTestId('comment-popover');
+  await composer.getByTestId('comment-popover-input').fill('Check row');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check row');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await child.getByRole('button', { name: 'Details' }).click();
+  await child.getByText('Record details').click();
+  await composer.getByTestId('comment-popover-input').fill('Check dialog');
+  const endpoint = `/api/projects/${taskId}/conversations/${conversationId}/comments`;
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === endpoint);
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check dialog');
+  // Older clients only saved the outer menu and a selector inside the dialog.
+  const { comment } = await (await saved).json();
+  const { position } = comment;
+  expect(position.replay.child.steps.at(-1).action).toBe('click');
+  const legacy = await page.request.post(endpoint, { data: { note: 'Old dialog', target: {
+    ...comment, position: {
+      ...position, anchorId: undefined, artifactAnchor: undefined, replay: { ...position.replay, child: undefined },
+      contentPoint: { ...position.contentPoint, containerSelector: 'dialog' },
+    },
+  } } });
+  expect(legacy.ok()).toBeTruthy();
+  await page.reload();
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(preview.locator('#records')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Check row' }).click();
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  await expect(replay.frameLocator('#records').getByText('Selected row')).toBeVisible();
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(1);
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check row');
+  const records = replay.frameLocator('#records');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Old dialog' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Old dialog');
+  await expect(page.getByRole('status').filter({ hasText: /comment|location/i })).toHaveCount(0);
+  await expect(records.getByText('Selected row')).toBeVisible();
+  await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Check dialog' }).click();
+  await expect(records.getByRole('dialog')).toBeVisible();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check dialog');
+  await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toBeVisible();
+  const oldId = (await legacy.json()).comment.id;
+  await expect(replay.locator(`button[data-comment-id="${oldId}"]`)).toBeVisible();
+});
+
+test('[P1] comments follow the same viewer across iframe pages with identical targets', async ({ page }) => {
+  const taskId = await createProjectViaApi(page, 'Iframe navigation');
+  const conversationId = await latestConversationId(page, taskId);
+  // A and B intentionally share every child landmark and selector.
+  const samePage = '<main><h1>Page A</h1><h2>Same title</h2></main>';
+  await seedProjectFile(page, taskId, 'A.html', samePage);
+  await seedProjectFile(page, taskId, 'B.html', samePage);
+  await seedProjectFile(page, taskId, 'C.html', `<!doctype html>
+    <body style="margin:0"><main style="width:90%;margin:auto;min-height:100vh"><h1>Page C</h1></main></body>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><head><base href="./"></head><body>
+    <nav><button data-src="A.html" aria-current="page">Page A</button><button data-src="C.html">Page C</button></nav>
+    <button id="next">Next</button>
+    <iframe id="viewer" title="Page A" src="A.html"></iframe>
+    <script>
+      document.getElementById('next').onclick = () => {
+        viewer.src = 'B.html';
+        document.getElementById('next').textContent = 'Opened B';
+      };
+      for (const button of document.querySelectorAll('nav button')) button.onclick = () => {
+        document.querySelector('[aria-current]').removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'page');
+        viewer.title = button.textContent;
+        viewer.src = button.dataset.src;
+      };
+    </script></body>`);
+  // Older free pins have no DOM selector. One was saved at the current
+  // iframe size, the other in a wider viewport and can only be approximated.
+  for (const [note, x, y, viewportWidth] of [['Right margin', 294, 65, 300], ['Legacy C', 450, 110, 500]] as const) {
+    const pin = 'pin-' + randomUUID();
+    const old = await page.request.post(`/api/projects/${taskId}/conversations/${conversationId}/comments`, {
+      data: { note, target: {
+        filePath: 'index.html', elementId: 'nested-frame:viewer|' + pin, selector: `nested-frame:viewer|[data-od-pin="${pin}"]`,
+        label: 'pin', text: '', htmlHint: '', position: {
+          x: x - 2, y: y + 28, width: 24, height: 24, mx: 12, my: 12,
+          homePoint: { x, y, view: { hash: '', tabs: [], landmark: 'Page C' } },
+          contentPoint: { x, y, documentPoint: { x, y }, viewportWidth, viewportHeight: 150, unverified: true },
+        },
+      } },
+    });
+    expect(old.ok()).toBeTruthy();
+  }
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const preview = artifactPreviewFrame(page);
+  const child = preview.frameLocator('#viewer');
+  await expect(child.locator('h1')).toHaveText('Page A');
+  await preview.getByRole('button', { name: 'Next' }).click();
+  await expect(preview.locator('#viewer')).toHaveAttribute('src', /B\.html$/);
+  await expect(child.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  await child.locator('h2').click();
+  const composer = page.getByTestId('comment-popover');
+  await composer.getByTestId('comment-popover-input').fill('Review B');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review B');
+  await page.reload();
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(child.locator('h1')).toHaveText('Page A');
+  await expect(preview.locator('button[data-comment-id]')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review B' }).click();
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  await expect(replay.locator('#viewer')).toHaveAttribute('src', /B\.html$/);
+  await expect(replay.locator('#next')).toHaveText('Opened B');
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(1);
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review B');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Right margin' }).click();
+  await expect(replay.frameLocator('#viewer').locator('h1')).toHaveText('Page C');
+  await expect(replay.locator('nav [aria-current]')).toHaveText('Page C');
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Right margin');
+  const warning = page.getByRole('status').filter({ hasText: 'Couldn’t confirm the exact location.' });
+  expect(await warning.isVisible()).toBe(false);
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(2);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Legacy C' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Legacy C');
+  await expect(warning).toBeVisible();
+});
+
+test('[P1] comments and manual edit reach nested HTML frames across src and srcdoc', async ({ page }, testInfo) => {
+  const taskId = await createProjectViaApi(page, 'Nested HTML frames');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'pages/detail.html', '<h2 id="title">Inner detail</h2>');
+  await seedProjectFile(page, taskId, 'pages/shell.html', `<iframe id="panel" style="margin:12px;width:350px;height:210px"
+    srcdoc="<h3>Middle panel</h3><iframe id='detail' src='detail.html'></iframe>"></iframe>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><html><body>
+    <iframe id="shell" src="pages/shell.html" style="margin:35px;width:430px;height:300px"></iframe>
+  </body></html>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const preview = artifactPreviewFrame(page);
+  const panel = preview.frameLocator('#shell').frameLocator('#panel');
+  const middle = panel.getByRole('heading', { name: 'Middle panel' });
+  const detail = panel.frameLocator('#detail').getByRole('heading', { name: 'Inner detail' });
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const composer = page.getByTestId('comment-popover');
+  await middle.click();
+  await expect(composer).toContainText('h3');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await detail.click({ position: { x: 21, y: 12 } });
+  await expect(composer).toContainText('h2');
+  await composer.getByTestId('comment-popover-input').fill('Deep anchor');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Deep anchor');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  const pin = preview.locator('button[data-comment-id]');
+  await expect.poll(async () => {
+    const box = await pin.boundingBox();
+    const title = await detail.boundingBox();
+    return box && title ? Math.hypot(box.x + box.width / 2 - title.x - 21, box.y + box.height / 2 - title.y - 12) : Infinity;
+  }).toBeLessThan(2);
+  await page.screenshot({ path: testInfo.outputPath('deep-comment.png') });
+  await comments.click();
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  for (const target of [middle, detail]) {
+    await target.click();
+    await expect(target).toHaveAttribute('data-od-edit-selected', 'true');
+  }
+  await expect(middle).not.toHaveAttribute('data-od-edit-selected', 'true');
+  await page.screenshot({ path: testInfo.outputPath('deep-edit.png') });
+  const size = inspectorSection(page, 'Parameters').locator('.cc-row').filter({ hasText: 'Font size' }).locator('input');
+  await size.fill('31');
+  await expect(detail).toHaveCSS('font-size', '31px');
+  await expectFileSource(page, taskId, 'index.html', ['iframe#shell > iframe#panel > iframe#detail > body', 'font-size: 31px']);
+  await page.reload();
+  await expect(detail).toHaveCSS('font-size', '31px');
+  await expect(middle).not.toHaveCSS('font-size', '31px');
+});
+
 test('[P1] artifact comments and original editing select an opaque srcdoc content frame', async ({ page }) => {
   const taskId = await createEmptyProject(page, 'Nested artifact editing');
   const file = 'nested-artifact.html';

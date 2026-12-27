@@ -14,6 +14,7 @@ import {
   shouldPrepareProjectGitWorkspace,
 } from '../../src/runtimes/project-git-workspace-intent.js';
 import { renderProjectGitWorktreeHint } from '../../src/git-workspace.js';
+import { emittedRenderableQuestionForm } from '../../src/question-form-detect.js';
 
 describe('detectProjectGitWorkspaceIntent', () => {
   it('fires for explicit repository or file-deliverable work', () => {
@@ -73,8 +74,97 @@ describe('shouldPrepareProjectGitWorkspace', () => {
     const hint = renderProjectGitWorktreeHint(metadata, 'details', undefined, workspace)
       + renderPageDeliveryHint(metadata, message, answers);
     expect(hint).not.toContain('This request is conversation-only');
-    expect(hint).toContain('Vue page');
-    expect(hint).not.toContain('standalone HTML');
+    expect(hint).toContain('<question-form id="page-delivery"');
+    expect(hint).not.toContain('Implement the Vue page');
+  });
+
+  const vueProject = { kind: 'other', framework: 'vue' } as const;
+  it('asks for a delivery choice before starting an ambiguous page in a Vue workspace', () => {
+    const hint = renderPageDeliveryHint(vueProject, '生成一个详情页');
+    expect(emittedRenderableQuestionForm(hint)).toBe(true);
+    const body = /<question-form id="page-delivery"[^>]*>([\s\S]*?)<\/question-form>/.exec(hint)?.[1];
+    const question = JSON.parse(body!).questions[0];
+    expect(question).toMatchObject({ id: 'delivery', type: 'radio', required: true });
+    expect(question.options.map((option: { value: string }) => option.value)).toEqual(['standalone-html', 'existing-vue']);
+    expect(question.defaultValue ?? question.default).toBeUndefined();
+    expect(hint).not.toContain('Implement the Vue page');
+  });
+
+  it.each([
+    ['直接打开 [value: standalone-html]', 'standalone HTML'],
+    ['在工程内实现 [value: existing-vue]', 'Implement the Vue page'],
+    ['(skipped)', 'standalone HTML'],
+    ['React 组件', 'custom delivery choice'],
+  ])('applies %s from a combined brief without asking again', (choice, expected) => {
+    const reply = '[form answers — page-delivery]\n- 怎么交付？: ' + choice + '\n- 页面主题: Vue 和 HTML 教程';
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页' },
+      { role: 'assistant', body: renderPageDeliveryHint(vueProject, '生成一个详情页') },
+      { role: 'user', body: reply },
+    ]);
+    expect(renderPageDeliveryHint(vueProject, reply)).toContain(expected);
+    if (expected === 'standalone HTML') {
+      expect(renderPageDeliveryHint(vueProject, reply)).toContain('preserve all existing files, including index.html');
+    }
+    for (const current of [reply, answers, '[form answers — theme]\n- 内容主题: Vue 教程']) {
+      const hint = renderPageDeliveryHint(vueProject, message, current);
+      expect(hint).toContain(expected);
+      expect(hint).not.toContain('<question-form');
+    }
+  });
+
+  it('respects explicit framework choices and keeps unattended workflows noninteractive', () => {
+    expect(renderPageDeliveryHint(vueProject, '生成一个 Vue 详情页')).toContain('Implement the Vue page');
+    expect(renderPageDeliveryHint(vueProject, '生成一个详情页，不用 Vue')).toContain('standalone HTML');
+    expect(renderPageDeliveryHint(vueProject, '生成一个详情页，用 Vue 还是 HTML？')).toContain('<question-form');
+    expect(renderPageDeliveryHint(vueProject, '生成一个详情页', undefined, { unattended: true })).toContain('Implement the Vue page');
+    expect(renderPageDeliveryHint({ ...vueProject, skipDiscoveryBrief: true }, '生成一个详情页')).not.toContain('<question-form');
+    expect(renderPageDeliveryHint({ ...vueProject, intent: 'automation' }, '生成一个详情页')).toBe('');
+  });
+
+  it('keeps an explicit HTML brief through clarification even in a linked Vue repository', () => {
+    const brief = '生成一个详情页的html';
+    const currentPrompt = '[form answers — detail-page-brief]\n- 要生成哪类详情页？: 项目详情页\n- 页面主题和内容要求: f f f';
+    const message = packTranscript([
+      { role: 'user', body: brief },
+      { role: 'assistant', body: '<question-form id="detail-page-brief">...</question-form>' },
+      { role: 'user', body: currentPrompt },
+    ]);
+    for (const hint of [
+      renderPageDeliveryHint(vueProject, message, currentPrompt),
+      renderPageDeliveryHint(vueProject, message),
+      renderPageDeliveryHint(vueProject, brief),
+    ]) {
+      expect(hint).toContain('standalone HTML');
+      expect(hint).toContain('preserve all existing files, including index.html');
+      expect(hint).toContain('design skills if the user explicitly requests them');
+      expect(hint).not.toContain('Implement the Vue page');
+    }
+  });
+
+  it.each(['生成一个html', '生成一个 HTML 文件', '做一个详情页，不用 Vue，直接交付 HTML'])(
+    'prefers an explicit HTML file over the detected framework: %s', (brief) => {
+      expect(renderPageDeliveryHint(vueProject, brief)).toContain('standalone HTML');
+    },
+  );
+
+  it.each(['生成一个详情页，参考 demo.html', '生成一个详情页，不要 HTML', '生成一个详情页，编译成 HTML'])(
+    'does not turn an HTML mention into a standalone request: %s', (brief) => {
+      expect(renderPageDeliveryHint(vueProject, brief)).not.toContain('standalone HTML');
+    },
+  );
+
+  it('uses only the latest format choice within the active page request', () => {
+    const message = packTranscript([
+      { role: 'user', body: '生成一个详情页的 HTML' },
+      { role: 'user', body: '生成一个列表页' },
+      { role: 'assistant', body: '选 HTML 吗？' },
+      { role: 'user', body: '[form answers]\n- HTML 还是 Vue？: 默认' },
+    ]);
+    expect(renderPageDeliveryHint(vueProject, message)).toContain('<question-form id="page-delivery"');
+    const html = message + '\n\n## user\n[form answers]\n- 交付格式: 单文件 HTML';
+    expect(renderPageDeliveryHint(vueProject, html, answers)).toContain('standalone HTML');
+    expect(renderPageDeliveryHint(vueProject, html, '[form answers]\n- 改用: Vue')).toContain('Vue page');
   });
 
   it('requests runnable page files only for page briefs on the default path', () => {
