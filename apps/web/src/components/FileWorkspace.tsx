@@ -103,6 +103,7 @@ import { fileTabLabels } from './design-files/fileName';
 import { fileDisplayType, sectionLabel, type FileDisplayType } from './design-files/fileSection';
 import { FileSectionIcon } from './design-files/FileSectionIcon';
 import { isProjectHtmlFile } from './project-file-html';
+import { isHiddenCompiledArtifactReceiptPath } from './design-files/artifactOutputVisibility';
 import {
   isGitContextFile,
   mergeGitContextFiles,
@@ -1170,7 +1171,8 @@ export function FileWorkspace({
 
   const visibleFiles = useMemo(
     () => files.filter(
-      (file) => !isLiveArtifactImplementationPath(file.name),
+      (file) => !isLiveArtifactImplementationPath(file.name)
+        && !isHiddenCompiledArtifactReceiptPath(file.name),
     ),
     [files],
   );
