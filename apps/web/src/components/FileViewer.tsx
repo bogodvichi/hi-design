@@ -1884,7 +1884,15 @@ function FileViewerContent({
     }
     return <ImageViewer projectId={projectId} file={file} />;
   }
-  if (file.kind === 'text' || file.kind === 'code' || file.kind === 'vue') {
+  const inheritedBinaryLanguage = file.kind === 'binary'
+    ? codeViewerLanguageForFile(file.name)
+    : null;
+  if (
+    file.kind === 'text' ||
+    file.kind === 'code' ||
+    file.kind === 'vue' ||
+    inheritedBinaryLanguage
+  ) {
     return <TextViewer projectId={projectId} file={file} />;
   }
   if (
@@ -2550,7 +2558,7 @@ function LiveArtifactCodePanel({
       ) : failed ? (
         <div className="viewer-empty">{t('liveArtifact.viewer.code.unavailable')}</div>
       ) : code && code.trim().length > 0 ? (
-        <pre className="viewer-source">{code}</pre>
+        <CodeWithLines text={code} lang="html" />
       ) : (
         <div className="viewer-empty">{t('liveArtifact.viewer.code.empty')}</div>
       )}
@@ -2560,7 +2568,7 @@ function LiveArtifactCodePanel({
 
 function JsonPanel({ value, emptyLabel }: { value: unknown; emptyLabel: string }) {
   if (value == null) return <div className="viewer-empty">{emptyLabel}</div>;
-  return <pre className="viewer-source">{JSON.stringify(value, null, 2)}</pre>;
+  return <CodeWithLines text={JSON.stringify(value, null, 2)} lang="json" />;
 }
 
 function liveArtifactMetadataPayload(liveArtifact: LiveArtifact): unknown {
@@ -7237,7 +7245,7 @@ function ReactComponentViewer({
             />
           </PreviewDrawOverlay>
         ) : (
-          <CodeWithLines text={source} />
+          <CodeWithLines text={source} lang={codeViewerLanguageForFile(file.name)} />
         )}
       </div>
     </div>
@@ -17969,9 +17977,9 @@ async function openReviewListModal() {
                 <div className="viewer-empty">{t('fileViewer.loading')}</div>
               ) : sourceModeFailed ? (
                 <div className="viewer-empty">{t('fileViewer.exportFailed')}</div>
-              ) : (
-                <pre className="viewer-source">{source}</pre>
-              )
+              ) : source !== null ? (
+                <CodeWithLines text={source} lang={codeViewerLanguageForFile(file.name)} />
+              ) : null
             ) : null}
           </>
         )}
@@ -18744,6 +18752,7 @@ function TextViewer({
     [file.name, file.mime, text],
   );
   const lineCount = displayText ? displayText.split('\n').length : 0;
+  const language = codeViewerLanguageForFile(file.name);
 
   return (
     <div className="viewer text-viewer">
@@ -18756,7 +18765,7 @@ function TextViewer({
         {text === null ? (
           <div className="viewer-empty">{t('fileViewer.loading')}</div>
         ) : displayText !== null && lineCount > 0 ? (
-          <CodeWithLines text={displayText} />
+          <CodeWithLines text={displayText} lang={language} />
         ) : (
           <pre className="viewer-source">{displayText}</pre>
         )}
@@ -19571,7 +19580,160 @@ function markdownImageAlt(name: string): string {
     .trim() || 'image';
 }
 
-function CodeWithLines({ text }: { text: string }) {
+const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
+  html: 'html',
+  htm: 'html',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  jsx: 'jsx',
+  tsx: 'tsx',
+  css: 'css',
+  scss: 'scss',
+  sass: 'sass',
+  less: 'less',
+  pcss: 'postcss',
+  postcss: 'postcss',
+  styl: 'stylus',
+  stylus: 'stylus',
+  vue: 'vue',
+  astro: 'astro',
+  svelte: 'svelte',
+  pug: 'pug',
+  handlebars: 'handlebars',
+  hbs: 'handlebars',
+  md: 'markdown',
+  markdown: 'markdown',
+  mdx: 'mdx',
+  json: 'json',
+  jsonc: 'jsonc',
+  json5: 'json5',
+  jsonl: 'jsonl',
+  ndjson: 'jsonl',
+  map: 'json',
+  webmanifest: 'json',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'toml',
+  ini: 'ini',
+  cfg: 'ini',
+  conf: 'ini',
+  properties: 'properties',
+  sh: 'shellscript',
+  bash: 'bash',
+  zsh: 'zsh',
+  shell: 'shellscript',
+  ps1: 'powershell',
+  bat: 'bat',
+  cmd: 'bat',
+  mk: 'makefile',
+  diff: 'diff',
+  patch: 'diff',
+  xml: 'xml',
+  xsl: 'xml',
+  csv: 'csv',
+  tsv: 'tsv',
+  gql: 'graphql',
+  graphql: 'graphql',
+  prisma: 'prisma',
+  proto: 'proto',
+};
+
+const BASENAME_LANGUAGE_MAP: Record<string, string> = {
+  '.editorconfig': 'ini',
+  '.gitconfig': 'ini',
+  '.npmrc': 'ini',
+  '.yarnrc': 'ini',
+  '.prettierrc': 'jsonc',
+  '.postcssrc': 'jsonc',
+  '.babelrc': 'jsonc',
+  '.eslintrc': 'jsonc',
+  '.stylelintrc': 'jsonc',
+  '.nvmrc': 'properties',
+  '.node-version': 'properties',
+  '.tool-versions': 'properties',
+  'yarn.lock': 'yaml',
+  'bun.lock': 'jsonc',
+  'deno.lock': 'json',
+  'codeowners': 'codeowners',
+};
+
+function configFileLanguage(baseName: string): string | null {
+  if (baseName.startsWith('.env')) return 'dotenv';
+  if (baseName === 'dockerfile' || baseName.startsWith('dockerfile.')) return 'dockerfile';
+  if (
+    baseName === 'gnumakefile' ||
+    baseName === 'makefile' ||
+    baseName.startsWith('makefile.')
+  ) {
+    return 'makefile';
+  }
+  if (baseName === 'cmakelists.txt') return 'cmake';
+  if (baseName.startsWith('.gitignore')) return 'properties';
+  if (
+    baseName === '.gitattributes' ||
+    baseName === '.dockerignore' ||
+    baseName === '.npmignore' ||
+    baseName === '.eslintignore' ||
+    baseName === '.prettierignore' ||
+    baseName === '.stylelintignore'
+  ) {
+    return 'properties';
+  }
+  return null;
+}
+
+/**
+ * Maps read-only viewer files to a Shiki grammar. Frontend sources sit beside
+ * the config files engineers encounter in the same project; formats without a
+ * suitable bundled grammar stay plain.
+ */
+export function codeViewerLanguageForFile(fileName: string): string | null {
+  const name = fileName.toLowerCase().replace(/\\/g, '/');
+  const baseName = name.split('/').pop() ?? name;
+  const configLanguage = configFileLanguage(baseName);
+  if (configLanguage) return configLanguage;
+  const basenameLanguage = BASENAME_LANGUAGE_MAP[baseName];
+  if (basenameLanguage) return basenameLanguage;
+  const extensionIndex = baseName.lastIndexOf('.');
+  if (extensionIndex < 1) return null;
+  return EXTENSION_LANGUAGE_MAP[baseName.slice(extensionIndex + 1)] ?? null;
+}
+
+// Shiki tokenizes the whole document; beyond this size the highlight pass
+// costs more than it reads, so the viewer falls back to plain text.
+const CODE_VIEWER_HIGHLIGHT_MAX_LENGTH = 512 * 1024;
+
+function shikiInnerCodeHtml(html: string): string | null {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const code = parsed.querySelector('pre > code');
+  return code ? code.innerHTML : null;
+}
+
+export function CodeWithLines({ text, lang }: { text: string; lang?: string | null }) {
+  const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lang || text.length > CODE_VIEWER_HIGHLIGHT_MAX_LENGTH) {
+      setHighlightedHtml(null);
+      return;
+    }
+    let cancelled = false;
+    void import('../runtime/shiki')
+      .then(({ highlightCode }) => highlightCode(text, lang))
+      .then((html) => {
+        if (cancelled) return;
+        setHighlightedHtml(html ? shikiInnerCodeHtml(html) : null);
+      })
+      .catch(() => {
+        if (!cancelled) setHighlightedHtml(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, text]);
   const lines = text.split('\n');
   // Trailing newline produces a phantom empty line — keep gutter aligned.
   const gutter = lines.map((_, i) => `${i + 1}`).join('\n');
@@ -19580,7 +19742,11 @@ function CodeWithLines({ text }: { text: string }) {
       <code className="gutter" aria-hidden>
         {gutter}
       </code>
-      <code className="lines">{text}</code>
+      {highlightedHtml ? (
+        <code className="lines" dangerouslySetInnerHTML={{ __html: highlightedHtml }} />
+      ) : (
+        <code className="lines">{text}</code>
+      )}
     </pre>
   );
 }
