@@ -575,6 +575,81 @@ test('[P1] comments and manual editing select elements in a local HTML iframe', 
   }
 });
 
+test('[P1] comments restore a sibling iframe opened by a repeated task button', async ({ page }) => {
+  const id = await createProjectViaApi(page, 'Sibling frame comments');
+  const conversation = await latestConversationId(page, id);
+  await seedProjectFile(page, id, 'tasks.html', `<!doctype html><body><section><h2>Tasks</h2>
+    <div><span>Alex</span><button>Review</button></div>
+    <div><span>Robin</span><button>Review</button></div></section>
+    <script>document.onclick = e => parent.postMessage({review:e.target.previousElementSibling.textContent}, '*')</script>`);
+  await seedProjectFile(page, id, 'records.html', `<!doctype html><body>
+    <table><tr><td><div class="cell el-tooltip"><span>Monday</span></div></td></tr></table>
+    <dialog><h2>Review</h2><dl><dt>Name</dt><dd></dd><dt>Status</dt><dd>Absent</dd></dl>
+    <button onclick="this.closest('dialog').close()">Dismiss</button></dialog>
+    <script>onmessage = e => {
+      if (!e.data?.person) return;
+      document.querySelector('dd').textContent = e.data.person;
+      document.querySelector('dialog').showModal();
+    }; parent.postMessage({ready:true}, '*')</script>`);
+  await seedHtmlArtifact(page, id, 'index.html', `<!doctype html><body>
+    <iframe id="tasks" src="tasks.html" height="360"></iframe><script>
+    let person;
+    onmessage = e => {
+      if (e.data?.review) {
+        person = e.data.review;
+        document.querySelector('#tasks').hidden = true;
+        const child = document.createElement('iframe');
+        child.id = 'records'; child.height = 360; child.src = 'records.html';
+        document.body.append(child);
+      }
+      if (e.data?.ready) e.source.postMessage({person}, '*');
+    }</script>`);
+  await page.goto(`/projects/${id}/conversations/${conversation}/files/index.html`);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const preview = artifactPreviewFrame(page);
+  const review = preview.frameLocator('#tasks').locator('div').filter({ hasText: 'Robin' }).getByRole('button');
+  await review.click();
+  const records = preview.frameLocator('#records');
+  const composer = page.getByTestId('comment-popover');
+  async function save(note: string) {
+    await composer.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === `/api/projects/${id}/conversations/${conversation}/comments`);
+    await composer.getByTestId('comment-popover-save').click();
+    expect((await saved).ok()).toBeTruthy();
+    await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+    await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  }
+  await records.getByText('Absent').click();
+  await save('Review status');
+  await records.getByText('Dismiss').click();
+  await records.getByText('Monday').click();
+  await save('Review date');
+  for (const note of ['Review status', 'Review date']) {
+    await page.reload();
+    if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+    await expect(review).toBeVisible();
+    await page.getByTestId('comment-side-item').filter({ hasText: note }).click();
+    const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+    const child = replay.frameLocator('#records');
+    await expect(child.locator('dd').first()).toHaveText('Robin');
+    await expect(child.getByRole('dialog')).toHaveCount(note === 'Review status' ? 1 : 0);
+    await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+    await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toBeVisible();
+  }
+  // The portal can return the wrong record with the same status and dialog title.
+  await page.addInitScript(() => addEventListener('message', event => {
+    if (event.data?.person === 'Robin') event.data.person = 'Alex';
+  }));
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(review).toBeVisible();
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review status' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review status');
+  await expect(page.locator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])')).toHaveCount(0);
+});
+
 test('[P1] comments restore an iframe created by the portal menu', async ({ page }) => {
   const taskId = await createProjectViaApi(page, 'Lazy frame');
   const conversationId = await latestConversationId(page, taskId);

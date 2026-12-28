@@ -88,6 +88,20 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
   return { frame, render, capture, focus, verify, iframe, receive, watch };
 }
 
+test('[P1] plain click selects overflow tooltip text but preserves table actions', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(`<table><tr><td><div class="cell el-tooltip"><span>Monday</span></div></td>
+    <td><div class="cell el-tooltip"><button onclick="this.textContent='Opened'">Details</button></div></td></tr></table>`);
+  const action = ui.frame.getByRole('button');
+  await action.click();
+  await expect(action).toHaveText('Opened');
+  expect((await ui.capture('button')).position.replay?.target.tag).toBe('button');
+  await expect(action).toHaveText('Opened');
+  const picked = ui.receive('od:comment-target');
+  await ui.frame.getByText('Monday').click();
+  expect((await picked).position.replay?.target.tag).toBe('span');
+});
+
 const image = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2248%22%3E%3Crect width=%22120%22 height=%2248%22 fill=%22blue%22/%3E%3C/svg%3E';
 const row = '<article data-id="A"><button class="probe">View</button></article>';
 const other = '<article data-id="B"><button>View</button></article>';
@@ -2217,6 +2231,48 @@ const fixedScript = `<script>
     panel.hidden = false;
   };
 </script>`;
+
+test('[P1] changing field values in a native table respect the row key and heading', async ({ page }) => {
+  const ui = await preview(page);
+  const table = (key: string, label: string, value: string) => `<table id="orders">
+    <thead><tr><th>Name</th><th>${label}</th></tr></thead>
+    <tbody><tr data-row-key="${key}"><td>Alex</td><td><span class="probe">${value}</span></td></tr></tbody></table>`;
+  await ui.render(table('a', 'Amount', '10'));
+  const saved = await ui.capture();
+  await ui.render(table('a', 'Amount', '20'));
+  await ui.verify(saved, true);
+  for (const conflict of [table('b', 'Amount', '20'), table('a', 'Balance', '20')]) {
+    await ui.render(conflict);
+    expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] changing field values keep the original row and column across reloads', async ({ page }) => {
+  const ui = await preview(page);
+  const grid = (ids: string[], value: string) => fixedTable(ids).replace('Design', `<span class="probe">${value}</span>`)
+    .replace('<span class="probe">Empty</span>', '');
+  await ui.render(grid(['R101', 'R102'], 'Monday'), fixedScript);
+  const saved = await ui.capture();
+  await ui.render(grid(['R101', 'R102'], 'Tuesday'), fixedScript);
+  await ui.verify(saved, true);
+  for (const ids of [['R102', 'R103'], ['R101', 'R101']]) {
+    await ui.render(grid(ids, 'Tuesday'), fixedScript);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] changing field values preserve a fixed opener and its labelled dialog field', async ({ page }) => {
+  const ui = await preview(page);
+  const panel = (label: string, value: string) => fixedTable(['R101', 'R102']).replace('Design', value)
+    .replace('<span class="probe">Empty</span>', `<dl><dt>${label}</dt><dd class="probe">${value}</dd></dl>`);
+  await ui.render(panel('Total', '10'), fixedScript);
+  await ui.frame.locator('button').first().click();
+  const saved = await ui.capture();
+  await ui.render(panel('Total', '20'), fixedScript);
+  await ui.verify(saved, true);
+  await ui.render(panel('Balance', '20'), fixedScript);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
 
 test('[P1] HUI fixed opener keeps its own table when the dialog mounts another table', async ({ page }) => {
   const ui = await preview(page);

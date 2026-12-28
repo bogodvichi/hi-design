@@ -858,6 +858,8 @@ export interface PreviewCommentReplay {
   steps: {
     action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'dblclick' | 'contextmenu' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
     control: ReplayNode;
+    /** A click inside the previously visible child that switched the portal to another frame. */
+    fromFrame?: { page: string; sourceRevision: string; view: string; owner: string };
     before?: string;
     effect: string;
     /** Verified table and pager binding, destination page, and rows per page. */
@@ -891,6 +893,11 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
     const control = node(step?.control);
     const reveals = step?.reveals && node(step.reveals);
     const pagination = step?.pagination;
+    const source = step?.fromFrame;
+    if (source !== undefined && (subject.tag !== 'iframe' || step.action !== 'click' || !step.before
+      || step.before === step.effect || step.reveals !== undefined || pagination !== undefined
+      || !digest(source?.page) || !digest(source.view) || !digest(source.owner)
+      || typeof source.sourceRevision !== 'string' || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(source.sourceRevision))) return;
     if (pagination !== undefined && (!digest(pagination?.binding) || !Number.isSafeInteger(pagination.page)
       || pagination.page < 1 || !Number.isSafeInteger(pagination.size) || pagination.size < 1
       || step.action !== 'click' || step.reveals !== undefined || !step.before || step.before === step.effect)) return;
@@ -898,6 +905,7 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
       || (step.reveals !== undefined && (!reveals || step.before !== step.effect))
       || !['click', 'pointerdown', 'hover', 'focus', 'dblclick', 'contextmenu', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(step.action)) return;
     actions.push({ action: step.action, control, ...(step.before ? { before: step.before } : {}),
+      ...(source ? { fromFrame: { page: source.page, sourceRevision: source.sourceRevision, view: source.view, owner: source.owner } } : {}),
       effect: step.effect, ...(reveals ? { reveals } : {}),
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }

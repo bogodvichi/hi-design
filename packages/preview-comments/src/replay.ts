@@ -175,13 +175,14 @@ export const REPLAY_OBSERVER = String.raw`
   function matchesDisplayNode(el, node, candidate = displayNode(el)){
     return candidate.identity === node.identity && (!node.region || controlRegion(el) === node.region);
   }
-  function displayCandidate(node, { ambiguous, target } = {}){
+  function displayCandidate(node, { ambiguous, target, fromFrame } = {}){
     var found, nested, pathMatch;
     for (var el of document.getElementsByTagName(node.tag)) {
       if (!commentElementRendered(el)) continue;
       var candidate = displayNode(el);
       if (!matchesDisplayNode(el, node, candidate)
         && !(target && !node.region && candidate.path === node.path && metricTarget(el, node.identity))) continue;
+      if (fromFrame && (frameClickOwner(el) !== fromFrame.owner || !validDisplayTrigger(el, true))) continue;
       // Nested wrappers can share all text and child tags. A saved path may
       // distinguish their depth, never sibling targets or controls to click.
       if (found) {
@@ -452,12 +453,21 @@ export const REPLAY_OBSERVER = String.raw`
   function finishDisplay(target){
     if (!pendingDisplay) return;
     var effect = displayState();
+    if (pendingDisplay.fromFrame) {
+      var pages = window.__odNestedFramePages?.();
+      if (pages?.length !== 1 || pages[0][1] === pendingDisplay.fromFrame.page
+        || performance.now() > pendingDisplay.deadline) {
+        pendingDisplay = null;
+        return;
+      }
+    }
     // A shorter table page exposes an existing container, not a new branch.
     var reveals = effect === pendingDisplay.before && revealedBranch(target, pendingDisplay);
     if (effect !== pendingDisplay.before || reveals) {
       displayHistory = stepsThroughView(displayHistory, pendingDisplay.before);
       var step = { action:pendingDisplay.action, control:pendingDisplay.control, before:pendingDisplay.before,
         effect:effect, reveals:reveals || undefined };
+      if (pendingDisplay.fromFrame) step.fromFrame = pendingDisplay.fromFrame;
       var page = pendingDisplay.pagination;
       if (page && step.action === 'click' && !reveals && page.pager.size === page.size
         && page.pager.page !== page.page && Number.isSafeInteger(page.pager.page)) {
@@ -479,6 +489,45 @@ export const REPLAY_OBSERVER = String.raw`
     return !!el && (el.matches(displayTriggerSelector + ', label, [role="radio"], input[type="radio"], input[type="checkbox"], ' + displayOptionSelector)
       || hui.control(el)?.directTrigger || commentPointer.controlAt(el) === el);
   }
+  // A portal action may live in the outgoing document. Repeated buttons
+  // need their own record's content, never a sibling index, to qualify.
+  function frameClickOwner(control){
+    var owner = control.parentElement;
+    while (owner && owner !== document.body && owner.children.length === 1
+      && commentTargetContent(owner) === commentTargetContent(control)) owner = owner.parentElement;
+    return digestDisplay([controlRegion(control), owner && owner !== document.body && commentTargetContent(owner)]);
+  }
+  if (nestedPreview) {
+    window.addEventListener('click', function(event){
+      if (!event.isTrusted || !artifactSourceRevision || event.altKey || event.metaKey || event.ctrlKey
+        || event.target.closest?.('[data-od-comment-pin-layer]')) return;
+      var control = event.target.closest?.(clickTriggerSelector) || commentPointer.controlAt(event.target);
+      if (!validDisplayTrigger(control, true)) return;
+      var node = displayNode(control);
+      var source = { sourceRevision:artifactSourceRevision, view:displayState(), owner:frameClickOwner(control) };
+      if (displayCandidate(node, { fromFrame:source }) === control) {
+        parent.postMessage({ type:'od:comment-frame-click', control:node, source:source }, '*');
+      }
+    }, true);
+    window.addEventListener('message', function(event){
+      if (event.source !== parent || event.data?.type !== 'od:comment-replay-frame-click') return;
+      var step = event.data.step;
+      if (!artifactSourceRevision || step?.fromFrame?.sourceRevision !== artifactSourceRevision
+        || step.fromFrame.view !== displayState()) return;
+      var control = displayCandidate(step.control, { fromFrame:step.fromFrame });
+      if (control) activateDisplayControl(control, 'click', true);
+    });
+  }
+  window.__odObserveFrameClick = function(frame, page, data){
+    var pages = window.__odNestedFramePages?.();
+    if (!page || pages?.length !== 1 || pages[0][0] !== frame.id) return;
+    finishDisplay(frame);
+    pendingDisplay = { element:frame, action:'click', control:data.control, before:displayState(),
+      fromFrame:{ ...data.source, page:page }, deadline:performance.now() + commentRenderWait };
+  };
+  window.__odFramePresented = function(frame){
+    if (pendingDisplay?.fromFrame && pendingDisplay.element !== frame) finishDisplay(frame);
+  };
   function observeDisplayChange(event){
     if (!artifactSourceRevision || !event.isTrusted || displayReplayControl || event.metaKey || event.ctrlKey) return;
     var target = event.target;
@@ -638,6 +687,12 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    // An automatically opened detail may show the same value for another record.
+    var reference = data.position.reference;
+    if (nestedPreview && reference?.unresolved?.reason === 'missingEntry') {
+      var detail = reference.ancestorChain?.find(entry => entry.identity.detailHash)?.identity;
+      if (detail && !resolveCommentFingerprint(detail)?.contains(el)) return false;
+    }
     if (plan.layoutHash && pointLayoutHash(el) !== plan.layoutHash) return false;
     var gap = verifiedFormGaps.get(data.commentId || data.id);
     if (gap && plan.kind === 'element') return formGapSignature(data.position, el) === gap;
@@ -1201,12 +1256,32 @@ export const REPLAY_OBSERVER = String.raw`
     var route = replayCandidates({ ...data, position:{ replay:currentCommentRevision(data).position.replay } })[0];
     var plan = route?.plan;
     var controller = declaredFocus = new AbortController();
-    var restored = plan && artifactSourceRevision && plan.sourceRevision === artifactSourceRevision
-      && await replayDisplayPosition({ position:{ replay:plan } }, commentFocusRequest, controller.signal, plan, frameId);
+    var sameSource = plan && artifactSourceRevision && plan.sourceRevision === artifactSourceRevision;
+    // A responsive portal can collapse the recorded menu into an overflow
+    // control. Restore only the staged route's layout, never invent a click.
+    var width = data.position.contentPoint?.viewportWidth;
+    var style = document.documentElement.style;
+    var expand = sameSource && data.staged && !style.minWidth && width > window.innerWidth && width <= 4096
+      && plan.steps[0] && !plan.steps[0].fromFrame && !displayCandidate(plan.steps[0].control);
+    try {
+      if (expand) {
+        style.minWidth = width + 'px';
+        await nextGeometrySample();
+        await nextGeometrySample();
+      }
+      var restored = sameSource && !controller.signal.aborted
+        && await replayDisplayPosition({ position:{ replay:plan } }, commentFocusRequest, controller.signal, plan, frameId);
+    } finally {
+      if (expand) {
+        style.removeProperty('min-width');
+        await nextGeometrySample();
+        await nextGeometrySample();
+      }
+    }
     if (controller.signal.aborted) return;
     completedCommentFocusId = data.requestId;
     schedulePostTargets(true);
-    if (restored) adoptRestoredDisplay(controller.signal);
+    if (restored) { adoptRestoredDisplay(controller.signal); return true; }
     else window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true,
       anchorUnavailable:true, retryReplay:route?.kind === 'observed' ? 'full' : undefined }, '*');
   };
@@ -1245,6 +1320,9 @@ export const REPLAY_OBSERVER = String.raw`
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];
     var start = await until(function(){
       var view = replayState(states);
+      // A sibling's action can open a dialog after the initial table paints.
+      // Do not mistake that transient table for the result of a dismissal.
+      if (data.frameTransition) return view === (plan.steps[0]?.before || plan.view) && { next:0 };
       // The page shell may mount before the target. Recheck local evidence
       // while waiting, even if unrelated controls changed the global digest.
       var target = replayTarget();
@@ -1264,8 +1342,16 @@ export const REPLAY_OBSERVER = String.raw`
     for (var index = start.next; index < plan.steps.length; index++) {
       var step = plan.steps[index];
       var current = replayTarget();
-      if (current && displayHit(data, current)) break;
+      if (!data.frameTransition && current && displayHit(data, current)) break;
       if (step.reveals && reached(step, replayState(step.effect))) {
+        replayed.steps.push(step);
+        continue;
+      }
+      if (step.fromFrame) {
+        if (!frameId || !await until(function(){
+          return replayState(step.before) === step.before && window.__odReplayFrameClick?.(step);
+        })) return null;
+        if (!await until(function(){ return replayState(step.effect) === step.effect; })) return null;
         replayed.steps.push(step);
         continue;
       }
@@ -1366,6 +1452,7 @@ export const REPLAY_OBSERVER = String.raw`
       restoredDisplays.set(signal, replayed);
     }
     if (frameId) return !signal.aborted && replayTarget()?.id === frameId && replayState(plan.view) === plan.view;
+    if (data.frameTransition) return !signal.aborted && replayState(plan.view) === plan.view;
     // After routing, filters and pagination belong to the table adapter.
     if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
     var previous, scrolled, checkedCaption;

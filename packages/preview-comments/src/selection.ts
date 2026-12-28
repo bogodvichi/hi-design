@@ -2142,8 +2142,12 @@ function meaningfulDomFallbackTarget(el) {
     hui.selectors.selectMenus, hui.selectors.menus, hui.selectors.popovers].join(', ');
   var displayPopupSelector = floatingDisplaySelector + ', details';
   var displayOptionSelector = '[role="option"], [role^="menuitem"], ' + hui.selectors.options;
-  var displayTriggerSelector = [hui.selectors.fields, hui.selectors.hovers, hui.selectors.picker,
+  var clickTriggerSelector = [hui.selectors.fields, hui.selectors.picker,
     '[role="combobox"], [aria-expanded], [aria-haspopup], [aria-controls], [aria-describedby], [popovertarget], [commandfor], [data-od-page-link], [role="tab"], [role^="menuitem"], button, a[href], [role="button"], summary'].join(', ');
+  var displayTriggerSelector = clickTriggerSelector + ', ' + hui.selectors.hovers;
+  // HUI marks every overflow-enabled cell, even when the text fits. Keep
+  // observing hover, but let clicks reach the picker unless an action owns them.
+  clickTriggerSelector += ', :is(' + hui.selectors.hovers + '):not(td .cell.el-tooltip)';
   var displayOpenings = new WeakMap();
   var displayViewPaths = new Map();
   var inlineOpenings = new Map();
@@ -3605,7 +3609,7 @@ function meaningfulDomFallbackTarget(el) {
         cell = row && nativeRowCell(row, step.table.row);
       } else {
         var context = huiArtifactTable(step.table, scope);
-        var binding = context && huiArtifactRowBinding(step.table, context);
+        var binding = context && huiArtifactRowBinding(step.table, context, step.trigger);
         cell = binding && huiArtifactCell(context, binding);
       }
       if (!cell || step.ownerRegion && hui.displayRowRegion(cell) !== step.ownerRegion) return null;
@@ -3685,7 +3689,17 @@ function meaningfulDomFallbackTarget(el) {
   }
   function matchesOpeningRow(step, opening){
     var previous = opening?.path.at(-1)?.table;
-    return !opening || JSON.stringify(displayRowIdentity(previous?.row)) === JSON.stringify(displayRowIdentity(step.table?.row));
+    if (!opening || JSON.stringify(displayRowIdentity(previous?.row)) === JSON.stringify(displayRowIdentity(step.table?.row))) return true;
+    // A witnessed opener can have a newer snapshot of the same record.
+    var saved = step.table?.row, live = previous?.row;
+    if (!saved || !live || saved.key || live.key || saved.page !== live.page || step.table.sourceRevision !== artifactSourceRevision) return false;
+    var host = opening.control && hui.tableHost(opening.control);
+    var columns = host && hui.table(host)?.columns;
+    var id = columns && recordColumn(columns);
+    if (!id || columns.length !== saved.cells.length || live.cells.length !== columns.length) return false;
+    var index = columns.indexOf(id);
+    return !!saved.cells[index] && saved.cells[index] === live.cells[index]
+      && JSON.stringify(displayRowIdentity({ ...saved, cells:live.cells })) === JSON.stringify(displayRowIdentity(live));
   }
   function matchingDisplayPopup(step, control, before){
     var component = hui.control(control);
@@ -3872,6 +3886,18 @@ function meaningfulDomFallbackTarget(el) {
     }
     var key = evidence.target.key;
     var value = evidence.display.optionValue;
+    if (value === undefined && evidence.target.tag === 'dd' && popupEntry(evidence.display)?.table
+      && evidence.sourceRevision === artifactSourceRevision) {
+      var field = queryCommentElement(evidence.target.selector);
+      var term = field?.previousElementSibling;
+      var saved = legacyObjectReferences.get(evidence)?.[0]?.identity;
+      if (term?.localName === 'dt' && saved?.selector === domSelectorFor(field.parentElement)
+        && owningDisplayPopup(field) === scope && commentElementRendered(field) && fieldValueMatches(field, evidence.target)) {
+        var label = commentTargetContent(term);
+        if (label && saved.text?.includes(label + evidence.target.text)
+          && uniqueScopeTarget(scope, { tag:'dt', text:label }) === term) return field;
+      }
+    }
     var container = evidence.display.steps.at(-1).container;
     var rootTarget = value === undefined && evidence.target.selector === container.selector;
     var group = value === undefined && evidence.scope?.selector.startsWith(container.selector + ' > ')
@@ -4453,7 +4479,13 @@ function meaningfulDomFallbackTarget(el) {
     } while (Date.now() < deadline);
     return false;
   }
-  function huiArtifactRowBinding(evidence, context){
+  // Older snapshots have only rendered cells. A unique identifier column
+  // can bind that record even when every other displayed value has changed.
+  function recordColumn(columns){
+    var ids = columns.filter(column => /^(id|code)$/i.test(column.property));
+    return ids.length === 1 ? ids[0] : null;
+  }
+  function huiArtifactRowBinding(evidence, context, target = evidence.target){
     var row = evidence.row;
     var category = tableCategoryFor(evidence, context);
     if (category === null || category && !sameTableCategory(context.navigation?.current, category)) return null;
@@ -4461,7 +4493,7 @@ function meaningfulDomFallbackTarget(el) {
     var isCurrentRevision = evidence.sourceRevision === artifactSourceRevision;
     var key = row.key;
     if (!row.headerRow && !key && isCurrentRevision) {
-      // Without a declared key, require the entire saved row to match.
+      // A declared key takes precedence over inferred identity.
       var idColumns = columns.filter(function(column){
         return column.property && column.property === context.table.rowKey;
       });
@@ -4480,7 +4512,11 @@ function meaningfulDomFallbackTarget(el) {
     if (row.expanded && (column.type !== 'expand' || !key || key.property !== context.table.rowKey)) return null;
     if (!key) {
       if (!isCurrentRevision || !row.cells.some(function(value, index){ return index !== row.column && value; })) return null;
-      return { cells:JSON.stringify(row.cells), column:column };
+      var id = !context.table.rowKey && recordColumn(columns);
+      if (id && row.cells.length === columns.length && row.cells[columns.indexOf(id)]) {
+        return { key:{ property:id.property, value:row.cells[columns.indexOf(id)] }, keyColumn:id, column:column, page:row.page };
+      }
+      return { cells:JSON.stringify(row.cells), column:column, saved:row, target:target, page:row.page };
     }
     if (key.property === 'data-comment-row-key') return { key:key, column:column };
     if (keyColumns.length !== 1 || !keyColumns[0].id) return null;
@@ -4490,6 +4526,7 @@ function meaningfulDomFallbackTarget(el) {
     function cell(row, column){
       return renderedColumn(row, column, context.columns);
     }
+    if (binding.page && context.table.pager(context.owner)?.page !== binding.page) return null;
     var rows = hui.tableRows(context.host, 'main', binding.headerRow);
     var matches = rows.filter(function(row){
       if (commentElementHidden(row)) return false;
@@ -4498,16 +4535,50 @@ function meaningfulDomFallbackTarget(el) {
       var idCell = cell(row, binding.keyColumn);
       return idCell && commentTargetText(idCell) === binding.key.value;
     });
+    if (!matches.length && binding.saved && binding.target && !context.table.rowKey) {
+      var original = queryCommentElement(binding.target.selector)?.closest('tr');
+      var primary = original && hui.displayPrimaryRow(original);
+      if (primary && rows.includes(primary) && !commentElementHidden(primary)
+        && sameFieldRow(primary, binding.saved, rows)) matches.push(primary);
+    }
     if (matches.length !== 1) return null;
     if (!context.table.fixedRow || !binding.column.fixed) return cell(matches[0], binding.column) || null;
     var fixed = context.table.fixedRow(binding.column.fixed, rows, matches[0]);
     return fixed && cell(fixed, binding.column) || null;
   }
-  function huiArtifactTarget(context, binding, target){
+  // Positional recovery needs an independent, unique record witness. Never
+  // let the changing field itself or a repeated action establish identity.
+  function sameFieldRow(row, saved, rows){
+    var cells = artifactRowCells(row);
+    if (cells.length !== saved.cells.length || artifactRowKey(row)) return false;
+    return cells.some(function(value, index){
+      return index !== saved.column && value && value === saved.cells[index]
+        && !row.children[index].querySelector(clickTriggerSelector)
+        && !rows.some(other => other !== row && other.children[index] && commentTargetText(other.children[index]) === value);
+    });
+  }
+  function fieldValueMatches(node, target){
+    return !node.children.length && !commentPointer.controlAt(node) && !node.closest(clickTriggerSelector + ', input, textarea, select, option, [role="option"], [contenteditable], [tabindex]')
+      && !node.onclick && !node.onpointerdown && !node.onmousedown
+      && matchesFingerprint(node, { ...target, text:commentTargetContent(node), textHash:undefined });
+  }
+  function cellValueTarget(cell, target){
+    if (!cell || cell.localName !== 'td' || cell.querySelector('button,a,input,select,textarea,[role="button"],[role="option"]')) return null;
+    var suffix = target.selector.split(/ > td(?::nth-of-type\\(\\d+\\))?/).at(-1);
+    if (suffix === target.selector) return null;
+    var current = suffix ? queryCommentElement(domSelectorFor(cell) + suffix) : cell;
+    return current && cell.contains(current) && current.closest('td') === cell
+      && commentElementRendered(current) && fieldValueMatches(current, target) ? current : null;
+  }
+  function huiArtifactTarget(context, binding, target, sameSource){
     var cell = huiArtifactCell(context, binding);
     if (binding.expanded) cell = hui.expansionCell(cell?.parentElement.nextElementSibling);
     if (target.tag === 'tr') cell = cell?.closest('tr');
     if (!cell) return null;
+    if (sameSource && !binding.headerRow && !binding.expanded) {
+      var field = cellValueTarget(cell, target);
+      if (field) return field;
+    }
     if (cell.localName === target.tag) return commentElementRendered(cell) && matchesDisplayTarget(cell, target) ? cell : null;
     var matches = Array.from(cell.getElementsByTagName(target.tag)).filter(function(node){
       return node.closest('td, th') === cell && commentElementRendered(node) && matchesFingerprint(node, target);
@@ -4912,7 +4983,12 @@ function meaningfulDomFallbackTarget(el) {
     var row = matchingTableRow(table || root, saved, snapshot);
     if (!row) return null;
     if (evidence.target.tag === 'tr') return commentElementRendered(row) && matchesFingerprint(row, evidence.target) ? row : null;
-    return nativeCellTarget(nativeRowCell(row, saved), evidence.target);
+    var cell = nativeRowCell(row, saved);
+    if (table && saved.key && saved.header && evidence.sourceRevision === artifactSourceRevision) {
+      var field = cellValueTarget(cell, evidence.target);
+      if (field) return field;
+    }
+    return nativeCellTarget(cell, evidence.target);
   }
   function popupEntry(display){
     return display?.steps?.find(function(step){ return step.kind !== 'view'; });
@@ -5065,7 +5141,7 @@ function meaningfulDomFallbackTarget(el) {
       var context = !native && huiArtifactTable(evidence);
       if (!context && (evidence.row.category || evidence.row.expanded)) return null;
       var binding = context && huiArtifactRowBinding(evidence, context);
-      if (binding) return huiArtifactTarget(context, binding, evidence.target);
+      if (binding) return huiArtifactTarget(context, binding, evidence.target, evidence.sourceRevision === artifactSourceRevision);
       if (evidence.row.headerRow || context && (evidence.row.key || context.navigation)) return null;
       return tableTargetByCells(evidence, popup, context?.host, native);
     }
@@ -5886,6 +5962,15 @@ function meaningfulDomFallbackTarget(el) {
       schedulePostTargets(Boolean(payload));
     }
     var freePin = isCoordinatePin(data);
+    if (nestedPreview && data.staged && data.frameTransition && position.replay) {
+      var childPlan = position.replay;
+      if (childPlan.sourceRevision !== artifactSourceRevision || !continuousReplay(childPlan)
+        || !await replayDisplayPosition(data, request, signal, childPlan)) {
+        post(null, 'stateMismatch');
+        return;
+      }
+      data = { ...data, frameTransition:false };
+    }
     var presentation = position.presentation;
     var route = registeredCommentEntry(presentation);
     var steps = Array.isArray(presentation?.dependencies) ? presentation.dependencies : [];
@@ -7045,7 +7130,7 @@ function meaningfulDomFallbackTarget(el) {
   function postShareCommentPoints(){
     if (!shareReview || !watchedComments) return;
     var page = activeCommentPage();
-    var points = [];
+    var points = window.__odNestedSharePoints?.() || [];
     for (var comment of watchedComments) {
       var target = liveMarkedPayload(comment, page);
       if (target) points.push([comment.id, Object.assign({}, target.hoverPoint, { locationKind:target.locationKind })]);
@@ -7818,7 +7903,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     var control = commentPickerClick && commentPointer.controlAt(ev.target);
-    if (commentPickerClick && !ev.altKey && (control || ev.shiftKey || validDisplayTrigger(ev.target?.closest?.(displayTriggerSelector))
+    if (commentPickerClick && !ev.altKey && (control || ev.shiftKey || validDisplayTrigger(ev.target?.closest?.(clickTriggerSelector))
       || hui.fieldFor(ev.target) || ev.target?.onclick && hui.control(ev.target)?.directTrigger)) return;
     if (commentPickerClick) {
       stopCommentFocus();

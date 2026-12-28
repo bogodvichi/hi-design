@@ -19,6 +19,60 @@ async function shareTemplate() {
     .replace('/*SHARE_COMMENT_REVISION*/null', () => COMMENT_SOURCE_REVISION);
 }
 
+test('share replays a collapsed frame menu and verifies a changed field at the current width', async ({ page }) => {
+  const review = makeShareCommentDocument();
+  const base = 'http://localhost/bundle/';
+  const child = `<!doctype html><table id="orders"><thead><tr><th>ID</th><th>Total</th></tr></thead>
+    <tbody><tr data-row-key="alex"><td>Alex</td><td><span></span></td></tr></tbody></table>
+    <script>onresize = () => document.querySelector("span").textContent = window.innerWidth > 700 ? "100" : "200"; onresize()</script>`;
+  await page.route(base + 'orders.html', route => route.fulfill({
+    contentType: 'text/html', body: child, headers: { 'Access-Control-Allow-Origin': '*' },
+  }));
+  const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}">${review.nestedBridge}
+    <style>body{margin:0;container-type:inline-size}@container (max-width:700px){nav{display:none}}</style></head>
+    <body><nav><button onclick="document.querySelector('iframe').src='orders.html'">Show orders</button></nav>
+    <iframe id="orders" style="width:100%;border:0"></iframe></body>` + review.selectionBridge
+      .replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  await page.setContent('<iframe sandbox="allow-scripts" height="400"></iframe>');
+  const outer = page.locator('iframe');
+  const portal = outer.contentFrame();
+  const field = portal.frameLocator('#orders').getByText(/^(100|200)$/);
+  async function load(width: number) {
+    await outer.evaluate((frame: HTMLIFrameElement, args) => new Promise<void>(resolve => {
+      frame.width = String(args.width);
+      frame.onload = () => {
+        frame.contentWindow!.postMessage({ type: 'od:comment-mode', enabled: true }, '*');
+        resolve();
+      };
+      frame.srcdoc = args.html;
+    }), { width, html });
+  }
+  const receive = (type: string) => page.evaluate(type => new Promise<Record<string, unknown>>(resolve => {
+    function listener(event: MessageEvent) {
+      if (event.source !== frames[0] || event.data?.type !== type) return;
+      window.removeEventListener('message', listener);
+      resolve(event.data);
+    }
+    window.addEventListener('message', listener);
+  }), type);
+  await load(900);
+  await portal.getByRole('button').click();
+  await expect(field).toHaveText('100');
+  const target = receive('od:comment-target');
+  await field.click({ modifiers: ['Alt'] });
+  const saved = await target;
+  expect(saved.elementId).toMatch(/^nested-frame:orders@/);
+  await load(600);
+  await expect(portal.locator('nav')).toBeHidden();
+  const result = receive('od:comment-focus-result');
+  await outer.evaluate((frame: HTMLIFrameElement, data) => frame.contentWindow!.postMessage({
+    ...data, type: 'od:comment-focus', staged: true, commentId: 'one', requestId: 'one',
+  }, '*'), saved);
+  expect((await result).locationKind).toBe('exact');
+  await expect(portal.locator('nav')).toBeHidden();
+  await expect(field).toHaveText('200');
+});
+
 test('marked share pins follow responsive layout and scroll', async ({ page }) => {
   const shell = await shareTemplate();
   const token = 'responsiveshare0001';

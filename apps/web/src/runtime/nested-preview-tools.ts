@@ -132,6 +132,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     const childHead = ${nestedScriptArgument(childHead)} + (depth < 7 ? installer?.outerHTML ?? '' : '');
     const childTools = ${nestedScriptArgument(childTools)};
     const frames = new Set();
+    const readyFrames = new WeakSet();
     const modes = new Map();
     const childTargets = new WeakMap();
     const childHiddenCommentIds = new WeakMap();
@@ -185,6 +186,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       if (editSelection?.frame === frame) stopSelection(true);
       frame.setAttribute('data-od-nested-preview-frame', '');
       frames.add(frame);
+      readyFrames.delete(frame);
       childTargets.delete(frame);
       childHiddenCommentIds.delete(frame);
       childPinSessions.delete(frame);
@@ -234,6 +236,14 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       return Array.from(document.querySelectorAll('iframe[data-od-nested-preview-frame][src]'))
         .filter(frame => visible(frame) && project.sources.has(frame)).map(frame => [frame.id, pageKey(frame)]);
     };
+    window.__odReplayFrameClick = function(step) {
+      const pages = window.__odNestedFramePages();
+      if (pages?.length !== 1 || pages[0][1] !== step.fromFrame.page) return false;
+      const frame = frameFor(pages[0][0]);
+      if (!frame || !readyFrames.has(frame)) return false;
+      post(frame, { type:'od:comment-replay-frame-click', step });
+      return true;
+    };
     function scopedComment(frame, data) {
       const key = pageKey(frame);
       const prefix = 'nested-frame:' + frame.id + (key ? '@' + key : '') + '|';
@@ -269,6 +279,8 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       if (!frame || scope.pageKey && pageKey(frame) !== scope.pageKey) return null;
       const payload = scope.payload;
       if (payload.position?.replay?.target?.tag === 'iframe') {
+        payload.frameTransition = payload.staged && !payload.mountedOnly && !payload.readOnly
+          && payload.position.replay.steps.at(-1)?.fromFrame != null;
         payload.position = { ...payload.position, replay:payload.position.replay.child };
         payload.frameLocated = Boolean(scope.pageKey && !payload.position.replay && !payload.position.artifactAnchor);
         if (payload.mountedOnly) payload.readOnly = true;
@@ -426,6 +438,8 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       const frame = [...frames].find(candidate => candidate.contentWindow === event.source);
       if (!frame || !frame.hasAttribute('srcdoc') || frameFor(frame.id) !== frame) return;
       if (data.type === 'od:nested-preview-ready') {
+        readyFrames.add(frame);
+        if (visible(frame)) window.__odFramePresented?.(frame);
         syncFrame(frame);
         return;
       }
@@ -453,6 +467,10 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         if (data.type !== 'od-edit-text-commit' && !(data.type === 'od-edit-text-session' && data.active === false)) return;
         if (!finishingText.has(frame) || finishingText.get(frame) !== scopedEdit(frame, data.id)) return;
         if (data.type === 'od-edit-text-session') finishingText.delete(frame);
+      }
+      if (data.type === 'od:comment-frame-click') {
+        window.__odObserveFrameClick?.(frame, pageKey(frame), data);
+        return;
       }
       let message;
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
