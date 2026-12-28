@@ -3542,6 +3542,34 @@ function meaningfulDomFallbackTarget(el) {
     if (!list?.text || list.text.length >= 160 || !target.text || !target.selector.startsWith(list.selector + ' > ')) return null;
     return uniqueSelectDisplay(document, readDisplayView(), [], list.text, target.text);
   }
+  function calendarReference(position){
+    var ref = position.reference, pending = ref?.unresolved;
+    var display = pending?.candidate;
+    if (!position.anchorId && pending?.reason === 'targetInsufficient' && pending.sourceRevision === artifactSourceRevision
+      && ref.fingerprint && (ref.fingerprint.tag === 'td' || ref.ancestorChain?.some(item => item.identity.tag === 'td'))
+      && display?.steps.at(-1)?.kind === 'menu' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(display.optionValue)) return display;
+  }
+  // A day can be picked on the cell or its nested label. Resolve the full
+  // date first so an adjacent month's identical day cannot win by text.
+  function calendarDayTarget(scope, value, target){
+    var days = Array.from(scope.querySelectorAll('td')).filter(function(cell){
+      return commentElementRendered(cell) && owningDisplayPopup(cell) === scope && hui.calendarDay(cell) === value;
+    });
+    if (days.length !== 1) return null;
+    var day = days[0];
+    if (target.tag === 'td') return matchesFingerprint(day, target) ? day : null;
+    var label = uniqueScopeTarget(day, target);
+    return label?.closest('td') === day && owningDisplayPopup(label) === scope ? label : null;
+  }
+  function matchesCalendarReference(display, target, el){
+    var popup = owningDisplayPopup(el);
+    var control = popup && controlForDisplayPopup(popup);
+    var month = control && hui.calendarReplayMonth(control, popup, display.optionValue);
+    var step = display.steps.at(-1);
+    return month && hui.calendarShowsMonth(month) && displayViewMatches(display.view)
+      && resolveDisplayStep(step, owningDisplayPopup(control)) === control && layerMatches(step, popup, el)
+      && calendarDayTarget(popup, display.optionValue, target) === el;
+  }
   function linkedOptionDisplay(position){
     var ref = position.reference, pending = ref?.unresolved, target = ref?.fingerprint;
     var item = ref?.ancestorChain?.[0]?.identity, list = ref?.ancestorChain?.[1]?.identity;
@@ -3926,7 +3954,8 @@ function meaningfulDomFallbackTarget(el) {
       var child = uniqueScopeTarget(item, evidence.target);
       return child?.closest(displayOptionSelector) === item ? child : null;
     }
-    var candidates = (rootTarget ? [scope] : Array.from(group.querySelectorAll(open.calendarMonth ? 'td' : value !== undefined ? displayOptionSelector : evidence.target.tag)))
+    if (open.calendarMonth) return calendarDayTarget(group, value, evidence.target);
+    var candidates = (rootTarget ? [scope] : Array.from(group.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
       .filter(function(el){
         if (!commentElementRendered(el) || owningDisplayPopup(el) !== scope) return false;
         if (value !== undefined) {
@@ -5156,6 +5185,20 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (popup) return findDisplayedArtifactTarget(evidence);
     if (root && (!evidence.scope || matchesFingerprint(root, evidence.scope))) {
+      // Older chart pins fingerprinted every SVG path, including the hover
+      // cursor. Require the same card, exact surface path and a unique chart.
+      var target = evidence.target;
+      if (target.tag === 'svg' && target.resourceHash && evidence.sourceRevision === artifactSourceRevision
+        && evidence.owner?.root.key && target.selector.startsWith(evidence.owner.root.selector + ' > ')) {
+        var surface = queryCommentElement(target.selector);
+        if (surface?.matches(chartSelector) && root.contains(surface)) {
+          var charts = Array.from(root.querySelectorAll(chartSelector)).filter(commentElementRendered);
+          if (charts.length !== 1 || charts[0] !== surface || !matchesAttributes(surface, target)
+            || target.key && surface.getAttribute(target.key.attribute) !== target.key.value
+            || target.label && commentLabel(surface) !== target.label) return null;
+          return surface;
+        }
+      }
       var scoped = uniqueScopeTarget(root, evidence.target) || detailRegionTarget(evidence, root) || liveMetricValue(evidence);
       return scoped && root.contains(scoped) ? scoped : null;
     }
@@ -5977,11 +6020,21 @@ function meaningfulDomFallbackTarget(el) {
     var anchor = position.artifactAnchor;
     // A verified page and its own display path supersede incidental actions
     // on previous pages. Never replay query or mutation steps as a shortcut.
-    var replayPage = data.staged && platformAnchor && position.replay?.steps.length && artifactSourceRevision
-      && position.replay.sourceRevision === artifactSourceRevision && anchor?.sourceRevision === artifactSourceRevision
-      && steps.length === 1 && steps[0]?.key === 'page' && anchor.view.pageId && steps[0].value === anchor.view.pageId
-      && (!presentation.pageKey || presentation.pageKey === anchor.view.pageId) && route?.page?.sideEffect === 'display'
-      && typeof route.page.read === 'function' && typeof route.page.verify === 'function' && typeof route.page.set === 'function';
+    var declaredPage = data.staged && position.replay?.steps.length && artifactSourceRevision
+      && position.replay.sourceRevision === artifactSourceRevision && steps.length === 1 && steps[0]?.key === 'page'
+      && (!presentation.pageKey || presentation.pageKey === steps[0].value) && route?.page?.sideEffect === 'display'
+      && typeof route.page.read === 'function' && typeof route.page.verify === 'function' && typeof route.page.set === 'function'
+      && steps[0].value;
+    var replayPage = declaredPage && platformAnchor && anchor?.sourceRevision === artifactSourceRevision
+      && anchor.view.pageId === declaredPage;
+    // Older day-label pins can start on an already restored page. Only the
+    // registered display adapter may supply that missing page transition.
+    if (declaredPage && !data.readOnly && !data.mountedOnly && !anchorId && released && !unowned && position.pageId === declaredPage
+      && position.reference?.view.pageId === declaredPage && calendarReference(position)?.view.pageId === declaredPage
+      && commentPageId(activeCommentPage()) !== declaredPage) {
+      if (!await presentDeclaredComment() || signal.aborted || request !== commentFocusRequest) return;
+      if (commentPageId(activeCommentPage()) !== declaredPage) { post(null, 'stateMismatch'); return; }
+    }
     var scrollTarget = platformAnchor && released && !unowned && scrollRevealCandidate(position);
     if (scrollTarget) {
       await revealCommentAnchor(scrollTarget, request, position, true);
@@ -6064,6 +6117,11 @@ function meaningfulDomFallbackTarget(el) {
           if (!data.staged) followObservedTarget(data, candidate);
           post(located);
           return;
+        }
+        // A shorter display route must not override a missing or ambiguous
+        // ancestor recorded on the observed control.
+        if (selected?.plan?.steps.some(step => step.control.region && !step.fromFrame && !displayCandidate(step.control))) {
+          post(null, 'ownerAmbiguous'); return;
         }
         if (selected?.plan && retryReplay && !(anchor?.row && commentViewMatches(anchor, activeCommentPage()))) {
           post(null, 'stateMismatch'); return;
@@ -7927,16 +7985,30 @@ function meaningfulDomFallbackTarget(el) {
     // A projected ancestor must not take ownership of a layout gap.
     if (commentPickerClick && !buttonOrControl && result && result.target !== ev.target
       && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))) {
-      if (backgroundRegion(result.target, ev.target) || result.target.matches('div,main,section')
+      if (backgroundRegion(result.target, ev.target)
+        || ev.target.matches('section,article') && passiveHit(ev.target) && !meaningfulDomFallbackTarget(ev.target)
+        || result.target.matches('div,main,section')
         && !result.target.matches('[role],[aria-label],[title]') && ev.target.matches('div,main,section')
         && ev.target.childElementCount > 1 && !meaningfulDomFallbackTarget(ev.target)) blankArea = true;
     }
     if (result && commentPickerClick && result.target.matches('canvas,video,audio') && !commentFingerprint(result.target)) {
       blankArea = true;
     }
+    // Gaps between chart panels or filter groups have no text of their own.
+    // Retain the actual surface and hit, not a parent's aggregate caption.
+    if (commentPickerClick && !declared && !buttonOrControl && ev.target.matches('div')
+      && !ev.target.matches('[id],[aria-label],[title],[data-comment-key],[data-screen-label],[data-od-id]:not([data-od-id^="path-"])')
+      && passiveLayout(ev.target)) {
+      if (ev.target.matches(':empty') && result?.target.matches('main,section,article') && !meaningfulDomFallbackTarget(ev.target)
+        || ev.target.childElementCount > 1
+          && !Array.from(ev.target.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())) blankArea = true;
+    }
+    var chart = commentPickerClick && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))
+      && !ev.target.closest('a,button,[role="button"],[role="link"]') && ev.target.closest(chartSelector);
+    if (chart) blankArea = true;
+    var pinTarget = chart || ev.target;
     // Use the same blank surface when the decoration is already over the click.
-    var pinTarget = ev.target;
-    if (commentPickerClick && !declared && !buttonOrControl && animatedDecoration(pinTarget)) {
+    if (!chart && commentPickerClick && !declared && !buttonOrControl && animatedDecoration(pinTarget)) {
       var surface = pinTarget.parentElement;
       if (surface && !meaningfulDomFallbackTarget(surface)
         && !surface.matches('[data-screen-label],[data-od-id]:not([data-od-id^="path-"])')

@@ -1703,6 +1703,118 @@ test('[P1] chart layout pins ignore ECharts tooltip text but still verify the su
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
 });
 
+test('[P1] chart surfaces keep their host and relative hit across redraws', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (host: string, tick: string, cursor = '') => ui.render(
+    '<article id="' + host + '"><h2>Trend ' + tick + '</h2><div class="recharts-wrapper">'
+    + '<svg class="probe recharts-surface" role="application"><rect width="120" height="48"/>'
+    + '<text y="12">' + tick + '</text>' + cursor + '</svg></div></article>'
+    + '<article id="other"><svg class="recharts-surface" role="application"><rect width="120" height="48"/></svg></article>',
+  );
+  await render('sales', 'Monday', '<path class="recharts-tooltip-cursor" d="M0 10h80" />');
+  const saved = await ui.capture('.probe', { x: 90, y: 32 });
+  await render('sales', 'Tuesday');
+  await ui.verify(saved, true);
+  expect(saved.position.replay).toMatchObject({ kind: 'point', target: { tag: 'svg' } });
+  expect(saved.position.replay?.target.region).toBeTruthy();
+  await ui.frame.locator('.probe').evaluate(node => node.insertAdjacentHTML('beforeend', '<circle cx="90" cy="32" r="8"/>'));
+  await ui.verify(saved);
+  await render('returns', 'Monday');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] chart labels can change on either renderer without swapping keyed surfaces', async ({ page }) => {
+  const ui = await preview(page);
+  for (const tag of ['canvas', 'svg']) {
+    const render = (label: string, key: string) => ui.render(
+      '<article id="report"><div><' + tag + ' class="probe" role="graphics-document" aria-label="' + label
+      + '" data-comment-key="' + key + '"></' + tag + '></div></article>',
+    );
+    await render('Monday 55', 'sales');
+    const saved = await ui.capture();
+    await render('Tuesday 42', 'sales');
+    await ui.verify(saved, true);
+    await render('Monday 55', 'returns');
+    expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] legacy SVG chart anchors tolerate a missing hover path only inside their recorded card', async ({ page }) => {
+  const ui = await preview(page);
+  // Use the ordinary SVG picker to produce the old geometry-based element record.
+  const render = (id: string, chart: boolean, cursor: boolean) => ui.render(
+    '<article id="' + id + '"><h2>Trend</h2><div><svg role="application" class="probe ' + (chart ? 'recharts-surface' : '') + '">'
+    + '<text y="15">Sales</text>' + (cursor ? '<path d="M0 10h80"/>' : '') + '</svg></div></article>',
+  );
+  await render('sales', false, true);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.resourceHash).toBeTruthy();
+  await render('sales', true, false);
+  await ui.verify(saved, true);
+  await render('other', true, false);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('sales', false, false);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] nested repeated controls follow a unique ancestor after the cards reorder', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (ids: string[]) => ui.render(ids.map(id =>
+    '<article id="' + id + '"><div aria-label="Period"><section><div role="radiogroup" aria-label="Period">'
+    + '<button role="radio" aria-checked="true">Month</button><button role="radio" aria-checked="false">Week</button>'
+    + '</div></section></div></article>').join('') + '<p class="probe" style="display:none">Weekly result</p>',
+    `<script>for (const group of document.querySelectorAll('[role=radiogroup]')) group.lastChild.onclick = () => {
+      document.body.dataset.clicked = group.closest('article').id;
+      document.querySelector('.probe').setAttribute('aria-current', 'page');
+      document.querySelector('.probe').style.display = 'block';
+    }</script>`);
+  await render(['users', 'sales']);
+  await ui.frame.locator('#sales').getByText('Week').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps[0]?.control.region).toBeTruthy();
+  await render(['sales', 'users']);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-clicked', 'sales');
+  for (const ids of [['users'], ['sales', 'sales']]) {
+    await render(ids);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+  }
+});
+
+test('[P1] legacy repeated radios require the recorded path and selection outcome to agree', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(['users', 'sales'].map(id =>
+    '<article id="' + id + '"><div role="radiogroup" aria-label="Period">'
+    + '<button role="radio" aria-checked="true" class="selected">Month</button><button role="radio" aria-checked="false">Week</button>'
+    + '</div></article>').join('') + '<p class="probe">Monthly</p>',
+    `<script>for (const group of document.querySelectorAll('[role=radiogroup]')) group.lastChild.onclick = () => {
+      document.body.dataset.clicked = group.closest('article').id;
+      group.firstChild.setAttribute('aria-checked', 'false');
+      group.firstChild.className = '';
+      group.lastChild.setAttribute('aria-checked', 'true');
+      group.lastChild.className = 'selected';
+      document.querySelector('.probe').textContent = 'Weekly';
+    }</script>`);
+  await render();
+  await ui.frame.locator('#sales').getByText('Week').click();
+  const saved = await ui.capture();
+  const step = saved.position.replay!.steps[0]!;
+  delete step.control.region;
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-clicked', 'sales');
+  await render();
+  const wrongEffect = structuredClone(saved);
+  wrongEffect.position.replay!.steps[0]!.effect = wrongEffect.position.replay!.view = 'ffffffffffffffff';
+  expect((await ui.focus(wrongEffect, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+  await render();
+  step.control.path = '0000000000000000';
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+});
+
 test('[P1] canvas pins belong to the chart container across remounts', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string, instance: string, title = 'Trend') => ui.render(
@@ -1993,6 +2105,59 @@ test('[P1] distinguishes composite controls and nested dialog wrappers with iden
   await render();
   await ui.verify(saved, true);
   await expect(ui.focus(saved, true)).resolves.toMatchObject({ locationKind: 'exact' });
+});
+
+test('[P1] a calendar day label keeps its full date and reopens on its declared page', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (initial: string, month = 8) => ui.render(
+    '<section data-od-page-id="home">Home</section><section data-od-page-id="booking">'
+    + '<button class="el-date-editor" aria-controls="dates" aria-expanded="false">Arrival</button></section>'
+    + '<div class="el-date-picker el-picker-panel" id="dates" hidden><table>'
+    + '<tr><td><span class="probe">25</span></td></tr></table></div>',
+    `<script>
+      const editor = document.querySelector('button'), popup = document.querySelector('#dates');
+      const active = () => document.querySelector('[data-od-page-active]').dataset.odPageId;
+      function show(id) {
+        for (const el of document.querySelectorAll('section')) {
+          el.hidden = el.dataset.odPageId !== id;
+          el.toggleAttribute('data-od-page-active', !el.hidden);
+        }
+      }
+      show('${initial}');
+      window.odCommentPresentation = {
+        describe: () => ({ entry: 'hotel', pageKey: active(), dependencies: [{ key: 'page', value: active() }] }),
+        entries: { hotel: { page: { sideEffect: 'display', read: active, set: show,
+          verify: (id, context, current) => id === current } } }
+      };
+      const picker = popup.__vue__ = { $el: popup, date: new Date(2025, ${month}, 1),
+        getDateOfCell() { return new Date(2025, this.date.getMonth(), 25); } };
+      editor.__vue__ = { $el: editor, picker, get pickerVisible() { return !popup.hidden; },
+        set pickerVisible(value) { popup.hidden = !value; editor.setAttribute('aria-expanded', String(value)); } };
+      editor.onclick = () => { editor.__vue__.pickerVisible = true; };
+      popup.onclick = () => { document.body.dataset.selected = 'yes'; };
+    </script>`,
+  );
+  await render('booking');
+  await ui.frame.locator('button').click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.optionValue).toBe('2025-09-25');
+  await render('home', 9);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-selected');
+  await expect(ui.frame.locator('#dates').evaluate(el =>
+    (el as HTMLElement & { __vue__: { date: Date } }).__vue__.date.getMonth())).resolves.toBe(8);
+
+  // Older captures retained the observed gesture and a candidate, but no anchor.
+  const legacy = structuredClone(saved);
+  legacy.position.reference!.unresolved = { sourceRevision: '100:abcd', reason: 'targetInsufficient',
+    candidate: legacy.position.artifactAnchor!.display! };
+  delete legacy.position.anchorId;
+  delete legacy.position.artifactAnchor;
+  await render('home');
+  await ui.verify(legacy, true);
+  await render('home', 9);
+  expect((await ui.focus(legacy, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-selected');
 });
 
 for (const target of ['subtitle', 'row', 'menu'] as const) {

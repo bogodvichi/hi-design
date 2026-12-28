@@ -7,14 +7,32 @@ export const REPLAY_OBSERVER = String.raw`
     if (key?.attribute === 'id' && (hui.generatedId(key.value) || hui.generatedFieldId(el.localName, key.value))) return;
     return key;
   }
+  // A chart redraw replaces the marks (including axes and hover cursors).
+  // Ordinary SVG icons still use the complete resource fingerprint.
+  var chartSelector = 'canvas, svg[role="graphics-document"], svg[data-chart-type], svg[data-chart-id], '
+    + '.recharts-wrapper > svg.recharts-surface, svg.recharts-surface[role="application"], [_echarts_instance_] > div > svg';
+  function chartScope(el){
+    var host = el.closest('[_echarts_instance_]') || el.parentElement;
+    var card = host?.closest('article[id],section[id],[data-comment-key],[data-record-id],[_echarts_instance_],div[id]');
+    if (card && card !== host && card.querySelectorAll(chartSelector).length === 1) host = card;
+    return host && scopeIdentity(host);
+  }
   function displayNode(el, rowText, region = false, originalResource){
-    var fingerprint = commentFingerprint(el);
+    var chart = el.matches(chartSelector);
+    var fingerprint = chart ? scopeIdentity(el) : commentFingerprint(el);
+    if (chart && fingerprint) {
+      var attributes = {};
+      for (var name of ['role','data-chart-type','data-chart-id','data-testid']) {
+        if (el.hasAttribute(name)) attributes[name] = el.getAttribute(name);
+      }
+      if (Object.keys(attributes).length) fingerprint.attributes = attributes;
+    }
     var row = el.closest('tr, [role="row"]');
     var header = el.closest('th, [role="columnheader"]');
     var field = el.closest(hui.selectors.formGroup)?.querySelector('label');
     var key = displayKey(el, fingerprint);
-    var children = region ? Array.from(el.children).filter(child => !child.matches(floatingDisplaySelector)) : el.children;
-    var text = children.length > 4 || el.matches('html,body,main,aside,section,form,' + hui.selectors.fields)
+    var children = chart ? [] : region ? Array.from(el.children).filter(child => !child.matches(floatingDisplaySelector)) : el.children;
+    var text = chart || children.length > 4 || el.matches('html,body,main,aside,section,form,' + hui.selectors.fields)
       ? '' : ((region ? regionContent(el) : undefined) ?? commentTargetContent(el)).replace(/(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)/g, '');
     var popup = owningDisplayPopup(el);
     // A composite field exposes its name on the inner input. Its wrapper
@@ -44,7 +62,7 @@ export const REPLAY_OBSERVER = String.raw`
   }
   // Some switches reuse the entire panel and only change an active class.
   // A set of distinct sibling choices is required. Never infer a click from it.
-  function activeSwitches(){
+  function activeSwitches(radio){
     var switches = [];
     for (var active of document.querySelectorAll('.active,.is-active,.selected,.is-selected')) {
       if (!commentElementRendered(active) || !replayableControl(active) || active.closest('table,form,[role="tablist"]')) continue;
@@ -57,14 +75,14 @@ export const REPLAY_OBSERVER = String.raw`
       if (attr) switches.push([domSelectorFor(active.parentElement), attr.name, attr.value]);
       else if (peers.every(peer => peer.matches('button,[role="button"]') && commentTargetText(peer))
         && new Set(peers.map(commentTargetText)).size === peers.length) {
-        switches.push([domSelectorFor(active.parentElement), displayNode(active).identity]);
+        switches.push([domSelectorFor(active.parentElement), displayNode(active === radio?.active ? radio.control : active).identity]);
       }
     }
     return switches;
   }
   function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm){
     var view = readDisplayView();
-    var panel = point?.canvas?.closest('section,article,[role="region"]');
+    var panel = point?.chart?.closest('section,article,[role="region"]');
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
     var selected = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
       if (panel && el.localName === 'h2' && el.closest('section,article,[role="region"]') === panel) return false;
@@ -75,6 +93,7 @@ export const REPLAY_OBSERVER = String.raw`
       return el.matches(choices) || !dropdownTrigger(el);
     });
     var selection = selected.map(function(el){
+      if (el === point?.radio?.active) el = point.radio.control;
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
     var layers = visibleDisplayPopups().filter(function(el){
@@ -99,7 +118,7 @@ export const REPLAY_OBSERVER = String.raw`
     }
     // Older comments predate class-based switches. Still require the saved
     // target and local context before accepting their original view digest.
-    var switches = activeSwitches();
+    var switches = activeSwitches(point?.radio);
     if (switches.length) {
       var previous = expected && digestDisplay(state);
       if (previous && (Array.isArray(expected) ? expected.includes(previous) : previous === expected)) return previous;
@@ -153,27 +172,62 @@ export const REPLAY_OBSERVER = String.raw`
   function controlRegion(el){
     // ZRender layers repeat across charts. Scope by host, never the generated
     // instance ID, accessible summary or chart text.
-    if (el.localName === 'canvas') {
-      var host = el.closest('[_echarts_instance_]') || el.parentElement;
-      var scope = host && scopeIdentity(host);
+    if (el.matches(chartSelector)) {
+      var scope = chartScope(el);
       return scope && digestDisplay(scope);
     }
     var region = el.parentElement?.closest(pinRegionSelector);
     var title = region && pinRegionTitle(region);
     if (title) return digestDisplay([region.localName, title]);
   }
+  // A local group can be unnamed or have the same name in every card.
+  // Walk outward until one identity singles out this control among its peers.
+  function* controlRegions(control){
+    for (var el = control.parentElement; el && el !== document.body; el = el.parentElement) {
+      var key = scopeIdentity(el)?.key;
+      if (key) yield digestDisplay([el.localName, key]);
+      var label = el.getAttribute('aria-label')?.trim();
+      if (label) yield digestDisplay([el.localName, 'aria-label', label]);
+      var title = el.matches(pinRegionSelector) && pinRegionTitle(el);
+      if (title) yield digestDisplay([el.localName, title]);
+    }
+  }
   function displayControlNode(control){
     var node = displayNode(control);
-    // A repeated filter can occur in several independently titled sections.
-    // Keep the region only when the control alone is ambiguous.
-    if (control.matches('button, [role="button"]') && !control.closest('tr, [role="row"]')) {
-      var region = controlRegion(control);
-      if (region && displayCandidate(node) !== control) node.region = region;
+    if (control.closest('tr, [role="row"]')) return node;
+    var uniqueRegions;
+    for (var other of document.getElementsByTagName(node.tag)) {
+      if (other === control || !commentElementRendered(other) || !matchesDisplayNode(other, node)) continue;
+      if (!uniqueRegions) uniqueRegions = new Set(controlRegions(control));
+      for (var region of controlRegions(other)) uniqueRegions.delete(region);
+      if (!uniqueRegions.size) return node;
     }
+    if (uniqueRegions) node.region = uniqueRegions.values().next().value;
     return node;
   }
   function matchesDisplayNode(el, node, candidate = displayNode(el)){
-    return candidate.identity === node.identity && (!node.region || controlRegion(el) === node.region);
+    if (candidate.identity !== node.identity) return false;
+    if (!node.region) return true;
+    if (el.matches(chartSelector)) return controlRegion(el) === node.region;
+    for (var region of controlRegions(el)) if (region === node.region) return true;
+    return false;
+  }
+  // Legacy radios lack a region. Predict the single selection change without
+  // clicking. Both the saved outcome and path must identify the same option.
+  function legacyRadio(step){
+    if (step.control.region || !step.before || step.before === step.effect || step.reveals) return;
+    var match;
+    for (var control of document.querySelectorAll('[role="radiogroup"] > [role="radio"][aria-checked="false"]')) {
+      if (control.localName !== step.control.tag || !commentElementRendered(control)
+        || !matchesDisplayNode(control, step.control)) continue;
+      var checked = control.parentElement.querySelectorAll(':scope > [role="radio"][aria-checked="true"]');
+      if (checked.length !== 1 || !commentElementRendered(checked[0])) continue;
+      var radio = { active:checked[0], control:control };
+      if (displayState(step.effect, false, false, undefined, { radio }) !== step.effect) continue;
+      if (match || displayNode(control).path !== step.control.path || !displayControlNode(control).region) return;
+      match = control;
+    }
+    return match;
   }
   function displayCandidate(node, { ambiguous, target, fromFrame } = {}){
     var found, nested, pathMatch;
@@ -503,7 +557,7 @@ export const REPLAY_OBSERVER = String.raw`
         || event.target.closest?.('[data-od-comment-pin-layer]')) return;
       var control = event.target.closest?.(clickTriggerSelector) || commentPointer.controlAt(event.target);
       if (!validDisplayTrigger(control, true)) return;
-      var node = displayNode(control);
+      var node = displayControlNode(control);
       var source = { sourceRevision:artifactSourceRevision, view:displayState(), owner:frameClickOwner(control) };
       if (displayCandidate(node, { fromFrame:source }) === control) {
         parent.postMessage({ type:'od:comment-frame-click', control:node, source:source }, '*');
@@ -608,11 +662,11 @@ export const REPLAY_OBSERVER = String.raw`
       payload.position.replay.target.identity = metric;
     }
     var point = payload.position.contentPoint, plan = payload.position.replay;
-    if (kind === 'point' && el.localName === 'canvas') {
+    if (kind === 'point' && el.matches(chartSelector)) {
       // Only the destination view can omit this chart's caption. Keep the
       // original history intact for later pins outside the chart.
       plan.target.region = controlRegion(el);
-      if (plan.target.region) plan.view = displayState(null, false, false, undefined, { canvas:el });
+      if (plan.target.region) plan.view = displayState(null, false, false, undefined, { chart:el });
       var last = plan.steps.at(-1);
       if (last && last.effect === view) plan.steps[plan.steps.length - 1] = { ...last, effect:plan.view };
     } else if (kind === 'point' && point?.region && decorativeBackground(el)) {
@@ -689,6 +743,9 @@ export const REPLAY_OBSERVER = String.raw`
     var plan = data.position.replay;
     // An automatically opened detail may show the same value for another record.
     var reference = data.position.reference;
+    // A candidate may veto a mismatched month or picker, never open one.
+    var calendar = calendarReference(data.position);
+    if (calendar && !matchesCalendarReference(calendar, reference.fingerprint, el)) return false;
     if (nestedPreview && reference?.unresolved?.reason === 'missingEntry') {
       var detail = reference.ancestorChain?.find(entry => entry.identity.detailHash)?.identity;
       if (detail && !resolveCommentFingerprint(detail)?.contains(el)) return false;
@@ -696,14 +753,14 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.layoutHash && pointLayoutHash(el) !== plan.layoutHash) return false;
     var gap = verifiedFormGaps.get(data.commentId || data.id);
     if (gap && plan.kind === 'element') return formGapSignature(data.position, el) === gap;
-    var canvas = plan.kind === 'point' && plan.target.tag === 'canvas' && plan.target.region && { canvas:el };
-    if (canvas && controlRegion(el) !== plan.target.region) return false;
-    var point = canvas || plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
+    var chart = plan.kind === 'point' && plan.target.region && el.matches(chartSelector) && { chart:el };
+    if (chart && controlRegion(el) !== plan.target.region) return false;
+    var point = chart || plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
       && { el:el, position:data.position };
     if (plan.sourceRevision !== artifactSourceRevision) {
       if (!isPassivePoint(data.position)) return false;
       var landmark = data.position.homePoint.view.landmark;
-      return plan.view === displayState(null, true, false, landmark, canvas)
+      return plan.view === displayState(null, true, false, landmark, chart)
         || plan.view === displayState(plan.view, true, true, landmark, point);
     }
     // Paging changes the view digest, but the verified header does not belong to a data page.
@@ -739,7 +796,7 @@ export const REPLAY_OBSERVER = String.raw`
       && !owningDisplayPopup(el) && !el.closest(tables)) {
       return displayViewMatches(view) && !activeCommentModal();
     }
-    var current = displayState(plan.view, !data.position.anchorId, false, undefined, canvas);
+    var current = displayState(plan.view, !data.position.anchorId, false, undefined, chart);
     if (plan.view === current || !el.closest(dropdownSelector)
       && plan.view === displayState(plan.view, true, true, undefined, point)) return true;
     if (gap) return formGapSignature(data.position, el) === gap;
@@ -903,7 +960,7 @@ export const REPLAY_OBSERVER = String.raw`
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
     // A transformed background may extend well beyond the section that clips it.
-    if (plan.kind === 'point' && plan.target.region && el.localName !== 'canvas') {
+    if (plan.kind === 'point' && plan.target.region && !el.matches(chartSelector)) {
       var region = data.position.contentPoint?.region;
       var section = pinRegionElement(region, activeCommentPage());
       if (!section || el.closest(pinRegionSelector) !== section || !decorativeBackground(el)) return null;
@@ -914,6 +971,8 @@ export const REPLAY_OBSERVER = String.raw`
     var direct = plan.kind === 'element' && !plan.hit && inlineRegionTarget(plan, data.position) === el;
     var surface = plan.kind === 'point' || direct ? el : null;
     var hit = displayHitNode(point, surface);
+    if (surface && el.localName === 'svg' && el.matches(chartSelector) && hit?.closest('svg') === el
+      && !hit.closest('a,[role="button"],[role="link"]')) hit = el;
     if (surface && hit !== el) {
       var blank = reflowSurfacePoint(data.position, el, hit, r, point);
       if (blank) {
@@ -1063,7 +1122,9 @@ export const REPLAY_OBSERVER = String.raw`
     }
     var plan = { ...saved, steps:stepsThroughView(saved.steps, saved.view) };
     if (!continuousReplay(plan)) return routes;
-    if (data.replayAttempt !== 'full') {
+    // A picker may change its control fingerprint after the first opening.
+    // Keep that observed opening and stop as soon as the exact date is visible.
+    if (data.replayAttempt !== 'full' && !calendarReference(data.position)) {
       var steps = compactReplaySteps(plan.steps);
       // Wait for the first live reading in place instead of reopening a
       // dismissed overlay. The hit still requires full target verification.
@@ -1311,9 +1372,9 @@ export const REPLAY_OBSERVER = String.raw`
     function replayState(expected){
       var view = displayState(expected, !data.position.anchorId);
       if (Array.isArray(expected) ? expected.includes(view) : expected === view) return view;
-      if (expected === plan.view && plan.kind === 'point' && plan.target.tag === 'canvas') {
-        var canvas = replayTarget();
-        if (canvas && displayPositionMatches(data, canvas)) return plan.view;
+      if (expected === plan.view && plan.kind === 'point' && ['canvas','svg'].includes(plan.target.tag)) {
+        var chart = replayTarget();
+        if (chart && displayPositionMatches(data, chart)) return plan.view;
       }
       return backgroundState();
     }
@@ -1383,6 +1444,9 @@ export const REPLAY_OBSERVER = String.raw`
           return historicalRowClick(data.position, step) || ambiguous;
         }
         var exact = displayCandidate(step.control, { ambiguous });
+        if (exact === ambiguous && plan.sourceRevision === artifactSourceRevision && step.action === 'click') {
+          return legacyRadio(step) || ambiguous;
+        }
         if (hover && exact === ambiguous) {
           // Only the recorded outcome can settle an ambiguous hover.
           waitForEffect = true;
