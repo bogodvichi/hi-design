@@ -418,10 +418,13 @@ export function createDeveloperToolsService(
     Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
       generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
     try {
+      // A Git runner serves the page, but registered resources belong to the
+      // task that launched this preview. Recheck its access on every request.
+      const taskRoot = entry.root;
       const preview = await startStaticPreviewServer({
         root: cwd, spa: config.spa === true,
-        ...(!entry.runtimeRoot && config.cwd === '.' && readPreviewResource
-          ? { readResource: (file: string) => readPreviewResource(entry.key, entry.root, file) } : {}),
+        ...(config.cwd === '.' && readPreviewResource
+          ? { readResource: (file: string) => readPreviewResource(entry.key, taskRoot, file) } : {}),
       });
       entry.server = preview.server;
       controller.signal.throwIfAborted();

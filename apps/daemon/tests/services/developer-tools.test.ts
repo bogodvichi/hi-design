@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { RUN_STOPPED_BUILD_ERROR, type RepresentativePageObservation, type TaskCommandLogScope } from '@open-design/contracts';
 import { isProcessAlive } from '@open-design/platform';
 import type { SqliteDb } from '../../src/db.js';
+import { bindTaskDependency } from '../../src/artifacts/task-dependencies.js';
+import { readProjectFile, resolveProjectDir } from '../../src/projects.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from '../../src/services/development-run.js';
 import { installProjectPnpmDependencies } from '../../src/services/developer-pnpm.js';
@@ -34,6 +36,44 @@ it('starts standalone HTML only on request and can restart with authorized runti
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('serves only authorized task resources alongside a Git runner static preview', async () => {
+  const projects = await mkdtemp(path.join(tmpdir(), 'git-preview-assets-'));
+  const runner = path.join(projects, 'runner');
+  const defaultGitBranch = { repositoryUrl: 'https://example.com/team/app.git', branch: 'main' };
+  const task = resolveProjectDir(projects, 'task', { defaultGitBranch });
+  const assets = '.od-resources/demo';
+  const css = 'body { color: blue; }';
+  let allowed = true;
+  const access = { identity: () => 'account', authorize: async () => allowed };
+  let service: ReturnType<typeof createDeveloperToolsService> | undefined;
+  try {
+    await mkdir(path.join(task, assets), { recursive: true });
+    await writeFile(path.join(task, assets, 'style.css'), css);
+    await writeFile(path.join(task, assets, 'private.txt'), 'unregistered');
+    const binding = await bindTaskDependency(task, assets, ['style.css']);
+    binding.source = { provider: 'enterprise-git', origin: 'https://iris.hikvision.com.cn', repository: 'team/assets', revision: 'a'.repeat(40) };
+    service = createDeveloperToolsService(undefined, undefined, undefined, undefined, async (id, root, file) => {
+      if (id !== 'conversation' || root !== task) return null;
+      return readProjectFile(projects, 'task', file, { defaultGitBranch, runtimeDependencies: [binding] }, access);
+    });
+    await mkdir(path.join(runner, assets), { recursive: true });
+    await writeFile(path.join(runner, assets, 'style.css'), 'runner copy');
+    await writeFile(path.join(runner, 'index.html'), '<link rel="stylesheet" href="/.od-resources/demo/style.css">');
+    await writeFile(path.join(runner, 'preview.config.json'), '{"static":true}');
+    const { status } = await service.preparePreview('conversation', task, runner);
+    const url = new URL(`/${assets}/style.css`, status.preview.url!);
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(css);
+    expect((await fetch(new URL('private.txt', url))).status).toBe(404);
+    allowed = false;
+    expect((await fetch(url)).status).toBe(404);
+  } finally {
+    await service?.shutdown();
+    await rm(projects, { recursive: true, force: true });
   }
 });
 
