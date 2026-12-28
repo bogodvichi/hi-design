@@ -80,7 +80,7 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return switches;
   }
-  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm){
+  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm, omitFrames){
     var view = readDisplayView();
     var panel = point?.chart?.closest('section,article,[role="region"]');
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
@@ -125,7 +125,7 @@ export const REPLAY_OBSERVER = String.raw`
       state.push(switches);
     }
     // The viewer can navigate without changing any outer text or controls.
-    var pages = window.__odNestedFramePages?.();
+    var pages = window.__odNestedFramePages?.(omitFrames);
     if (pages?.length) {
       var withoutPages = expected && digestDisplay(state);
       if (withoutPages && (Array.isArray(expected) ? expected.includes(withoutPages) : expected === withoutPages)) return withoutPages;
@@ -505,6 +505,7 @@ export const REPLAY_OBSERVER = String.raw`
     history.push(step);
   }
   function finishDisplay(target){
+    completeFrameNavigation(displayHistory);
     if (!pendingDisplay) return;
     var effect = displayState();
     if (pendingDisplay.fromFrame) {
@@ -573,6 +574,7 @@ export const REPLAY_OBSERVER = String.raw`
     });
   }
   window.__odObserveFrameClick = function(frame, page, data){
+    replayTakenOver = true;
     var pages = window.__odNestedFramePages?.();
     if (!page || pages?.length !== 1 || pages[0][0] !== frame.id) return;
     finishDisplay(frame);
@@ -580,6 +582,7 @@ export const REPLAY_OBSERVER = String.raw`
       fromFrame:{ ...data.source, page:page }, deadline:performance.now() + commentRenderWait };
   };
   window.__odFramePresented = function(frame){
+    completeFrameNavigation(displayHistory);
     if (pendingDisplay?.fromFrame && pendingDisplay.element !== frame) finishDisplay(frame);
   };
   function observeDisplayChange(event){
@@ -646,6 +649,11 @@ export const REPLAY_OBSERVER = String.raw`
     }
     var rect = displayBox(el);
     if (!rect.width || !rect.height || steps.length > 24 && kind !== 'point') return;
+    // A parent menu can switch views in the same child document without a local gesture.
+    if (nestedPreview && kind === 'element' && !steps.length && payload.position.homePoint) {
+      var landmark = displayLandmark();
+      if (landmark) payload.position.homePoint.view = { ...payload.position.homePoint.view, landmark:landmark };
+    }
     var offset = { x:(event.clientX - rect.left)/rect.width, y:(event.clientY - rect.top)/rect.height };
     if ([offset.x,offset.y].some(function(v){return v < 0 || v > 1;})) return;
     var hit = event.target?.nodeType === 1 && event.target;
@@ -773,7 +781,7 @@ export const REPLAY_OBSERVER = String.raw`
     var anchor = data.position.artifactAnchor;
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
-    if (anchor?.row || anchor?.detail) return declaredCommentTarget(data.position).el === el;
+    if (anchor?.row || anchor?.detail) return !blockingCommentModal(el, new Set()) && declaredCommentTarget(data.position).el === el;
     if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
       && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
@@ -993,7 +1001,10 @@ export const REPLAY_OBSERVER = String.raw`
       point = reflowHitPoint(data.position, el, point);
       if (!point) return null;
     }
-    var selector = plan.kind === 'point' ? coordinatePinSelector(data) : data.selector;
+    return displayHitPayload(data, el, r, point);
+  }
+  function displayHitPayload(data, el, r, point){
+    var selector = data.position.replay?.kind === 'point' ? coordinatePinSelector(data) : data.selector;
     return { elementId:data.elementId, selector:selector, label:data.label, hoverPoint:point, locationKind:'exact',
       position:Object.assign({}, data.position, { x:r.left, y:r.top, width:r.width, height:r.height,
         mx:point.x - r.left, my:point.y - r.top,
@@ -1043,12 +1054,30 @@ export const REPLAY_OBSERVER = String.raw`
   // Synthetic inputs deliberately bypass the trusted-event observer. Keep
   // their verified transitions private to this request until the final hit.
   var restoredDisplays = new WeakMap();
+  // A replay can hit the outer target while its new child is still being fetched.
+  // Only extend that exact step if adding those documents is the entire change.
+  var loadingFrames = new WeakMap();
+  function completeFrameNavigation(steps){
+    var step = steps.at(-1), loading = loadingFrames.get(step);
+    if (!loading) return;
+    for (var [frame, current] of loading) {
+      if (!current()) {
+        loadingFrames.delete(step);
+        return;
+      }
+      if (!frame.hasAttribute('data-od-nested-preview-frame')) return;
+    }
+    loadingFrames.delete(step);
+    if (displayState(null, false, false, undefined, null, null, loading) === step.effect) {
+      steps[steps.length - 1] = { ...step, effect:displayState() };
+    }
+  }
   function restoredInput(signal, control, action, observed){
     if (!restoredDisplays.has(signal) || !observed && !replayableControl(control)) return;
     var parent = owningDisplayPopup(control);
     var trigger = validDisplayTrigger(control, action === 'click') && (observed || !parent) && displayIdentity(control);
     return {
-      control:control, parent:parent,
+      control:control, parent:parent, pendingFrames:window.__odPendingFrameLoads?.(),
       step:observed || { action:action, control:displayControlNode(control), before:displayState() },
       view:trigger && readDisplayView(),
       entry:trigger && { kind:'view', trigger:trigger, ...displayTriggerOwner(control, trigger) },
@@ -1060,6 +1089,12 @@ export const REPLAY_OBSERVER = String.raw`
     if (!step.effect) {
       var effect = displayState();
       if (effect !== step.before) appendDisplayStep(restored.steps, { ...step, effect:effect });
+    }
+    var last = restored.steps.at(-1);
+    if (input.pendingFrames && last && last.control === step.control) {
+      var loading = window.__odPendingFrameLoads();
+      for (var [frame, current] of input.pendingFrames) if (current()) loading.delete(frame);
+      if (loading.size) loadingFrames.set(last, loading);
     }
     if (!input.entry) return;
     var view = readDisplayView();
@@ -1080,6 +1115,7 @@ export const REPLAY_OBSERVER = String.raw`
   function adoptRestoredDisplay(signal){
     var restored = restoredDisplays.get(signal);
     if (signal.aborted || !restored?.steps.length) return;
+    completeFrameNavigation(restored.steps);
     if (!continuousReplay({ steps:restored.steps, view:displayState() })
       && !continuousReplay({ steps:restored.steps, view:backgroundState() })) return;
     pendingDisplay = null;
@@ -1310,9 +1346,21 @@ export const REPLAY_OBSERVER = String.raw`
   window.__odFrameReplayPending = function(id){
     return latestCommentFocusId === id && completedCommentFocusId !== id;
   };
+  // Only a staged document without intervening user edits may change a
+  // replay-owned dialog. Original and parked previews stay read-only.
+  var replayTakenOver = false;
+  for (var gesture of ['pointerdown','keydown','input','change']) {
+    window.addEventListener(gesture, function(event){
+      if (event.isTrusted) replayTakenOver = true;
+    }, true);
+  }
+  function frameRouteKey(plan){
+    return JSON.stringify([plan.sourceRevision, plan.view, plan.target, plan.steps]);
+  }
   window.__odRestoreFrameReplay = async function(frameId, data){
     if (latestCommentFocusId === data.requestId) return;
     stopCommentFocus();
+    window.__odCanResumeFrame = null;
     latestCommentFocusId = data.requestId;
     var route = replayCandidates({ ...data, position:{ replay:currentCommentRevision(data).position.replay } })[0];
     var plan = route?.plan;
@@ -1342,7 +1390,16 @@ export const REPLAY_OBSERVER = String.raw`
     if (controller.signal.aborted) return;
     completedCommentFocusId = data.requestId;
     schedulePostTargets(true);
-    if (restored) { adoptRestoredDisplay(controller.signal); return true; }
+    if (restored) {
+      adoptRestoredDisplay(controller.signal);
+      var source = window.__odFrameSource?.(document.getElementById(frameId));
+      var routeKey = frameRouteKey(data.position.replay);
+      window.__odCanResumeFrame = function(current, next){
+        return !replayTakenOver && source && current.id === frameId && window.__odFrameSource(current) === source
+          && frameRouteKey(next) === routeKey && displayState(plan.view, true) === plan.view && displayTarget(plan) === current;
+      };
+      return true;
+    }
     else window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true,
       anchorUnavailable:true, retryReplay:route?.kind === 'observed' ? 'full' : undefined }, '*');
   };
@@ -1358,11 +1415,19 @@ export const REPLAY_OBSERVER = String.raw`
       }
       return displayTarget(plan, data.position);
     }
-    async function until(read){
-      var end = performance.now() + commentRenderWait;
+    function targetLoading(){
+      return frameId && window.__odFrameLoading?.(frameId);
+    }
+    async function until(read, loading){
+      var started = performance.now();
+      var end = started + commentRenderWait;
+      // A tracked iframe fetch and its listener can outlive a control render.
+      // Bound the entire step even if the portal keeps replacing the frame.
+      var loadEnd = started + 6000;
       while (!signal.aborted && performance.now() < end) {
         var result = await read();
         if (result) return result;
+        if (loading?.()) end = Math.min(loadEnd, performance.now() + commentRenderWait);
         await nextGeometrySample();
       }
     }
@@ -1379,11 +1444,10 @@ export const REPLAY_OBSERVER = String.raw`
       return backgroundState();
     }
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];
+    // The starting view can include the visible home frame even when the
+    // recorded action belongs to the outer menu. Never wait on a matched view.
     var start = await until(function(){
       var view = replayState(states);
-      // A sibling's action can open a dialog after the initial table paints.
-      // Do not mistake that transient table for the result of a dismissal.
-      if (data.frameTransition) return view === (plan.steps[0]?.before || plan.view) && { next:0 };
       // The page shell may mount before the target. Recheck local evidence
       // while waiting, even if unrelated controls changed the global digest.
       var target = replayTarget();
@@ -1397,13 +1461,13 @@ export const REPLAY_OBSERVER = String.raw`
       var matches = plan.steps.map(function(step, index){ return reached(step, view) ? index + 1 : null; })
         .filter(function(index){ return index !== null; });
       if (matches.length === 1) return { next:matches[0] };
-    });
+    }, function(){ return frameId && window.__odPendingFrameLoads?.().size; });
     if (!start || start.mismatch) return null;
     var replayed = { steps:plan.steps.slice(0, start.next), path:[], openings:new Map() };
     for (var index = start.next; index < plan.steps.length; index++) {
       var step = plan.steps[index];
       var current = replayTarget();
-      if (!data.frameTransition && current && displayHit(data, current)) break;
+      if (current && displayHit(data, current)) break;
       if (step.reveals && reached(step, replayState(step.effect))) {
         replayed.steps.push(step);
         continue;
@@ -1411,8 +1475,10 @@ export const REPLAY_OBSERVER = String.raw`
       if (step.fromFrame) {
         if (!frameId || !await until(function(){
           return replayState(step.before) === step.before && window.__odReplayFrameClick?.(step);
-        })) return null;
-        if (!await until(function(){ return replayState(step.effect) === step.effect; })) return null;
+        }, function(){ return window.__odFrameLoading?.(frameId, step.fromFrame.page); })) return null;
+        if (!await until(function(){
+          return !targetLoading() && replayState(step.effect) === step.effect;
+        }, targetLoading)) return null;
         replayed.steps.push(step);
         continue;
       }
@@ -1429,6 +1495,8 @@ export const REPLAY_OBSERVER = String.raw`
       }
       // Duplicate controls must never be activated by DOM order.
       var ambiguous = {};
+      var entry = popupEntry(data.position.artifactAnchor?.display);
+      var rowOpener = entry?.table && step === data.position.replay.steps.at(-1) && step.action === entry.action;
       var live = null;
       var hover = step.action === 'hover' && !step.reveals && step.effect !== step.before;
       var satisfied = {};
@@ -1444,6 +1512,12 @@ export const REPLAY_OBSERVER = String.raw`
           return historicalRowClick(data.position, step) || ambiguous;
         }
         var exact = displayCandidate(step.control, { ambiguous });
+        // A fixed column can repeat the same action on every row. Only
+        // the final opener can use the saved dialog's table binding.
+        if (rowOpener && exact === ambiguous) {
+          var bound = resolveDisplayStep(entry, null);
+          return bound && matchesDisplayNode(bound, step.control) ? bound : ambiguous;
+        }
         if (exact === ambiguous && plan.sourceRevision === artifactSourceRevision && step.action === 'click') {
           return legacyRadio(step) || ambiguous;
         }
@@ -1476,9 +1550,8 @@ export const REPLAY_OBSERVER = String.raw`
       if (control === ambiguous || !replayableControl(control) || signal.aborted) return null;
       // A keyed row can be recycled with the same button in the same place.
       // Verify the saved table binding before activating the final opener.
-      var entry = popupEntry(data.position.artifactAnchor?.display);
-      if (entry?.table && step === data.position.replay.steps.at(-1) && step.action === entry.action
-        && control.closest('tr, [role="row"]') && resolveDisplayStep(entry, null) !== control) return null;
+      if (rowOpener && control.closest('tr, [role="row"]') && (resolveDisplayStep(entry, null) !== control
+        || !verifyOpener(data.position.artifactAnchor, entry, control))) return null;
       control.scrollIntoView({ block:'nearest', behavior:'instant' });
       var before = new Set(visibleDisplayPopups({ beforeGesture:true }));
       var motion = new WeakSet(document.getAnimations?.());
@@ -1498,10 +1571,11 @@ export const REPLAY_OBSERVER = String.raw`
       // hover only when its entire recorded result is already visible.
       var next = frameId && step.action === 'click' && !step.reveals && plan.steps[index + 1];
       var completed = await until(function(){
+        if (targetLoading()) return;
         if (reached(step, replayState(step.effect))) return step;
         if (next?.action === 'hover' && !next.reveals && next.effect !== step.before
           && reached(next, displayState(null, true))) return next;
-      });
+      }, targetLoading);
       if (!completed) return null;
       if (completed === next) index++;
       // A new pin in this frame needs the observed page transitions even
@@ -1516,7 +1590,6 @@ export const REPLAY_OBSERVER = String.raw`
       restoredDisplays.set(signal, replayed);
     }
     if (frameId) return !signal.aborted && replayTarget()?.id === frameId && replayState(plan.view) === plan.view;
-    if (data.frameTransition) return !signal.aborted && replayState(plan.view) === plan.view;
     // After routing, filters and pagination belong to the table adapter.
     if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
     var previous, scrolled, checkedCaption;

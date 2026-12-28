@@ -129,7 +129,8 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     const installer = document.currentScript?.cloneNode(true);
     const depth = Number(installer?.dataset.depth || 0);
     if (installer) installer.dataset.depth = String(depth + 1);
-    const childHead = ${nestedScriptArgument(childHead)} + (depth < 7 ? installer?.outerHTML ?? '' : '');
+    let childHead;
+    const childStyle = ${nestedScriptArgument(childHead)};
     const childTools = ${nestedScriptArgument(childTools)};
     const frames = new Set();
     const readyFrames = new WeakSet();
@@ -194,13 +195,15 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       if (!frame.dataset.odNestedPreviewWatching) {
         frame.dataset.odNestedPreviewWatching = 'true';
         frame.addEventListener('load', () => {
-          if (frame.hasAttribute('srcdoc')) syncFrame(frame);
+          if (frame.hasAttribute('srcdoc') && !readyFrames.has(frame)) syncFrame(frame);
         });
       }
       const ready = '<scr' + 'ipt data-od-nested-preview-ready>parent.postMessage({type:"od:nested-preview-ready"},"*")</scr' + 'ipt>';
       html = points.bodyEnd < 0
         ? html + childTools + ready
         : html.slice(0, points.bodyEnd) + childTools + ready + html.slice(points.bodyEnd);
+      // Leaf documents never need another serialized copy of the installer.
+      childHead ??= childStyle + (depth < 7 ? installer?.outerHTML ?? '' : '');
       if (points.headOpen >= 0) {
         return html.slice(0, points.headOpen) + childHead + html.slice(points.headOpen);
       }
@@ -231,10 +234,28 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       const url = project.sources.get(frame);
       return url && window.__odCommentFrameKey?.(url.href, project.resourceBase);
     }
-    window.__odNestedFramePages = function() {
+    // A new prepare() supersedes this load even when it requests the same URL.
+    window.__odPendingFrameLoads = function() {
+      const loads = new Map();
+      for (const frame of document.querySelectorAll('iframe[src]:not([data-od-nested-preview-frame])')) {
+        const source = project.sources.get(frame);
+        if (source && visible(frame)) loads.set(frame, () => project.sources.get(frame) === source && visible(frame));
+      }
+      return loads;
+    };
+    window.__odNestedFramePages = function(omit) {
       if (!frames.size) return;
       return Array.from(document.querySelectorAll('iframe[data-od-nested-preview-frame][src]'))
-        .filter(frame => visible(frame) && project.sources.has(frame)).map(frame => [frame.id, pageKey(frame)]);
+        .filter(frame => !omit?.has(frame) && visible(frame) && project.sources.has(frame)).map(frame => [frame.id, pageKey(frame)]);
+    };
+    window.__odFrameLoading = function(id, sourcePage) {
+      // A recorded click can originate in a sibling whose fetch is still
+      // pending, before the installer has registered its document.
+      const candidates = sourcePage
+        ? [...document.querySelectorAll('iframe[src]')].filter(frame => visible(frame) && pageKey(frame) === sourcePage)
+        : [document.getElementById(id)];
+      const frame = candidates.length === 1 && candidates[0];
+      return frame && visible(frame) && project.sources.has(frame) && (!frames.has(frame) || !readyFrames.has(frame));
     };
     window.__odReplayFrameClick = function(step) {
       const pages = window.__odNestedFramePages();
@@ -277,13 +298,17 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     function localComment(scope) {
       const frame = scope && frameFor(scope.frameId);
       if (!frame || scope.pageKey && pageKey(frame) !== scope.pageKey) return null;
-      const payload = scope.payload;
+      const payload = { ...scope.payload };
       if (payload.position?.replay?.target?.tag === 'iframe') {
         payload.frameTransition = payload.staged && !payload.mountedOnly && !payload.readOnly
           && payload.position.replay.steps.at(-1)?.fromFrame != null;
+        if (payload.mountedOnly) {
+          payload.reuseNavigation = Boolean(payload.reuseNavigation && !payload.readOnly && scope.pageKey
+            && window.__odCanResumeFrame?.(frame, payload.position.replay));
+          payload.readOnly = !payload.reuseNavigation;
+        }
         payload.position = { ...payload.position, replay:payload.position.replay.child };
         payload.frameLocated = Boolean(scope.pageKey && !payload.position.replay && !payload.position.artifactAnchor);
-        if (payload.mountedOnly) payload.readOnly = true;
       }
       return { frame, payload };
     }
@@ -364,13 +389,96 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       frames.forEach(sendPins);
       return rootMarkers;
     };
-    function sendWatchedAnchors(frame) {
+    function sendWatchedAnchors(frame, only) {
       if (!watchedAnchors) return;
       const comments = (watchedAnchors.comments || []).flatMap(comment => {
+        if (only && comment.id !== only) return [];
         const local = localComment(commentScope(comment));
         return local?.frame === frame ? [local.payload] : [];
       });
       post(frame, { ...watchedAnchors, comments });
+    }
+    // An exact table dialog owns its browsing context. Keep the portal and
+    // its navigation in place, and park inactive children outside its selectors.
+    const dialogs = new Map();
+    let parking, switching, lastDialogRequest;
+    window.__odFrameSource = frame => project.sources.get(frame);
+    function swapDialog(current, next) {
+      const parent = current.parentElement;
+      if (next.isConnected) parent.moveBefore(next, current);
+      else parent.insertBefore(next, current);
+      parking.moveBefore(current, null);
+      frames.delete(current);
+      frames.add(next);
+    }
+    function finishDialog(exact) {
+      const request = switching;
+      if (!request) return;
+      lastDialogRequest = request.scope.payload.requestId;
+      switching = null;
+      if (!request.next) return;
+      const { frame, next, prior } = request;
+      if (exact) {
+        dialogs.get(prior)?.remove();
+        dialogs.set(prior, frame);
+        sendWatchedAnchors(next);
+        if (dialogs.size > 3) {
+          const oldest = dialogs.keys().next().value;
+          dialogs.get(oldest).remove();
+          dialogs.delete(oldest);
+        }
+      } else if (next.isConnected && next.parentElement && frame.parentNode === parking) {
+        swapDialog(next, frame);
+        next.remove();
+        syncFrame(frame);
+      }
+    }
+    function switchDialog(frame, prior) {
+      const { scope } = switching;
+      const data = scope.payload;
+      const plan = data.position.replay;
+      const source = project.sources.get(frame);
+      if (!source || !frame.parentElement?.moveBefore || !ShadowRoot.prototype.moveBefore || frame.name || !frame.srcdoc
+        || !visible(frame) || !window.__odCanResumeFrame?.(frame, plan)) return false;
+      if (!parking) {
+        const host = document.createElement('div');
+        host.hidden = true;
+        document.body.append(host);
+        parking = host.attachShadow({ mode:'closed' });
+      }
+      const key = data.position.anchorId;
+      const retained = dialogs.get(key);
+      dialogs.delete(key);
+      const cached = retained && retained.parentNode === parking && project.sources.get(retained) === source;
+      if (retained && !cached) retained.remove();
+      const next = cached ? retained : frame.cloneNode(false);
+      project.sources.set(next, source);
+      switching.next = next;
+      switching.prior = prior;
+      swapDialog(frame, next);
+      if (!window.__odCanResumeFrame(next, plan)) return false;
+      // A parked document may have rerendered. Only a fresh child may open
+      // the saved row, and both paths must verify the actual hit.
+      const local = localComment(scope);
+      if (!local) return false;
+      const payload = { ...local.payload, reuseNavigation:false, mountedOnly:!!cached,
+        readOnly:!!cached, staged:!cached, homeOnly:true, resumeDialog:!cached };
+      if (cached) {
+        modes.forEach(message => post(next, message));
+        post(next, payload);
+      } else switching.open = payload;
+      return true;
+    }
+    // Deliver as soon as both navigation and the destination listener are ready.
+    let pending;
+    function deliver(scope) {
+      if (pending !== scope) return;
+      const frame = frameFor(scope.frameId);
+      if (!frame || !visible(frame) || !readyFrames.has(frame)) return;
+      const local = localComment(scope);
+      if (!local) return;
+      pending = null;
+      post(local.frame, local.payload);
     }
     window.addEventListener('message', event => {
       const data = event.data;
@@ -382,8 +490,19 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
           modes.set(data.type, data);
           frames.forEach(frame => post(frame, data));
         } else if (['od-edit-hover-reset', 'od-edit-modifiers', 'od:comment-modifiers', 'od:comment-focus-cancel'].includes(data.type)) {
+          if (data.type === 'od:comment-focus-cancel') {
+            if (pending?.payload.requestId === data.requestId) pending = null;
+            if (switching?.scope.payload.requestId === data.requestId) finishDialog(false);
+          }
           frames.forEach(frame => post(frame, data));
         } else if (data.type === 'od:comment-focus') {
+          if (lastDialogRequest === data.requestId || switching?.scope.payload.requestId === data.requestId) return;
+          finishDialog(false);
+          if (pending?.payload.requestId === data.requestId) {
+            if (pending.restored) deliver(pending);
+            return;
+          }
+          pending = null;
           const scope = commentScope(data);
           if (!scope) return;
           const frame = frameFor(scope.frameId);
@@ -394,19 +513,37 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
             // A portal can create its iframe only after the recorded menu action.
             if (scope.pageKey && (!frame || !visible(frame) || scope.pageKey !== pageKey(frame))
               && data.position?.replay?.target?.tag === 'iframe') {
-              window.__odRestoreFrameReplay?.(scope.frameId, data);
+              pending = scope;
+              window.__odRestoreFrameReplay?.(scope.frameId, data).then(restored => {
+                if (pending !== scope) return;
+                if (!restored) { pending = null; return; }
+                scope.restored = true;
+                deliver(scope);
+              });
               return;
             }
-            if (!frame || restoreFramePage(frame, scope)) return;
+            if (!frame) return;
+            if (restoreFramePage(frame, scope)) {
+              pending = scope;
+              scope.restored = true;
+              return;
+            }
+          }
+          if (data.staged && !data.mountedOnly && !data.readOnly && frame && visible(frame) && !readyFrames.has(frame)) {
+            pending = scope;
+            scope.restored = true;
+            return;
           }
           const local = localComment(scope);
-          if (local && visible(local.frame)) post(local.frame, local.payload);
-          else {
+          if (local && visible(local.frame)) {
+            if (local.payload.reuseNavigation) switching = { scope, frame };
+            post(local.frame, local.payload);
+          } else {
             window.parent.postMessage({type:'od:comment-focus-result',requestId:data.requestId,hidden:true,anchorUnavailable:true}, '*');
           }
         } else if (data.type === 'od:comment-watch-anchors') {
           watchedAnchors = data;
-          frames.forEach(sendWatchedAnchors);
+          frames.forEach(frame => sendWatchedAnchors(frame));
         } else if (['od-edit-selected-target', 'od-edit-request-tree', 'od-edit-pick', 'od-edit-preview-style', 'od-edit-preview-content',
           'od-edit-preview-text', 'od-edit-text-finish', 'od-edit-state-request', 'od-edit-state-preview'].includes(data.type)) {
           const id = data.patch?.id ?? data.id;
@@ -440,7 +577,13 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       if (data.type === 'od:nested-preview-ready') {
         readyFrames.add(frame);
         if (visible(frame)) window.__odFramePresented?.(frame);
-        syncFrame(frame);
+        if (switching?.next === frame && switching.open) {
+          modes.forEach(message => post(frame, message));
+          sendWatchedAnchors(frame, switching.open.commentId);
+          post(frame, switching.open);
+          switching.open = null;
+        } else syncFrame(frame);
+        if (pending?.restored) deliver(pending);
         return;
       }
       if (data.type === 'od:comment-content-origins') {
@@ -472,6 +615,10 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         window.__odObserveFrameClick?.(frame, pageKey(frame), data);
         return;
       }
+      if (data.type === 'od:comment-focus-result' && switching?.scope.payload.requestId === data.requestId) {
+        if (data.retainDialog && switching.frame === frame && switchDialog(frame, data.retainDialog)) return;
+        finishDialog(!data.hidden && data.locationKind === 'exact');
+      }
       let message;
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
         childTargets.set(frame, data.targets);
@@ -498,7 +645,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         const id = scopedEdit(frame, data.id);
         if (id) message = { ...data, id };
       }
-      if (message) window.parent.postMessage(message, '*');
+      if (message) window.parent.postMessage(message, '*', data.type === 'od:comment-target' ? event.ports : []);
     });
   })();</script>`;
 }

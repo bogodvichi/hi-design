@@ -33,7 +33,7 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
       el.srcdoc = source;
     }), html);
   }
-  const receive = (type: string, count?: number) => page.evaluate(({ type, count }) => new Promise<Message>(resolve => {
+  const receive = (type: string, count?: number, savedId?: string) => page.evaluate(({ type, count, savedId }) => new Promise<Message>(resolve => {
     function listener(event: MessageEvent) {
       if (event.source !== frames[0] || event.data?.type !== type) return;
       if (count !== undefined) {
@@ -42,12 +42,13 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
         if (event.data.hiddenCommentIds?.length + visible.length !== count) return;
       }
       window.removeEventListener('message', listener);
+      if (savedId) event.ports[0]?.postMessage(savedId);
       resolve(event.data);
     }
     window.addEventListener('message', listener);
-  }), { type, count });
-  async function capture(selector = '.probe', position?: { x: number; y: number }) {
-    const response = receive('od:comment-target');
+  }), { type, count, savedId });
+  async function capture(selector = '.probe', position?: { x: number; y: number }, savedId?: string) {
+    const response = receive('od:comment-target', undefined, savedId);
     await frame.locator(selector).click({ modifiers: ['Alt'], ...(position && { position }) });
     const saved = JSON.parse(JSON.stringify(await response)) as Message;
     const { x, y, width, height, pageId, pagePoint, contentPoint } = saved.position;
@@ -87,6 +88,84 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
   }
   return { frame, render, capture, focus, verify, iframe, receive, watch };
 }
+
+test('[P1] saved live picks distinguish duplicate buttons, text and images in the current document', async ({ page }) => {
+  const ui = await preview(page);
+  for (const markup of ['<button>View</button>', '<p>Same</p>', '<img alt="Sea" src="' + image + '">']) {
+    await ui.render(markup.repeat(2), '<style>main>*{display:block;width:130px;height:50px}</style>');
+    const first = await ui.capture('main > :first-child', undefined, 'one');
+    const second = await ui.capture('main > :last-child', undefined, 'two');
+    await ui.frame.locator('main').evaluate(el => { el.style.paddingTop = '80px'; });
+    await expect(ui.watch([{ ...first, id:'one' }, { ...second, id:'two' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+    for (const [saved, id, index] of [[second, 'two', 1], [first, 'one', 0]] as const) {
+      for (const result of [await ui.focus(saved, true, false, false, id), await ui.focus(saved, false, true, false, id)]) {
+        expect(result.locationKind).toBe('exact');
+        expect(await ui.frame.locator('main > *').nth(index).evaluate((el, pt) =>
+          document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+      }
+    }
+  }
+});
+
+test('[P1] a live pick rejects replacement, record reuse and obstruction and expires with the document', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<article data-id="A"><button>View</button><button>View</button></article>';
+  await ui.render(markup);
+  const saved = await ui.capture('button:last-child', undefined, 'one');
+  const target = ui.frame.locator('button').last();
+  const exact = async () => (await ui.focus(saved, true)).locationKind === 'exact';
+  expect(await exact()).toBe(true);
+  expect((await ui.focus(saved, true, false, false, 'unrelated')).locationKind).not.toBe('exact');
+  await target.evaluate(el => { el.parentElement!.dataset.id = 'B'; });
+  expect(await exact()).toBe(false);
+  await target.evaluate(el => { el.parentElement!.dataset.id = 'A'; });
+  expect(await exact()).toBe(true);
+  await target.evaluate(el => el.ownerDocument.body.insertAdjacentHTML('beforeend',
+    '<div id="cover" style="position:fixed;inset:0;background:white"></div>'));
+  expect(await exact()).toBe(false);
+  await ui.frame.locator('#cover').evaluate(el => el.remove());
+  expect(await exact()).toBe(true);
+  await target.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  expect(await exact()).toBe(false);
+  await ui.render(markup);
+  expect(await exact()).toBe(false);
+});
+
+test('[P1] a live pick follows a moved button and falls back to its verified anchor after replacement', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<button class="probe">View</button>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  const target = ui.frame.locator('.probe');
+  await target.evaluate(el => el.insertAdjacentHTML('beforebegin', '<button>View</button>'));
+  await ui.verify(saved);
+  await ui.frame.locator('button').first().evaluate(el => el.remove());
+  await target.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  await ui.verify(saved);
+});
+
+test('[P1] a live pick can reveal the original scrolled-out sibling without moving the page during observation', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<div style="height:80px;overflow:auto"><button>View</button><div style="height:220px"></div><button class="probe">View</button></div>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  const scroller = ui.frame.locator('main > div');
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+  expect(await scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test('[P1] a live pick survives save without a persistent anchor or a replay plan', async ({ page }) => {
+  const ui = await preview(page, '');
+  await ui.render('<button>View</button><button class="probe">View</button>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  expect(saved.position.anchorId).toBeUndefined();
+  expect(saved.position.replay).toBeUndefined();
+  await ui.verify(saved);
+  await ui.watch([{ ...saved, id: 'one' }]);
+  await ui.watch([]);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
 
 test('[P1] plain click selects overflow tooltip text but preserves table actions', async ({ page }) => {
   const ui = await preview(page);

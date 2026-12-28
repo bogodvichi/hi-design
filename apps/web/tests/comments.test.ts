@@ -170,6 +170,62 @@ it('rechecks a retained replay before repeating actions and starts fresh on a mi
   } finally { preview.reset(); }
 });
 
+it('allows navigation reuse only in a visible replay and prefers a retained exact match', () => {
+  let serial = 0;
+  const render = vi.fn();
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: { anchorId: id, replay: {
+    sourceRevision: '1:abcd', view: 'orders', target: { tag: 'iframe' }, steps: [{}],
+  } } });
+  try {
+    preview.start(target('a'));
+    expect(preview.focus?.reuseNavigation).toBeUndefined();
+    preview.result(preview.focus!.id, 'a', { hidden: true }, false);
+    const first = preview.focus!.id;
+    preview.result(first, 'a', { locationKind: 'exact' }, true);
+    preview.start(target('b'));
+    expect(preview.focus?.reuseNavigation).toBe(true);
+    preview.result(preview.focus!.id, 'b', { hidden: true }, false);
+    expect(preview.focus?.reuseNavigation).toBeUndefined();
+    preview.result(preview.focus!.id, 'b', { hidden: true }, false);
+    const second = preview.focus!.id;
+    preview.result(second, 'b', { locationKind: 'exact' }, true);
+    preview.start(target('a'));
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: first, visible: second }));
+    expect(preview.focus?.reuseNavigation).toBeUndefined();
+  } finally { preview.reset(); }
+});
+
+it('allows a new child dialog to load past a read-only probe deadline and still bounds it', () => {
+  vi.useFakeTimers();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render: vi.fn(), abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: { anchorId: id,
+    artifactAnchor: { sourceRevision: '2:abcd', display: { steps: [{ kind: 'dialog' }] } },
+    replay: { sourceRevision: '1:abcd', view: 'orders', target: { tag: 'iframe' }, steps: [{}] },
+  } });
+  try {
+    preview.start(target('a'));
+    vi.advanceTimersByTime(750);
+    expect(preview.focus?.homeOnly).toBe(true);
+    preview.result(preview.focus!.id, 'a', { locationKind: 'exact' }, true);
+    preview.start(target('b'));
+    const request = preview.focus!.id;
+    vi.advanceTimersByTime(5999);
+    expect(preview.focus?.id).toBe(request);
+    vi.advanceTimersByTime(1);
+    expect(preview.focus?.id).not.toBe(request);
+    expect(preview.result(request, 'b', { locationKind: 'exact' }, true)).toBe(false);
+  } finally {
+    preview.reset();
+    vi.useRealTimers();
+  }
+});
+
 it('checks a projected target in place and starts a fresh preview if the marker went stale', () => {
   const render = vi.fn();
   let serial = 0;

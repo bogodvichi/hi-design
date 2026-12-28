@@ -1353,6 +1353,61 @@ function meaningfulDomFallbackTarget(el) {
   var { semanticAttributes, commentSemantics, semanticAnchorId:semanticAnchorIdForProjection,
     commentRowRegion, projectStablePreviewCommentMarkers } = ${COMMENT_MARKER_PROJECTION};
   var transientCommentMarkers = new WeakMap();
+  // The host returns the saved thread id over the port from that exact pick.
+  // No selector, shared anchor or completion order identifies the clicked node.
+  var livePicks = new Map();
+  function pickPort(pick){
+    var channel = new MessageChannel();
+    channel.port1.onmessage = function(event){
+      channel.port1.close();
+      if (typeof event.data !== 'string' || !event.data) return;
+      livePicks.set(event.data, pick);
+      syncCommentResizeTargets();
+      schedulePostTargets(true);
+    };
+    return channel.port2;
+  }
+  function postPick(payload, element, event){
+    var hit = event.target;
+    if (!event.isTrusted || !element?.contains(hit) || payload.position.noticePresentation || typeof WeakRef !== 'function') {
+      window.parent.postMessage(payload, '*');
+      return;
+    }
+    var box = displayBox(hit);
+    var port = pickPort({ element:new WeakRef(element), hit:new WeakRef(hit),
+      offset:{ x:(event.clientX - box.left) / box.width, y:(event.clientY - box.top) / box.height },
+      target:displayNode(element), child:hit !== element && displayNode(hit),
+      regions:Array.from(controlRegions(element)), view:payload.position.replay?.view ?? displayState() });
+    window.parent.postMessage(payload, '*', [port]);
+  }
+  function livePick(comment){
+    var id = comment.commentId || comment.id;
+    var pick = livePicks.get(id);
+    if (!pick) return;
+    var element = pick.element.deref(), hit = pick.hit.deref();
+    if (!element?.isConnected || element.ownerDocument !== document || !hit || !element.contains(hit)) {
+      livePicks.delete(id);
+      return;
+    }
+    var plan = comment.position.replay;
+    if (!commentElementRendered(element) || hit.closest('[inert]') || blockingCommentModal(element, new Set())
+      || !mediaReady(element) || !mediaReady(hit) || !matchesDisplayNode(element, pick.target)
+      || pick.child && !matchesDisplayNode(hit, pick.child)
+      || !sameKeys(Array.from(controlRegions(element)), pick.regions)
+      || (plan ? plan.sourceRevision !== artifactSourceRevision || plan.view !== pick.view
+        || !displayPositionMatches(comment, element) : displayState() !== pick.view)) return;
+    if (!comment.position.artifactAnchor) {
+      var owner = savedCommentOwner(comment.position);
+      if (owner === false || owner && readOwner(owner).status !== 'verified') return;
+    }
+    return { element, hit, offset:pick.offset };
+  }
+  function livePickPayload(comment, picked = livePick(comment)){
+    if (!picked) return;
+    var point = projectCommentElementPoint(displayBox(picked.hit), picked.offset);
+    if (!point || displayHitNode(point) !== picked.hit) return;
+    return displayHitPayload(comment, picked.element, displayBox(picked.element), point);
+  }
   var projectedArtifactAnchors = new Map();
   var remountedAnchors = new WeakMap();
   var verifiedHomeAnchors = new Set();
@@ -4048,7 +4103,7 @@ function meaningfulDomFallbackTarget(el) {
         if (!Number.isFinite(duration) || duration < 80 || duration > 3000 || effect.getTiming().iterations !== 1) continue;
         if (effect.getKeyframes().some(function(frame){
           return ['opacity','transform','translate','scale'].some(function(property){ return property in frame; });
-        })) animation.playbackRate = duration / 50;
+        })) animation.playbackRate = duration / (nestedPreview && kind === 'dialog' ? 16 : 50);
       }
     }
   }
@@ -5988,8 +6043,16 @@ function meaningfulDomFallbackTarget(el) {
       completedCommentFocusId = data.requestId;
       var outcome = { exact:'located', historical:'historicalEcho', reference:'referenceArea', text:'textOnly' };
       var locationKind = kind || (payload ? 'exact' : 'text');
-      if (locationKind === 'exact') adoptRestoredDisplay(signal);
-      else releaseCommentTicker();
+      if (locationKind === 'exact') {
+        adoptRestoredDisplay(signal);
+        if (data.staged && nestedPreview && tableDialog(position)) {
+          var popup = focusedCommentDisplay?.popup;
+          var opening = popup && displayOpenings.get(popup);
+          if (opening?.path.length === 1 && opening.path[0].table) {
+            replayDialog = { popup, opening, anchorId:position.anchorId };
+          }
+        }
+      } else releaseCommentTicker();
       // A dialog's last animation frame may have moved its scroller since
       // the previous origins broadcast. Publish the point and transform together.
       var contentPoint = payload?.position?.contentPoint;
@@ -6007,12 +6070,18 @@ function meaningfulDomFallbackTarget(el) {
     var freePin = isCoordinatePin(data);
     if (nestedPreview && data.staged && data.frameTransition && position.replay) {
       var childPlan = position.replay;
-      if (childPlan.sourceRevision !== artifactSourceRevision || !continuousReplay(childPlan)
-        || !await replayDisplayPosition(data, request, signal, childPlan)) {
-        post(null, 'stateMismatch');
-        return;
+      if (childPlan.sourceRevision !== artifactSourceRevision || !continuousReplay(childPlan)) {
+        post(null, 'stateMismatch'); return;
       }
-      data = { ...data, frameTransition:false };
+      // A sibling can open a dialog after the initial table paints. Wait for
+      // that starting view, then use the same verified routes as a local pin.
+      var initial = childPlan.steps[0]?.before || childPlan.view;
+      var deadline = performance.now() + commentRenderWait;
+      while (displayState(initial, !anchorId) !== initial && backgroundState() !== initial) {
+        if (performance.now() >= deadline) { post(null, 'stateMismatch'); return; }
+        await nextGeometrySample();
+        if (signal.aborted || request !== commentFocusRequest) return;
+      }
     }
     var presentation = position.presentation;
     var route = registeredCommentEntry(presentation);
@@ -6061,7 +6130,7 @@ function meaningfulDomFallbackTarget(el) {
     if (ticker && commentViewMatches(ticker, activeCommentPage())) {
       focusedTicker = { ...ticker, id:data.commentId, resume:ticker.animation.playState === 'running' };
       if (focusedTicker.resume) ticker.animation.pause();
-    } else if (position.replay) {
+    } else if (position.replay && !data.resumeDialog) {
       var tabStep = platformAnchor && anchor?.row?.key && !position.replay.steps.length
         && anchor.display?.steps.length === 1 && anchor.display.steps[0];
       var rowTab = tabStep && tabStep.kind === 'view' && tabStep.action === 'click' && tabStep.trigger.attributes?.role === 'tab'
@@ -6086,6 +6155,8 @@ function meaningfulDomFallbackTarget(el) {
       var scopedTarget = anchor && (!position.replay.steps.length || data.staged && (anchor.display || anchor.row
         || position.homePoint?.view && displayViewMatches(position.homePoint.view)))
         && declaredCommentTarget(position).el;
+      // A row behind an automatically opened dialog still needs the recorded dismissal.
+      var blocked = scopedTarget && blockingCommentModal(scopedTarget, new Set());
       // Restore a popup through its own opener. Keep observed actions
       // inside the popup, e.g. an arrow key revealing a nested option.
       var entry = popupEntry(anchor?.display);
@@ -6102,12 +6173,12 @@ function meaningfulDomFallbackTarget(el) {
         || anchor?.row && !navigatesToRow;
       // Only the verified dialog path can check the hover button's owner before activation.
       var hoverDialog = anchor?.display?.steps.some(step => step.hoverOwnerHash);
-      if (!hoverDialog && !scopedTarget && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
+      if (!hoverDialog && (!scopedTarget || blocked) && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
         var background = inheritedLayoutPoint(data);
         if (background) { post(background); return; }
         var candidate = displayTarget(position.replay, position);
         var direct = candidate && displayHit(data, candidate);
-        var routes = direct ? [] : replayCandidates(data, preferEntry);
+        var routes = direct ? [] : replayCandidates(data, preferEntry && !blocked);
         var selected = routes[0];
         if (!direct) retryReplay = routes[1]?.kind;
         var plan = direct ? { ...position.replay, steps:[] } : selected?.plan;
@@ -6575,6 +6646,23 @@ function meaningfulDomFallbackTarget(el) {
   var initialRender = document.readyState === 'loading'
     ? new Promise(function(resolve){ document.addEventListener('DOMContentLoaded', resolve, { once:true }); })
     : null;
+  var replayDialog;
+  function tableDialog(position){
+    var anchor = position?.artifactAnchor, display = anchor?.display;
+    var step = display?.steps.length === 1 && display.steps[0];
+    return /^auto_[0-9a-f]{16}$/.test(position?.anchorId) && anchor?.sourceRevision === artifactSourceRevision
+      && position.replay?.sourceRevision === artifactSourceRevision
+      && step?.kind === 'dialog' && step.table?.sourceRevision === artifactSourceRevision
+      && step.table.row?.key && displayViewMatches(display.view);
+  }
+  function retainedDialogId(data){
+    var entry = replayDialog;
+    if (replayTakenOver || !entry || entry.popup !== focusedCommentDisplay?.popup
+      || displayOpenings.get(entry.popup) !== entry.opening || !displayPopupVisible(entry.popup)
+      || entry.anchorId === data.position?.anchorId || !tableDialog(data.position)
+      || blockingCommentModal(entry.popup, new Set([entry.popup]))) return;
+    return entry.anchorId;
+  }
   async function focusSavedComment(data){
     if (typeof data.requestId !== 'string' || data.requestId === latestCommentFocusId) return;
     stopCommentFocus();
@@ -6590,6 +6678,28 @@ function meaningfulDomFallbackTarget(el) {
     var controller = new AbortController();
     declaredFocus = controller;
     rememberSavedArtifactAnchor(data.position, true);
+    var picked = livePick(data);
+    // Passive projection never scrolls. An explicit focus may reveal a
+    // clipped pick, then must check the node again after scroll handlers run.
+    if (picked) {
+      var bounds = commentViewportBounds(picked.element, picked.element.getBoundingClientRect());
+      if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) {
+        await revealCommentAnchor(picked.element, request, data.position, true);
+        await nextGeometrySample();
+        if (controller.signal.aborted || request !== commentFocusRequest) return;
+        picked = livePick(data);
+      }
+    }
+    var live = picked && livePickPayload(data, picked);
+    if (live) {
+      completedCommentFocusId = data.requestId;
+      followCommentDisplay(data.commentId, picked.element, data.position);
+      window.parent.postMessage({ ...live, type:'od:comment-focus-result', requestId:data.requestId,
+        pageId:commentPageId(activeCommentPage()), hidden:false, outcome:'located',
+        origins:readCommentContentOrigins(live.position.contentPoint?.containerSelector) }, '*');
+      schedulePostTargets(true);
+      return;
+    }
     // A retained frame may have rerendered while hidden. Recheck it without
     // opening or dismissing anything. A miss goes back to normal replay.
     if (data.mountedOnly) {
@@ -7024,6 +7134,8 @@ function meaningfulDomFallbackTarget(el) {
   }
   function liveMarkedPayload(comment, page){
     if (!comment?.position || nestedPageMismatch(comment)) return null;
+    var live = livePickPayload(comment);
+    if (live) return live;
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
       var plan = comment.position.replay;
@@ -7103,7 +7215,8 @@ function meaningfulDomFallbackTarget(el) {
     resizeTargetsDirty = false;
     var next = new Set();
     for (var comment of commentEnabled ? watchedComments || [] : []) {
-      var target = comment.position?.anchorId && declaredCommentTarget(comment.position).el;
+      var target = livePicks.get(comment.id)?.element.deref()
+        || comment.position?.anchorId && declaredCommentTarget(comment.position).el;
       if (isCoordinatePin(comment)) target = pinRegionElement(comment.position.contentPoint.region || pinRegions.get(comment.elementId), activeCommentPage());
       if (target) next.add(target);
     }
@@ -7647,7 +7760,10 @@ function meaningfulDomFallbackTarget(el) {
       watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
       for (var previous of previouslyWatched) {
         var updated = watchedCommentsById.get(previous.id);
-        if (!updated) pinRegions.delete(previous.elementId);
+        if (!updated) {
+          pinRegions.delete(previous.elementId);
+          livePicks.delete(previous.id);
+        }
         if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
         verifiedFormGaps.delete(previous.id);
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id
@@ -7692,11 +7808,12 @@ function meaningfulDomFallbackTarget(el) {
         window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true, anchorUnavailable:true }, '*');
         return;
       }
-      if (data.readOnly === true) {
+      if (data.readOnly === true || data.mountedOnly && data.reuseNavigation) {
         rememberSavedArtifactAnchor(data.position, true);
         var found = liveMarkedPayload(data, activeCommentPage());
         window.parent.postMessage(Object.assign({}, found, {
           type:'od:comment-focus-result', requestId:data.requestId, hidden:!found,
+          retainDialog:!found && !data.readOnly && data.reuseNavigation && retainedDialogId(data),
           locationKind:found?.locationKind || 'text',
         }), '*');
         return;
@@ -7945,7 +8062,8 @@ function meaningfulDomFallbackTarget(el) {
     if (commentPickerClick) captureDisplayPosition(payload, target, ev, 'element');
     activeCommentElementId = payload.elementId || activeCommentElementId;
     activeCommentSelector = payload.selector || activeCommentSelector;
-    window.parent.postMessage(payload, '*');
+    if (commentPickerClick) postPick(payload, target, ev);
+    else window.parent.postMessage(payload, '*');
   }
   document.addEventListener('click', function(ev){
     if (ev.target === artifactPaginationControl || displayReplayControl?.contains(ev.target)) return;
@@ -8064,7 +8182,7 @@ function meaningfulDomFallbackTarget(el) {
     captureDisplayPosition(pinPayload, pinTarget, ev, 'point');
     pinPayload.elementId = pinId;
     if (typeof pinSlideIndex === 'number') pinPayload.slideIndex = pinSlideIndex;
-    window.parent.postMessage(pinPayload, '*');
+    postPick(pinPayload, pinTarget, ev);
   }, true);
   // Pod drawing — only active in comment mode with the 'pod' tool.
   document.addEventListener('pointerdown', function(ev){

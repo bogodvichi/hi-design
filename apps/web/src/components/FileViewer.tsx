@@ -6044,6 +6044,15 @@ function activeCommentPinStyle(
   };
 }
 
+// Keep the one-shot return port out of the serialized comment target.
+const commentPickPorts = new WeakMap<PreviewCommentSnapshot, { port: MessagePort; frame: string | null }>();
+
+function retainCommentPick(current: PreviewCommentSnapshot, refreshed: PreviewCommentSnapshot) {
+  const pick = commentPickPorts.get(current);
+  if (pick) commentPickPorts.set(refreshed, pick);
+  return refreshed;
+}
+
 function retainCommentHoverPoint(
   current: PreviewCommentSnapshot,
   refreshed: PreviewCommentSnapshot,
@@ -13059,12 +13068,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         target?.postMessage({ type: 'od:srcdoc-transport-shell-probe' }, '*');
         return;
       }
-      if (commentReplay) {
+      if (commentReplay && !commentFocus.reuseNavigation) {
         target?.postMessage({ type: 'od:comment-mode', enabled: true, mode: 'picker' }, '*');
       }
       // A cold document may have missed the initial watch message. Send
       // saved identities before the bridge receives the focus request.
-      if (commentReplay || (!comment.position.anchorId && comment.position.homePoint)) {
+      if (!commentFocus.reuseNavigation && (commentReplay || (!comment.position.anchorId && comment.position.homePoint))) {
         // Project other threads only after the staged view has settled.
         target?.postMessage(commentReplay === id ? {
           ...watchedCommentAnchors, comments: watchedCommentAnchors.comments.filter(item => item.id === comment.id),
@@ -13079,6 +13088,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         replayAttempt: commentFocus.replayAttempt,
         staged: commentReplay === id,
         mountedOnly: commentFocus.mountedOnly,
+        reuseNavigation: commentFocus.reuseNavigation,
         requestId: id,
         commentId: comment.id,
         elementId: comment.elementId,
@@ -13292,14 +13302,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
             ? { ...verifiedUpdate, elementId: current.elementId }
             : verifiedUpdate ?? next.get(current.elementId);
           if (current.selectionKind === 'pod' || isFreePreviewCommentId(current.elementId)) {
-            return updated ? retainCommentHoverPoint(current, updated) : current;
+            return updated ? retainCommentPick(current, retainCommentHoverPoint(current, updated)) : current;
           }
           if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
           if (!updated || !isValidCommentOverlayPosition(updated.position)) {
             return nested || commentPreview.focus || (activeId && current.position.contentPoint) ? current : null;
           }
           const retained = activeId ? retainCommentHoverPoint(current, updated) : refreshCommentSelection(current, updated);
-          return commentSnapshotEqual(current, retained) ? current : retained;
+          return commentSnapshotEqual(current, retained) ? current : retainCommentPick(current, retained);
         });
         setHoveredCommentTarget((current) => {
           if (!current) return null;
@@ -13330,7 +13340,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (activePreviewCommentIdRef.current && current.position.anchorId !== snapshot.position.anchorId) return current;
           const retained = activePreviewCommentIdRef.current
             ? retainCommentHoverPoint(current, snapshot) : refreshCommentSelection(current, snapshot);
-          return commentSnapshotEqual(current, retained) ? current : retained;
+          return commentSnapshotEqual(current, retained) ? current : retainCommentPick(current, retained);
         });
         setHoveredCommentTarget((current) => {
           if (!current || current.elementId !== snapshot.elementId
@@ -13380,6 +13390,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         const snapshot = snapshotFromData(data);
         if (!snapshot.elementId || !isValidCommentOverlayPosition(snapshot.position)) return;
         const shouldOpenComposer = boardMode || commentCreateMode;
+        if (shouldOpenComposer && ev.ports[0]) {
+          commentPickPorts.set(snapshot, { port: ev.ports[0], frame: fromReplay ? commentReplay : null });
+        }
         cancelHoverCardDismiss();
         setActiveCommentTarget((current) => (shouldOpenComposer ? snapshot : current));
         setHoveredCommentTarget(snapshot);
@@ -15665,10 +15678,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function syncSavedArtifactAnchor(saved: PreviewComment) {
+    const pick = activeCommentTarget && commentPickPorts.get(activeCommentTarget);
+    if (pick && activeCommentTarget) {
+      commentPreview.savedPick(saved.id, pick.port, pick.frame);
+      commentPickPorts.delete(activeCommentTarget);
+    }
     const { anchorId, artifactAnchor } = saved.position;
     if (!anchorId || !artifactAnchor) return;
-    const frame = inTabPresent ? presentIframeRef.current
-      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    const frame = commentReplayFrame ?? (inTabPresent ? presentIframeRef.current
+      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current);
     frame?.contentWindow?.postMessage({
       type: 'od:comment-artifact-anchor-saved', anchorId, evidence: artifactAnchor,
     }, '*');
