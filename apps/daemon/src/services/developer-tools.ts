@@ -866,13 +866,17 @@ export function createDeveloperToolsService(
         });
       }
     },
-    /** A stopped conversation run may retire only a build whose command has not started. */
+    /** An explicit stop ends the current build even when its command has not started. */
     async abandonBuild(key: string, root: string, reason: string) {
       const entry = entryFor(key, root);
       delete entry.heldBuildFailure;
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
+    /**
+     * A stopped conversation run may withdraw its unclaimed preparation or
+     * retire an unstarted build, but never a daemon-owned command that started.
+     */
     async abandonBuildIfNotStarted(
       key: string,
       root: string,

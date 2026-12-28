@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { Locator, Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
@@ -18,6 +19,328 @@ async function shareTemplate() {
     .replace('/*SHARE_COMMENT_ANNOTATOR*/null', () => COMMENT_ELEMENT_ANNOTATOR)
     .replace('/*SHARE_COMMENT_REVISION*/null', () => COMMENT_SOURCE_REVISION);
 }
+
+async function shareFrame(page: Page, html: string) {
+  await page.setContent('<iframe sandbox="allow-scripts" height="400"></iframe>');
+  const outer = page.locator('iframe');
+  const portal = outer.contentFrame();
+  async function load(width: number) {
+    await outer.evaluate((frame: HTMLIFrameElement, args) => new Promise<void>(resolve => {
+      frame.width = String(args.width);
+      frame.onload = () => {
+        frame.contentWindow!.postMessage({ type: 'od:comment-mode', enabled: true }, '*');
+        resolve();
+      };
+      frame.srcdoc = args.html;
+    }), { width, html });
+  }
+  const receive = (type: string) => page.evaluate(type => new Promise<Record<string, unknown>>(resolve => {
+    function listener(event: MessageEvent) {
+      if (event.source !== frames[0] || event.data?.type !== type) return;
+      window.removeEventListener('message', listener);
+      resolve(event.data);
+    }
+    window.addEventListener('message', listener);
+  }), type);
+  let serial = 0;
+  async function focus(saved: Record<string, unknown>, reuseNavigation = false) {
+    const result = receive('od:comment-focus-result');
+    await outer.evaluate((frame: HTMLIFrameElement, data) => {
+      const request = { ...data, type: 'od:comment-focus', commentId: 'one' };
+      frame.contentWindow!.postMessage(request, '*');
+      // A retry can arrive during navigation or while switching the dialog.
+      frame.contentWindow!.postMessage(request, '*');
+    }, { ...saved, requestId: String(++serial), staged: !reuseNavigation, mountedOnly: reuseNavigation, reuseNavigation });
+    return (await result).locationKind;
+  }
+  return { portal, load, receive, focus };
+}
+
+test('share replays a collapsed frame menu and verifies a changed field at the current width', async ({ page }) => {
+  await page.clock.install();
+  const review = makeShareCommentDocument();
+  const base = 'http://localhost/bundle/';
+  const child = `<!doctype html><table id="orders"><thead><tr><th>ID</th><th>Total</th></tr></thead>
+    <tbody><tr data-row-key="alex"><td>Alex</td><td><span></span></td></tr></tbody></table>
+    <script>onresize = () => document.querySelector("span").textContent = window.innerWidth > 700 ? "100" : "200"; onresize()</script>`;
+  let release: (() => void) | undefined;
+  let hold: Promise<void> | undefined;
+  await page.route(base + 'orders.html', async route => {
+    await hold;
+    await route.fulfill({
+      contentType: 'text/html', body: child, headers: { 'Access-Control-Allow-Origin': '*' },
+    });
+  });
+  const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}">${review.nestedBridge}
+    <style>body{margin:0;container-type:inline-size}@container (max-width:700px){nav{display:none}}</style></head>
+    <body><nav><button onclick="document.querySelector('iframe').src='orders.html'">Show orders</button></nav>
+    <iframe id="orders" style="width:100%;border:0"></iframe></body>` + review.selectionBridge
+      .replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  const field = portal.frameLocator('#orders').getByText(/^(100|200)$/);
+  await load(900);
+  await portal.getByRole('button').click();
+  await expect(field).toHaveText('100');
+  const target = receive('od:comment-target');
+  await field.click({ modifiers: ['Alt'] });
+  const saved = await target;
+  expect(saved.elementId).toMatch(/^nested-frame:orders@/);
+  await load(600);
+  await expect(portal.locator('nav')).toBeHidden();
+  hold = new Promise<void>(resolve => { release = resolve; });
+  const requested = page.waitForRequest(request => request.url() === base + 'orders.html' && request.resourceType() === 'fetch');
+  const result = focus(saved);
+  await requested;
+  // Keep the actual child request in flight beyond the ordinary control deadline.
+  await page.clock.runFor(2200);
+  release!();
+  expect(await result).toBe('exact');
+  await expect(portal.locator('nav')).toBeHidden();
+  await expect(field).toHaveText('200');
+
+  await load(600);
+  hold = new Promise<void>(resolve => { release = resolve; });
+  const stalled = page.waitForRequest(request => request.url() === base + 'orders.html' && request.resourceType() === 'fetch');
+  const expired = focus(saved);
+  await stalled;
+  await page.clock.runFor(6100);
+  expect(await expired).not.toBe('exact');
+  release!();
+});
+
+test('share restores the correct fixed-column dialog after a sibling iframe click', async ({ page }) => {
+  await page.clock.install();
+  const review = makeShareCommentDocument();
+  const base = 'http://localhost/bundle/';
+  const records = `<!doctype html><body>
+    <div class="el-table" style="display:flex">
+      <div class="el-table__body-wrapper"><table class="el-table__body"><tbody>
+        <tr><td class="code">R1</td><td class="actions">Details</td></tr>
+        <tr><td class="code">R2</td><td class="actions">Details</td></tr>
+      </tbody></table></div>
+      <div class="el-table__fixed-right"><table><tbody>
+        <tr><td class="actions"><button>Details</button></td></tr>
+        <tr><td class="actions"><button>Details</button></td></tr>
+      </tbody></table></div>
+    </div>
+    <dialog><h2>Details</h2><dl><dt>Code</dt><dd></dd><dt>Status</dt><dd>Active</dd></dl><input></dialog>
+    <script>
+      const table = document.querySelector('.el-table');
+      const columns = [{id:'code', property:'code'}, {id:'actions', property:'actions', fixed:'right'}];
+      table.__vue__ = { $el:table, $options:{name:'ElTable'}, rowKey:'code', store:{states:{columns}} };
+      for (const button of document.querySelectorAll('button')) button.onclick = () => {
+        document.body.dataset.opens = String(Number(document.body.dataset.opens || 0) + 1);
+        document.querySelector('dd').textContent = table.querySelectorAll('.code')[button.closest('tr').rowIndex].textContent;
+        document.querySelector('dialog').showModal();
+      };
+    </script>`;
+  await page.route(base + '**', route => route.fulfill({
+    contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+    body: route.request().url().endsWith('records.html') ? records
+      : `<button onclick="parent.postMessage('records','*')">Records</button>`,
+  }));
+  const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}">${review.nestedBridge}</head>
+    <body><iframe id="home" src="home.html"></iframe><iframe hidden id="records" height="300"></iframe>
+    <script>onmessage = e => {
+      if (e.data !== 'records') return;
+      document.body.dataset.visits = String(Number(document.body.dataset.visits || 0) + 1);
+      document.querySelector('#home').hidden = true;
+      const frame = document.querySelector('#records');
+      frame.hidden = false;
+      frame.src = 'records.html';
+    }</script></body>` + review.selectionBridge
+      .replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  const child = portal.frameLocator('#records');
+  const home = portal.frameLocator('#home').getByRole('button');
+  await load(600);
+  await home.click();
+  await child.getByRole('button', { name: 'Details' }).first().click();
+  const firstTarget = receive('od:comment-target');
+  await child.getByText('Active').click({ modifiers: ['Alt'] });
+  const first = await firstTarget;
+  await load(600);
+  await home.click();
+  await child.getByRole('button', { name: 'Details' }).nth(1).click();
+  const target = receive('od:comment-target');
+  await child.getByText('Active').click({ modifiers: ['Alt'] });
+  const saved = await target;
+  expect(saved.elementId).toMatch(/^nested-frame:records@/);
+  await load(600);
+  await expect(home).toBeVisible();
+  expect(await focus(saved)).toBe('exact');
+  await expect(child.getByRole('dialog').locator('dd').first()).toHaveText('R2');
+  await child.locator('body').evaluate(body => body.dataset.original = 'yes');
+  const differentRoute = structuredClone(first);
+  const position = differentRoute.position as { replay: { steps: { before: string }[] } };
+  position.replay.steps[0]!.before = '0000000000000000';
+  expect(await focus(differentRoute, true)).not.toBe('exact');
+  await expect(child.getByRole('dialog').locator('dd').first()).toHaveText('R2');
+  expect(await focus(first, true)).toBe('exact');
+  await expect(child.getByRole('dialog').locator('dd').first()).toHaveText('R1');
+  await expect(child.locator('body')).toHaveAttribute('data-opens', '1');
+  await child.locator('body').evaluate(body => body.dataset.original = 'other');
+  expect(await focus(saved, true)).toBe('exact');
+  await expect(child.locator('body')).toHaveAttribute('data-original', 'yes');
+  await expect(child.getByRole('dialog').locator('dd').first()).toHaveText('R2');
+  expect(await focus(first, true)).toBe('exact');
+  await expect(child.locator('body')).toHaveAttribute('data-original', 'other');
+  await expect(child.locator('body')).toHaveAttribute('data-opens', '1');
+  await expect(portal.locator('body')).toHaveAttribute('data-visits', '1');
+  await child.getByRole('textbox').fill('draft');
+  expect(await focus(saved, true)).not.toBe('exact');
+  await expect(child.getByRole('textbox')).toHaveValue('draft');
+
+  // The source of the recorded click can itself be a slow sibling document.
+  let resumeHome!: () => void;
+  const pendingHome = new Promise<void>(resolve => { resumeHome = resolve; });
+  await page.route(base + 'home.html', async route => {
+    if (route.request().resourceType() === 'fetch') await pendingHome;
+    await route.fallback();
+  });
+  const loadingHome = page.waitForRequest(request => request.url() === base + 'home.html' && request.resourceType() === 'fetch');
+  await load(600);
+  await loadingHome;
+  await portal.locator('body').evaluate(body => window.addEventListener('message', event => {
+    if (event.data?.type === 'od:comment-focus') body.dataset.requested = 'yes';
+  }));
+  const fromSibling = focus(saved);
+  await expect(portal.locator('body')).toHaveAttribute('data-requested', 'yes');
+  await page.clock.runFor(2200);
+  resumeHome();
+  expect(await fromSibling).toBe('exact');
+  await expect(child.getByRole('dialog').locator('dd').first()).toHaveText('R2');
+
+  // The same controls remain in the same order but the record is no longer unique.
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    const code = document.querySelector('.code');
+    if (code) code.textContent = 'R2';
+  }));
+  await load(600);
+  await expect(home).toBeVisible();
+  expect(await focus(saved)).not.toBe('exact');
+  await expect(child.locator('.code')).toHaveText(['R2', 'R2']);
+  await expect(child.getByRole('dialog')).toHaveCount(0);
+});
+
+test('pins inside a late iframe inherit the replayed menu before and after switching tabs', async ({ page }) => {
+  const url = 'http://localhost/share/framefollowup0001';
+  const file = 'index.html';
+  const html = (await shareTemplate())
+    .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
+    .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
+    .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
+    .replace('/*LIVE_REVIEW*/false', 'true')
+    .replace('/*SHARED_COMMENTS*/null', () => JSON.stringify(makeShareCommentDocument()).replaceAll('<', '\\u003c'))
+    .replace('/*HTML_FILES_DATA*/[]', () => JSON.stringify([{ name: file, filePath: file, url: '/bundle/' + file }]));
+  // Both tabs use one document. The URL alone cannot select the correct tab.
+  const portal = `<!doctype html><body>
+    <nav><button onclick="show('Orders')">Orders</button><button onclick="show('Tasks')">Tasks</button></nav>
+    <main><h1>Home</h1><iframe id="viewer"></iframe></main>
+    <script>
+      const viewer = document.querySelector('iframe'), title = document.querySelector('h1');
+      function show(name) {
+        title.textContent = name;
+        if (!viewer.src) viewer.src = 'workspace.html';
+        else viewer.contentWindow.postMessage(name, '*');
+      }
+    </script></body>`;
+  const comments: Record<string, unknown>[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('http://localhost/**', async route => {
+    const request = route.request();
+    if (request.url() === url + '/review') {
+      if (request.method() === 'GET') return route.fulfill({ json: { comments, actor: { id: 'reviewer', displayName: 'Reviewer' } } });
+      const id = 'comment-' + comments.length;
+      comments.push({ ...request.postDataJSON(), id, status: 'open', memberId: 'reviewer', createdAt: Date.now() });
+      return route.fulfill({ json: { id, seq: Date.now() } });
+    }
+    if (request.url().endsWith('/workspace.html')) {
+      await gate;
+      return route.fulfill({ contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+        body: `<body><main><h1>Orders</h1><button>View</button><button>View</button></main><script>onmessage = e => {
+          if (typeof e.data === 'string') document.querySelector('h1').textContent = e.data;
+        }</script></body>` });
+    }
+    return route.fulfill({ contentType: 'text/html', body: request.url() === url ? html : portal });
+  });
+  const surface = page.frameLocator('iframe[title="分享预览"]');
+  const frame = surface.frameLocator('#preview');
+  const title = frame.frameLocator('#viewer').locator('h1');
+  const popup = surface.locator('#comment-popover');
+  async function load() {
+    await page.goto(url);
+    await expect(page.locator('#previewAccountAvatar')).toBeVisible();
+    await page.getByRole('button', { name: '打开评论' }).click();
+    await expect(frame.locator('h1')).toHaveText('Home');
+  }
+  async function save(target: Locator, note: string) {
+    await target.click({ modifiers: ['Alt'] });
+    await popup.getByRole('textbox').fill(note);
+    const saved = page.waitForResponse(r => r.url() === url + '/review' && r.request().method() === 'POST');
+    await popup.getByRole('button', { name: '评论', exact: true }).click();
+    expect((await saved).ok()).toBeTruthy();
+    await expect(surface.locator('[data-comment-card]').filter({ hasText: note })).toBeVisible();
+  }
+  async function restore(note: string) {
+    await load();
+    const body = surface.locator('body');
+    await body.evaluate(body => {
+      window.addEventListener('message', event => {
+        if (event.data?.type === 'od:comment-focus-result' && !event.data.hidden) {
+          body.setAttribute('data-comment-hit', event.data.locationKind);
+        }
+      });
+    });
+    await surface.locator('[data-comment-card]').filter({ hasText: note }).click();
+    await expect(body).toHaveAttribute('data-comment-hit', 'exact');
+    await expect(popup).toContainText(note);
+    await expect(popup.getByRole('textbox')).toBeEditable();
+  }
+  await load();
+  await frame.getByRole('button', { name: 'Orders' }).click();
+  await save(frame.locator('h1'), 'Outer heading');
+  await restore('Outer heading');
+  await expect(frame.locator('h1')).toHaveText('Orders');
+  await popup.locator('#comment-popover-close').click();
+  release();
+  await expect(title).toHaveText('Orders');
+  await save(title, 'Direct pin');
+  await popup.locator('#comment-popover-close').click();
+  await frame.getByRole('button', { name: 'Tasks' }).click();
+  await expect(title).toHaveText('Tasks');
+  await save(title, 'Switched pin');
+  expect(comments).toHaveLength(3);
+  for (const comment of comments.slice(1)) expect(comment.elementId).toMatch(/^nested-frame:viewer@/);
+  await restore('Direct pin');
+  await expect(title).toHaveText('Orders');
+  await restore('Switched pin');
+  await expect(title).toHaveText('Tasks');
+  await popup.locator('#comment-popover-close').click();
+  const second = frame.frameLocator('#viewer').getByRole('button', { name: 'View' }).last();
+  await save(second, 'Second identical button');
+  await popup.locator('#comment-popover-close').click();
+  await second.evaluate(el => { el.style.marginLeft = '80px'; });
+  await surface.locator('body').evaluate(() => {
+    window.addEventListener('message', event => {
+      if (event.data?.type !== 'od:comment-focus-result' || event.data.hidden) return;
+      const point = event.data.hoverPoint;
+      if (event.data.locationKind === 'exact') document.body.dataset.liveHit = JSON.stringify(point);
+    });
+  });
+  await surface.locator('[data-comment-card]').filter({ hasText: 'Second identical button' }).click();
+  await expect(surface.locator('body')).toHaveAttribute('data-live-hit', /./);
+  const point = JSON.parse((await surface.locator('body').getAttribute('data-live-hit'))!);
+  const previewBox = (await surface.locator('#preview').boundingBox())!;
+  const x = previewBox.x + point.x, y = previewBox.y + point.y;
+  const box = (await second.boundingBox())!;
+  expect(x).toBeGreaterThan(box.x);
+  expect(x).toBeLessThan(box.x + box.width);
+  expect(y).toBeGreaterThan(box.y);
+  expect(y).toBeLessThan(box.y + box.height);
+  await expect(popup.getByRole('textbox')).toBeEditable();
+});
 
 test('marked share pins follow responsive layout and scroll', async ({ page }) => {
   const shell = await shareTemplate();

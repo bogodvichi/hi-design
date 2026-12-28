@@ -971,6 +971,7 @@ export function buildPreviewCommentDocument(
     var hiddenCommentIds = new Set();
     var selectedCommentIds = new Set();
     var currentTarget = null;
+    var pickPorts = new WeakMap();
     var sharePositions = new Map();
     var pendingSharePositions = null;
     var contentOrigins = new Map();
@@ -1283,8 +1284,10 @@ export function buildPreviewCommentDocument(
       sendFrame("od:comment-mode", { enabled:commentMode, mode:"picker", altHint:CONFIG.labels.altHint });
     }
     function watchCommentAnchors() {
+      // The newly staged frame only needs this target until promotion.
+      var staged = frame !== visibleFrame && frame.dataset.replayId === preview.focus?.id && preview.focus?.comment;
       sendFrame("od:comment-watch-anchors", { targetScope:"watched", draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
-        return !comment.parentId && comment.filePath === CONFIG.filePath;
+        return !comment.parentId && comment.filePath === CONFIG.filePath && (!staged || comment.id === staged.id);
       }).map(function(comment) {
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint,
           text:comment.text, position:comment.position, contentPoint:comment.position.contentPoint };
@@ -1349,6 +1352,7 @@ export function buildPreviewCommentDocument(
       if (replayLoading) return;
       sendFrame("od:comment-focus", {
         replayAttempt:preview.focus.replayAttempt,
+        reuseNavigation:preview.focus.reuseNavigation,
         homeOnly:preview.focus.homeOnly, staged:frame !== visibleFrame, mountedOnly:preview.focus.mountedOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
         position:comment.position,
       });
@@ -1473,6 +1477,11 @@ export function buildPreviewCommentDocument(
       if (!note) return;
       var target = currentTarget;
       requestOperation("save-comment", { target:target, note:note }, function(comment) {
+        var pick = pickPorts.get(target);
+        if (comment && pick) {
+          preview.savedPick(comment.id, pick.port, pick.frame);
+          pickPorts.delete(target);
+        }
         if (currentTarget !== target) return;
         if (comment) {
           upsertComment(comment);
@@ -2502,6 +2511,7 @@ export function buildPreviewCommentDocument(
         }
         var target = safeTarget(data);
         if (!target || !commentMode || !capabilities.canCreate) return;
+        if (event.ports[0]) pickPorts.set(target, { port:event.ports[0], frame:visibleFrame.dataset.replayId || null });
         if (!currentTarget || target.elementId !== currentTarget.elementId) newDraft = "";
         if (shareAnchorBridge) {
           var pin = target.elementId.startsWith("pin-");
@@ -2522,7 +2532,10 @@ export function buildPreviewCommentDocument(
             pageId:target.position.pageId, pagePoint:target.position.pagePoint,
             contentPoint:contentPoint, homePoint:target.position.homePoint, replay:target.position.replay
           };
-          target.elementId = (pin && (contentPoint || target.position.pagePoint) ? "pin-" : "share-") + crypto.randomUUID();
+          // Nested targets need their complete routing prefix and child ID on replay.
+          if (!target.elementId.startsWith("nested-frame:")) {
+            target.elementId = (pin && (contentPoint || target.position.pagePoint) ? "pin-" : "share-") + crypto.randomUUID();
+          }
         }
         currentTarget = target;
         editDraft = null;

@@ -590,6 +590,11 @@ export function previewCommentSourceRevision(source: string, beforePresentationE
       }
     }
   }
+  return previewCommentRevisionDigest(source);
+}
+
+// Shared with sandboxed frames, which hash the file before injecting the preview base.
+export function previewCommentRevisionDigest(source: string): string {
   let hash = 2166136261;
   for (let index = 0; index < source.length; index += 1) {
     hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
@@ -839,6 +844,8 @@ interface ReplayNode {
 
 export interface PreviewCommentReplay {
   version: 1;
+  /** A separate observation inside the verified destination iframe. */
+  child?: PreviewCommentReplay;
   sourceRevision: string;
   kind: 'element' | 'point';
   target: ReplayNode;
@@ -851,6 +858,8 @@ export interface PreviewCommentReplay {
   steps: {
     action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'dblclick' | 'contextmenu' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
     control: ReplayNode;
+    /** A click inside the previously visible child that switched the portal to another frame. */
+    fromFrame?: { page: string; sourceRevision: string; view: string; owner: string };
     before?: string;
     effect: string;
     /** Verified table and pager binding, destination page, and rows per page. */
@@ -862,7 +871,11 @@ export interface PreviewCommentReplay {
 
 // No selector, input value, script, URL or arbitrary event payload crosses this boundary.
 export function normalizePreviewCommentReplay(input: unknown): PreviewCommentReplay | undefined {
-  if (!input || typeof input !== 'object') return;
+  return normalizeReplay(input, 0);
+}
+
+function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | undefined {
+  if (!input || typeof input !== 'object' || depth > 8) return;
   const { version, sourceRevision, kind, target, layoutHash, hit, offset, view, steps } = input as PreviewCommentReplay;
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
@@ -880,6 +893,11 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
     const control = node(step?.control);
     const reveals = step?.reveals && node(step.reveals);
     const pagination = step?.pagination;
+    const source = step?.fromFrame;
+    if (source !== undefined && (subject.tag !== 'iframe' || step.action !== 'click' || !step.before
+      || step.before === step.effect || step.reveals !== undefined || pagination !== undefined
+      || !digest(source?.page) || !digest(source.view) || !digest(source.owner)
+      || typeof source.sourceRevision !== 'string' || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(source.sourceRevision))) return;
     if (pagination !== undefined && (!digest(pagination?.binding) || !Number.isSafeInteger(pagination.page)
       || pagination.page < 1 || !Number.isSafeInteger(pagination.size) || pagination.size < 1
       || step.action !== 'click' || step.reveals !== undefined || !step.before || step.before === step.effect)) return;
@@ -887,11 +905,15 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
       || (step.reveals !== undefined && (!reveals || step.before !== step.effect))
       || !['click', 'pointerdown', 'hover', 'focus', 'dblclick', 'contextmenu', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(step.action)) return;
     actions.push({ action: step.action, control, ...(step.before ? { before: step.before } : {}),
+      ...(source ? { fromFrame: { page: source.page, sourceRevision: source.sourceRevision, view: source.view, owner: source.owner } } : {}),
       effect: step.effect, ...(reveals ? { reveals } : {}),
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }
   if (layoutHash !== undefined && (kind !== 'point' || actions.length || !digest(layoutHash))) return;
-  return { version, sourceRevision, kind, target: subject, ...(layoutHash ? { layoutHash } : {}),
+  const nested = (input as PreviewCommentReplay).child;
+  const child = nested !== undefined && subject.tag === 'iframe' ? normalizeReplay(nested, depth + 1) : undefined;
+  if (nested !== undefined && !child) return;
+  return { version, sourceRevision, kind, ...(child && { child }), target: subject, ...(layoutHash ? { layoutHash } : {}),
     ...(hit ? { hit } : {}), offset: point, view, steps: actions };
 }
 

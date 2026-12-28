@@ -33,7 +33,7 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
       el.srcdoc = source;
     }), html);
   }
-  const receive = (type: string, count?: number) => page.evaluate(({ type, count }) => new Promise<Message>(resolve => {
+  const receive = (type: string, count?: number, savedId?: string) => page.evaluate(({ type, count, savedId }) => new Promise<Message>(resolve => {
     function listener(event: MessageEvent) {
       if (event.source !== frames[0] || event.data?.type !== type) return;
       if (count !== undefined) {
@@ -42,12 +42,13 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
         if (event.data.hiddenCommentIds?.length + visible.length !== count) return;
       }
       window.removeEventListener('message', listener);
+      if (savedId) event.ports[0]?.postMessage(savedId);
       resolve(event.data);
     }
     window.addEventListener('message', listener);
-  }), { type, count });
-  async function capture(selector = '.probe', position?: { x: number; y: number }) {
-    const response = receive('od:comment-target');
+  }), { type, count, savedId });
+  async function capture(selector = '.probe', position?: { x: number; y: number }, savedId?: string) {
+    const response = receive('od:comment-target', undefined, savedId);
     await frame.locator(selector).click({ modifiers: ['Alt'], ...(position && { position }) });
     const saved = JSON.parse(JSON.stringify(await response)) as Message;
     const { x, y, width, height, pageId, pagePoint, contentPoint } = saved.position;
@@ -87,6 +88,98 @@ async function preview(page: Page, artifactSourceRevision = '100:abcd', editedSo
   }
   return { frame, render, capture, focus, verify, iframe, receive, watch };
 }
+
+test('[P1] saved live picks distinguish duplicate buttons, text and images in the current document', async ({ page }) => {
+  const ui = await preview(page);
+  for (const markup of ['<button>View</button>', '<p>Same</p>', '<img alt="Sea" src="' + image + '">']) {
+    await ui.render(markup.repeat(2), '<style>main>*{display:block;width:130px;height:50px}</style>');
+    const first = await ui.capture('main > :first-child', undefined, 'one');
+    const second = await ui.capture('main > :last-child', undefined, 'two');
+    await ui.frame.locator('main').evaluate(el => { el.style.paddingTop = '80px'; });
+    await expect(ui.watch([{ ...first, id:'one' }, { ...second, id:'two' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+    for (const [saved, id, index] of [[second, 'two', 1], [first, 'one', 0]] as const) {
+      for (const result of [await ui.focus(saved, true, false, false, id), await ui.focus(saved, false, true, false, id)]) {
+        expect(result.locationKind).toBe('exact');
+        expect(await ui.frame.locator('main > *').nth(index).evaluate((el, pt) =>
+          document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+      }
+    }
+  }
+});
+
+test('[P1] a live pick rejects replacement, record reuse and obstruction and expires with the document', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<article data-id="A"><button>View</button><button>View</button></article>';
+  await ui.render(markup);
+  const saved = await ui.capture('button:last-child', undefined, 'one');
+  const target = ui.frame.locator('button').last();
+  const exact = async () => (await ui.focus(saved, true)).locationKind === 'exact';
+  expect(await exact()).toBe(true);
+  expect((await ui.focus(saved, true, false, false, 'unrelated')).locationKind).not.toBe('exact');
+  await target.evaluate(el => { el.parentElement!.dataset.id = 'B'; });
+  expect(await exact()).toBe(false);
+  await target.evaluate(el => { el.parentElement!.dataset.id = 'A'; });
+  expect(await exact()).toBe(true);
+  await target.evaluate(el => el.ownerDocument.body.insertAdjacentHTML('beforeend',
+    '<div id="cover" style="position:fixed;inset:0;background:white"></div>'));
+  expect(await exact()).toBe(false);
+  await ui.frame.locator('#cover').evaluate(el => el.remove());
+  expect(await exact()).toBe(true);
+  await target.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  expect(await exact()).toBe(false);
+  await ui.render(markup);
+  expect(await exact()).toBe(false);
+});
+
+test('[P1] a live pick follows a moved button and falls back to its verified anchor after replacement', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<button class="probe">View</button>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  const target = ui.frame.locator('.probe');
+  await target.evaluate(el => el.insertAdjacentHTML('beforebegin', '<button>View</button>'));
+  await ui.verify(saved);
+  await ui.frame.locator('button').first().evaluate(el => el.remove());
+  await target.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  await ui.verify(saved);
+});
+
+test('[P1] a live pick can reveal the original scrolled-out sibling without moving the page during observation', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<div style="height:80px;overflow:auto"><button>View</button><div style="height:220px"></div><button class="probe">View</button></div>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  const scroller = ui.frame.locator('main > div');
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+  expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+  expect(await scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test('[P1] a live pick survives save without a persistent anchor or a replay plan', async ({ page }) => {
+  const ui = await preview(page, '');
+  await ui.render('<button>View</button><button class="probe">View</button>');
+  const saved = await ui.capture('.probe', undefined, 'one');
+  expect(saved.position.anchorId).toBeUndefined();
+  expect(saved.position.replay).toBeUndefined();
+  await ui.verify(saved);
+  await ui.watch([{ ...saved, id: 'one' }]);
+  await ui.watch([]);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] plain click selects overflow tooltip text but preserves table actions', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(`<table><tr><td><div class="cell el-tooltip"><span>Monday</span></div></td>
+    <td><div class="cell el-tooltip"><button onclick="this.textContent='Opened'">Details</button></div></td></tr></table>`);
+  const action = ui.frame.getByRole('button');
+  await action.click();
+  await expect(action).toHaveText('Opened');
+  expect((await ui.capture('button')).position.replay?.target.tag).toBe('button');
+  await expect(action).toHaveText('Opened');
+  const picked = ui.receive('od:comment-target');
+  await ui.frame.getByText('Monday').click();
+  expect((await picked).position.replay?.target.tag).toBe('span');
+});
 
 const image = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2248%22%3E%3Crect width=%22120%22 height=%2248%22 fill=%22blue%22/%3E%3C/svg%3E';
 const row = '<article data-id="A"><button class="probe">View</button></article>';
@@ -1689,6 +1782,118 @@ test('[P1] chart layout pins ignore ECharts tooltip text but still verify the su
   expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
 });
 
+test('[P1] chart surfaces keep their host and relative hit across redraws', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (host: string, tick: string, cursor = '') => ui.render(
+    '<article id="' + host + '"><h2>Trend ' + tick + '</h2><div class="recharts-wrapper">'
+    + '<svg class="probe recharts-surface" role="application"><rect width="120" height="48"/>'
+    + '<text y="12">' + tick + '</text>' + cursor + '</svg></div></article>'
+    + '<article id="other"><svg class="recharts-surface" role="application"><rect width="120" height="48"/></svg></article>',
+  );
+  await render('sales', 'Monday', '<path class="recharts-tooltip-cursor" d="M0 10h80" />');
+  const saved = await ui.capture('.probe', { x: 90, y: 32 });
+  await render('sales', 'Tuesday');
+  await ui.verify(saved, true);
+  expect(saved.position.replay).toMatchObject({ kind: 'point', target: { tag: 'svg' } });
+  expect(saved.position.replay?.target.region).toBeTruthy();
+  await ui.frame.locator('.probe').evaluate(node => node.insertAdjacentHTML('beforeend', '<circle cx="90" cy="32" r="8"/>'));
+  await ui.verify(saved);
+  await render('returns', 'Monday');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] chart labels can change on either renderer without swapping keyed surfaces', async ({ page }) => {
+  const ui = await preview(page);
+  for (const tag of ['canvas', 'svg']) {
+    const render = (label: string, key: string) => ui.render(
+      '<article id="report"><div><' + tag + ' class="probe" role="graphics-document" aria-label="' + label
+      + '" data-comment-key="' + key + '"></' + tag + '></div></article>',
+    );
+    await render('Monday 55', 'sales');
+    const saved = await ui.capture();
+    await render('Tuesday 42', 'sales');
+    await ui.verify(saved, true);
+    await render('Monday 55', 'returns');
+    expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] legacy SVG chart anchors tolerate a missing hover path only inside their recorded card', async ({ page }) => {
+  const ui = await preview(page);
+  // Use the ordinary SVG picker to produce the old geometry-based element record.
+  const render = (id: string, chart: boolean, cursor: boolean) => ui.render(
+    '<article id="' + id + '"><h2>Trend</h2><div><svg role="application" class="probe ' + (chart ? 'recharts-surface' : '') + '">'
+    + '<text y="15">Sales</text>' + (cursor ? '<path d="M0 10h80"/>' : '') + '</svg></div></article>',
+  );
+  await render('sales', false, true);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.resourceHash).toBeTruthy();
+  await render('sales', true, false);
+  await ui.verify(saved, true);
+  await render('other', true, false);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('sales', false, false);
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] nested repeated controls follow a unique ancestor after the cards reorder', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (ids: string[]) => ui.render(ids.map(id =>
+    '<article id="' + id + '"><div aria-label="Period"><section><div role="radiogroup" aria-label="Period">'
+    + '<button role="radio" aria-checked="true">Month</button><button role="radio" aria-checked="false">Week</button>'
+    + '</div></section></div></article>').join('') + '<p class="probe" style="display:none">Weekly result</p>',
+    `<script>for (const group of document.querySelectorAll('[role=radiogroup]')) group.lastChild.onclick = () => {
+      document.body.dataset.clicked = group.closest('article').id;
+      document.querySelector('.probe').setAttribute('aria-current', 'page');
+      document.querySelector('.probe').style.display = 'block';
+    }</script>`);
+  await render(['users', 'sales']);
+  await ui.frame.locator('#sales').getByText('Week').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps[0]?.control.region).toBeTruthy();
+  await render(['sales', 'users']);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-clicked', 'sales');
+  for (const ids of [['users'], ['sales', 'sales']]) {
+    await render(ids);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+    await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+  }
+});
+
+test('[P1] legacy repeated radios require the recorded path and selection outcome to agree', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(['users', 'sales'].map(id =>
+    '<article id="' + id + '"><div role="radiogroup" aria-label="Period">'
+    + '<button role="radio" aria-checked="true" class="selected">Month</button><button role="radio" aria-checked="false">Week</button>'
+    + '</div></article>').join('') + '<p class="probe">Monthly</p>',
+    `<script>for (const group of document.querySelectorAll('[role=radiogroup]')) group.lastChild.onclick = () => {
+      document.body.dataset.clicked = group.closest('article').id;
+      group.firstChild.setAttribute('aria-checked', 'false');
+      group.firstChild.className = '';
+      group.lastChild.setAttribute('aria-checked', 'true');
+      group.lastChild.className = 'selected';
+      document.querySelector('.probe').textContent = 'Weekly';
+    }</script>`);
+  await render();
+  await ui.frame.locator('#sales').getByText('Week').click();
+  const saved = await ui.capture();
+  const step = saved.position.replay!.steps[0]!;
+  delete step.control.region;
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).toHaveAttribute('data-clicked', 'sales');
+  await render();
+  const wrongEffect = structuredClone(saved);
+  wrongEffect.position.replay!.steps[0]!.effect = wrongEffect.position.replay!.view = 'ffffffffffffffff';
+  expect((await ui.focus(wrongEffect, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+  await render();
+  step.control.path = '0000000000000000';
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-clicked');
+});
+
 test('[P1] canvas pins belong to the chart container across remounts', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string, instance: string, title = 'Trend') => ui.render(
@@ -1981,6 +2186,59 @@ test('[P1] distinguishes composite controls and nested dialog wrappers with iden
   await expect(ui.focus(saved, true)).resolves.toMatchObject({ locationKind: 'exact' });
 });
 
+test('[P1] a calendar day label keeps its full date and reopens on its declared page', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (initial: string, month = 8) => ui.render(
+    '<section data-od-page-id="home">Home</section><section data-od-page-id="booking">'
+    + '<button class="el-date-editor" aria-controls="dates" aria-expanded="false">Arrival</button></section>'
+    + '<div class="el-date-picker el-picker-panel" id="dates" hidden><table>'
+    + '<tr><td><span class="probe">25</span></td></tr></table></div>',
+    `<script>
+      const editor = document.querySelector('button'), popup = document.querySelector('#dates');
+      const active = () => document.querySelector('[data-od-page-active]').dataset.odPageId;
+      function show(id) {
+        for (const el of document.querySelectorAll('section')) {
+          el.hidden = el.dataset.odPageId !== id;
+          el.toggleAttribute('data-od-page-active', !el.hidden);
+        }
+      }
+      show('${initial}');
+      window.odCommentPresentation = {
+        describe: () => ({ entry: 'hotel', pageKey: active(), dependencies: [{ key: 'page', value: active() }] }),
+        entries: { hotel: { page: { sideEffect: 'display', read: active, set: show,
+          verify: (id, context, current) => id === current } } }
+      };
+      const picker = popup.__vue__ = { $el: popup, date: new Date(2025, ${month}, 1),
+        getDateOfCell() { return new Date(2025, this.date.getMonth(), 25); } };
+      editor.__vue__ = { $el: editor, picker, get pickerVisible() { return !popup.hidden; },
+        set pickerVisible(value) { popup.hidden = !value; editor.setAttribute('aria-expanded', String(value)); } };
+      editor.onclick = () => { editor.__vue__.pickerVisible = true; };
+      popup.onclick = () => { document.body.dataset.selected = 'yes'; };
+    </script>`,
+  );
+  await render('booking');
+  await ui.frame.locator('button').click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.display?.optionValue).toBe('2025-09-25');
+  await render('home', 9);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-selected');
+  await expect(ui.frame.locator('#dates').evaluate(el =>
+    (el as HTMLElement & { __vue__: { date: Date } }).__vue__.date.getMonth())).resolves.toBe(8);
+
+  // Older captures retained the observed gesture and a candidate, but no anchor.
+  const legacy = structuredClone(saved);
+  legacy.position.reference!.unresolved = { sourceRevision: '100:abcd', reason: 'targetInsufficient',
+    candidate: legacy.position.artifactAnchor!.display! };
+  delete legacy.position.anchorId;
+  delete legacy.position.artifactAnchor;
+  await render('home');
+  await ui.verify(legacy, true);
+  await render('home', 9);
+  expect((await ui.focus(legacy, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-selected');
+});
+
 for (const target of ['subtitle', 'row', 'menu'] as const) {
   test('[P1] cold replay restores the declared page after ambiguous actions for a ' + target, async ({ page }) => {
     const ui = await preview(page);
@@ -2217,6 +2475,48 @@ const fixedScript = `<script>
     panel.hidden = false;
   };
 </script>`;
+
+test('[P1] changing field values in a native table respect the row key and heading', async ({ page }) => {
+  const ui = await preview(page);
+  const table = (key: string, label: string, value: string) => `<table id="orders">
+    <thead><tr><th>Name</th><th>${label}</th></tr></thead>
+    <tbody><tr data-row-key="${key}"><td>Alex</td><td><span class="probe">${value}</span></td></tr></tbody></table>`;
+  await ui.render(table('a', 'Amount', '10'));
+  const saved = await ui.capture();
+  await ui.render(table('a', 'Amount', '20'));
+  await ui.verify(saved, true);
+  for (const conflict of [table('b', 'Amount', '20'), table('a', 'Balance', '20')]) {
+    await ui.render(conflict);
+    expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] changing field values keep the original row and column across reloads', async ({ page }) => {
+  const ui = await preview(page);
+  const grid = (ids: string[], value: string) => fixedTable(ids).replace('Design', `<span class="probe">${value}</span>`)
+    .replace('<span class="probe">Empty</span>', '');
+  await ui.render(grid(['R101', 'R102'], 'Monday'), fixedScript);
+  const saved = await ui.capture();
+  await ui.render(grid(['R101', 'R102'], 'Tuesday'), fixedScript);
+  await ui.verify(saved, true);
+  for (const ids of [['R102', 'R103'], ['R101', 'R101']]) {
+    await ui.render(grid(ids, 'Tuesday'), fixedScript);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] changing field values preserve a fixed opener and its labelled dialog field', async ({ page }) => {
+  const ui = await preview(page);
+  const panel = (label: string, value: string) => fixedTable(['R101', 'R102']).replace('Design', value)
+    .replace('<span class="probe">Empty</span>', `<dl><dt>${label}</dt><dd class="probe">${value}</dd></dl>`);
+  await ui.render(panel('Total', '10'), fixedScript);
+  await ui.frame.locator('button').first().click();
+  const saved = await ui.capture();
+  await ui.render(panel('Total', '20'), fixedScript);
+  await ui.verify(saved, true);
+  await ui.render(panel('Balance', '20'), fixedScript);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
 
 test('[P1] HUI fixed opener keeps its own table when the dialog mounts another table', async ({ page }) => {
   const ui = await preview(page);

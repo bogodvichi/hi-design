@@ -594,6 +594,38 @@ it('retires an unstarted build only when its owning Run finalizes', async () => 
   }
 });
 
+it('restores the previous build when a Run ends before begin-build', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'prepared-build-task-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const previous = await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html', runId: 'previous-run',
+    });
+    const previousId = previous.build!.id;
+    await service.failBuild('build', root, previousId, 'previous compiler failed');
+
+    const prepared = await service.beginBuild('build', root);
+    const preparedId = prepared.build!.id;
+    expect(preparedId).not.toBe(previousId);
+
+    const fromPreviewRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: false },
+    );
+    expect(fromPreviewRun.build).toMatchObject({ id: preparedId, status: 'building' });
+
+    const fromBuildRun = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: true },
+    );
+    expect(fromBuildRun.build).toMatchObject({
+      id: previousId, status: 'failed', error: 'previous compiler failed',
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('does not let a preview Run retire a legacy build receipt without Run ownership', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'legacy-build-task-'));
   const service = createDeveloperToolsService();

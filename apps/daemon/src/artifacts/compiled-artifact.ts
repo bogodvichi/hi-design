@@ -35,13 +35,21 @@ type SavedRecipe = {
   /** Runtime checkout that owns the recipe's cwd and config files, when it differs from the task root. */
   sourceRoot?: string;
 };
+type RunnerCheck = { runId: string; attempt: string; digest?: string };
+type PreparedBuildSnapshot = {
+  buildId: string;
+  previousBuild?: CompiledArtifactBuild;
+  previousRunnerCheck?: RunnerCheck;
+};
 type Receipt = {
   version: 1;
   builds: Record<string, CompiledArtifactBuild>;
   recipes?: Record<string, SavedRecipe>;
   /** Internal runner roots for build receipts; not exposed through API DTOs. */
   sourceRoots?: Record<string, string>;
-  runnerChecks?: Record<string, { runId: string; attempt: string; digest?: string }>;
+  runnerChecks?: Record<string, RunnerCheck>;
+  /** Internal rollback state for a prompt-build receipt that begin-build has not claimed yet. */
+  preparedBuilds?: Record<string, PreparedBuildSnapshot>;
 };
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
@@ -88,13 +96,19 @@ async function records(root: string): Promise<Receipt> {
     if (value.version !== 1 || !value.builds || typeof value.builds !== 'object') throw new Error('Invalid compiled-artifact receipt');
     value.builds = Object.assign(Object.create(null) as Record<string, CompiledArtifactBuild>, value.builds);
     value.recipes = Object.assign(Object.create(null) as Record<string, SavedRecipe>, value.recipes);
+    if (value.preparedBuilds) {
+      value.preparedBuilds = Object.assign(
+        Object.create(null) as Record<string, PreparedBuildSnapshot>,
+        value.preparedBuilds,
+      );
+    }
     return value;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, builds: Object.create(null) as Record<string, CompiledArtifactBuild> };
     throw error;
   }
 }
-async function mutate(root: string, update: (receipt: Receipt) => Promise<CompiledArtifactBuild> | CompiledArtifactBuild) {
+async function mutate<T>(root: string, update: (receipt: Receipt) => Promise<T> | T): Promise<T> {
   const previous = locks.get(root) ?? Promise.resolve();
   const work = previous.catch(() => {}).then(async () => {
     const receipt = await records(root), result = await update(receipt);
@@ -691,10 +705,32 @@ function ownsCompiledArtifactBuild(build: CompiledArtifactBuild, owner: Compiled
   return build.runId ? build.runId === owner.runId : owner.allowUnowned === true;
 }
 
+function restorePreparedBuild(receipt: Receipt, conversationId: string, prepared: PreparedBuildSnapshot) {
+  delete receipt.preparedBuilds?.[conversationId];
+  delete receipt.sourceRoots?.[prepared.buildId];
+  delete receipt.runnerChecks?.[prepared.buildId];
+  if (!prepared.previousBuild) {
+    delete receipt.builds[conversationId];
+    return null;
+  }
+  receipt.builds[conversationId] = prepared.previousBuild;
+  if (prepared.previousRunnerCheck) {
+    (receipt.runnerChecks ??= Object.create(null))[prepared.previousBuild.id] = prepared.previousRunnerCheck;
+  }
+  return prepared.previousBuild;
+}
+
+function discardPreparedBuild(receipt: Receipt, conversationId: string, buildId: string) {
+  if (receipt.preparedBuilds?.[conversationId]?.buildId === buildId) {
+    delete receipt.preparedBuilds[conversationId];
+  }
+}
+
 /**
- * End an in-progress build because its conversation run stopped. When an
- * owner is supplied, verify ownership again inside the receipt mutation so a
- * newer Run cannot be retired between the initial read and the write.
+ * End an in-progress build because its conversation run stopped. A build Run
+ * may instead withdraw a prompt-build preparation that begin-build never
+ * claimed. Ownership is verified again inside the receipt mutation so a newer
+ * Run cannot be retired between the initial read and the write.
  */
 export async function abandonCompiledArtifact(
   root: string,
@@ -702,14 +738,23 @@ export async function abandonCompiledArtifact(
   error: string,
   owner?: CompiledArtifactBuildOwner,
 ): Promise<CompiledArtifactBuild | null> {
-  const build = (await records(root)).builds[conversationId];
-  if (!build || build.status !== 'building' || (owner && !ownsCompiledArtifactBuild(build, owner))) return build ?? null;
+  const initial = await records(root), build = initial.builds[conversationId];
+  const prepared = owner?.allowUnowned ? initial.preparedBuilds?.[conversationId] : undefined;
+  const withdrawable = !!prepared && !build?.runId && prepared.buildId === build?.id;
+  if (!build || build.status !== 'building' || (owner && !withdrawable && !ownsCompiledArtifactBuild(build, owner))) {
+    return build ?? null;
+  }
   return mutate(root, receipt => {
     const current = receipt.builds[conversationId];
-    if (!current || current.status !== 'building' || (owner && !ownsCompiledArtifactBuild(current, owner))) {
+    const currentPrepared = owner?.allowUnowned ? receipt.preparedBuilds?.[conversationId] : undefined;
+    const currentWithdrawable = !!currentPrepared && !current?.runId && currentPrepared.buildId === current?.id;
+    if (!current || current.status !== 'building'
+      || (owner && !currentWithdrawable && !ownsCompiledArtifactBuild(current, owner))) {
       return current ?? build;
     }
+    if (owner && currentWithdrawable) return restorePreparedBuild(receipt, conversationId, currentPrepared!);
     Object.assign(current, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() });
+    if (!owner) discardPreparedBuild(receipt, conversationId, current.id);
     return current;
   });
 }
@@ -757,6 +802,7 @@ export async function beginCompiledArtifact(
         throw new Error('Build attempt is no longer current for this Run');
       }
     }
+    const previousRunnerCheck = prior ? receipt.runnerChecks?.[prior.id] : undefined;
     // The deliverable location is fixed. A legacy receipt pointing at another
     // directory is superseded by preview-dist on the next build attempt.
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
@@ -766,6 +812,15 @@ export async function beginCompiledArtifact(
       ...(input?.runId ? { runId: input.runId } : {}),
       ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
+    if (!input) {
+      (receipt.preparedBuilds ??= Object.create(null))[conversationId] = {
+        buildId: build.id,
+        ...(prior ? { previousBuild: { ...prior } } : {}),
+        ...(previousRunnerCheck ? { previousRunnerCheck: { ...previousRunnerCheck } } : {}),
+      };
+    } else if (receipt.preparedBuilds) {
+      delete receipt.preparedBuilds[conversationId];
+    }
     if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
     if (prior && receipt.runnerChecks) delete receipt.runnerChecks[prior.id];
     if (runnerRoot && input?.runId) {
@@ -959,6 +1014,7 @@ export async function failCompiledArtifact(root: string, conversationId: string,
   return mutate(root, receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    discardPreparedBuild(receipt, conversationId, buildId);
     Object.assign(build, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() }); return build;
   });
 }

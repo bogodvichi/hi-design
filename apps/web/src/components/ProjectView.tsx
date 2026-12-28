@@ -82,6 +82,7 @@ import {
   type ByokChatProviderConfig,
   type ByokMediaDefaults,
   type ByokChatProtocol,
+  type ChatActionCard,
   type ChatTaskExecutionAnalytics,
   type ProjectGitWorktreeInitializationDiagnostic,
   type ProjectWorkspaceScope,
@@ -10768,11 +10769,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
     });
   }, []);
 
-  const handleAppendEditPrompt = useCallback((text: string) => {
+  const handleAppendEditPrompt = useCallback((text: string, actionCard?: ChatActionCard) => {
     if (!activeConversationId || activeConversationId !== activeConversationIdRef.current) return;
     setWorkspaceFocused(false);
     const nonce = Date.now();
     setComposerDraftSignal({ text, nonce, conversationId: activeConversationId, append: true,
+      ...(actionCard ? { actionCard } : {}),
       onApplied: () => setComposerDraftSignal(current => current?.nonce === nonce ? undefined : current) });
   }, [activeConversationId, setWorkspaceFocused]);
 

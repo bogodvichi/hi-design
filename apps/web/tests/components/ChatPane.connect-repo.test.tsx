@@ -113,6 +113,22 @@ it('never appends an edit request to a different conversation while the chat is 
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it('passes a source-sync draft signal card into the composer', () => {
+  renderPane({
+    composerDraftSignal: {
+      text: 'Sync these edits',
+      nonce: 11,
+      append: true,
+      actionCard: 'source-edit',
+    },
+  });
+
+  expect(composerMocks.setDraft).toHaveBeenCalledWith('Sync these edits', {
+    append: true,
+    actionCard: 'source-edit',
+  });
+});
+
 describe('ChatPane connect-repo CTA', () => {
   it('fires onConnectRepo with the Connect GitHub label when the repo evidence is incomplete', () => {
     const onConnectRepo = vi.fn();
@@ -159,7 +175,7 @@ describe('ChatPane connect-repo CTA', () => {
       composerDraftSignal: { text: 'Pull the linked repo', nonce: 1 },
     });
 
-    expect(composerMocks.setDraft).toHaveBeenCalledWith('Pull the linked repo');
+    expect(composerMocks.setDraft).toHaveBeenCalledWith('Pull the linked repo', {});
   });
 
   it('hides the CTA when the project does not need a repo connection', () => {

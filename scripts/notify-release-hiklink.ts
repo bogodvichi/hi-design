@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import path from "node:path";
 import process from "node:process";
 
@@ -98,7 +99,11 @@ async function readReleasePublishedAt(
 }
 
 function buildMessage(
-  options: Pick<ReleaseNotificationOptions, "channel" | "step" | "version" | "previewSend"> & {
+  options: Pick<
+    ReleaseNotificationOptions,
+    "channel" | "step" | "deploymentMode" | "version" | "previewSend"
+  > & {
+    builder: string;
     timestamp?: string;
   },
   config: Pick<ReleaseLinkConfig, "repo" | "urlBase">,
@@ -154,7 +159,11 @@ async function notify(options: ReleaseNotificationOptions): Promise<void> {
   const timestamp = options.step === 1
     ? await readReleasePublishedAt(config, options.version.replace(/^v/, ""))
     : new Date().toISOString();
-  const message = buildMessage({ ...options, timestamp }, config);
+  const message = buildMessage({
+    ...options,
+    builder: userInfo().username,
+    timestamp,
+  }, config);
 
   if (options.dryRun) {
     console.log(JSON.stringify({

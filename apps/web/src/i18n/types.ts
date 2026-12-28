@@ -288,6 +288,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.sourceSync.drafted': string;
   'manualEdit.sourceSync.failed': string;
   'manualEdit.sourceSync.empty': string;
+  'manualEdit.sourceSync.cardTitle': string;
   'manualEdit.sourceSync.prompt': string;
 
   'personalScope.folderMoveSummary': string;

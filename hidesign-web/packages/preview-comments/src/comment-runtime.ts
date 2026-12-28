@@ -73,7 +73,7 @@ type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } | undefined };
 type Position = {
-  replay?: { sourceRevision?: string; view?: string; steps: unknown[] };
+  replay?: { sourceRevision?: string; view?: string; steps: unknown[]; target?: { tag: string } };
   anchorId?: string;
   pageId?: string;
   homePoint?: unknown;
@@ -87,6 +87,7 @@ type FocusResult = {
   locationKind?: string;
   pageId?: string;
   anchorUnavailable?: boolean;
+  frameLocated?: boolean;
   homeRequired?: boolean;
   hidden?: boolean;
 };
@@ -96,7 +97,7 @@ export type CommentPreviewState<T> = {
   pending: string | null;
   pendingOriginal?: boolean;
   frames?: string[];
-  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean; replayAttempt?: ReplayAttempt } | null;
+  focus: { id: string; comment: T; homeOnly: boolean; mountedOnly?: boolean; reuseNavigation?: boolean; replayAttempt?: ReplayAttempt } | null;
 };
 
 // Serialized into the standalone preview too. A null visible id means the
@@ -117,6 +118,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   const frameSources = new Map<string, string>();
   const frameComments = new Map<string, string>();
   const frameViews = new Map<string, string>();
+  const pickedFrames = new Map<string, string | null>();
   const candidates = new Set<string | null>();
   let native = false;
   // Single-page apps can share a source and URL across distinct tabs and dialogs.
@@ -126,6 +128,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     return position.replay?.view ? 'view:' + position.replay.view : undefined;
   }
   function forgetFrame(frame: string) {
+    for (const [id, source] of pickedFrames) if (source === frame) pickedFrames.delete(id);
     recent.delete(frame);
     frameSources.delete(frame);
     frameComments.delete(frame);
@@ -169,6 +172,11 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       ? (mounted === state.visible ? null : mounted ?? null)
       : (stage ? id : null);
     const display = position.artifactAnchor?.display ?? unresolved?.display ?? unresolved?.candidate;
+    const reuseNavigation = mountedOnly && mounted && mounted === state.visible && !native
+      && position.replay?.target?.tag === 'iframe';
+    // An independent child can require a fresh document. Original and parked
+    // previews only need the short read-only probe.
+    const reuseTimeout = reuseNavigation && display?.steps.length === 1 && display.steps[0]?.kind === 'dialog' ? 6000 : 750;
     const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
@@ -179,11 +187,12 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
       cancel();
       host.timedOut(comment);
-    }, mountedOnly ? 750 : timeout);
+    }, mountedOnly ? reuseTimeout : timeout);
     publish({ visible: state.visible, pending,
       ...(mounted === null && state.visible ? { pendingOriginal: true } : {}),
       focus: { id, comment, homeOnly: stage === 'home', ...(replayAttempt && { replayAttempt }),
-        ...(mountedOnly ? { mountedOnly: true } : {}) } });
+        ...(mountedOnly ? { mountedOnly: true } : {}),
+        ...(reuseNavigation ? { reuseNavigation: true } : {}) } });
   }
 
   function cancel() {
@@ -194,6 +203,11 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 
   return {
     get focus() { return state.focus; },
+    savedPick(id: string, port: MessagePort, frame: string | null) {
+      port.postMessage(id);
+      port.close();
+      if (!frame || state.frames?.includes(frame)) pickedFrames.set(id, frame);
+    },
     start(comment: T, options: { native?: boolean; visibleTarget?: boolean } = {}) {
       native = Boolean(options.native);
       if (native) {
@@ -209,15 +223,20 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       const sourceRevision = position.artifactAnchor?.sourceRevision ?? position.replay?.sourceRevision;
       const view = viewKey(position.pageId, position);
       const current = state.visible;
+      // The original click may have no unique durable anchor. Ask its live
+      // document before considering another cached view or starting a replay.
+      const picked = pickedFrames.get(comment.id);
+      if (picked !== undefined && (!native || picked === current)) candidates.add(picked);
       const compatible = current && sourceRevision && frameSources.get(current) === sourceRevision
         && (!view || frameViews.get(current) === view) && frameComments.get(current) !== comment.id;
       const checkOriginal = !current && position.replay?.sourceRevision && (position.replay.steps.length || recent.size);
-      if (position.replay && (options.visibleTarget || checkOriginal || compatible || current && key && recent.get(current)?.includes(key))) {
+      if (position.replay && (options.visibleTarget || checkOriginal || current && key && recent.get(current)?.includes(key))) {
         candidates.add(current);
       }
       for (const [frame, keys] of recent) {
         if (frame !== current && key && keys.includes(key)) candidates.add(frame);
       }
+      if (position.replay && compatible) candidates.add(current);
       if (sourceRevision && view) {
         for (const frame of recent.keys()) {
           if (frame !== current && frameSources.get(frame) === sourceRevision && frameViews.get(frame) === view) {
@@ -261,7 +280,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
         }
       }
       clearTimeout(timer);
-      const confirmed = state.pendingOriginal ? null : pending && valid && !data.hidden ? pending : visible;
+      const confirmed = state.pendingOriginal ? null : pending && (valid && !data.hidden || data.frameLocated) ? pending : visible;
       const key = identity(comment);
       const sourceRevision = position.artifactAnchor?.sourceRevision ?? position.replay?.sourceRevision;
       if (confirmed && sourceRevision && valid && !data.hidden && data.locationKind === 'exact') {
@@ -284,6 +303,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     },
     cancel,
     reset(keepFocus = false) {
+      pickedFrames.clear();
       if (!state.visible && !state.focus && !state.frames?.length) return;
       candidates.clear();
       recent.clear();
@@ -298,6 +318,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 
 export function commentFocusLabel(result: FocusResult) {
   if (result.locationKind === 'exact' || result.locationKind === 'historical') return null;
+  if (result.frameLocated) return null;
   if (result.locationReason === 'targetRemoved') return 'anchorTargetRemoved';
   if (result.locationKind === 'reference') return 'anchorReferenceArea';
   return result.locationKind === 'text' || result.hidden || result.anchorUnavailable ? 'anchorUnavailable' : null;

@@ -7,14 +7,32 @@ export const REPLAY_OBSERVER = String.raw`
     if (key?.attribute === 'id' && (hui.generatedId(key.value) || hui.generatedFieldId(el.localName, key.value))) return;
     return key;
   }
+  // A chart redraw replaces the marks (including axes and hover cursors).
+  // Ordinary SVG icons still use the complete resource fingerprint.
+  var chartSelector = 'canvas, svg[role="graphics-document"], svg[data-chart-type], svg[data-chart-id], '
+    + '.recharts-wrapper > svg.recharts-surface, svg.recharts-surface[role="application"], [_echarts_instance_] > div > svg';
+  function chartScope(el){
+    var host = el.closest('[_echarts_instance_]') || el.parentElement;
+    var card = host?.closest('article[id],section[id],[data-comment-key],[data-record-id],[_echarts_instance_],div[id]');
+    if (card && card !== host && card.querySelectorAll(chartSelector).length === 1) host = card;
+    return host && scopeIdentity(host);
+  }
   function displayNode(el, rowText, region = false, originalResource){
-    var fingerprint = commentFingerprint(el);
+    var chart = el.matches(chartSelector);
+    var fingerprint = chart ? scopeIdentity(el) : commentFingerprint(el);
+    if (chart && fingerprint) {
+      var attributes = {};
+      for (var name of ['role','data-chart-type','data-chart-id','data-testid']) {
+        if (el.hasAttribute(name)) attributes[name] = el.getAttribute(name);
+      }
+      if (Object.keys(attributes).length) fingerprint.attributes = attributes;
+    }
     var row = el.closest('tr, [role="row"]');
     var header = el.closest('th, [role="columnheader"]');
     var field = el.closest(hui.selectors.formGroup)?.querySelector('label');
     var key = displayKey(el, fingerprint);
-    var children = region ? Array.from(el.children).filter(child => !child.matches(floatingDisplaySelector)) : el.children;
-    var text = children.length > 4 || el.matches('html,body,main,aside,section,form,' + hui.selectors.fields)
+    var children = chart ? [] : region ? Array.from(el.children).filter(child => !child.matches(floatingDisplaySelector)) : el.children;
+    var text = chart || children.length > 4 || el.matches('html,body,main,aside,section,form,' + hui.selectors.fields)
       ? '' : ((region ? regionContent(el) : undefined) ?? commentTargetContent(el)).replace(/(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)/g, '');
     var popup = owningDisplayPopup(el);
     // A composite field exposes its name on the inner input. Its wrapper
@@ -44,7 +62,7 @@ export const REPLAY_OBSERVER = String.raw`
   }
   // Some switches reuse the entire panel and only change an active class.
   // A set of distinct sibling choices is required. Never infer a click from it.
-  function activeSwitches(){
+  function activeSwitches(radio){
     var switches = [];
     for (var active of document.querySelectorAll('.active,.is-active,.selected,.is-selected')) {
       if (!commentElementRendered(active) || !replayableControl(active) || active.closest('table,form,[role="tablist"]')) continue;
@@ -57,20 +75,25 @@ export const REPLAY_OBSERVER = String.raw`
       if (attr) switches.push([domSelectorFor(active.parentElement), attr.name, attr.value]);
       else if (peers.every(peer => peer.matches('button,[role="button"]') && commentTargetText(peer))
         && new Set(peers.map(commentTargetText)).size === peers.length) {
-        switches.push([domSelectorFor(active.parentElement), displayNode(active).identity]);
+        switches.push([domSelectorFor(active.parentElement), displayNode(active === radio?.active ? radio.control : active).identity]);
       }
     }
     return switches;
   }
-  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point){
+  function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm, omitFrames){
     var view = readDisplayView();
+    var panel = point?.chart?.closest('section,article,[role="region"]');
     var choices = 'input:checked, select, [aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"], main h2, [role="tabpanel"]';
     var selected = Array.from(document.querySelectorAll(choices + ', [aria-expanded="true"]')).filter(commentElementRendered).filter(function(el){
+      if (panel && el.localName === 'h2' && el.closest('section,article,[role="region"]') === panel) return false;
+      if (gapForm && el.form === gapForm && gapForm.contains(el)
+        && el.matches('select,input[type="checkbox"]') && !el.matches('[aria-controls],[aria-owns],[aria-expanded],[aria-current],[role]')) return false;
       if (!ignoreDropdowns) return true;
       if (el.closest(dropdownSelector)) return false;
       return el.matches(choices) || !dropdownTrigger(el);
     });
     var selection = selected.map(function(el){
+      if (el === point?.radio?.active) el = point.radio.control;
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
     var layers = visibleDisplayPopups().filter(function(el){
@@ -95,14 +118,21 @@ export const REPLAY_OBSERVER = String.raw`
     }
     // Older comments predate class-based switches. Still require the saved
     // target and local context before accepting their original view digest.
-    var switches = activeSwitches();
+    var switches = activeSwitches(point?.radio);
     if (switches.length) {
       var previous = expected && digestDisplay(state);
       if (previous && (Array.isArray(expected) ? expected.includes(previous) : previous === expected)) return previous;
       state.push(switches);
     }
+    // The viewer can navigate without changing any outer text or controls.
+    var pages = window.__odNestedFramePages?.(omitFrames);
+    if (pages?.length) {
+      var withoutPages = expected && digestDisplay(state);
+      if (withoutPages && (Array.isArray(expected) ? expected.includes(withoutPages) : expected === withoutPages)) return withoutPages;
+      state.push(pages);
+    }
     var current = digestDisplay(state);
-    if (point && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
+    if (point?.el && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
     return current;
   }
   // Old captures only store the whole view digest. For a verified point,
@@ -140,30 +170,73 @@ export const REPLAY_OBSERVER = String.raw`
     return false;
   }
   function controlRegion(el){
+    // ZRender layers repeat across charts. Scope by host, never the generated
+    // instance ID, accessible summary or chart text.
+    if (el.matches(chartSelector)) {
+      var scope = chartScope(el);
+      return scope && digestDisplay(scope);
+    }
     var region = el.parentElement?.closest(pinRegionSelector);
     var title = region && pinRegionTitle(region);
     if (title) return digestDisplay([region.localName, title]);
   }
+  // A local group can be unnamed or have the same name in every card.
+  // Walk outward until one identity singles out this control among its peers.
+  function* controlRegions(control){
+    for (var el = control.parentElement; el && el !== document.body; el = el.parentElement) {
+      var key = scopeIdentity(el)?.key;
+      if (key) yield digestDisplay([el.localName, key]);
+      var label = el.getAttribute('aria-label')?.trim();
+      if (label) yield digestDisplay([el.localName, 'aria-label', label]);
+      var title = el.matches(pinRegionSelector) && pinRegionTitle(el);
+      if (title) yield digestDisplay([el.localName, title]);
+    }
+  }
   function displayControlNode(control){
     var node = displayNode(control);
-    // A repeated filter can occur in several independently titled sections.
-    // Keep the region only when the control alone is ambiguous.
-    if (control.matches('button, [role="button"]') && !control.closest('tr, [role="row"]')) {
-      var region = controlRegion(control);
-      if (region && displayCandidate(node) !== control) node.region = region;
+    if (control.closest('tr, [role="row"]')) return node;
+    var uniqueRegions;
+    for (var other of document.getElementsByTagName(node.tag)) {
+      if (other === control || !commentElementRendered(other) || !matchesDisplayNode(other, node)) continue;
+      if (!uniqueRegions) uniqueRegions = new Set(controlRegions(control));
+      for (var region of controlRegions(other)) uniqueRegions.delete(region);
+      if (!uniqueRegions.size) return node;
     }
+    if (uniqueRegions) node.region = uniqueRegions.values().next().value;
     return node;
   }
   function matchesDisplayNode(el, node, candidate = displayNode(el)){
-    return candidate.identity === node.identity && (!node.region || controlRegion(el) === node.region);
+    if (candidate.identity !== node.identity) return false;
+    if (!node.region) return true;
+    if (el.matches(chartSelector)) return controlRegion(el) === node.region;
+    for (var region of controlRegions(el)) if (region === node.region) return true;
+    return false;
   }
-  function displayCandidate(node, { ambiguous, target } = {}){
+  // Legacy radios lack a region. Predict the single selection change without
+  // clicking. Both the saved outcome and path must identify the same option.
+  function legacyRadio(step){
+    if (step.control.region || !step.before || step.before === step.effect || step.reveals) return;
+    var match;
+    for (var control of document.querySelectorAll('[role="radiogroup"] > [role="radio"][aria-checked="false"]')) {
+      if (control.localName !== step.control.tag || !commentElementRendered(control)
+        || !matchesDisplayNode(control, step.control)) continue;
+      var checked = control.parentElement.querySelectorAll(':scope > [role="radio"][aria-checked="true"]');
+      if (checked.length !== 1 || !commentElementRendered(checked[0])) continue;
+      var radio = { active:checked[0], control:control };
+      if (displayState(step.effect, false, false, undefined, { radio }) !== step.effect) continue;
+      if (match || displayNode(control).path !== step.control.path || !displayControlNode(control).region) return;
+      match = control;
+    }
+    return match;
+  }
+  function displayCandidate(node, { ambiguous, target, fromFrame } = {}){
     var found, nested, pathMatch;
     for (var el of document.getElementsByTagName(node.tag)) {
       if (!commentElementRendered(el)) continue;
       var candidate = displayNode(el);
       if (!matchesDisplayNode(el, node, candidate)
         && !(target && !node.region && candidate.path === node.path && metricTarget(el, node.identity))) continue;
+      if (fromFrame && (frameClickOwner(el) !== fromFrame.owner || !validDisplayTrigger(el, true))) continue;
       // Nested wrappers can share all text and child tags. A saved path may
       // distinguish their depth, never sibling targets or controls to click.
       if (found) {
@@ -327,6 +400,21 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return el;
   }
+  function legacyCanvasTarget(plan, position){
+    var content = position?.contentPoint;
+    if (plan.kind !== 'point' || plan.target.tag !== 'canvas' || plan.target.region
+      || plan.sourceRevision !== artifactSourceRevision || content?.viewportWidth !== innerWidth
+      || content.viewportHeight !== innerHeight) return;
+    // Older pins have no host digest. Never break a tie by path alone.
+    var saved = projectCommentContentPoint(content);
+    if (!saved) return;
+    var el = displayHitNode(saved);
+    if (!el?.matches('[_echarts_instance_] canvas[data-zr-dom-id]')) return;
+    var node = displayNode(el);
+    if (node.path !== plan.target.path || node.identity !== plan.target.identity) return;
+    var point = projectCommentElementPoint(displayBox(el), plan.offset);
+    if (point && Math.abs(point.x - saved.x) <= 1 && Math.abs(point.y - saved.y) <= 1) return el;
+  }
   // Old header comments have no column key. Recheck the complete saved tier
   // and the original target within the column actually rendered on this side.
   function legacyHeaderTarget(position){
@@ -358,7 +446,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (region !== undefined) return region;
     var ambiguous = {};
     var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous });
-    if (target === ambiguous) return null;
+    if (target === ambiguous) return legacyCanvasTarget(plan, position) || null;
     if (plan.sourceRevision !== artifactSourceRevision) {
       return position && isPassivePoint(position) ? revisedPointTarget(position, target) : null;
     }
@@ -417,14 +505,24 @@ export const REPLAY_OBSERVER = String.raw`
     history.push(step);
   }
   function finishDisplay(target){
+    completeFrameNavigation(displayHistory);
     if (!pendingDisplay) return;
     var effect = displayState();
+    if (pendingDisplay.fromFrame) {
+      var pages = window.__odNestedFramePages?.();
+      if (pages?.length !== 1 || pages[0][1] === pendingDisplay.fromFrame.page
+        || performance.now() > pendingDisplay.deadline) {
+        pendingDisplay = null;
+        return;
+      }
+    }
     // A shorter table page exposes an existing container, not a new branch.
     var reveals = effect === pendingDisplay.before && revealedBranch(target, pendingDisplay);
     if (effect !== pendingDisplay.before || reveals) {
       displayHistory = stepsThroughView(displayHistory, pendingDisplay.before);
       var step = { action:pendingDisplay.action, control:pendingDisplay.control, before:pendingDisplay.before,
         effect:effect, reveals:reveals || undefined };
+      if (pendingDisplay.fromFrame) step.fromFrame = pendingDisplay.fromFrame;
       var page = pendingDisplay.pagination;
       if (page && step.action === 'click' && !reveals && page.pager.size === page.size
         && page.pager.page !== page.page && Number.isSafeInteger(page.pager.page)) {
@@ -446,6 +544,47 @@ export const REPLAY_OBSERVER = String.raw`
     return !!el && (el.matches(displayTriggerSelector + ', label, [role="radio"], input[type="radio"], input[type="checkbox"], ' + displayOptionSelector)
       || hui.control(el)?.directTrigger || commentPointer.controlAt(el) === el);
   }
+  // A portal action may live in the outgoing document. Repeated buttons
+  // need their own record's content, never a sibling index, to qualify.
+  function frameClickOwner(control){
+    var owner = control.parentElement;
+    while (owner && owner !== document.body && owner.children.length === 1
+      && commentTargetContent(owner) === commentTargetContent(control)) owner = owner.parentElement;
+    return digestDisplay([controlRegion(control), owner && owner !== document.body && commentTargetContent(owner)]);
+  }
+  if (nestedPreview) {
+    window.addEventListener('click', function(event){
+      if (!event.isTrusted || !artifactSourceRevision || event.altKey || event.metaKey || event.ctrlKey
+        || event.target.closest?.('[data-od-comment-pin-layer]')) return;
+      var control = event.target.closest?.(clickTriggerSelector) || commentPointer.controlAt(event.target);
+      if (!validDisplayTrigger(control, true)) return;
+      var node = displayControlNode(control);
+      var source = { sourceRevision:artifactSourceRevision, view:displayState(), owner:frameClickOwner(control) };
+      if (displayCandidate(node, { fromFrame:source }) === control) {
+        parent.postMessage({ type:'od:comment-frame-click', control:node, source:source }, '*');
+      }
+    }, true);
+    window.addEventListener('message', function(event){
+      if (event.source !== parent || event.data?.type !== 'od:comment-replay-frame-click') return;
+      var step = event.data.step;
+      if (!artifactSourceRevision || step?.fromFrame?.sourceRevision !== artifactSourceRevision
+        || step.fromFrame.view !== displayState()) return;
+      var control = displayCandidate(step.control, { fromFrame:step.fromFrame });
+      if (control) activateDisplayControl(control, 'click', true);
+    });
+  }
+  window.__odObserveFrameClick = function(frame, page, data){
+    replayTakenOver = true;
+    var pages = window.__odNestedFramePages?.();
+    if (!page || pages?.length !== 1 || pages[0][0] !== frame.id) return;
+    finishDisplay(frame);
+    pendingDisplay = { element:frame, action:'click', control:data.control, before:displayState(),
+      fromFrame:{ ...data.source, page:page }, deadline:performance.now() + commentRenderWait };
+  };
+  window.__odFramePresented = function(frame){
+    completeFrameNavigation(displayHistory);
+    if (pendingDisplay?.fromFrame && pendingDisplay.element !== frame) finishDisplay(frame);
+  };
   function observeDisplayChange(event){
     if (!artifactSourceRevision || !event.isTrusted || displayReplayControl || event.metaKey || event.ctrlKey) return;
     var target = event.target;
@@ -509,7 +648,12 @@ export const REPLAY_OBSERVER = String.raw`
       }
     }
     var rect = displayBox(el);
-    if (!rect.width || !rect.height || steps.length > 24) return;
+    if (!rect.width || !rect.height || steps.length > 24 && kind !== 'point') return;
+    // A parent menu can switch views in the same child document without a local gesture.
+    if (nestedPreview && kind === 'element' && !steps.length && payload.position.homePoint) {
+      var landmark = displayLandmark();
+      if (landmark) payload.position.homePoint.view = { ...payload.position.homePoint.view, landmark:landmark };
+    }
     var offset = { x:(event.clientX - rect.left)/rect.width, y:(event.clientY - rect.top)/rect.height };
     if ([offset.x,offset.y].some(function(v){return v < 0 || v > 1;})) return;
     var hit = event.target?.nodeType === 1 && event.target;
@@ -525,25 +669,106 @@ export const REPLAY_OBSERVER = String.raw`
     if (metric && (kind === 'point' && passiveLayout(el) || kind === 'element' && !el.childElementCount)) {
       payload.position.replay.target.identity = metric;
     }
-    var point = payload.position.contentPoint;
-    if (kind === 'point' && point?.region && decorativeBackground(el)) {
-      payload.position.replay.target.region = controlRegion(el);
-    } else if (kind === 'point' && point?.region && (!steps.length || layoutSurface(payload.position) === el)) {
-      payload.position.replay.steps = [];
-      var layout = pointLayoutHash(el);
-      if (layout) payload.position.replay.layoutHash = layout;
+    var point = payload.position.contentPoint, plan = payload.position.replay;
+    if (kind === 'point' && el.matches(chartSelector)) {
+      // Only the destination view can omit this chart's caption. Keep the
+      // original history intact for later pins outside the chart.
+      plan.target.region = controlRegion(el);
+      if (plan.target.region) plan.view = displayState(null, false, false, undefined, { chart:el });
+      var last = plan.steps.at(-1);
+      if (last && last.effect === view) plan.steps[plan.steps.length - 1] = { ...last, effect:plan.view };
+    } else if (kind === 'point' && point?.region && decorativeBackground(el)) {
+      plan.target.region = controlRegion(el);
+    } else if (kind === 'point' && point?.region) {
+      if (steps.length && layoutSurface(payload.position) === el) plan.steps = [];
+      else if (steps.length > 1 && formGapSignature(payload.position, el)) plan.steps = compactReplaySteps(steps);
+      if (!plan.steps.length) {
+        var layout = pointLayoutHash(el);
+        if (layout) plan.layoutHash = layout;
+      }
     }
+    // Apply the storage limit after stripping a verified round trip.
+    if (payload.position.replay.steps.length > 24) delete payload.position.replay;
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
+  }
+  // Older captures bound a form's outer margin to all of the form text.
+  // Remember only exact, direct hits in this document. Keep page, tab, pager
+  // and overlay evidence when comparing the layout after a form remount.
+  var verifiedFormGaps = new Map();
+  function marginForm(el){
+    if (!el?.matches('section,article') || el.childElementCount !== 1
+      || el.matches('[role],[aria-label],[title],[tabindex],[data-screen-label],[data-od-id]:not([data-od-id^="path-"])') || el.onclick
+      || el.closest('form,table,[role="tabpanel"],[role="grid"],[data-comment-container],' + displayPopupSelector)
+      || Array.from(el.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())) return;
+    var form = el.firstElementChild;
+    if (form.matches('form[id]') && !hui.generatedId(form.id) && declaredNodes('id', form.id).length === 1
+      && !recordKeys(form).length) return form;
+  }
+  function formGapSignature(position, el){
+    var plan = position.replay, anchor = position.artifactAnchor;
+    var region = el?.closest(pinRegionSelector);
+    if (!region?.matches('section,article') || plan.sourceRevision !== artifactSourceRevision
+      || plan.hit || position.presentation || position.containerId || position.semantics
+      || plan.kind === 'point' && (position.anchorId || position.reference)) return;
+    // A blank surface inside an independent region can survive a sibling form
+    // remount too. Never extend this to content revealed by an interaction.
+    if (region !== el && (plan.kind !== 'point' || !passiveHit(el)
+      || region.querySelector('form') || recordKeys(region).length)) return;
+    var form = marginForm(el);
+    if (plan.kind === 'element') {
+      if (!form || plan.steps.length || !anchor?.target.text || anchor.sourceMarked || anchor.sourceRevision !== artifactSourceRevision
+        || anchor.owner || anchor.scope || anchor.row || anchor.display || anchor.objectView || anchor.view.choices
+        || anchor.target.selector !== domSelectorFor(el) || declaredNodes('data-comment-anchor', position.anchorId).some(node => node !== el)) return;
+    } else if (!form) {
+      var forms = region.parentElement.querySelectorAll(':scope > :is(section,article) > form[id]:only-child');
+      if (forms.length !== 1 || forms[0].parentElement === region) return;
+      form = marginForm(forms[0].parentElement);
+      if (!form || el.closest('form,table,[role="tabpanel"],[role="grid"],[data-comment-container]')
+        || recordKeys(el).length || owningDisplayPopup(el)
+        || pinRegionElement(position.contentPoint?.region, activeCommentPage()) !== region) return;
+    }
+    if (activeCommentModal() || !position.homePoint?.view || !displayViewMatches(position.homePoint.view)) return;
+    if (!continuousReplay(plan)) return;
+    // Repeated toggles can refer to the same two buttons many times. Resolve
+    // each distinct control once per check, without retaining remounted nodes.
+    var checked = new Set();
+    for (var step of plan.steps) {
+      if (step.action !== 'click' || step.control.tag !== 'button' || step.reveals || step.pagination
+        || step.before === step.effect) return;
+      var key = JSON.stringify(step.control);
+      if (checked.has(key)) continue;
+      if (!form.contains(displayCandidate(step.control))) return;
+      checked.add(key);
+    }
+    var node = displayNode(el);
+    if (node.path !== plan.target.path || node.identity !== plan.target.identity) return;
+    var point = projectCommentElementPoint(el.getBoundingClientRect(), plan.offset);
+    if (!point || displayHitNode(point, plan.kind === 'point' ? el : null) !== el) return;
+    var view = displayState(null, true, false, undefined, undefined, form);
+    return view && digestDisplay([plan, displayNode(form), view, form.parentElement === el ? null : commentTargetContent(region)]);
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    // An automatically opened detail may show the same value for another record.
+    var reference = data.position.reference;
+    // A candidate may veto a mismatched month or picker, never open one.
+    var calendar = calendarReference(data.position);
+    if (calendar && !matchesCalendarReference(calendar, reference.fingerprint, el)) return false;
+    if (nestedPreview && reference?.unresolved?.reason === 'missingEntry') {
+      var detail = reference.ancestorChain?.find(entry => entry.identity.detailHash)?.identity;
+      if (detail && !resolveCommentFingerprint(detail)?.contains(el)) return false;
+    }
     if (plan.layoutHash && pointLayoutHash(el) !== plan.layoutHash) return false;
-    var point = plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
+    var gap = verifiedFormGaps.get(data.commentId || data.id);
+    if (gap && plan.kind === 'element') return formGapSignature(data.position, el) === gap;
+    var chart = plan.kind === 'point' && plan.target.region && el.matches(chartSelector) && { chart:el };
+    if (chart && controlRegion(el) !== plan.target.region) return false;
+    var point = chart || plan.kind === 'point' && !data.position.anchorId && data.position.contentPoint?.region
       && { el:el, position:data.position };
     if (plan.sourceRevision !== artifactSourceRevision) {
       if (!isPassivePoint(data.position)) return false;
       var landmark = data.position.homePoint.view.landmark;
-      return plan.view === displayState(null, true, false, landmark)
+      return plan.view === displayState(null, true, false, landmark, chart)
         || plan.view === displayState(plan.view, true, true, landmark, point);
     }
     // Paging changes the view digest, but the verified header does not belong to a data page.
@@ -556,7 +781,7 @@ export const REPLAY_OBSERVER = String.raw`
     var anchor = data.position.artifactAnchor;
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
-    if (anchor?.row || anchor?.detail) return declaredCommentTarget(data.position).el === el;
+    if (anchor?.row || anchor?.detail) return !blockingCommentModal(el, new Set()) && declaredCommentTarget(data.position).el === el;
     if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
       && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
@@ -579,8 +804,13 @@ export const REPLAY_OBSERVER = String.raw`
       && !owningDisplayPopup(el) && !el.closest(tables)) {
       return displayViewMatches(view) && !activeCommentModal();
     }
-    return plan.view === displayState(plan.view, !data.position.anchorId)
-      || !el.closest(dropdownSelector) && plan.view === displayState(plan.view, true, true, undefined, point);
+    var current = displayState(plan.view, !data.position.anchorId, false, undefined, chart);
+    if (plan.view === current || !el.closest(dropdownSelector)
+      && plan.view === displayState(plan.view, true, true, undefined, point)) return true;
+    if (gap) return formGapSignature(data.position, el) === gap;
+    // On first projection the form can still be in the witnessed starting
+    // view. Verify the actual blank point without activating any controls.
+    return !!point && !!current && plan.steps[0]?.before === current && !!formGapSignature(data.position, el);
   }
   function displayHitNode(point, surface){
     // The marker host covers its own point while the pins are visible.
@@ -738,7 +968,7 @@ export const REPLAY_OBSERVER = String.raw`
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
     // A transformed background may extend well beyond the section that clips it.
-    if (plan.kind === 'point' && plan.target.region) {
+    if (plan.kind === 'point' && plan.target.region && !el.matches(chartSelector)) {
       var region = data.position.contentPoint?.region;
       var section = pinRegionElement(region, activeCommentPage());
       if (!section || el.closest(pinRegionSelector) !== section || !decorativeBackground(el)) return null;
@@ -749,6 +979,8 @@ export const REPLAY_OBSERVER = String.raw`
     var direct = plan.kind === 'element' && !plan.hit && inlineRegionTarget(plan, data.position) === el;
     var surface = plan.kind === 'point' || direct ? el : null;
     var hit = displayHitNode(point, surface);
+    if (surface && el.localName === 'svg' && el.matches(chartSelector) && hit?.closest('svg') === el
+      && !hit.closest('a,[role="button"],[role="link"]')) hit = el;
     if (surface && hit !== el) {
       var blank = reflowSurfacePoint(data.position, el, hit, r, point);
       if (blank) {
@@ -769,7 +1001,10 @@ export const REPLAY_OBSERVER = String.raw`
       point = reflowHitPoint(data.position, el, point);
       if (!point) return null;
     }
-    var selector = plan.kind === 'point' ? coordinatePinSelector(data) : data.selector;
+    return displayHitPayload(data, el, r, point);
+  }
+  function displayHitPayload(data, el, r, point){
+    var selector = data.position.replay?.kind === 'point' ? coordinatePinSelector(data) : data.selector;
     return { elementId:data.elementId, selector:selector, label:data.label, hoverPoint:point, locationKind:'exact',
       position:Object.assign({}, data.position, { x:r.left, y:r.top, width:r.width, height:r.height,
         mx:point.x - r.left, my:point.y - r.top,
@@ -819,12 +1054,30 @@ export const REPLAY_OBSERVER = String.raw`
   // Synthetic inputs deliberately bypass the trusted-event observer. Keep
   // their verified transitions private to this request until the final hit.
   var restoredDisplays = new WeakMap();
+  // A replay can hit the outer target while its new child is still being fetched.
+  // Only extend that exact step if adding those documents is the entire change.
+  var loadingFrames = new WeakMap();
+  function completeFrameNavigation(steps){
+    var step = steps.at(-1), loading = loadingFrames.get(step);
+    if (!loading) return;
+    for (var [frame, current] of loading) {
+      if (!current()) {
+        loadingFrames.delete(step);
+        return;
+      }
+      if (!frame.hasAttribute('data-od-nested-preview-frame')) return;
+    }
+    loadingFrames.delete(step);
+    if (displayState(null, false, false, undefined, null, null, loading) === step.effect) {
+      steps[steps.length - 1] = { ...step, effect:displayState() };
+    }
+  }
   function restoredInput(signal, control, action, observed){
     if (!restoredDisplays.has(signal) || !observed && !replayableControl(control)) return;
     var parent = owningDisplayPopup(control);
     var trigger = validDisplayTrigger(control, action === 'click') && (observed || !parent) && displayIdentity(control);
     return {
-      control:control, parent:parent,
+      control:control, parent:parent, pendingFrames:window.__odPendingFrameLoads?.(),
       step:observed || { action:action, control:displayControlNode(control), before:displayState() },
       view:trigger && readDisplayView(),
       entry:trigger && { kind:'view', trigger:trigger, ...displayTriggerOwner(control, trigger) },
@@ -836,6 +1089,12 @@ export const REPLAY_OBSERVER = String.raw`
     if (!step.effect) {
       var effect = displayState();
       if (effect !== step.before) appendDisplayStep(restored.steps, { ...step, effect:effect });
+    }
+    var last = restored.steps.at(-1);
+    if (input.pendingFrames && last && last.control === step.control) {
+      var loading = window.__odPendingFrameLoads();
+      for (var [frame, current] of input.pendingFrames) if (current()) loading.delete(frame);
+      if (loading.size) loadingFrames.set(last, loading);
     }
     if (!input.entry) return;
     var view = readDisplayView();
@@ -856,6 +1115,7 @@ export const REPLAY_OBSERVER = String.raw`
   function adoptRestoredDisplay(signal){
     var restored = restoredDisplays.get(signal);
     if (signal.aborted || !restored?.steps.length) return;
+    completeFrameNavigation(restored.steps);
     if (!continuousReplay({ steps:restored.steps, view:displayState() })
       && !continuousReplay({ steps:restored.steps, view:backgroundState() })) return;
     pendingDisplay = null;
@@ -898,7 +1158,9 @@ export const REPLAY_OBSERVER = String.raw`
     }
     var plan = { ...saved, steps:stepsThroughView(saved.steps, saved.view) };
     if (!continuousReplay(plan)) return routes;
-    if (data.replayAttempt !== 'full') {
+    // A picker may change its control fingerprint after the first opening.
+    // Keep that observed opening and stop as soon as the exact date is visible.
+    if (data.replayAttempt !== 'full' && !calendarReference(data.position)) {
       var steps = compactReplaySteps(plan.steps);
       // Wait for the first live reading in place instead of reopening a
       // dismissed overlay. The hit still requires full target verification.
@@ -1071,7 +1333,77 @@ export const REPLAY_OBSERVER = String.raw`
     inlineCaptions.set(container, new Map([[index, [caption]]]));
     if (!displayHit(data, el)) inlineCaptions.delete(container);
   }
-  async function replayDisplayPosition(data, request, signal, plan){
+  // The parent witnesses the navigation. The child alone can verify the pin.
+  window.__odCaptureFrameReplay = function(frame, point){
+    if (!artifactSourceRevision || !point || !frame.clientWidth || !frame.clientHeight) return;
+    finishDisplay(frame);
+    var view = displayState();
+    var steps = stepsThroughView(displayHistory, view);
+    if (!steps.length || steps.length > 24 || !continuousReplay({ steps, view })) return;
+    return { version:1, sourceRevision:artifactSourceRevision, target:displayNode(frame), kind:'element',
+      offset:{ x:point.x / frame.clientWidth, y:point.y / frame.clientHeight }, view:view, steps:steps.slice() };
+  };
+  window.__odFrameReplayPending = function(id){
+    return latestCommentFocusId === id && completedCommentFocusId !== id;
+  };
+  // Only a staged document without intervening user edits may change a
+  // replay-owned dialog. Original and parked previews stay read-only.
+  var replayTakenOver = false;
+  for (var gesture of ['pointerdown','keydown','input','change']) {
+    window.addEventListener(gesture, function(event){
+      if (event.isTrusted) replayTakenOver = true;
+    }, true);
+  }
+  function frameRouteKey(plan){
+    return JSON.stringify([plan.sourceRevision, plan.view, plan.target, plan.steps]);
+  }
+  window.__odRestoreFrameReplay = async function(frameId, data){
+    if (latestCommentFocusId === data.requestId) return;
+    stopCommentFocus();
+    window.__odCanResumeFrame = null;
+    latestCommentFocusId = data.requestId;
+    var route = replayCandidates({ ...data, position:{ replay:currentCommentRevision(data).position.replay } })[0];
+    var plan = route?.plan;
+    var controller = declaredFocus = new AbortController();
+    var sameSource = plan && artifactSourceRevision && plan.sourceRevision === artifactSourceRevision;
+    // A responsive portal can collapse the recorded menu into an overflow
+    // control. Restore only the staged route's layout, never invent a click.
+    var width = data.position.contentPoint?.viewportWidth;
+    var style = document.documentElement.style;
+    var expand = sameSource && data.staged && !style.minWidth && width > window.innerWidth && width <= 4096
+      && plan.steps[0] && !plan.steps[0].fromFrame && !displayCandidate(plan.steps[0].control);
+    try {
+      if (expand) {
+        style.minWidth = width + 'px';
+        await nextGeometrySample();
+        await nextGeometrySample();
+      }
+      var restored = sameSource && !controller.signal.aborted
+        && await replayDisplayPosition({ position:{ replay:plan } }, commentFocusRequest, controller.signal, plan, frameId);
+    } finally {
+      if (expand) {
+        style.removeProperty('min-width');
+        await nextGeometrySample();
+        await nextGeometrySample();
+      }
+    }
+    if (controller.signal.aborted) return;
+    completedCommentFocusId = data.requestId;
+    schedulePostTargets(true);
+    if (restored) {
+      adoptRestoredDisplay(controller.signal);
+      var source = window.__odFrameSource?.(document.getElementById(frameId));
+      var routeKey = frameRouteKey(data.position.replay);
+      window.__odCanResumeFrame = function(current, next){
+        return !replayTakenOver && source && current.id === frameId && window.__odFrameSource(current) === source
+          && frameRouteKey(next) === routeKey && displayState(plan.view, true) === plan.view && displayTarget(plan) === current;
+      };
+      return true;
+    }
+    else window.parent.postMessage({ type:'od:comment-focus-result', requestId:data.requestId, hidden:true,
+      anchorUnavailable:true, retryReplay:route?.kind === 'observed' ? 'full' : undefined }, '*');
+  };
+  async function replayDisplayPosition(data, request, signal, plan, frameId){
     // Navigation can reveal identical controls in separate groups. Recheck
     // the saved scope before taking another action or waiting for a global match.
     function replayTarget(){
@@ -1083,11 +1415,19 @@ export const REPLAY_OBSERVER = String.raw`
       }
       return displayTarget(plan, data.position);
     }
-    async function until(read){
-      var end = performance.now() + commentRenderWait;
+    function targetLoading(){
+      return frameId && window.__odFrameLoading?.(frameId);
+    }
+    async function until(read, loading){
+      var started = performance.now();
+      var end = started + commentRenderWait;
+      // A tracked iframe fetch and its listener can outlive a control render.
+      // Bound the entire step even if the portal keeps replacing the frame.
+      var loadEnd = started + 6000;
       while (!signal.aborted && performance.now() < end) {
         var result = await read();
         if (result) return result;
+        if (loading?.()) end = Math.min(loadEnd, performance.now() + commentRenderWait);
         await nextGeometrySample();
       }
     }
@@ -1097,9 +1437,15 @@ export const REPLAY_OBSERVER = String.raw`
     function replayState(expected){
       var view = displayState(expected, !data.position.anchorId);
       if (Array.isArray(expected) ? expected.includes(view) : expected === view) return view;
+      if (expected === plan.view && plan.kind === 'point' && ['canvas','svg'].includes(plan.target.tag)) {
+        var chart = replayTarget();
+        if (chart && displayPositionMatches(data, chart)) return plan.view;
+      }
       return backgroundState();
     }
     var states = [plan.view, plan.steps[0]?.before, ...plan.steps.map(function(step){ return step.effect; })];
+    // The starting view can include the visible home frame even when the
+    // recorded action belongs to the outer menu. Never wait on a matched view.
     var start = await until(function(){
       var view = replayState(states);
       // The page shell may mount before the target. Recheck local evidence
@@ -1115,13 +1461,24 @@ export const REPLAY_OBSERVER = String.raw`
       var matches = plan.steps.map(function(step, index){ return reached(step, view) ? index + 1 : null; })
         .filter(function(index){ return index !== null; });
       if (matches.length === 1) return { next:matches[0] };
-    });
+    }, function(){ return frameId && window.__odPendingFrameLoads?.().size; });
     if (!start || start.mismatch) return null;
     var replayed = { steps:plan.steps.slice(0, start.next), path:[], openings:new Map() };
-    for (var step of plan.steps.slice(start.next)) {
+    for (var index = start.next; index < plan.steps.length; index++) {
+      var step = plan.steps[index];
       var current = replayTarget();
       if (current && displayHit(data, current)) break;
       if (step.reveals && reached(step, replayState(step.effect))) {
+        replayed.steps.push(step);
+        continue;
+      }
+      if (step.fromFrame) {
+        if (!frameId || !await until(function(){
+          return replayState(step.before) === step.before && window.__odReplayFrameClick?.(step);
+        }, function(){ return window.__odFrameLoading?.(frameId, step.fromFrame.page); })) return null;
+        if (!await until(function(){
+          return !targetLoading() && replayState(step.effect) === step.effect;
+        }, targetLoading)) return null;
         replayed.steps.push(step);
         continue;
       }
@@ -1138,6 +1495,8 @@ export const REPLAY_OBSERVER = String.raw`
       }
       // Duplicate controls must never be activated by DOM order.
       var ambiguous = {};
+      var entry = popupEntry(data.position.artifactAnchor?.display);
+      var rowOpener = entry?.table && step === data.position.replay.steps.at(-1) && step.action === entry.action;
       var live = null;
       var hover = step.action === 'hover' && !step.reveals && step.effect !== step.before;
       var satisfied = {};
@@ -1153,6 +1512,15 @@ export const REPLAY_OBSERVER = String.raw`
           return historicalRowClick(data.position, step) || ambiguous;
         }
         var exact = displayCandidate(step.control, { ambiguous });
+        // A fixed column can repeat the same action on every row. Only
+        // the final opener can use the saved dialog's table binding.
+        if (rowOpener && exact === ambiguous) {
+          var bound = resolveDisplayStep(entry, null);
+          return bound && matchesDisplayNode(bound, step.control) ? bound : ambiguous;
+        }
+        if (exact === ambiguous && plan.sourceRevision === artifactSourceRevision && step.action === 'click') {
+          return legacyRadio(step) || ambiguous;
+        }
         if (hover && exact === ambiguous) {
           // Only the recorded outcome can settle an ambiguous hover.
           waitForEffect = true;
@@ -1182,16 +1550,34 @@ export const REPLAY_OBSERVER = String.raw`
       if (control === ambiguous || !replayableControl(control) || signal.aborted) return null;
       // A keyed row can be recycled with the same button in the same place.
       // Verify the saved table binding before activating the final opener.
-      var entry = popupEntry(data.position.artifactAnchor?.display);
-      if (entry?.table && step === data.position.replay.steps.at(-1) && step.action === entry.action
-        && control.closest('tr, [role="row"]') && resolveDisplayStep(entry, null) !== control) return null;
+      if (rowOpener && control.closest('tr, [role="row"]') && (resolveDisplayStep(entry, null) !== control
+        || !verifyOpener(data.position.artifactAnchor, entry, control))) return null;
       control.scrollIntoView({ block:'nearest', behavior:'instant' });
       var before = new Set(visibleDisplayPopups({ beforeGesture:true }));
       var motion = new WeakSet(document.getAnimations?.());
       var input = restoredInput(signal, control, step.action, step);
       var prior = displayState();
       activateDisplayControl(control, step.action, !hui.control(control)?.expanded);
-      if (!await until(function(){ return reached(step, replayState(step.effect)); })) return null;
+      // Moving through a flyout into the displayed frame ends the hover.
+      // Only leave an already open menu, never the trigger opening it.
+      if (frameId && hover && control.matches('[role="menuitem"]') && before.has(owningDisplayPopup(control))) {
+        await nextGeometrySample();
+        var pages = window.__odNestedFramePages?.();
+        if (!signal.aborted && pages?.length === 1 && replayState(step.effect) !== step.effect) {
+          document.getElementById(pages[0][0])?.dispatchEvent(new MouseEvent('mouseover', { bubbles:true, relatedTarget:control }));
+        }
+      }
+      // A menu can close before the next sample. Accept the following
+      // hover only when its entire recorded result is already visible.
+      var next = frameId && step.action === 'click' && !step.reveals && plan.steps[index + 1];
+      var completed = await until(function(){
+        if (targetLoading()) return;
+        if (reached(step, replayState(step.effect))) return step;
+        if (next?.action === 'hover' && !next.reveals && next.effect !== step.before
+          && reached(next, displayState(null, true))) return next;
+      }, targetLoading);
+      if (!completed) return null;
+      if (completed === next) index++;
       // A new pin in this frame needs the observed page transitions even
       // when the saved plan was recorded without page numbers.
       var effect = displayState();
@@ -1203,6 +1589,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.steps.length && !signal.aborted && request === commentFocusRequest) {
       restoredDisplays.set(signal, replayed);
     }
+    if (frameId) return !signal.aborted && replayTarget()?.id === frameId && replayState(plan.view) === plan.view;
     // After routing, filters and pagination belong to the table adapter.
     if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
     var previous, scrolled, checkedCaption;

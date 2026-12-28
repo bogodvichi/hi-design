@@ -33,6 +33,10 @@ it('round trips observed transitions for both pins and controls and rejects part
     offset: { x: 0.3, y: 0.2 }, kind: 'element' };
   const read = (plan: unknown) => normalizePreviewCommentMarker({ replay: plan }).replay;
   expect(read({ ...replay, script: 'ignored' })).toEqual(replay);
+  const frame = { ...replay, target: { ...node, tag: 'iframe' }, child: replay };
+  expect(read({ ...frame, child: { ...replay, script: 'ignored' } })).toEqual(frame);
+  expect(read({ ...frame, child: { ...replay, view: 'invalid' } })).toBeUndefined();
+  expect(read({ ...replay, child: replay })).toBeUndefined();
   const regional = (region: string) => read({ ...replay, steps: [{ ...step, control: { ...node, region } }] });
   expect(regional('3333333333333333')?.steps[0]?.control.region).toBe('3333333333333333');
   expect(regional('section')).toBeUndefined();

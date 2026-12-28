@@ -575,6 +575,244 @@ test('[P1] comments and manual editing select elements in a local HTML iframe', 
   }
 });
 
+test('[P1] comments restore a sibling iframe opened by a repeated task button', async ({ page }) => {
+  const id = await createProjectViaApi(page, 'Sibling frame comments');
+  const conversation = await latestConversationId(page, id);
+  await seedProjectFile(page, id, 'tasks.html', `<!doctype html><body><section><h2>Tasks</h2>
+    <div><span>Alex</span><button>Review</button></div>
+    <div><span>Robin</span><button>Review</button></div></section>
+    <script>document.onclick = e => parent.postMessage({review:e.target.previousElementSibling.textContent}, '*')</script>`);
+  await seedProjectFile(page, id, 'records.html', `<!doctype html><body>
+    <table><tr><td><div class="cell el-tooltip"><span>Monday</span></div></td></tr></table>
+    <dialog><h2>Review</h2><dl><dt>Name</dt><dd></dd><dt>Status</dt><dd>Absent</dd></dl>
+    <button onclick="this.closest('dialog').close()">Dismiss</button></dialog>
+    <script>onmessage = e => {
+      if (!e.data?.person) return;
+      document.querySelector('dd').textContent = e.data.person;
+      document.querySelector('dialog').showModal();
+    }; parent.postMessage({ready:true}, '*')</script>`);
+  await seedHtmlArtifact(page, id, 'index.html', `<!doctype html><body>
+    <iframe id="tasks" src="tasks.html" height="360"></iframe><script>
+    let person;
+    onmessage = e => {
+      if (e.data?.review) {
+        person = e.data.review;
+        document.querySelector('#tasks').hidden = true;
+        const child = document.createElement('iframe');
+        child.id = 'records'; child.height = 360; child.src = 'records.html';
+        document.body.append(child);
+      }
+      if (e.data?.ready) e.source.postMessage({person}, '*');
+    }</script>`);
+  await page.goto(`/projects/${id}/conversations/${conversation}/files/index.html`);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const preview = artifactPreviewFrame(page);
+  const review = preview.frameLocator('#tasks').locator('div').filter({ hasText: 'Robin' }).getByRole('button');
+  await review.click();
+  const records = preview.frameLocator('#records');
+  const composer = page.getByTestId('comment-popover');
+  async function save(note: string) {
+    await composer.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === `/api/projects/${id}/conversations/${conversation}/comments`);
+    await composer.getByTestId('comment-popover-save').click();
+    expect((await saved).ok()).toBeTruthy();
+    await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+    await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  }
+  await records.getByText('Absent').click();
+  await save('Review status');
+  await records.getByText('Dismiss').click();
+  await records.getByText('Monday').click();
+  await save('Review date');
+  for (const note of ['Review status', 'Review date']) {
+    await page.reload();
+    if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+    await expect(review).toBeVisible();
+    await page.getByTestId('comment-side-item').filter({ hasText: note }).click();
+    const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+    const child = replay.frameLocator('#records');
+    await expect(child.locator('dd').first()).toHaveText('Robin');
+    await expect(child.getByRole('dialog')).toHaveCount(note === 'Review status' ? 1 : 0);
+    await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+    await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toBeVisible();
+  }
+  // The portal can return the wrong record with the same status and dialog title.
+  await page.addInitScript(() => addEventListener('message', event => {
+    if (event.data?.person === 'Robin') event.data.person = 'Alex';
+  }));
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(review).toBeVisible();
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review status' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review status');
+  await expect(page.locator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])')).toHaveCount(0);
+});
+
+test('[P1] comments restore an iframe created by the portal menu', async ({ page }) => {
+  const taskId = await createProjectViaApi(page, 'Lazy frame');
+  const conversationId = await latestConversationId(page, taskId);
+  await seedProjectFile(page, taskId, 'list.html', `<!doctype html><body>
+    <main><h1>Records</h1><span>Selected row</span><button onclick="document.querySelector('dialog').showModal()">Details</button></main>
+    <dialog><span>Record details</span></dialog></body>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><body>
+    <button id="menu" role="menuitem"><span>Manage</span></button>
+    <div id="options" hidden>
+      <button id="open" role="menuitem">View records</button>
+      <button id="leave" role="menuitem">Other</button>
+    </div>
+    <script>
+      const trigger = document.querySelector('#menu');
+      const options = document.querySelector('#options');
+      function toggle(open) {
+        trigger.setAttribute('aria-expanded', String(open));
+        options.hidden = !open;
+      }
+      trigger.querySelector('span').onmouseover = () => toggle(true);
+      document.querySelector('#leave').onmouseover = () => toggle(false);
+      document.querySelector('#open').onclick = () => {
+        // Keyboard or replay activation can close the menu before mouseout.
+        if (!options.matches(':hover')) toggle(false);
+        const frame = document.createElement('iframe');
+        frame.id = 'records';
+        frame.src = 'list.html';
+        document.body.append(frame);
+      };
+    </script></body>`);
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const preview = artifactPreviewFrame(page);
+  await preview.getByText('Manage', { exact: true }).hover();
+  await preview.getByRole('menuitem', { name: 'View records' }).click();
+  const child = preview.frameLocator('#records');
+  await expect(child.getByText('Selected row')).toBeVisible();
+  // Hovering this item immediately hides the menu under the pointer.
+  await preview.getByRole('menuitem', { name: 'Other' }).hover({ force: true });
+  await child.getByText('Selected row').click();
+  const composer = page.getByTestId('comment-popover');
+  await composer.getByTestId('comment-popover-input').fill('Check row');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check row');
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await child.getByRole('button', { name: 'Details' }).click();
+  await child.getByText('Record details').click();
+  await composer.getByTestId('comment-popover-input').fill('Check dialog');
+  const endpoint = `/api/projects/${taskId}/conversations/${conversationId}/comments`;
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === endpoint);
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check dialog');
+  // Older clients only saved the outer menu and a selector inside the dialog.
+  const { comment } = await (await saved).json();
+  const { position } = comment;
+  expect(position.replay.child.steps.at(-1).action).toBe('click');
+  const legacy = await page.request.post(endpoint, { data: { note: 'Old dialog', target: {
+    ...comment, position: {
+      ...position, anchorId: undefined, artifactAnchor: undefined, replay: { ...position.replay, child: undefined },
+      contentPoint: { ...position.contentPoint, containerSelector: 'dialog' },
+    },
+  } } });
+  expect(legacy.ok()).toBeTruthy();
+  await page.reload();
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(preview.locator('#records')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Check row' }).click();
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  await expect(replay.frameLocator('#records').getByText('Selected row')).toBeVisible();
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(1);
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check row');
+  const records = replay.frameLocator('#records');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Old dialog' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Old dialog');
+  await expect(page.getByRole('status').filter({ hasText: /comment|location/i })).toHaveCount(0);
+  await expect(records.getByText('Selected row')).toBeVisible();
+  await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Check dialog' }).click();
+  await expect(records.getByRole('dialog')).toBeVisible();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Check dialog');
+  await expect(replay.locator('button[data-comment-id][aria-expanded="true"]')).toBeVisible();
+  const oldId = (await legacy.json()).comment.id;
+  await expect(replay.locator(`button[data-comment-id="${oldId}"]`)).toBeVisible();
+});
+
+test('[P1] comments follow the same viewer across iframe pages with identical targets', async ({ page }) => {
+  const taskId = await createProjectViaApi(page, 'Iframe navigation');
+  const conversationId = await latestConversationId(page, taskId);
+  // A and B intentionally share every child landmark and selector.
+  const samePage = '<main><h1>Page A</h1><h2>Same title</h2></main>';
+  await seedProjectFile(page, taskId, 'A.html', samePage);
+  await seedProjectFile(page, taskId, 'B.html', samePage);
+  await seedProjectFile(page, taskId, 'C.html', `<!doctype html>
+    <body style="margin:0"><main style="width:90%;margin:auto;min-height:100vh"><h1>Page C</h1></main></body>`);
+  await seedHtmlArtifact(page, taskId, 'index.html', `<!doctype html><head><base href="./"></head><body>
+    <nav><button data-src="A.html" aria-current="page">Page A</button><button data-src="C.html">Page C</button></nav>
+    <button id="next">Next</button>
+    <iframe id="viewer" title="Page A" src="A.html"></iframe>
+    <script>
+      document.getElementById('next').onclick = () => {
+        viewer.src = 'B.html';
+        document.getElementById('next').textContent = 'Opened B';
+      };
+      for (const button of document.querySelectorAll('nav button')) button.onclick = () => {
+        document.querySelector('[aria-current]').removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'page');
+        viewer.title = button.textContent;
+        viewer.src = button.dataset.src;
+      };
+    </script></body>`);
+  // Older free pins have no DOM selector. One was saved at the current
+  // iframe size, the other in a wider viewport and can only be approximated.
+  for (const [note, x, y, viewportWidth] of [['Right margin', 294, 65, 300], ['Legacy C', 450, 110, 500]] as const) {
+    const pin = 'pin-' + randomUUID();
+    const old = await page.request.post(`/api/projects/${taskId}/conversations/${conversationId}/comments`, {
+      data: { note, target: {
+        filePath: 'index.html', elementId: 'nested-frame:viewer|' + pin, selector: `nested-frame:viewer|[data-od-pin="${pin}"]`,
+        label: 'pin', text: '', htmlHint: '', position: {
+          x: x - 2, y: y + 28, width: 24, height: 24, mx: 12, my: 12,
+          homePoint: { x, y, view: { hash: '', tabs: [], landmark: 'Page C' } },
+          contentPoint: { x, y, documentPoint: { x, y }, viewportWidth, viewportHeight: 150, unverified: true },
+        },
+      } },
+    });
+    expect(old.ok()).toBeTruthy();
+  }
+  await page.goto(`/projects/${taskId}/conversations/${conversationId}/files/index.html`);
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  const preview = artifactPreviewFrame(page);
+  const child = preview.frameLocator('#viewer');
+  await expect(child.locator('h1')).toHaveText('Page A');
+  await preview.getByRole('button', { name: 'Next' }).click();
+  await expect(preview.locator('#viewer')).toHaveAttribute('src', /B\.html$/);
+  await expect(child.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  await child.locator('h2').click();
+  const composer = page.getByTestId('comment-popover');
+  await composer.getByTestId('comment-popover-input').fill('Review B');
+  await composer.getByTestId('comment-popover-save').click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review B');
+  await page.reload();
+  if (await comments.getAttribute('aria-pressed') !== 'true') await comments.click();
+  await expect(child.locator('h1')).toHaveText('Page A');
+  await expect(preview.locator('button[data-comment-id]')).toHaveCount(0);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review B' }).click();
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  await expect(replay.locator('#viewer')).toHaveAttribute('src', /B\.html$/);
+  await expect(replay.locator('#next')).toHaveText('Opened B');
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(1);
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Review B');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Right margin' }).click();
+  await expect(replay.frameLocator('#viewer').locator('h1')).toHaveText('Page C');
+  await expect(replay.locator('nav [aria-current]')).toHaveText('Page C');
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Right margin');
+  const warning = page.getByRole('status').filter({ hasText: 'Couldn’t confirm the exact location.' });
+  expect(await warning.isVisible()).toBe(false);
+  await expect(replay.locator('button[data-comment-id]')).toHaveCount(2);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Legacy C' }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Legacy C');
+  await expect(warning).toBeVisible();
+});
+
 test('[P1] comments and manual edit reach nested HTML frames across src and srcdoc', async ({ page }, testInfo) => {
   const taskId = await createProjectViaApi(page, 'Nested HTML frames');
   const conversationId = await latestConversationId(page, taskId);

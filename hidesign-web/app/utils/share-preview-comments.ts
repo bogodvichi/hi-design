@@ -4,12 +4,15 @@ import {
 } from '../../packages/preview-comments/src/document.ts';
 import { buildNativeScrollbarsScript } from '../../packages/components/src/overlay-scrollbars-runtime.ts';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../packages/components/src/preview-overlay-css.ts';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentSourceRevision } from '../../packages/contracts/src/api/comments.ts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentRevisionDigest, previewCommentSourceRevision } from '../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSandboxShim } from '../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
+import { buildShareNestedPreview } from '../../packages/preview-comments/src/nested-preview.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../packages/preview-comments/src/selection.ts';
 export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../packages/preview-comments/src/selection.ts';
 
-export const COMMENT_SOURCE_REVISION = previewCommentSourceRevision.toString();
+export const COMMENT_SOURCE_REVISION = `(function(previewCommentRevisionDigest) {
+  return ${previewCommentSourceRevision.toString()};
+})(${previewCommentRevisionDigest.toString()})`;
 
 export function buildShareCommentSelection() {
   const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, {
@@ -69,5 +72,5 @@ export function makeShareCommentDocument() {
     icons: PREVIEW_COMMENT_ICONS,
     scrollbarsScript: buildNativeScrollbarsScript(),
   });
-  return { token, html, selectionBridge: buildShareCommentSelection(), sandboxShim: buildPreviewSandboxShim() };
+  return { token, html, nestedBridge: buildShareNestedPreview(), selectionBridge: buildShareCommentSelection(), sandboxShim: buildPreviewSandboxShim() };
 }

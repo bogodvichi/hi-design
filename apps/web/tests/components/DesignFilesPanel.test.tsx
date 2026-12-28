@@ -1817,6 +1817,34 @@ describe("DesignFilesPanel artifact output directories", () => {
       screen.getByTestId("design-file-row-preview-dist/source/detail.html"),
     ).toBeTruthy();
   });
+
+  it("hides root build receipts while keeping output pages visible", async () => {
+    await renderPanel([
+      file({ name: ".od-compiled-artifacts.json", kind: "code", mime: "application/json" }),
+      file({
+        name: ".od-compiled-artifacts.json.inputs.json",
+        kind: "code",
+        mime: "application/json",
+      }),
+      file({
+        name: ".od-compiled-artifacts.json.build.tmp",
+        kind: "code",
+        mime: "application/json",
+      }),
+      file({ name: "preview-dist/index.html" }),
+    ]);
+
+    expect(
+      screen.queryByTestId("design-file-row-.od-compiled-artifacts.json"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-.od-compiled-artifacts.json.inputs.json"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-.od-compiled-artifacts.json.build.tmp"),
+    ).toBeNull();
+    expect(screen.getByTestId("design-file-row-preview-dist/index.html")).toBeTruthy();
+  });
 });
 
 describe("DesignFilesPanel Git runner pages", () => {
