@@ -40,6 +40,7 @@ import { prepareApplicationBuild } from '../../artifacts/application-build.js';
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
 import { captureHtmlThumbnails, thumbnailBatchSize } from '../../browser/html-thumbnails.js';
 import { createHtmlThumbnailCache } from '../../artifacts/html-thumbnail-cache.js';
+import { gitPreviewResourcePath } from '../../artifacts/preview-resource-path.js';
 import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
 import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, dependencyForPath, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
 import {
@@ -9959,7 +9960,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       const key = createHash('sha256').update(JSON.stringify([
         project.id, root, actor, workspaceProjectContextFromRequest(req), bindings, files,
       ])).digest('hex');
-      const read = async (name: string) => {
+      const read = async (requested: string) => {
+        const name = usesProjectGitWorktree(project.metadata) ? gitPreviewResourcePath(requested) : requested;
         if (name.startsWith('.od-resources/')) {
           const binding = dependencyForPath(name, bindings);
           const file = binding?.files.find(item => name === `${binding.root}/${item.path}`);
@@ -10520,7 +10522,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       const params = req.params as unknown as { 0?: string; 1?: string; 2?: string };
       const projectId = String(params[0] ?? '');
       const scope = String(params[1] ?? '');
-      const relPath = String(params[2] ?? '');
+      const requested = String(params[2] ?? '');
       if (!previewScopeRe.test(scope)) {
         sendApiError(res, 400, 'BAD_REQUEST', 'invalid preview scope');
         return;
@@ -10530,6 +10532,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
         return;
       }
+      const relPath = usesProjectGitWorktree(project.metadata) && !project.metadata?.baseDir
+        ? gitPreviewResourcePath(requested) : requested;
       const previewWorkspace = projectPreviewScopes.resolve(project.id, scope);
       if (previewWorkspace === undefined) {
         sendApiError(res, 404, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');

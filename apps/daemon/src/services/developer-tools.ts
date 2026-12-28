@@ -423,6 +423,7 @@ export function createDeveloperToolsService(
       const taskRoot = entry.root;
       const preview = await startStaticPreviewServer({
         root: cwd, spa: config.spa === true,
+        legacyGitResources: Boolean(entry.runtimeRoot) && config.cwd === '.',
         ...(config.cwd === '.' && readPreviewResource
           ? { readResource: (file: string) => readPreviewResource(entry.key, taskRoot, file) } : {}),
       });

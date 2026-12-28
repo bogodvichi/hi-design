@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Server } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gitPreviewResourcePath } from '../artifacts/preview-resource-path.js';
 
 export type PreviewResourceReader = (
   file: string,
@@ -17,9 +18,31 @@ export interface StaticPreviewHandle {
  * Serve one directory on a daemon-owned loopback port. Each preview gets its
  * own Express instance so request handling stays isolated from the main API.
  */
-export async function startStaticPreviewServer(options: { root: string; spa: boolean; readResource?: PreviewResourceReader }): Promise<StaticPreviewHandle> {
+export async function startStaticPreviewServer(options: {
+  root: string;
+  spa: boolean;
+  readResource?: PreviewResourceReader;
+  legacyGitResources?: boolean;
+}): Promise<StaticPreviewHandle> {
   const app = express();
   app.disable('x-powered-by');
+  if (options.legacyGitResources) {
+    // Normalize the same decoded path that express.static would serve.
+    app.use((request, response, next) => {
+      let name: string;
+      try {
+        name = path.posix.normalize(decodeURIComponent(request.path).replaceAll('\\', '/')).slice(1);
+      } catch {
+        response.sendStatus(400);
+        return;
+      }
+      const resource = gitPreviewResourcePath(name);
+      if (resource !== name) {
+        request.url = '/' + resource.split('/').map(encodeURIComponent).join('/');
+      }
+      next();
+    });
+  }
   // Do not enable dotfiles on express.static. Only registered task resources
   // may cross this boundary, through the same authorization as file preview.
   app.get('/.od-resources/*resource', async (request, response) => {

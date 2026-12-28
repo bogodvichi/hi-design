@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readlink, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -255,11 +255,36 @@ function isSourceCandidate(relativePath: string): boolean {
   return true;
 }
 
-async function collectGitSourcePaths(runnerRoot: string): Promise<string[]> {
+const LEGACY_PREVIEW_LINK = '.preview-resource-reference';
+
+// Only the old preview workaround linked directly to this task's resource
+// directory. Never follow the link to delete its target or remove a tracked path.
+async function removeLegacyPreviewLink(runnerRoot: string, taskRoot: string): Promise<boolean> {
+  const link = path.join(runnerRoot, LEGACY_PREVIEW_LINK);
+  const resources = path.join(taskRoot, '.od-resources');
+  const before = await lstat(link);
+  if (!before.isSymbolicLink() || !(await lstat(resources)).isDirectory()) return false;
+  const target = await readlink(link);
+  if (path.basename(target) !== '.od-resources'
+    || pathKey(await realpath(link)) !== pathKey(resources)) return false;
+  const tracked = await gitPathList(['ls-files', '--cached', '--with-tree=HEAD', '-z', '--', LEGACY_PREVIEW_LINK], runnerRoot);
+  if (tracked.length) return false;
+  const current = await lstat(link);
+  if (!current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino) return false;
+  await unlink(link);
+  return true;
+}
+
+async function collectGitSourcePaths(runnerRoot: string, repairTaskRoot?: string): Promise<string[]> {
   const [changed, untracked] = await Promise.all([
     gitPathList(['diff', '--name-only', '-z', '--no-renames', 'HEAD', '--'], runnerRoot),
     gitPathList(['ls-files', '-z', '--others', '--exclude-standard'], runnerRoot),
   ]);
+  if (repairTaskRoot && untracked.includes(LEGACY_PREVIEW_LINK) && !changed.includes(LEGACY_PREVIEW_LINK)
+    && await removeLegacyPreviewLink(runnerRoot, repairTaskRoot).catch(() => false)) {
+    // Recheck Git once under the runner lock. All other paths keep the usual gates.
+    return collectGitSourcePaths(runnerRoot);
+  }
   return [...changed, ...untracked];
 }
 
@@ -507,7 +532,8 @@ export async function reconcileGitRunnerWriteback(
 
       let sourcePaths: string[];
       try {
-        sourcePaths = await collectGitSourcePaths(runnerRoot);
+        const repair = input.strict !== false && !files.has(recordKey(LEGACY_PREVIEW_LINK));
+        sourcePaths = await collectGitSourcePaths(runnerRoot, repair ? taskRoot : undefined);
       } catch (error) {
         console.warn('[git-runner-writeback] Git status failed:', describeError(error));
         addPath(result.failed, GIT_STATUS_FAILURE);

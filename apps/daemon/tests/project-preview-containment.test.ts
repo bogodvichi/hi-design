@@ -152,6 +152,28 @@ describe('project preview containment routes', () => {
     expect((await fetch(`${baseUrl}/api/projects/${taskId}/files`)).status).toBe(200);
   });
 
+  it('resolves old Git resource URLs in scoped previews without serving stale public copies', async () => {
+    const id = await createProject();
+    await writeProjectFile(id, 'index.html', '<html>legacy</html>');
+    const preview = await fetch(`${baseUrl}/api/projects/${id}/preview-url?file=index.html`).then(r => r.json()) as ProjectPreviewUrlResponse;
+    const db = openDatabase(process.cwd(), { dataDir: process.env.OD_DATA_DIR! });
+    const task = getProject(db, id)!;
+    const cwd = path.join(process.env.OD_DATA_DIR!, 'projects', id, '.worktree');
+    const alias = `od-resources/git-${'b'.repeat(64)}`;
+    const root = '.' + alias;
+    await mkdir(path.join(cwd, root), { recursive: true });
+    await mkdir(path.join(cwd, alias), { recursive: true });
+    await writeFile(path.join(cwd, root, 'style.css'), 'body{}');
+    await writeFile(path.join(cwd, alias, 'style.css'), 'stale');
+    const binding = await bindTaskDependency(cwd, root, ['style.css']);
+    const metadata = { ...task.metadata, defaultGitBranch: { repositoryUrl: 'https://example.com/team/app.git', branch: 'main' } };
+    updateProject(db, id, { metadata: { ...metadata, runtimeDependencies: [binding] } });
+    const url = new URL(`${alias}/style.css`, baseUrl + preview.url);
+    expect(await fetch(url).then(r => r.text())).toBe('body{}');
+    updateProject(db, id, { metadata: { ...metadata, runtimeDependencies: [] } });
+    expect((await fetch(url)).ok).toBe(false);
+  });
+
   it('isolates application origins, serves root assets, and keeps scoped authorization', async () => {
     const taskId = await createProject();
     const other = await createProject();

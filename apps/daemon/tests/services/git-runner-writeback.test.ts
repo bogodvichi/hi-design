@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -85,6 +85,62 @@ async function createFixture(): Promise<Fixture> {
 }
 
 describe('git runner writeback', () => {
+  it('recovers the untracked legacy preview link only on strict sync and keeps the task resources', async () => {
+    const { runnerRoot, taskRoot, reconcile } = await createFixture();
+    const resources = path.join(taskRoot, '.od-resources');
+    const link = path.join(runnerRoot, '.preview-resource-reference');
+    await mkdir(resources);
+    await writeFile(path.join(resources, 'style.css'), 'body{}');
+    await symlink(resources, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await reconcile({ strict: false });
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    await writeFile(path.join(runnerRoot, 'src/new.js'), 'new');
+
+    expect(await reconcile()).toMatchObject({ complete: true, written: ['src/new.js'], skipped: [] });
+    await expect(lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await read(path.join(resources, 'style.css'))).toBe('body{}');
+    expect((await reconcile()).complete).toBe(true);
+  });
+
+  it('still reports a concurrent source conflict after repairing a legacy preview link', async () => {
+    const { runnerRoot, taskRoot, reconcile } = await createFixture();
+    const link = path.join(runnerRoot, '.preview-resource-reference');
+    const resources = path.join(taskRoot, '.od-resources');
+    await mkdir(resources);
+    await writeFile(path.join(runnerRoot, 'src/app.js'), 'initial');
+    await reconcile();
+    await writeFile(path.join(taskRoot, 'src/app.js'), 'local');
+    await writeFile(path.join(runnerRoot, 'src/app.js'), 'runner');
+    await symlink(resources, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+    await expect(reconcile()).rejects.toMatchObject({ result: { conflicted: ['src/app.js'], skipped: [] } });
+    await expect(lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await read(path.join(taskRoot, 'src/app.js'))).toBe('local');
+    expect(await read(path.join(runnerRoot, 'src/app.js'))).toBe('runner');
+  });
+
+  it('keeps a preview link to another task and a Git-tracked path replaced with a link', async () => {
+    const { runnerRoot, taskRoot, reconcile } = await createFixture();
+    const name = '.preview-resource-reference';
+    const link = path.join(runnerRoot, name);
+    const other = path.join(path.dirname(taskRoot), 'other', '.od-resources');
+    const resources = path.join(taskRoot, '.od-resources');
+    const kind = process.platform === 'win32' ? 'junction' : 'dir';
+    await mkdir(other, { recursive: true });
+    await mkdir(resources);
+    await symlink(other, link, kind);
+    await expect(reconcile()).rejects.toMatchObject({ result: { skipped: [name] } });
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    await rm(link);
+    await writeFile(link, 'tracked');
+    await git(['add', name], runnerRoot);
+    await git(['commit', '-m', 'tracked file'], runnerRoot);
+    await git(['rm', name], runnerRoot);
+    await symlink(resources, link, kind);
+    await expect(reconcile()).rejects.toMatchObject({ result: { skipped: [name] } });
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+  });
+
   it('copies agent edits and new files from the runner into the task directory', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 2;\n', 'utf8');

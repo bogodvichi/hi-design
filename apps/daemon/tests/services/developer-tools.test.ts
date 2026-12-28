@@ -39,12 +39,14 @@ it('starts standalone HTML only on request and can restart with authorized runti
   }
 });
 
-it('serves only authorized task resources alongside a Git runner static preview', async () => {
+it.each(['.od-resources', 'od-resources'])('serves only authorized task resources at /%s in a Git runner static preview', async namespace => {
   const projects = await mkdtemp(path.join(tmpdir(), 'git-preview-assets-'));
   const runner = path.join(projects, 'runner');
   const defaultGitBranch = { repositoryUrl: 'https://example.com/team/app.git', branch: 'main' };
   const task = resolveProjectDir(projects, 'task', { defaultGitBranch });
-  const assets = '.od-resources/demo';
+  const alias = `git-${'b'.repeat(64)}`;
+  const assets = `.od-resources/${alias}`;
+  const publicPath = `${namespace}/${alias}`;
   const css = 'body { color: blue; }';
   let allowed = true;
   const access = { identity: () => 'account', authorize: async () => allowed };
@@ -59,18 +61,24 @@ it('serves only authorized task resources alongside a Git runner static preview'
       if (id !== 'conversation' || root !== task) return null;
       return readProjectFile(projects, 'task', file, { defaultGitBranch, runtimeDependencies: [binding] }, access);
     });
-    await mkdir(path.join(runner, assets), { recursive: true });
-    await writeFile(path.join(runner, assets, 'style.css'), 'runner copy');
-    await writeFile(path.join(runner, 'index.html'), '<link rel="stylesheet" href="/.od-resources/demo/style.css">');
+    await mkdir(path.join(runner, publicPath), { recursive: true });
+    await writeFile(path.join(runner, publicPath, 'style.css'), 'runner copy');
+    await writeFile(path.join(runner, publicPath, 'private.txt'), 'private runner copy');
+    await mkdir(path.join(runner, 'od-resources'), { recursive: true });
+    await writeFile(path.join(runner, 'od-resources', 'business.css'), 'business');
+    await writeFile(path.join(runner, 'index.html'), `<link rel="stylesheet" href="/${publicPath}/style.css">`);
     await writeFile(path.join(runner, 'preview.config.json'), '{"static":true}');
     const { status } = await service.preparePreview('conversation', task, runner);
-    const url = new URL(`/${assets}/style.css`, status.preview.url!);
+    const url = new URL(`/${publicPath}/style.css`, status.preview.url!);
     const response = await fetch(url);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(css);
+    expect(await fetch(new URL('/od-resources/business.css', url)).then(r => r.text())).toBe('business');
     expect((await fetch(new URL('private.txt', url))).status).toBe(404);
+    expect((await fetch(url, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
     allowed = false;
     expect((await fetch(url)).status).toBe(404);
+    expect((await fetch(new URL(url.href.replace('od-resources', '%6fd-resources')))).status).toBe(404);
   } finally {
     await service?.shutdown();
     await rm(projects, { recursive: true, force: true });

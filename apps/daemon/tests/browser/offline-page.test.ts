@@ -1,10 +1,14 @@
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { expect, it } from 'vitest';
 import {
   OFFLINE_PAGE_MAX_BYTES, captureOfflinePage, toOfflineHtmlDocument,
 } from '../../src/browser/offline-page.js';
 import { createBrowserSessionService, findBrowserExecutable } from '../../src/browser-sessions.js';
+import { closeStaticPreviewServer, startStaticPreviewServer } from '../../src/services/static-preview-server.js';
 
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
@@ -51,6 +55,38 @@ it('never captures anything that is not a local preview URL', async () => {
     await expect(captureOfflinePage(browser, url)).rejects.toThrow('Offline capture requires a local preview URL');
   }
 });
+
+it.runIf(process.env.OD_TEST_SYSTEM_BROWSER === '1' && findBrowserExecutable() !== null)(
+  'inlines legacy Git styles and their relative assets without a public resource copy',
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'legacy-offline-'));
+    const browser = createBrowserSessionService();
+    const alias = `od-resources/git-${'c'.repeat(64)}/样式`;
+    try {
+      await writeFile(path.join(root, 'index.html'), `<link rel="stylesheet" href="/${alias}/theme.css"><p>Preview</p>`);
+      const preview = await startStaticPreviewServer({
+        root, spa: false, legacyGitResources: true,
+        readResource: async file => {
+          if (file === `.${alias}/theme.css`) return { buffer: Buffer.from('p{background:url("./bg.png")}'), mime: 'text/css' };
+          if (file === `.${alias}/bg.png`) return { buffer: pixel, mime: 'image/png' };
+          return null;
+        },
+      });
+      try {
+        const result = await captureOfflinePage(browser, preview.origin);
+        expect(result.skipped).toEqual([]);
+        expect(result.html.toString()).toContain(`data:image/png;base64,${pixel.toString('base64')}`);
+        expect(result.html.toString()).not.toContain('/od-resources/');
+      } finally {
+        await closeStaticPreviewServer(preview.server);
+      }
+    } finally {
+      await browser.shutdownActive();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
 
 const page = `<!doctype html>
 <html lang="en">
