@@ -7,14 +7,18 @@ const CACHE_MAX = 128;
 
 function getHighlighter(): Promise<HighlighterGeneric<any, any>> {
   if (!highlighterPromise) {
-    highlighterPromise = import('shiki/bundle/web').then(({ createHighlighter }) =>
+    highlighterPromise = import('shiki/bundle/full').then(({ createHighlighter }) =>
       createHighlighter({
         themes: ['github-light-default', 'github-dark-default'],
         langs: [
           'javascript', 'typescript', 'tsx', 'jsx', 'html', 'css', 'json',
-          'python', 'bash', 'shell', 'markdown', 'yaml', 'sql', 'rust',
-          'go', 'java', 'c', 'cpp', 'swift', 'ruby', 'php', 'diff',
-          'toml', 'xml', 'graphql', 'dockerfile',
+          'jsonc', 'json5', 'jsonl', 'yaml', 'toml', 'ini', 'properties',
+          'dotenv', 'dockerfile', 'makefile', 'diff', 'shellscript', 'zsh',
+          'powershell', 'bat', 'cmake', 'python', 'markdown', 'mdx', 'sql',
+          'java', 'c', 'cpp', 'php', 'xml', 'graphql',
+          'scss', 'sass', 'less', 'vue', 'postcss', 'stylus', 'csv', 'tsv',
+          'astro', 'svelte', 'pug', 'handlebars', 'prisma', 'proto',
+          'go', 'ruby', 'rust', 'swift', 'codeowners',
         ],
       }),
     );
@@ -27,7 +31,8 @@ function isDarkMode(): boolean {
   const theme = document.documentElement.getAttribute('data-theme');
   if (theme === 'dark') return true;
   if (theme === 'light') return false;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  // jsdom (and unusual browsers) may lack matchMedia; treat as light.
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
 }
 
 export async function highlightCode(code: string, lang: string): Promise<string> {

@@ -15,6 +15,14 @@ const ARTIFACT_OUTPUT_DIRECTORY_NAMES = new Set([
   'preview-dist',
 ]);
 
+/**
+ * The daemon writes build receipts beside task sources so they survive across
+ * preview refreshes. They are local build state, not task deliverables.
+ */
+const COMPILED_ARTIFACT_RECEIPT_FILE = '.od-compiled-artifacts.json';
+const COMPILED_ARTIFACT_RECEIPT_INPUTS_FILE = `${COMPILED_ARTIFACT_RECEIPT_FILE}.inputs.json`;
+const COMPILED_ARTIFACT_RECEIPT_TMP_PATTERN = /^\.od-compiled-artifacts\.json\..+\.tmp$/iu;
+
 function segments(path: string): string[] {
   return path.replace(/\\/gu, '/').split('/').filter(Boolean);
 }
@@ -32,6 +40,16 @@ export function isArtifactOutputFilePath(filePath: string): boolean {
   return segments(filePath).slice(0, -1).some(isOutputDirectoryName);
 }
 
+/** Hide only root-owned build receipts; nested files with similar names may be source. */
+export function isHiddenCompiledArtifactReceiptPath(filePath: string): boolean {
+  const parts = segments(filePath);
+  if (parts.length !== 1) return false;
+  const name = parts[0]!.toLowerCase();
+  return name === COMPILED_ARTIFACT_RECEIPT_FILE
+    || name === COMPILED_ARTIFACT_RECEIPT_INPUTS_FILE
+    || COMPILED_ARTIFACT_RECEIPT_TMP_PATTERN.test(name);
+}
+
 /** True when a directory is an output directory or sits inside one. */
 export function isArtifactOutputDirPath(dirPath: string): boolean {
   return segments(dirPath).some(isOutputDirectoryName);
@@ -42,7 +60,8 @@ export function isArtifactOutputDirPath(dirPath: string): boolean {
  * under them is a build resource and stays hidden in the session view.
  */
 export function isHiddenArtifactOutputFile(file: ProjectFile): boolean {
-  return isArtifactOutputFilePath(file.name) && !isProjectHtmlFile(file);
+  return isHiddenCompiledArtifactReceiptPath(file.name)
+    || (isArtifactOutputFilePath(file.name) && !isProjectHtmlFile(file));
 }
 
 export interface ArtifactOutputVisibility {

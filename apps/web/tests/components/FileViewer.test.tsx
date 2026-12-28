@@ -2180,14 +2180,14 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
     await waitFor(() => {
-      expect(container.querySelector('.viewer-source')?.textContent).toContain('Large safe page');
+      expect(container.querySelector('.code-viewer .lines')?.textContent).toContain('Large safe page');
     });
     expect(rawReads).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
     await waitFor(() => {
-      expect(container.querySelector('.viewer-source')?.textContent).toContain('Large safe page');
+      expect(container.querySelector('.code-viewer .lines')?.textContent).toContain('Large safe page');
     });
     expect(rawReads).toHaveLength(1);
   });
@@ -5194,7 +5194,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(screen.getByRole('tab', { name: 'Preview' })).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
     expect(screen.getByRole('tab', { name: 'Code' }).getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('.viewer-source')?.textContent).toContain('data-od-id="hero"');
+    expect(container.querySelector('.code-viewer .lines')?.textContent).toContain('data-od-id="hero"');
     fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
     fireEvent.click(screen.getByTestId('manual-edit-mode-toggle'));
 
@@ -5591,7 +5591,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(screen.getByRole('tab', { name: 'Preview' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Code' })).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
-    expect(container.querySelector('.viewer-source')?.textContent).toContain('section class="slide"');
+    expect(container.querySelector('.code-viewer .lines')?.textContent).toContain('section class="slide"');
     fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
     expect(container.querySelector('.deck-nav')).toBeNull();
     expect(moreMenuItem('Collapse')).toBeEnabled();

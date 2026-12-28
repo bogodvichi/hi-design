@@ -2403,6 +2403,38 @@ export function mimeFor(name) {
   return EXT_MIME[ext] || 'application/octet-stream';
 }
 
+const CODE_FILE_EXTENSIONS = new Set([
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'mts', 'cts', 'json', 'jsonc',
+  'json5', 'jsonl', 'ndjson', 'map', 'css', 'scss', 'sass', 'less', 'pcss', 'postcss',
+  'styl', 'stylus', 'py', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
+  'properties', 'sh', 'bash', 'zsh', 'shell', 'ps1', 'bat', 'cmd', 'mk',
+  'diff', 'patch', 'xml', 'xsl', 'csv', 'tsv', 'gql', 'graphql', 'prisma',
+  'proto', 'mdx', 'astro', 'svelte', 'pug', 'handlebars', 'hbs', 'webmanifest',
+]);
+
+const CODE_FILE_BASENAMES = new Set([
+  '.editorconfig', '.gitconfig', '.npmrc', '.yarnrc', '.prettierrc',
+  '.postcssrc', '.babelrc', '.eslintrc', '.stylelintrc', '.nvmrc', '.node-version',
+  '.tool-versions', 'codeowners', 'dockerfile', 'gnumakefile', 'makefile',
+  '.gitattributes', '.dockerignore', '.npmignore', '.eslintignore',
+  '.prettierignore', '.stylelintignore', 'yarn.lock', 'bun.lock', 'deno.lock',
+]);
+
+function isProjectCodeFileName(name, baseName) {
+  if (
+    baseName.startsWith('.env') ||
+    baseName.startsWith('dockerfile.') ||
+    baseName.startsWith('makefile.') ||
+    baseName.startsWith('.gitignore') ||
+    baseName === 'cmakelists.txt'
+  ) {
+    return true;
+  }
+  if (CODE_FILE_BASENAMES.has(baseName)) return true;
+  const extensionIndex = baseName.lastIndexOf('.');
+  return extensionIndex >= 1 && CODE_FILE_EXTENSIONS.has(baseName.slice(extensionIndex + 1));
+}
+
 // Parses an HTTP Range header (RFC 7233) for a single byte range.
 // Returns { start, end } for a satisfiable range, 'unsatisfiable' for a
 // 416-class range, or null if the header is absent/malformed/multi-range
@@ -2498,7 +2530,10 @@ export function kindFor(name) {
   // Editable sketches use a compound extension so they slot into the
   // "sketch" bucket while still being valid JSON on disk.
   if (name.endsWith('.sketch.json')) return 'sketch';
-  const ext = path.extname(name).toLowerCase();
+  const lower = name.toLowerCase();
+  const normalized = lower.replace(/\\/g, '/');
+  const baseName = normalized.split('/').pop() ?? normalized;
+  const ext = path.extname(baseName).toLowerCase();
   if (ext === '.html' || ext === '.htm') return 'html';
   if (ext === '.vue') return 'vue';
   if (ext === '.svg') return 'sketch';
@@ -2508,10 +2543,8 @@ export function kindFor(name) {
   }
   if (['.mp4', '.mov', '.webm'].includes(ext)) return 'video';
   if (['.mp3', '.wav', '.m4a'].includes(ext)) return 'audio';
-  if (['.md', '.txt'].includes(ext)) return 'text';
-  if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.css', '.py'].includes(ext)) {
-    return 'code';
-  }
+  if (['.md', '.txt'].includes(ext) && baseName !== 'cmakelists.txt') return 'text';
+  if (isProjectCodeFileName(normalized, baseName)) return 'code';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx') return 'document';
   if (ext === '.pptx') return 'presentation';

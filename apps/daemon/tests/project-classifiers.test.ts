@@ -61,8 +61,33 @@ describe('kindFor', () => {
   });
 
   it('classifies code-like extensions as code (incl. .py from issue #61)', () => {
-    for (const ext of ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.css', '.py']) {
+    for (const ext of [
+      '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.json',
+      '.css', '.scss', '.less', '.py', '.yaml', '.yml', '.toml',
+      '.sh', '.xml', '.graphql', '.prisma', '.proto', '.ndjson', '.map',
+    ]) {
       expect(kindFor(`module${ext}`)).toBe('code');
+    }
+  });
+
+  it('classifies common frontend file-name configs as code', () => {
+    const names = [
+      '.editorconfig',
+      '.env',
+      '.env.production',
+      'Dockerfile.dev',
+      'GNUmakefile',
+      'CMakeLists.txt',
+      '.gitignore',
+      '.gitattributes',
+      'CODEOWNERS',
+      'yarn.lock',
+      'bun.lock',
+      'deno.lock',
+    ];
+
+    for (const name of names) {
+      expect(kindFor(name), name).toBe('code');
     }
   });
 
@@ -81,7 +106,7 @@ describe('kindFor', () => {
   it('falls back to binary for unmapped extensions and extensionless names', () => {
     expect(kindFor('app.exe')).toBe('binary');
     expect(kindFor('archive.tar.gz')).toBe('binary');
-    expect(kindFor('Makefile')).toBe('binary');
+    expect(kindFor('Makefile')).toBe('code');
     expect(kindFor('LICENSE')).toBe('binary');
   });
 
