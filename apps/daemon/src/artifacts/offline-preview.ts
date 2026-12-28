@@ -22,10 +22,11 @@ export function isHtmlPath(filePath: string): boolean {
   return /\.(?:html?|xhtml)$/iu.test(filePath);
 }
 
-function isAllowedReference(value: string): boolean {
+function isAllowedReference(value: string, mode: 'preview' | 'file'): boolean {
   const raw = value.trim();
   if (!raw || raw.startsWith('#') || raw.startsWith('?')
-    || /^(?:data:|https?:)/i.test(raw)) return true;
+    || /^data:/i.test(raw)) return true;
+  if (/^https?:/i.test(raw)) return mode === 'preview';
   if (raw.startsWith('//') || raw.startsWith('/') || raw.startsWith('\\')
     || raw.includes('\\') || /^[a-z]:/i.test(raw)) return false;
   let decoded = raw;
@@ -66,21 +67,17 @@ function referencesInSrcset(value: string): string[] {
   return references;
 }
 
-function assertCssReferences(css: string): void {
+function assertCssReferences(css: string, check: (value: string) => void): void {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   for (const match of withoutComments.matchAll(
     /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s][^)]*?))\s*\)/gi,
   )) {
-    if (!isAllowedReference(match[1] ?? match[2] ?? match[3] ?? '')) {
-      throw new Error('Offline-previewable HTML must use file-relative or http(s) asset paths');
-    }
+    check(match[1] ?? match[2] ?? match[3] ?? '');
   }
   for (const match of withoutComments.matchAll(
     /@import\s+(?:"([^"]*)"|'([^']*)')/gi,
   )) {
-    if (!isAllowedReference(match[1] ?? match[2] ?? '')) {
-      throw new Error('Offline-previewable HTML must use file-relative or http(s) asset paths');
-    }
+    check(match[1] ?? match[2] ?? '');
   }
 }
 
@@ -102,25 +99,40 @@ export function assertOfflinePreviewableHtml(html: string): void {
   if (hasTsModuleEntry(document)) {
     throw new Error('Offline-previewable HTML must not reference TypeScript module entries');
   }
+  assertResourcePaths(document, 'preview');
+}
 
+/** Explicit file:// delivery has no HTTP origin for module loads. */
+export function assertFileDeliveryHtml(html: string): void {
+  const document = load(html);
+  if (document('script[type]').toArray().some(node => document(node).attr('type')?.trim().toLowerCase() === 'module')) {
+    throw new Error('Offline HTML must use classic scripts, without ES modules. Bundle scripts before delivery.');
+  }
+  assertResourcePaths(document, 'file');
+}
+
+function assertResourcePaths(document: ReturnType<typeof load>, mode: 'preview' | 'file'): void {
+  const check = (value: string) => {
+    if (!isAllowedReference(value, mode)) {
+      throw new Error(mode === 'file'
+        ? 'Offline HTML must use file-relative paths or embedded data URLs. Bundle network resources locally.'
+        : 'Offline-previewable HTML must use file-relative or http(s) asset paths');
+    }
+  };
   for (const [selector, attributes] of RESOURCE_ATTRIBUTES) {
     document(selector).each((_, node) => {
       for (const attribute of attributes) {
         const value = document(node).attr(attribute);
-        if (value !== undefined && !isAllowedReference(value)) {
-          throw new Error('Offline-previewable HTML must use file-relative or http(s) asset paths');
-        }
+        if (value !== undefined) check(value);
       }
     });
   }
   document('[srcset]').each((_, node) => {
     const value = document(node).attr('srcset') ?? '';
-    if (referencesInSrcset(value).some(reference => !isAllowedReference(reference))) {
-      throw new Error('Offline-previewable HTML must use file-relative or http(s) asset paths');
-    }
+    referencesInSrcset(value).forEach(check);
   });
-  document('style').each((_, node) => assertCssReferences(document(node).text()));
-  document('[style]').each((_, node) => assertCssReferences(document(node).attr('style') ?? ''));
+  document('style').each((_, node) => assertCssReferences(document(node).text(), check));
+  document('[style]').each((_, node) => assertCssReferences(document(node).attr('style') ?? '', check));
 }
 
 export function isOfflinePreviewableHtml(html: string): boolean {

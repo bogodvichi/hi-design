@@ -93,7 +93,7 @@ export function developerToolsPrompt(input: {
     operation: 'open', target: { kind: 'runner-file', buildId: input.buildId,
       file: input.existingBuildFile && isCompiledOutputFile(input.existingBuildFile) ? input.existingBuildFile : COMPILED_OUTPUT_FILE },
   })}。file 必须与 begin-build 的实际输出相对路径一致。直接检查运行目录的 preview-dist，不要用 file 打开任务目录旧文件。修改产物后重新打开并验证，通过后再执行 build-complete。` : '';
-  const validate = runnerCheck + `用宿主浏览器实际以 file:// 打开最终 HTML（不可用时才用无头浏览器辅助），逐页检查主要功能模块的内容、布局、页面初始化和资源加载；不允许空白页、明显残缺、控制台渲染错误或资源缺失。发现问题立即修复并重新验证，不要登记未验证或明显残缺的产物。截图只用于诊断，不做业务交互、sandbox iframe 或额外权限复现。平台静态检查是兜底，不能替代渲染验证。`;
+  const validate = runnerCheck + `用宿主浏览器实际以 file:// 打开最终 HTML（不可用时才用无头浏览器辅助），逐页检查主要功能模块的内容、布局、页面初始化和资源加载；不允许空白页、明显残缺、控制台渲染错误或资源缺失。发现问题立即修复并重新验证，不要登记未验证或明显残缺的产物。在断网环境下检查浏览器日志、页面跳转和返回，并验证用户约定的关键交互。只执行可逆的本地操作。静态快照只验收渲染，不得代替用户要求的交互版。离线验证失败时保留在线预览，修复后重新验证。截图只用于诊断，不做 sandbox iframe 或额外权限复现。平台静态检查是兜底，不能替代渲染验证。`;
   const manifestPath = taskTempFilesManifestPath(input.cwd);
   const sharedTaskTempFilesRule = taskTempFilesRule(manifestPath, runtimeRoot);
   const taskTempFilesGuidance = runtimeRoot
@@ -103,7 +103,7 @@ export function developerToolsPrompt(input: {
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   const installRule = `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录内的实际工程目录（实际包含 package.json 的目录）' : '实际包含 package.json 的工程目录'}，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`;
   const loggedCommandRule = `需保留命令日志时，先进入${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录，再执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试。`;
-  const buildRenderLoggedRule = `通过宿主或无头浏览器检查控制台和网络错误，验证最终 HTML 在 file:// 下正确渲染；不需要业务交互。${loggedCommandRule}`;
+  const buildRenderLoggedRule = `通过宿主或无头浏览器检查控制台和网络错误，验证最终 HTML 在 file:// 下正确渲染。${loggedCommandRule}`;
   const nodeEntry = input.platform === 'win32' ? '$env:OD_NODE_BIN' : '"$OD_NODE_BIN"';
   const buildRunLoggedRule = input.buildId
     ? `实际编译和验证命令必须在${runtimeRoot ? '运行目录内' : '任务目录内'}的实际工程目录执行：${cliEntry} run-logged --build-id ${JSON.stringify(input.buildId)} --json -- <可执行文件> [参数...]，真实编译命令放最后一个 -- 后。没有 dev-tools build 子命令；例如 Vite 用 ${nodeEntry} node_modules/vite/bin/vite.js build，单独运行 vite 只启动 dev server。由 daemon 托管进程，会话停止不中断编译；停止在开发工具的「编译交付」中点击。不要改用 Shell 后台、直接构建或脱离托管方式；平台分别保存 stdout/stderr，并返回退出码、日志路径和末尾摘要。`

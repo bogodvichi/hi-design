@@ -26,6 +26,30 @@ afterEach(async () => {
 });
 
 describe('direct HTML delivery', () => {
+  it.each([
+    '<script src="https://cdn.example.org/library.js"></script>',
+    '<img srcset="local.jpg 1x, https://cdn.example.org/large.jpg 2x">',
+    '<style>@import "https://example.org/theme.css";</style>',
+    '<style>@font-face{src:url(https://example.org/font.woff2)}</style>',
+    '<div style="background:url(http://localhost:3000/bg.png)"></div>',
+  ])('only permits network resources in HTTP preview: %s', async html => {
+    expect(isOfflinePreviewableHtml(html)).toBe(true);
+    expect(await checkHtmlDelivery(['index.html'], async () => html))
+      .toMatchObject({ valid: false, validation: 'html_requires_service' });
+  });
+
+  it('allows bundled local resources and data URLs offline', async () => {
+    const html = '<script src="./app.js"></script><img src="data:image/png;base64,AAAA"><a href="details.html">More</a>';
+    expect(await checkHtmlDelivery(['index.html'], async () => html)).toMatchObject({ valid: true });
+  });
+
+  it('keeps a served page previewable when the same file fails direct offline delivery', async () => {
+    const html = '<script type="module" src="./app.js"></script>';
+    expect(checkOfflinePreviewableHtml(html)).toEqual({ ok: true, moduleHtml: false });
+    expect(await checkHtmlDelivery(['index.html'], async () => html))
+      .toMatchObject({ valid: false, validation: 'html_requires_service' });
+  });
+
   it('preserves an explicit HTML request through a navigation choice only', () => {
     const brief = '生成一个宿舍工作台，直接输出HTML成果物，不需要VUE工程。';
     expect(requestsStandaloneHtml(brief)).toBe(true);
@@ -38,6 +62,19 @@ describe('direct HTML delivery', () => {
     expect(requestsStandaloneHtml('Generate an HTML file')).toBe(true);
     expect(requestsStandaloneHtml('输出 HTML，不需要依赖本地服务')).toBe(true);
     expect(requestsStandaloneHtml('[form answers — preview-confirm]\n- 预览: 确认启动 [value: start-preview]', brief)).toBe(false);
+  });
+
+  it('distinguishes an offline conversion from routine HTML generation and preview', () => {
+    expect(requestsStandaloneHtml('把工作台改造成可离线使用的 HTML，断网双击打开')).toBe(true);
+    expect(requestsStandaloneHtml('转成离线 HTML')).toBe(true);
+    expect(requestsStandaloneHtml('生成一个 HTML 页面，启动在线预览')).toBe(false);
+    expect(requestsStandaloneHtml('生成 HTML 页面')).toBe(false);
+    expect(requestsStandaloneHtml('修改 HTML 文件的背景色')).toBe(false);
+    expect(requestsStandaloneHtml('生成 HTML 页面，不需要离线，在线预览即可')).toBe(false);
+    expect(requestsStandaloneHtml('生成 HTML 页面，支持离线模式切换按钮的设计预览')).toBe(false);
+    expect(requestsStandaloneHtml('请将工作台导出成可以双击打开的 HTML')).toBe(true);
+    expect(requestsStandaloneHtml('先预览，不用转成离线 HTML')).toBe(false);
+    expect(requestsStandaloneHtml('只做在线预览，不需要离线 HTML 成果物')).toBe(false);
   });
 
   it('checks touched business pages as well as the entry and skips internal files', async () => {

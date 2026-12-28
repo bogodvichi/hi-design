@@ -364,6 +364,17 @@ export function createTaskBrowserService(profileRoot: string) {
       await page.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       let url: string;
       try { url = await navigate(session, page, session.url); } catch (error) { throw operationError(error, 'NAVIGATION_FAILED'); }
+      if (isOffline(target)) {
+        // Page.navigate commits before scripts and styles finish loading. Keep
+        // the tab open for diagnosis even when a required local asset failed.
+        await waitForPage(page, MAX_WAIT_MS, 'Offline page did not finish loading', async signal => {
+          const frame = await taskFrame(session, page, signal);
+          if (frame && await evaluate(session, page, frame, 'document.readyState === "complete"', { isolated: true, signal })) return true;
+          return undefined;
+        });
+        const logs = session.logs.filter(log => log.level === 'network' || log.level === 'error');
+        if (logs.length) return { state: 'open', url, logs };
+      }
       return { state: 'open', url };
     } catch (error) {
       const cancelled = session.controller.signal.aborted;

@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { DeveloperToolsResponse } from '@open-design/contracts';
+import type { DeveloperToolsResponse, TaskBrowserResponse } from '@open-design/contracts';
 import { closeDatabase, insertConversation, insertProject, openDatabase } from '../../src/db.js';
 import type { AuthorizedProjectToolRequest, AuthorizeProjectToolRequest } from '../../src/collab/project-request-authority.js';
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../../src/git-workspace.js';
@@ -67,7 +67,7 @@ async function startHarness(options: { linked: boolean; service: boolean; previe
 
   const registry = new ToolTokenRegistry();
   const grant = registry.mint({ runId: 'run', projectId: 'task' });
-  const browser = vi.fn(async () => ({ state: 'open' }));
+  const browser = vi.fn(async (): Promise<TaskBrowserResponse> => ({ state: 'open' }));
   const captureOfflinePage = vi.fn(async (_url: string) => ({
     html: Buffer.from(offlineHtml, 'utf8'), inlined: 3, skipped: ['https://cdn.example.com/font.woff2'],
   }));
@@ -212,6 +212,12 @@ it('requires opening the current Run output before completing a build', async ()
     expect((await complete()).status).toBe(400);
     expect((await open(token, 'preview-dist/other.html')).status).toBe(400);
     expect((await open(token, 'preview-dist/../index.html')).status).toBe(400);
+    browser.mockResolvedValueOnce({ state: 'open', logs: [{ level: 'network', text: 'net::ERR_FILE_NOT_FOUND' }] });
+    const failed = await open(token);
+    expect(failed.status).toBe(400);
+    expect(await failed.text()).toContain('Offline verification failed');
+    expect((await complete()).status).toBe(400);
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(offlineHtml);
     expect((await open(token)).status).toBe(200);
     expect(browser).toHaveBeenCalledWith('run', runtime, expect.anything(), undefined);
     await writeFile(path.join(runtime, 'preview-dist/app.js'), 'changed');

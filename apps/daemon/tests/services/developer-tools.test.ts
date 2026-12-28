@@ -960,7 +960,7 @@ describe('managed development tools', () => {
       })).build!.id;
       await writeFile(path.join(root, file), '<html><body><img src="/assets/image.png"></body></html>');
       await expect(service.completeBuild('absolute-assets', root, file, absoluteBuildId))
-        .rejects.toThrow('file-relative or http(s) asset paths');
+        .rejects.toThrow('file-relative paths or embedded data URLs');
       await writeFile(path.join(root, file), [
         '<html><head><link rel="stylesheet" href="./assets/style.css">',
         '<style>@import url("./assets/fonts.css");body{background:url("./assets/background.png")}</style></head>',
@@ -1047,7 +1047,13 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(recompile).toContain('不能通过运行目录提交代码，也不要借助它执行 Git 写操作、判断 Git 状态或落定冲突');
   expect(recompile).not.toContain('use-build');
   expect(build).toContain('逐页检查主要功能模块的内容、布局、页面初始化和资源加载');
-  expect(build).toContain('不做业务交互、sandbox iframe 或额外权限复现');
+  for (const instructions of [build, recompile]) {
+    expect(instructions).toContain('断网');
+    expect(instructions).toContain('页面跳转和返回');
+    expect(instructions).toContain('用户约定的关键交互');
+    expect(instructions).not.toContain('不需要业务交互');
+  }
+  expect(preview).not.toContain('页面跳转和返回');
   expect(build).not.toContain('一次查询或等价交互');
   expect(build).not.toContain('页面可交互');
   expect(build).toContain('先进入任务目录内的实际工程目录，再执行');
@@ -1165,6 +1171,7 @@ it('prefers built-in HTML preview and reserves managed services for unmet runtim
   expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
   expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
   expect(hint).toContain('HTML deliverables');
+  expect(hint).toContain('navigation, return paths and requested interactions');
   expect(hint).toContain('file://');
   expect(hint).toContain('temporary preview URL');
   expect(hint).toContain('ES modules');

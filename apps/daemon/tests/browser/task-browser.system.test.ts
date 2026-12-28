@@ -127,9 +127,16 @@ it.runIf(process.env.OD_TEST_SYSTEM_BROWSER === '1')('opens runner HTML with loc
     const target = { kind: 'runner-file', file, buildId: 'current' } as const;
     const result = await service.execute('run', root, parseTaskBrowserCommand({ operation: 'open', target }));
     expect(result.url).toMatch(/^file:/);
+    expect(result.logs).toContainEqual(expect.objectContaining({ level: 'network' }));
     await service.execute('run', root, { operation: 'waitFor', selector: 'body', state: 'attached' });
     expect((await service.execute('run', root, { operation: 'evaluate', expression: '[!!window.loaded, !!window.escaped]' })).value)
       .toEqual([true, false]);
+    await writeFile(join(root, file), '<button onclick="this.textContent=42">Go</button><script src="./app.js"></script>');
+    const fixed = await service.execute('run', root, { operation: 'open', target });
+    expect(fixed.state).toBe('open');
+    expect(fixed.logs ?? []).toEqual([]);
+    await service.execute('run', root, { operation: 'click', selector: 'button' });
+    expect((await service.execute('run', root, { operation: 'evaluate', expression: 'document.body.innerText' })).value).toBe('42');
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true });

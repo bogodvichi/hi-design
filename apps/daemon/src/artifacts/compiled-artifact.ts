@@ -20,7 +20,7 @@ import {
   sourceInputStatDigest, statFingerprint,
   type CapturedSourceInputs, type SourceInputDiff,
 } from './compiled-input-inventory.js';
-import { assertOfflinePreviewableHtml } from './offline-preview.js';
+import { assertFileDeliveryHtml, assertOfflinePreviewableHtml } from './offline-preview.js';
 
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
@@ -414,7 +414,7 @@ function inputsDiffer(diff: SourceInputDiff) {
 
 /** Validate that an HTML artifact can be opened directly with file://. */
 export function assertStandaloneHtml(buffer: Buffer) {
-  assertOfflinePreviewableHtml(buffer.toString('utf8'));
+  assertFileDeliveryHtml(buffer.toString('utf8'));
 }
 
 export interface CompiledArtifactInventory {
@@ -845,6 +845,9 @@ export async function checkRunnerOutput(
   });
   const fingerprint = await deliveryDigest(path.join(canonical, COMPILED_OUTPUT_DIRECTORY));
   const result = await open();
+  if (result.state === 'open' && result.logs?.some(log => log.level === 'network' || log.level === 'error')) {
+    throw new Error('Offline verification failed. Check browser logs for missing resources or script errors, fix the output and reopen runner-file.');
+  }
   if (result.state === 'open') await mutate(root, receipt => {
     const { build, check } = current(receipt);
     if (check.attempt !== attempt) throw new Error('Build verification was superseded');
@@ -1066,7 +1069,8 @@ async function dynamicCompiledDelivery(root: string, requestedFile?: string, sou
     if (!html('script[type="module"][src]').length) return null;
   }
   const buffer = await readFile(await compiledArtifactPath(root, inventory.outputFile));
-  try { assertStandaloneHtml(buffer); } catch { return null; }
+  // Existing outputs can still be served for sharing and review over HTTP.
+  try { assertOfflinePreviewableHtml(buffer.toString('utf8')); } catch { return null; }
   const stale = inventory.sourceMtime === null || inventory.sourceMtime > inventory.outputMtime;
   return {
     file: inventory.outputFile, buffer,
@@ -1111,7 +1115,7 @@ export async function resolveCompiledDelivery(
       if (build.status === 'stale' && requestedFile === build.outputFile) {
         try {
           const buffer = await readFile(await compiledArtifactPath(root, build.outputFile));
-          assertStandaloneHtml(buffer);
+          assertOfflinePreviewableHtml(buffer.toString('utf8'));
           return { file: build.outputFile, buffer, build: { ...build, status: 'ready', error: null } };
         } catch { /* A missing or invalid old output must not bypass stale checks. */ }
       }
