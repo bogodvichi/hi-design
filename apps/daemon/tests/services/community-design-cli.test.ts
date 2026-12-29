@@ -31,3 +31,19 @@ it('prepares the selected template version and returns the task binding', async 
   expect(JSON.parse(String(http.mock.calls[0]?.[1].body))).toEqual({ version: '2', mode: 'reference' });
   expect(JSON.parse(output.mock.calls[0]?.[0])).toEqual({ template });
 });
+
+it('creates an editable copy with the selected version and prints the project and conversation', async () => {
+  const result = { ok: true, project: { id: 'copy' }, conversationId: 'first', pluginId: null, message: 'Created' };
+  const http = vi.fn(async (_url: string, _options: RequestInit) => Response.json(result));
+  vi.stubGlobal('fetch', http);
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const base = async () => 'http://localhost:1234';
+  const args = ['reuse', '--template', 'grid'];
+  await expect(runCommunityDesignCli(args, base)).rejects.toThrow();
+  await runCommunityDesignCli([...args, '--version', '2', '--json'], base);
+  expect(http).toHaveBeenCalledOnce();
+  expect(http.mock.calls[0]?.[0]).toBe('http://localhost:1234/api/marketplaces/hdw-community/plugins/grid/remix');
+  expect(http.mock.calls[0]?.[1].method).toBe('POST');
+  expect(JSON.parse(String(http.mock.calls[0]?.[1].body))).toEqual({ version: '2' });
+  expect(JSON.parse(output.mock.calls[0]?.[0])).toEqual(result);
+});

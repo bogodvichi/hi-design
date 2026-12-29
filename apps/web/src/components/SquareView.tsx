@@ -314,19 +314,9 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
   // burst of clicks before React re-renders all read the stale
   // `remixingName` and fire N duplicate POST /remix calls. The ref is
   // written the instant the first click is accepted, so every click in the
-  // same burst sees the lock immediately. Cleared on success/failure or by
-  // the timeout fallback so a card can never get stuck disabled forever.
+  // same burst sees the lock. Large archives can take minutes to download.
   const remixingNameRef = useRef<string | null>(null);
   const skipPendingClearRefreshRef = useRef(false);
-  useEffect(() => {
-    if (!remixingName) return;
-    const timer = window.setTimeout(() => {
-      remixingNameRef.current = null;
-      setRemixingName(null);
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, [remixingName]);
-
   useEffect(() => {
     if (skipPendingClearRefreshRef.current && !pendingPublishedProject) {
       skipPendingClearRefreshRef.current = false;
@@ -421,37 +411,35 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
     remixingNameRef.current = entry.name;
     setRemixingName(entry.name);
     setRemixError(null);
-    const result = await remixHdwPlugin(entry.name);
+    const result = await remixHdwPlugin(entry.name, { version: entry.version });
     remixingNameRef.current = null;
     setRemixingName(null);
-    if (result.ok && result.projectId) {
-      void recordProjectStat(entry, 'action');
-      if (result.project) {
-        recordRecentlyOpenedProject({
-          ...result.project,
-          createdByWorkspaceMemberId: workspaceMemberId,
-          workspaceVisibility: 'personal',
-        });
-        void (async () => {
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            const fresh = await getProject(result.projectId!);
-            if (fresh?.coverDigest) {
-              updateRecentlyOpenedProjectCover(result.projectId!, fresh.coverDigest);
-              return;
-            }
-          }
-        })();
-      }
-      navigate({
-        kind: 'project',
-        projectId: result.projectId,
-        conversationId: result.conversationId ?? null,
-        fileName: null,
-      });
-    } else {
-      setRemixError(result.message ?? t('squareScope.remixFailed'));
+    if (!result.ok) {
+      setRemixError(t(result.status === 404 || result.status === 409
+        ? 'squareScope.remixChanged' : 'squareScope.remixFailed'));
+      return;
     }
+    const { project, conversationId } = result;
+    void recordProjectStat(entry, 'action');
+    recordRecentlyOpenedProject({
+      ...project,
+      createdByWorkspaceMemberId: workspaceMemberId,
+      workspaceVisibility: 'personal',
+    });
+    void (async () => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const fresh = await getProject(project.id);
+        if (fresh?.coverDigest) {
+          updateRecentlyOpenedProjectCover(project.id, fresh.coverDigest);
+          return;
+        }
+      }
+    })();
+    navigate({
+      kind: 'project', projectId: project.id, conversationId,
+      fileName: project.metadata?.entryFile ?? null,
+    });
   }
 
   async function unpublishPlugin(name: string) {
@@ -579,6 +567,11 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
   return (
     <>
       <div className="recent-projects__row recent-projects__row--grid" data-testid="square-projects-grid">
+      {remixError ? (
+        <div role="alert" style={{ gridColumn: '1 / -1', color: 'var(--danger)', padding: '12px' }}>
+          {remixError}
+        </div>
+      ) : null}
       {sortedItems.map(({ entry, publicationStatus }) => {
         const title = entry.title ?? entry.name;
         const rawPublisherDisplayName = entry.publisher?.displayName;
@@ -728,11 +721,6 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
           </div>
         );
       })}
-      {remixError ? (
-        <div style={{ gridColumn: '1 / -1', color: 'var(--color-text-secondary)', padding: '12px' }}>
-          {remixError}
-        </div>
-      ) : null}
       {actionError ? (
         <div role="alert" style={{ gridColumn: '1 / -1', color: 'var(--danger, #c13b35)', padding: '12px' }}>
           {actionError}

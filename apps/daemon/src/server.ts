@@ -10930,6 +10930,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     resources: { FIRST_PARTY_ATOMS },
   });
   registerPluginMarketplaceRoutes(app, {
+    taskDependencyAccess,
     awaitCommunityCatalog: () => communityCatalogReady,
     db,
     get bundledMarketplaceEntries() { return bundledMarketplaceEntries; },

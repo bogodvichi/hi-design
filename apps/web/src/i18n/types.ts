@@ -1792,6 +1792,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.publisher': string;
 'squareScope.remixing': string;
  'squareScope.remixFailed': string;
+  'squareScope.remixChanged': string;
  'squareScope.myPublishes': string;
  'squareScope.newPublish': string;
  'squareScope.backToCommunity': string;

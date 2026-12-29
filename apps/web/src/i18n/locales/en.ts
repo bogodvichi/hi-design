@@ -1411,6 +1411,7 @@ export const en: Dict = {
 'squareScope.publisher': 'by {name}',
 'squareScope.remixing': 'Remixing…',
  'squareScope.remixFailed': 'Remix failed. Please try again.',
+  'squareScope.remixChanged': 'This template has changed or is unavailable. Refresh the gallery and select it again.',
  'squareScope.myPublishes': 'My Publishes',
  'squareScope.newPublish': 'New Publish',
  'squareScope.backToCommunity': 'Back to Community',

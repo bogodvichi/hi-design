@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,12 +37,6 @@ vi.mock('../../src/state/projects', async () => {
       ...REMIXED_PROJECT,
       coverDigest: 'cover-digest',
     })),
-    remixHdwPlugin: vi.fn(async () => ({
-      ok: true,
-      projectId: REMIXED_PROJECT.id,
-      conversationId: 'square-remixed-conversation',
-      project: REMIXED_PROJECT,
-    })),
   };
 });
 
@@ -66,6 +60,13 @@ function jsonResponse(body: unknown): Response {
 function installDaemonStub(): void {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const pathname = new URL(String(input), 'http://daemon.local').pathname;
+    if (pathname === '/api/marketplaces/hdw-community/plugins/square-deck/remix') {
+      return jsonResponse({
+        ok: true, conversationId: 'square-remixed-conversation',
+        project: { ...REMIXED_PROJECT, metadata: { kind: 'prototype', entryFile: 'dist/board.html' } },
+        pluginId: null, message: 'Created a project from Square deck.',
+      });
+    }
     if (pathname === '/api/workspace/directory') {
       return jsonResponse({
         items: [{
@@ -477,6 +478,48 @@ describe('SquareView remix recents', () => {
       expect(await screen.findByText((_text, node) => node?.tagName === 'PRE' && node.textContent === content)).toBeTruthy();
       expect(document.querySelector('script')).toBeNull();
     }
+  });
+
+  it.each(['card', 'preview'])('opens the editable copy at its entry from the %s with the selected version', async origin => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const title = await screen.findByText('Square deck');
+    if (origin === 'preview') {
+      fireEvent.click(title.closest('button')!);
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remix' }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Remix'));
+    }
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({
+      kind: 'project', projectId: REMIXED_PROJECT.id, conversationId: 'square-remixed-conversation',
+      fileName: 'dist/board.html',
+    }));
+    expect(fetch).toHaveBeenCalledWith('/api/marketplaces/hdw-community/plugins/square-deck/remix',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ version: '1.0.0' }) }));
+  });
+
+  it('keeps a slow remix locked until it settles and shows a stale selection without opening a task', async () => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const button = await screen.findByLabelText('Remix');
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const original = fetch;
+    const remix = vi.fn(() => pending);
+    vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+      String(url).endsWith('/remix') ? remix() : original(url, init));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(button);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      fireEvent.click(button);
+      expect(remix).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      finish(new Response(null, { status: 409 }));
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent(/template.*refresh/i);
+    expect(button).not.toBeDisabled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('records a remixed project in recently opened projects and polls its cover', async () => {

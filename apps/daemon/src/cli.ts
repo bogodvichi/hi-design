@@ -1160,7 +1160,8 @@ function printRootHelp() {
 
   od community-design <analyze|publish> --task <id> [options]
   od community-design context --template <name> --version <version> --mode <reference|reuse> [--json]
-      Analyze a template or publish it with optional design notes. Use --help for details.
+  od community-design reuse --template <name> --version <version> [--json]
+      Analyze, publish, reference or copy a community template. Use --help for details.
 
   od share <open-design|url|revoke> [options]
       Build localized social-share targets or revoke a public task link.

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import type {
   CommunityTemplateContextRequest, CommunityTemplateContextResponse,
+  CommunityTemplateRemixRequest, CommunityTemplateRemixResponse,
   CommunityDesignRequest, CommunityDesignResponse, ProjectPublishCommunityRequest, ProjectPublishCommunityResponse,
 } from '@open-design/contracts';
 
@@ -17,20 +18,29 @@ export async function runCommunityDesignCli(args: string[], resolveBase: (flags:
   const usage = 'od community-design analyze --task <id> [--entry <file>] [--json]\n'
     + 'od community-design publish --task <id> --title <title> [--description <text>] [--entry <file>] '
     + '[--notes <text> | --prompt-file <path|->] [--json]\nWithout notes, publishing starts background analysis.\n'
-    + 'od community-design context --template <name> --version <version> --mode reference|reuse [--json]';
+    + 'od community-design context --template <name> --version <version> --mode reference|reuse [--json]\n'
+    + 'od community-design reuse --template <name> --version <version> [--json]';
   if (values.help) return console.log(usage);
-  if (action === 'context') {
+  if (action === 'context' || action === 'reuse') {
     const { template, version, mode } = values;
-    if (positionals.length !== 1 || !template?.trim() || !version?.trim()
-      || (mode !== 'reference' && mode !== 'reuse')) throw new Error(usage);
-    const body: CommunityTemplateContextRequest = { version, mode };
-    const url = new URL(`/api/marketplaces/hdw-community/plugins/${encodeURIComponent(template)}/design-context`, await resolveBase(values));
+    if (positionals.length !== 1 || !template?.trim() || !version?.trim()) throw new Error(usage);
+    let body: CommunityTemplateContextRequest | CommunityTemplateRemixRequest;
+    if (action === 'context') {
+      if (mode !== 'reference' && mode !== 'reuse') throw new Error(usage);
+      body = { version, mode };
+    } else {
+      if (mode !== undefined || values['prompt-file'] !== undefined || values.notes !== undefined) throw new Error(usage);
+      body = { version };
+    }
+    const operation = action === 'context' ? 'design-context' : 'remix';
+    const url = new URL(`/api/marketplaces/hdw-community/plugins/${encodeURIComponent(template)}/${operation}`, await resolveBase(values));
     const response = await fetch(url.href, {
       method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`Community context failed (HTTP ${response.status})`);
-    const result = await response.json() as CommunityTemplateContextResponse;
-    return console.log(values.json ? JSON.stringify(result) : result.template.snapshotId);
+    if (!response.ok) throw new Error(`Community ${action} failed (HTTP ${response.status})`);
+    const result = await response.json() as CommunityTemplateContextResponse | CommunityTemplateRemixResponse;
+    if (values.json) return console.log(JSON.stringify(result));
+    return console.log('template' in result ? result.template.snapshotId : `${result.project.id}\t${result.conversationId}`);
   }
   if (!values.task || !['analyze', 'publish'].includes(action ?? '') || positionals.length !== 1
     || (action === 'publish' && !values.title?.trim())

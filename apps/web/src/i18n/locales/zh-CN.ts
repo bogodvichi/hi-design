@@ -1413,6 +1413,7 @@ export const zhCN: Dict = {
 "squareScope.publisher": "作者: {name}",
 "squareScope.remixing": "复用中…",
  "squareScope.remixFailed": "复用失败，请重试。",
+  'squareScope.remixChanged': '模板已更新或不可用，请刷新广场后重新选择。',
  "squareScope.myPublishes": "我的发布",
  "squareScope.newPublish": "新建发布",
  "squareScope.backToCommunity": "返回社区",

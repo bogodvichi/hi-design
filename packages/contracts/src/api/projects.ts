@@ -375,6 +375,18 @@ export interface ProjectFrontendCapabilities {
   detectedAt: number;
 }
 
+export interface CommunityTemplateRemixRequest {
+  version: string;
+}
+
+export interface CommunityTemplateRemixResponse {
+  ok: true;
+  project: Project;
+  conversationId: string;
+  pluginId: string | null;
+  message: string;
+}
+
 export interface CommunityTemplateContextRequest {
   version: string;
   mode: 'reference' | 'reuse';

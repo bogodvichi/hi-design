@@ -1,12 +1,12 @@
 import sharp from 'sharp';
 import express from 'express';
 import type http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { InstalledPluginRecord } from '@open-design/contracts';
+import type { CommunityTemplateRemixResponse, InstalledPluginRecord } from '@open-design/contracts';
 import { closeDatabase, getProject, listWorkspaceProjects, openDatabase } from '../src/db.js';
 import { getSharedSpaceTeamId } from '../src/ids.js';
 import { ensureMarketplaceManifest } from '../src/plugins/marketplaces.js';
@@ -353,8 +353,79 @@ describe('HDW marketplace project preview', () => {
       ...deps,
     });
 
-    return { cacheDir, server: await listen(app) };
+    return { db, dataDir, cacheDir, server: await listen(app) };
   }
+
+  it('copies the selected community version into a fresh editable task without installing or seeding a prompt', async () => {
+    const root = await makeTempRoot('od-remix-version-');
+    const plugin = { name: 'square-deck', title: 'Square deck', version: '2.0.0' };
+    const archive = await communityArchive({
+      'open-design.json': JSON.stringify({ od: { preview: { entry: './dist/main.html' } } }),
+      '.od-runtime.json': JSON.stringify({ schema: 'open-design.task-runtime.v1', applicationPreviewVersion: 1, dependencies: [] }),
+      'SKILL.md': 'Do not prefill',
+      'index.html': 'Other page',
+      'dist/main.html': '<main>Version two</main>',
+      'src/pages/Home.vue': '<template>Editable</template>',
+      'dist/assets/theme.css': 'main { color: teal }',
+    });
+    const { db, dataDir, server } = await createPreviewHarness(root, plugin, {
+      downloadCommunityArchive: async () => archive,
+    });
+    const local = await makeInstalledPlugin(root);
+    upsertInstalledPlugin(db, local);
+    try {
+      const remix = async () => {
+        const response = await fetch(server.url + '/api/marketplaces/hdw-community/plugins/square-deck/remix', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: plugin.version }),
+        });
+        expect(response.status).toBe(200);
+        return await response.json() as CommunityTemplateRemixResponse;
+      };
+      const { project, conversationId } = await remix();
+      expect(project.pendingPrompt).toBeFalsy();
+      expect(project.metadata).toMatchObject({
+        entryFile: 'dist/main.html', applicationPreviewVersion: 1,
+        communityTemplate: { name: plugin.name, version: plugin.version, mode: 'reuse', conversationId,
+          snapshotId: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      });
+      const copy = path.join(dataDir, 'projects', project.id);
+      expect(await readFile(path.join(copy, 'dist/assets/theme.css'), 'utf8')).toContain('teal');
+      expect(await readFile(path.join(copy, 'src/pages/Home.vue'), 'utf8')).toContain('Editable');
+      const names = await readdir(copy);
+      for (const excluded of ['SKILL.md', 'open-design.json', '.od-runtime.json']) expect(names).not.toContain(excluded);
+      await writeFile(path.join(copy, 'dist/main.html'), 'My edits');
+      const next = await remix();
+      expect(next.project.id).not.toBe(project.id);
+      expect(await readFile(path.join(dataDir, 'projects', next.project.id, 'dist/main.html'), 'utf8')).toContain('Version two');
+      expect(await readFile(path.join(copy, 'dist/main.html'), 'utf8')).toBe('My edits');
+      expect(await readFile(path.join(root, 'square-deck/index.html'), 'utf8')).toContain('Remixable');
+    } finally { await close(server.server); }
+  });
+
+  it('rejects invalid or stale remix selections and cleans up an incomplete runtime without creating a task', async () => {
+    const root = await makeTempRoot('od-remix-invalid-');
+    const plugin = { name: 'board', title: 'Board', version: '2' };
+    const archive = await communityArchive({
+      'DESIGN-MANIFEST.json': JSON.stringify({ entryFile: 'index.html' }),
+      'index.html': 'Incomplete',
+      '.od-runtime.json': JSON.stringify({ schema: 'open-design.task-runtime.v1', dependencies: [{}] }),
+    });
+    const downloadCommunityArchive = vi.fn(async () => archive);
+    const { db, server, dataDir } = await createPreviewHarness(root, plugin, { downloadCommunityArchive });
+    const remix = (version: string) => fetch(server.url + '/api/marketplaces/hdw-community/plugins/board/remix', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
+    });
+    try {
+      expect((await remix('1')).status).toBe(409);
+      expect((await remix('')).status).toBe(400);
+      expect(downloadCommunityArchive).not.toHaveBeenCalled();
+      expect((await remix('2')).ok).toBe(false);
+      expect(downloadCommunityArchive).toHaveBeenCalledOnce();
+      expect(listWorkspaceProjects(db, getSharedSpaceTeamId())).toHaveLength(0);
+      expect(await readdir(path.join(dataDir, 'projects'))).toEqual([]);
+      expect((await readdir(dataDir)).filter(name => name.startsWith('community-remix-'))).toEqual([]);
+    } finally { await close(server.server); }
+  });
 
   it('re-extracts a truncated cache whose declared entry is missing', async () => {
     const root = await makeTempRoot('od-marketplace-preview-truncated-');
