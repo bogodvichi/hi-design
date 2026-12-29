@@ -68,13 +68,15 @@ export function usePersonalFolderMove<T extends PersonalFolderMoveRoot>(input: {
 
   const feedback = notice && typeof document !== 'undefined' ? createPortal(
     <Toast
-      message={t('personalScope.folderMoveSummary', { succeeded: notice.succeededFolderIds.length, failed: notice.failures.length })}
-      details={notice.failures.map((item) => {
-        const target = `${item.targetWorkspaceName ?? item.targetWorkspaceId ?? ''}${item.targetParentId ? ` / [${item.targetParentId}]` : ''}`;
-        if (item.code === 'destination-locked') return t('personalScope.folderMoveLocked', { name: item.folderName, target });
-        if (item.code === 'interrupted') return t('personalScope.folderMoveInterrupted', { name: item.folderName, count: item.completedProjectIds.length, target });
-        return t('personalScope.folderMoveFailed', { name: item.folderName });
-      }).join('\n') || null}
+      message={[
+        t('personalScope.folderMoveSummary', { succeeded: notice.succeededFolderIds.length, failed: notice.failures.length }),
+        ...notice.failures.map((item) => {
+          const target = `${item.targetWorkspaceName ?? item.targetWorkspaceId ?? ''}${item.targetParentId ? ` / [${item.targetParentId}]` : ''}`;
+          if (item.code === 'destination-locked') return t('personalScope.folderMoveLocked', { name: item.folderName, target });
+          if (item.code === 'interrupted') return t('personalScope.folderMoveInterrupted', { name: item.folderName, count: item.completedProjectIds.length, target });
+          return t('personalScope.folderMoveFailed', { name: item.folderName });
+        }),
+      ].join('\n')}
       role={notice.failures.length ? 'alert' : 'status'}
       tone={notice.failures.length ? 'error' : 'success'}
       placement="top"
