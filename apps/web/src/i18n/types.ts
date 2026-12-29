@@ -2191,8 +2191,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.clear': string;
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;
+  'homeGitBranch.reposLoadFailedHint': string;
+  'homeGitBranch.reload': string;
   'homeGitBranch.reposEmpty': string;
+  'homeGitBranch.reposEmptyHint': string;
+  'homeGitBranch.projectEmpty': string;
+  'homeGitBranch.projectEmptyHint': string;
   'homeGitBranch.addRepository': string;
+  'homeGitBranch.clearSearch': string;
+  'homeGitBranch.noMatchesHint': string;
   'homeGitBranch.stopRepository': string;
   'homeGitBranch.configure': string;
   'homeGitBranch.configureHint': string;

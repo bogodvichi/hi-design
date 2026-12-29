@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@open-design/components';
 import type {
   ProjectDefaultGitBranch,
   WorkspaceCollabContext,
@@ -11,7 +12,6 @@ import { useComposerPickerPanel } from './useComposerPickerPanel';
 import { CreateGitRepositoryDialog, GIT_REPOSITORY_OPTIONS_CHANGED } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
-import picker from './WorkingDirPicker.module.css';
 
 interface Props {
   offline?: boolean;
@@ -215,9 +215,8 @@ export function GitBranchPicker({
 }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
+  const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | 'error' | null>(null);
   const [reposScopeKey, setReposScopeKey] = useState<string | null>(null);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
@@ -272,7 +271,7 @@ export function GitBranchPicker({
         setReposScopeKey(repositoryScopeKey);
       } catch {
         if (controller.signal.aborted) return;
-        setRepos([]);
+        setRepos('error');
         setReposScopeKey(repositoryScopeKey);
       }
     }
@@ -317,22 +316,10 @@ export function GitBranchPicker({
   const selectedRepositoryKey = value ? repositoryKey(value.repositoryUrl) : null;
   // Never offer a stale bound branch or results from another workspace.
   const visibleRepos = offline ? [] : reposScopeKey === repositoryScopeKey ? repos : null;
+  const canManage = !gitTeamId || workspaceContext?.role === 'owner' || workspaceContext?.role === 'admin';
+  const hasRepos = Array.isArray(visibleRepos) && visibleRepos.length > 0;
   const panelOpen = open && !createOpen && !readOnly;
   const panelRef = useComposerPickerPanel(wrapRef, panelOpen, placement);
-
-  const search = query.trim().toLowerCase();
-  const results = panelOpen && visibleRepos ? visibleRepos.flatMap(repo => {
-    const display = repositoryDisplay(repo.repositoryUrl);
-    const matchesRepo = [display.namespace, display.name].join('/').toLowerCase().includes(search);
-    const branches = Array.from(repo.branches.keys());
-    const options = matchesRepo ? branches
-      : branches.filter(branch => branch.toLowerCase().includes(search));
-    return matchesRepo || options.length ? [{ repo, display, options }] : [];
-  }) : [];
-
-  useEffect(() => {
-    setQuery('');
-  }, [panelOpen, repositoryScopeKey]);
 
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
   const triggerControlsActions = readOnly
@@ -471,105 +458,76 @@ export function GitBranchPicker({
       {panelOpen ? (
         <div
           ref={panelRef}
-          className={`${picker.panel} ${picker.projectPanel} ${styles.panel}${placement === 'up' ? ` ${picker.panelUp}` : ''}`}
+          className={styles.panel}
           role="dialog"
           aria-label={t('homeGitBranch.trigger')}
           data-testid="git-branch-panel"
           data-placement={placement}
         >
-          <div className={picker.searchWrap}>
-            <Icon name="search" size={16} className={picker.searchIcon} />
-            <input
-              type="search"
-              className={picker.searchInput}
-              aria-label={t('homeGitBranch.search')}
-              placeholder={t('homeGitBranch.search')}
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter') event.preventDefault();
-              }}
+          {visibleRepos === null ? (
+            <div className={styles.skeleton} role="status">
+              <span className="sr-only">{t('homeGitBranch.reposLoading')}</span>
+              <i /><i /><i /><i />
+            </div>
+          ) : visibleRepos === 'error' ? (
+            <div className={styles.status} role="alert">
+              <Icon name="alert-triangle" size={19} />
+              <strong>{t('homeGitBranch.reposLoadFailed')}</strong>
+              <span>{t('homeGitBranch.reposLoadFailedHint')}</span>
+              <Button onClick={() => {
+                setRepos(null);
+                setRepositoryRequest(token => token + 1);
+              }}>
+                <Icon name="refresh" size={15} />
+                {t('homeGitBranch.reload')}
+              </Button>
+            </div>
+          ) : visibleRepos.length === 0 ? (
+            <div className={styles.status} role="status">
+              <Icon name="archive-2" size={19} />
+              <strong>{t(canManage ? 'homeGitBranch.reposEmpty' : 'homeGitBranch.projectEmpty')}</strong>
+              <span>{t(canManage ? 'homeGitBranch.reposEmptyHint' : 'homeGitBranch.projectEmptyHint')}</span>
+              {canManage && (
+                <Button variant="primary" data-testid="git-branch-configure" onClick={() => setCreateOpen(true)}>
+                  <Icon name="plus" size={16} />
+                  {t('homeGitBranch.addRepository')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <GitBranchOptions
+              key={repositoryScopeKey}
+              repos={visibleRepos}
+              selectedKey={selectedRepositoryKey}
+              selectedBranch={value?.branch}
+              onSelect={selectBranch}
             />
-          </div>
-          <div className={picker.divider} role="separator" />
-          <div className={picker.spaceList}>
-            {visibleRepos === null ? (
-              <div className={picker.empty}>{t('homeGitBranch.reposLoading')}</div>
-            ) : visibleRepos?.length === 0 ? (
-              <div className={picker.empty}>{t('homeGitBranch.reposEmpty')}</div>
-            ) : results.length === 0 ? (
-              <div className={picker.empty} role="status">{t('homeGitBranch.noMatches')}</div>
-            ) : (
-              results.map(({ repo, display, options }) => {
-                return (
-                  <div
-                    key={repo.key}
-                    className={styles.repoGroup}
-                    data-testid="git-branch-repo-group"
-                  >
-                    <div className={styles.repoHeader} title={repo.repositoryUrl}>
-                      {display.namespace && (
-                        <>
-                          <span className={styles.namespace}>{display.namespace}</span>
-                          <span>/</span>
-                        </>
-                      )}
-                      <strong className={styles.repoName}>{display.name}</strong>
-                      {display.service && <span className={styles.repoHost}>{display.service}</span>}
-                    </div>
-                    {options.length === 0 ? (
-                      <div className={picker.empty}>
-                        {t('homeGitBranch.branchesEmpty')}
-                      </div>
-                    ) : (
-                      options.map((branch) => {
-                        const isSelected = selectedRepositoryKey === repo.key
-                          && value?.branch === branch;
-                        return (
-                          <button
-                            key={branch}
-                            type="button"
-                            className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
-                            aria-current={isSelected ? 'true' : undefined}
-                            data-testid="git-branch-item"
-                            title={branch}
-                            onClick={() => selectBranch(repo, branch)}
-                          >
-                            <Icon name="fork" size={16} className={styles.itemIcon} />
-                            <span className={styles.itemLabel}>{branch}</span>
-                            {isSelected ? (
-                              <Icon name="check" size={16} className={styles.itemActiveIcon} />
-                            ) : null}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-          <div className={picker.divider} role="separator" />
-          <button
-            type="button"
-            className={picker.item}
-            data-testid="git-branch-configure"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Icon name="plus" size={16} className={picker.itemIcon} />
-            <span>{t('homeGitBranch.addRepository')}</span>
-          </button>
-          {canClear ? (
-            <button
-              type="button"
-              className={picker.item}
-              data-testid="git-branch-stop-repository"
-              onClick={clearSelectedBranch}
-            >
-              <Icon name="close" size={16} className={picker.itemIcon} />
-              <span>{t('homeGitBranch.stopRepository')}</span>
-            </button>
-          ) : null}
+          )}
+          {(hasRepos || canClear) && (
+            <div className={styles.footer}>
+              {hasRepos && (
+                <button
+                  type="button"
+                  className={styles.item}
+                  data-testid="git-branch-configure"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  <Icon name={canManage ? 'plus' : 'archive-2'} size={15} />
+                  {t(canManage ? 'homeGitBranch.addRepository' : 'homeGitBranch.configure')}
+                </button>
+              )}
+              {canClear && (
+                <button
+                  type="button"
+                  className={`${styles.item} ${styles.clear}`}
+                  data-testid="git-branch-stop-repository"
+                  onClick={clearSelectedBranch}
+                >
+                  {t('homeGitBranch.stopRepository')}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -587,6 +545,157 @@ export function GitBranchPicker({
           onClose={() => setCreateOpen(false)}
         />
       ) : null}
+    </div>
+  );
+}
+
+function highlightMatch(text: string, search: string) {
+  const index = text.toLowerCase().indexOf(search);
+  if (!search || index < 0) return text;
+  const end = index + search.length;
+  return <>{text.slice(0, index)}<mark>{text.slice(index, end)}</mark>{text.slice(end)}</>;
+}
+
+function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
+  repos: GitBranchRepositoryGroup[];
+  selectedKey: string | null;
+  selectedBranch: string | undefined;
+  onSelect: (repo: GitBranchRepositoryGroup, branch: string) => void;
+}) {
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLowerCase();
+  const [expanded, setExpanded] = useState(() => new Set(
+    repos.filter(repo => repos.length === 1 || repo.key === selectedKey).map(repo => repo.key),
+  ));
+  const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
+
+  function toggle(key: string) {
+    const update = search ? setSearchCollapsed : setExpanded;
+    update(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function filter(value: string) {
+    setQuery(value);
+    setSearchCollapsed(new Set());
+    if (!value) input.current?.focus();
+  }
+
+  // Measure after the host applies the available height above or below the trigger.
+  useEffect(() => {
+    const container = list.current;
+    if (!container) return;
+    container.scrollTop = 0;
+    const current = container.querySelector('[aria-current="true"]');
+    if (!search && current) {
+      container.scrollTop = Math.max(0, current.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom);
+    }
+  }, [search]);
+
+  const results = repos.flatMap(repo => {
+    const display = repositoryDisplay(repo.repositoryUrl);
+    const matchesRepo = [display.namespace, display.name].join('/').toLowerCase().includes(search);
+    const branches = Array.from(repo.branches.keys());
+    const options = matchesRepo ? branches : branches.filter(branch => branch.toLowerCase().includes(search));
+    return options.length ? [{ repo, display, options }] : [];
+  });
+
+  return (
+    <div className={styles.options} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || !list.current) return;
+      if (event.key === 'Enter' && event.target === input.current) {
+        event.preventDefault();
+        const first = list.current.querySelector<HTMLButtonElement>('[data-branch]')
+          ?? list.current.querySelector<HTMLButtonElement>('[aria-expanded]');
+        first?.click();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const buttons = Array.from(list.current.querySelectorAll('button'));
+        if (!buttons.length) return;
+        event.preventDefault();
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        if (event.key === 'ArrowDown') (buttons[index + 1] ?? buttons[0])?.focus();
+        else (buttons[index - 1] ?? buttons.at(-1))?.focus();
+      }
+    }}>
+      <div className={`plus-menu__search ${styles.search}`}>
+        <Icon name="search" size={14} />
+        <input
+          ref={input}
+          autoFocus
+          type="search"
+          aria-label={t('homeGitBranch.search')}
+          placeholder={t('homeGitBranch.search')}
+          value={query}
+          onChange={event => filter(event.target.value)}
+        />
+        {query && (
+          <button type="button" aria-label={t('homeGitBranch.clearSearch')} onClick={() => filter('')}>
+            <Icon name="close" size={14} />
+          </button>
+        )}
+      </div>
+      <div ref={list} className={styles.list}>
+        {results.length === 0 && (
+          <div className={styles.status} role="status">
+            <Icon name="search" size={18} />
+            <strong>{t('homeGitBranch.noMatches')}</strong>
+            <span>{t('homeGitBranch.noMatchesHint', { query: query.trim() })}</span>
+            <Button onClick={() => filter('')}>{t('homeGitBranch.clearSearch')}</Button>
+          </div>
+        )}
+        {results.map(({ repo, display, options }) => {
+          const isOpen = search ? !searchCollapsed.has(repo.key) : expanded.has(repo.key);
+          return (
+            <div key={repo.key} className={styles.repoGroup} data-testid="git-branch-repo-group">
+              <button
+                type="button"
+                className={`${styles.item} ${styles.repoHeader}`}
+                title={repo.repositoryUrl}
+                aria-expanded={isOpen}
+                onClick={() => toggle(repo.key)}
+              >
+                <Icon name="archive-2" size={15} />
+                <span className={styles.itemLabel}>
+                  <strong className={styles.repoName}>{highlightMatch(display.name, search)}</strong>
+                  <span className={styles.namespace}>
+                    <span>{display.service}</span>
+                    {display.service && display.namespace && ' · '}
+                    {highlightMatch(display.namespace, search)}
+                  </span>
+                </span>
+                <span className={styles.count}>{options.length}</span>
+                <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+              </button>
+              {isOpen && options.map(branch => {
+                const selected = selectedKey === repo.key && selectedBranch === branch;
+                return (
+                  <button
+                    key={branch}
+                    type="button"
+                    className={`${styles.item}${selected ? ` ${styles.itemActive}` : ''}`}
+                    aria-current={selected ? 'true' : undefined}
+                    data-branch=""
+                    data-testid="git-branch-item"
+                    title={branch}
+                    onClick={() => onSelect(repo, branch)}
+                  >
+                    <Icon name="fork" size={15} className={styles.itemIcon} />
+                    <span className={styles.itemLabel}>{highlightMatch(branch, search)}</span>
+                    {selected && <Icon name="check" size={15} className={styles.itemActiveIcon} />}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

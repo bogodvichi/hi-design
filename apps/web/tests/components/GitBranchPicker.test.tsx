@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { GitBranchPicker } from '../../src/components/GitBranchPicker';
 import { TooltipLayer } from '../../src/components/TooltipLayer';
 import { I18nProvider } from '../../src/i18n';
@@ -54,6 +55,8 @@ describe('GitBranchPicker', () => {
     expect(await screen.findByText('GitHub')).toBeTruthy();
     expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('up');
     expect(screen.getByText('Iris').closest('[title]')?.getAttribute('title')).toBe(repositoryUrl);
+    expect(screen.getByRole('button', { name: /docs/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getAllByTestId('git-branch-item')).toHaveLength(2);
     const search = screen.getByRole('searchbox');
     for (const value of ['DES', 'assets']) {
       fireEvent.change(search, { target: { value } });
@@ -64,12 +67,65 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-item').textContent).toBe('feature/demo');
     fireEvent.change(search, { target: { value: 'missing' } });
     expect(screen.getByText('未找到匹配的仓库或分支')).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(search).toHaveValue('missing');
+    fireEvent.click(screen.getByText('清空搜索'));
+    expect(search).toHaveFocus();
+    expect(screen.getAllByTestId('git-branch-item')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: /docs/ }));
+    expect(screen.getByText('stable')).toBeTruthy();
     fireEvent.keyDown(search, { key: 'Escape' });
     fireEvent.click(trigger);
-    expect(screen.getAllByTestId('git-branch-item')).toHaveLength(3);
+    expect(screen.getAllByTestId('git-branch-item')).toHaveLength(2);
   });
 
-  it('never falls back to personal options for an empty project', async () => {
+  it('starts collapsed without a selection and restores manual expansion after search', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, options: [
+      { repositoryUrl: 'https://example.com/team/docs.git', branch: 'stable' },
+      { repositoryUrl: 'https://example.com/team/app.git', branch: 'feature/search' },
+    ] })));
+    const onChange = vi.fn();
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker teamId={null} value={null} onChange={onChange} />
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    const docs = await screen.findByRole('button', { name: /docs/ });
+    expect(screen.queryByTestId('git-branch-item')).toBeNull();
+    fireEvent.click(docs);
+    expect(screen.getByTestId('git-branch-item').textContent).toBe('stable');
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'Search' } });
+    expect(screen.getByTestId('git-branch-item').querySelector('mark')?.textContent).toBe('search');
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect(screen.getByTestId('git-branch-item').textContent).toBe('stable');
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /docs/ }));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByTestId('git-branch-item'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('can reload a failed repository list without showing an empty project', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, options: [
+        { repositoryUrl: 'https://example.com/team/app.git', branch: 'main' },
+      ] })));
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker teamId={null} value={null} onChange={vi.fn()} />
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('仓库列表加载失败');
+    expect(screen.queryByTestId('git-branch-configure')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(await screen.findByText('main')).toBeTruthy();
+  });
+
+  it.each(['owner', 'member'] as const)('shows the empty project state for role %s without personal options', async role => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/git/repository-options') {
@@ -97,6 +153,7 @@ describe('GitBranchPicker', () => {
           value={null}
           teamId="team-1"
           isTeamProject
+          workspaceContext={{ role, workspaceId: 'team-1' } as WorkspaceCollabContext}
           onChange={vi.fn()}
         />
       </I18nProvider>,
@@ -109,13 +166,18 @@ describe('GitBranchPicker', () => {
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     expect(screen.getByTestId('git-branch-trigger')).toBeTruthy();
     expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('down');
-    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    expect(screen.queryByRole('searchbox')).toBeNull();
     expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
     expect(screen.queryByText('不在仓库中工作')).toBeNull();
-    expect(await screen.findByText('暂无可选仓库')).toBeTruthy();
+    expect(await screen.findByText(role === 'owner' ? '还没有可选仓库' : '项目还没有配置仓库')).toBeTruthy();
     expect(screen.queryByText('main')).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/git/repository-options');
-    expect(screen.getByRole('button', { name: '添加 Git仓库' })).toBeTruthy();
+    if (role === 'owner') {
+      expect(screen.getByRole('button', { name: '添加 Git 仓库' })).toBeTruthy();
+    } else {
+      expect(screen.queryByTestId('git-branch-configure')).toBeNull();
+      expect(screen.getByText('请联系项目所有者或管理员添加仓库。')).toBeTruthy();
+    }
   });
 
   it.each(['清除默认分支', '不在仓库中工作'])('clears the bound branch via %s without persisting it', async action => {
@@ -148,7 +210,7 @@ describe('GitBranchPicker', () => {
     );
 
     fireEvent.click(screen.getByText('release'));
-    expect(await screen.findByText('暂无可选仓库')).toBeTruthy();
+    expect(await screen.findByText('项目还没有配置仓库')).toBeTruthy();
     expect(screen.queryByTestId('git-branch-item')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
