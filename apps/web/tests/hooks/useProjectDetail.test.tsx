@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 
@@ -19,6 +19,16 @@ function mockFetchOnce(body: unknown, init?: { ok?: boolean; status?: number }) 
       headers: { 'content-type': 'application/json' },
     });
   });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((next, fail) => {
+    resolve = next;
+    reject = fail;
+  });
+  return { promise, reject, resolve };
 }
 
 function teamContext(): WorkspaceCollabContext {
@@ -78,6 +88,79 @@ describe('useProjectDetail', () => {
       error: null,
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest detail response when an older refresh resolves last', async () => {
+    const staleResponse = deferred<Response>();
+    const freshResponse = deferred<Response>();
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => staleResponse.promise)
+      .mockImplementationOnce(() => freshResponse.promise);
+    const seedProject = {
+      id: 'p-refresh-race',
+      name: 'Refresh race',
+      skillId: null,
+      designSystemId: null,
+      createdAt: 1,
+      updatedAt: 1,
+      workspaceId: 'workspace-a',
+      metadata: { kind: 'prototype' as const },
+    };
+    const freshProject = {
+      ...seedProject,
+      updatedAt: 3,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: {
+          repositoryUrl: 'https://example.com/team/repo.git',
+          branch: 'main',
+          worktreeState: 'active' as const,
+        },
+      },
+    };
+
+    const { result } = renderHook(() => useProjectDetail(
+      seedProject.id,
+      teamContext(),
+      'workspace-a',
+      {
+        project: seedProject,
+        resolvedDir: '/tmp/od/projects/p-refresh-race',
+        authoritative: true,
+      },
+    ));
+
+    let staleRefresh!: Promise<void>;
+    let freshRefresh!: Promise<void>;
+    await act(async () => {
+      staleRefresh = result.current.refresh();
+      freshRefresh = result.current.refresh();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    freshResponse.resolve(Response.json({
+      project: freshProject,
+      resolvedDir: '/tmp/od/projects/p-refresh-race',
+    }));
+    await act(async () => {
+      await freshRefresh;
+    });
+    expect(result.current.project).toEqual(freshProject);
+
+    staleResponse.resolve(Response.json({
+      project: seedProject,
+      resolvedDir: '/tmp/od/projects/p-refresh-race',
+    }));
+    await act(async () => {
+      await staleRefresh;
+    });
+
+    expect(
+      result.current.project,
+      'a detail response started earlier must not replace the newer response',
+    ).toEqual(freshProject);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
   });
 
   it('keeps a list-summary seed visible while fetching authoritative detail', async () => {

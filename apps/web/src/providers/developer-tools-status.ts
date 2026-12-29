@@ -307,6 +307,40 @@ export function adoptDeveloperToolsStatus(
   notify(entry);
 }
 
+/** Adopt an action response for one slot without replacing the other slot. */
+export function adoptDeveloperToolsStatusSlot(
+  input: DeveloperToolsStatusInput,
+  slot: 'preview' | 'build',
+  status: DeveloperToolsStatus,
+): void {
+  const entry = getEntry(input);
+  const current = entry.snapshot.status;
+  const capabilities = status.capabilities ?? current?.capabilities;
+  let next: DeveloperToolsStatus;
+  if (!current) {
+    next = status;
+  } else if (slot === 'preview') {
+    next = {
+      ...current,
+      preview: status.preview,
+      ...(status.capabilities ? { capabilities: status.capabilities } : {}),
+    };
+  } else {
+    next = applyBuildSlot({
+      ...current,
+      ...(status.capabilities ? { capabilities: status.capabilities } : {}),
+    }, readBuildSlot(status));
+  }
+  if (capabilities && !next.capabilities) next = { ...next, capabilities };
+  if (slot === 'preview') entry.previewRevision += 1;
+  else entry.buildRevision += 1;
+  entry.snapshot = {
+    status: next,
+    unavailable: false,
+  };
+  notify(entry);
+}
+
 export function updateDeveloperToolsStatus(
   input: DeveloperToolsStatusInput,
   update: (status: DeveloperToolsStatus | null) => DeveloperToolsStatus | null,

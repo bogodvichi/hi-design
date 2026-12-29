@@ -60,6 +60,7 @@ export function useProjectDetail(
   const [loading, setLoading] = useState(!skipInitialFetch);
   const [error, setError] = useState<Error | null>(null);
   const initialDetailConsumedRef = useRef(false);
+  const requestSequenceRef = useRef(0);
   const boundWorkspaceId =
     typeof persistedProjectWorkspaceId === 'string'
       ? persistedProjectWorkspaceId.trim()
@@ -78,6 +79,9 @@ export function useProjectDetail(
 
   const fetchOnce = useCallback(
     async (signal?: AbortSignal) => {
+      const requestSequence = requestSequenceRef.current + 1;
+      requestSequenceRef.current = requestSequence;
+      const isLatestRequest = () => requestSequenceRef.current === requestSequence;
       setLoading(true);
       setError(null);
       if (boundWorkspaceId && authorityKey === 'none') {
@@ -97,11 +101,12 @@ export function useProjectDetail(
             : {}),
           signal,
         });
+        if (!isLatestRequest() || signal?.aborted) return;
         if (!resp.ok) {
           throw new Error(`GET /api/projects/${projectId} → HTTP ${resp.status}`);
         }
         const body = (await resp.json()) as Partial<ProjectDetailResponse>;
-        if (signal?.aborted) return;
+        if (!isLatestRequest() || signal?.aborted) return;
         const nextProject = body.project ?? null;
         setProject(nextProject);
         const reported = typeof body.resolvedDir === 'string' ? body.resolvedDir : null;
@@ -114,10 +119,10 @@ export function useProjectDetail(
           ? body.folderId.trim()
           : null);
       } catch (err) {
-        if (signal?.aborted) return;
+        if (!isLatestRequest() || signal?.aborted) return;
         setError(err instanceof Error ? err : new Error(String(err)));
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (isLatestRequest() && !signal?.aborted) setLoading(false);
       }
     },
     [
@@ -128,6 +133,12 @@ export function useProjectDetail(
       projectId,
     ],
   );
+
+  useEffect(() => () => {
+    // Invalidate a manual refresh that outlives the hook instance. Effect
+    // requests are also aborted by their own cleanup below.
+    requestSequenceRef.current += 1;
+  }, []);
 
   useEffect(() => {
     if (skipInitialFetch && !initialDetailConsumedRef.current) {

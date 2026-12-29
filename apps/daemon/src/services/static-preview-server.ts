@@ -23,6 +23,8 @@ export async function startStaticPreviewServer(options: {
   spa: boolean;
   readResource?: PreviewResourceReader;
   legacyGitResources?: boolean;
+  signal?: AbortSignal;
+  onLaunch?: () => void;
 }): Promise<StaticPreviewHandle> {
   const app = express();
   app.disable('x-powered-by');
@@ -80,11 +82,51 @@ export async function startStaticPreviewServer(options: {
       && typeof (error as { status?: unknown }).status === 'number' ? (error as { status: number }).status : 500;
     response.status(status >= 400 && status < 600 ? status : 500).type('text/plain').send('Static preview error');
   });
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  // Check, listen, and publish the launch boundary in one synchronous turn so
+  // cancellation cannot cross between the final check and the listen call.
   const server = app.listen(0, '127.0.0.1');
+  options.onLaunch?.();
   await new Promise<void>((resolve, reject) => {
-    server.once('listening', resolve);
-    server.once('error', reject);
+    let settled = false;
+    const cleanup = () => {
+      server.off('listening', onListening);
+      server.off('error', onError);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onListening = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onError = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      server.close(() => {});
+      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+    };
+    server.once('listening', onListening);
+    server.once('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
+  if (signal?.aborted) {
+    await closeStaticPreviewServer(server);
+    signal.throwIfAborted();
+  }
   // Bounded so a stuck browser connection cannot pin a daemon preview forever.
   server.headersTimeout = 30_000;
   server.requestTimeout = 120_000;

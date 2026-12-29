@@ -140,6 +140,10 @@ export interface DeveloperToolsStatus {
   };
   preview: {
     state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
+    /** Whether the current attempt has crossed the irreversible spawn/listen boundary. */
+    launchStarted?: boolean;
+    /** Ownership ID of the current preview attempt. Historical results may omit it. */
+    attemptId?: string;
     url: string | null;
     pid: number | null;
     error: string | null;
@@ -161,8 +165,13 @@ export interface DeveloperToolsStatus {
 }
 
 export type DeveloperToolsAction = (
-  | { action: 'prompt-preview' | 'prompt-build' }
-  | { action: 'stop-build'; conversationStop?: boolean }
+  /** `attemptId` is client-owned so a Stop that arrives before the daemon has
+   *  answered can still name the preview attempt it cancels. */
+  | { action: 'prompt-preview'; attemptId?: string }
+  | { action: 'prompt-build' }
+  /** `buildId` is the daemon-reported build id from the status panel; a Stop
+   *  that names a different build must leave the newer build alone. */
+  | { action: 'stop-build'; buildId?: string; conversationStop?: boolean }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   /**
    * `volatile` declares source-root-relative paths the compilation itself is
@@ -175,7 +184,7 @@ export type DeveloperToolsAction = (
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }
   | { action: 'start'; config: PreviewLaunchConfig }
-  | { action: 'stop'; instanceId?: string; conversationStop?: boolean }
+  | { action: 'stop'; instanceId?: string; attemptId?: string; conversationStop?: boolean }
   | { action: 'restart'; instanceId?: string }
   | { action: 'capture-cover' }
   /**

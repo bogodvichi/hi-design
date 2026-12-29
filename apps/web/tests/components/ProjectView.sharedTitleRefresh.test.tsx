@@ -952,6 +952,36 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     expect(onProjectChangeMock).not.toHaveBeenCalled();
   });
 
+  it('re-reads the detail record on project-metadata-changed so a late Git binding reaches the branch picker', async () => {
+    // Task-entry worktree activation and the first repository initialization
+    // can land after the route bootstrap read. The list-prop reconciliation
+    // only propagates rendered-field changes, so the detail cache that feeds
+    // the composer's branch picker must be re-read on its own.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ project }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const detailReads = () =>
+      fetchSpy.mock.calls.filter(([url]) => url === '/api/projects/project-1').length;
+    try {
+      renderProjectView();
+      await waitFor(() => {
+        expect(detailReads()).toBeGreaterThan(0);
+      });
+      fetchSpy.mockClear();
+
+      dispatchProjectEvent({ type: 'project-metadata-changed', projectId: project.id });
+
+      await waitFor(() => {
+        expect(detailReads()).toBeGreaterThan(0);
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it.each(['共享任务', '共享项目'])('does not propagate the %s placeholder over the catalog title after metadata invalidation', async (placeholderName) => {
     const catalogProject = {
       ...project,

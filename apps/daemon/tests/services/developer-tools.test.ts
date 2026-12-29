@@ -39,6 +39,24 @@ it('starts standalone HTML only on request and can restart with authorized runti
   }
 });
 
+it('does not launch for a prompt-preview whose attempt a fenced Stop already retired', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'html-preview-stopped-first-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'index.html'), '<p>late preview</p>');
+    // The Stop reaches the daemon before the prompt-preview that names the
+    // same attempt: nothing exists to stop yet, so the id is remembered.
+    expect((await service.stop('c', root, undefined, 'attempt-1')).preview.state).toBe('stopped');
+    const late = await service.preparePreview('c', root, undefined, 'attempt-1');
+    expect(late.status.preview).toMatchObject({ state: 'stopped', url: null, generation: 0 });
+    // A remembered id only retires its own action; a later start is unaffected.
+    expect((await service.preparePreview('c', root, undefined, 'attempt-2')).status.preview.state).toBe('running');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it.each(['.od-resources', 'od-resources'])('serves only authorized task resources at /%s in a Git runner static preview', async namespace => {
   const projects = await mkdtemp(path.join(tmpdir(), 'git-preview-assets-'));
   const runner = path.join(projects, 'runner');

@@ -35,6 +35,7 @@ type Entry = {
   key: string; root: string; runtimeRoot?: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
   child?: ChildProcess; server?: Server; controller?: AbortController;
   childClosed?: Promise<void>;
+  previewAttempt?: PreviewAttempt;
   representativeRun?: string;
   previewConfigRegistered?: boolean;
   /** A task being deleted must not start a new preview behind the force-stop. */
@@ -48,10 +49,35 @@ type Entry = {
   /** Failure withheld while `attempt` is alive; published once it expires. */
   heldPreviewFailure?: { error: string; output: string };
   heldBuildFailure?: { buildId: string; error: string };
+  /** Fenced Stops that arrived before the attempt they named; see stop(). */
+  stoppedAttemptIds?: string[];
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
+
+type PreviewCancelKind = 'conversation-stop' | 'explicit-stop' | 'replace' | 'compile' | 'new-turn' | 'task-delete';
+
+type PreviewAttempt = {
+  id: string;
+  controller: AbortController;
+  launchStarted: boolean;
+  cancelKind?: PreviewCancelKind;
+};
+
+const STOPPED_ATTEMPT_MEMORY = 32;
+const rememberStoppedAttempt = (entry: Entry, attemptId: string): void => {
+  entry.stoppedAttemptIds = [
+    ...(entry.stoppedAttemptIds ?? []).filter(id => id !== attemptId),
+    attemptId,
+  ].slice(-STOPPED_ATTEMPT_MEMORY);
+};
+const consumeStoppedAttempt = (entry: Entry, attemptId: string): boolean => {
+  if (!entry.stoppedAttemptIds?.includes(attemptId)) return false;
+  entry.stoppedAttemptIds = entry.stoppedAttemptIds.filter(id => id !== attemptId);
+  return true;
+};
+
 const emptyStatus = (): DeveloperToolsStatus => ({
-  preview: { state: 'stopped', url: null, pid: null, error: null, output: '', canRestart: false, generation: 0 }, build: null,
+  preview: { state: 'stopped', launchStarted: false, url: null, pid: null, error: null, output: '', canRestart: false, generation: 0 }, build: null,
   artifactPresent: false,
 });
 // A fresh Vite dev server can spend over a minute loading its config and
@@ -248,6 +274,9 @@ export function createDeveloperToolsService(
   };
   const snapshot = (entry?: Entry): DeveloperToolsStatus => {
     const status = structuredClone(entry?.status ?? emptyStatus());
+    status.preview.launchStarted = entry?.previewAttempt?.launchStarted ?? false;
+    if (entry?.previewAttempt?.id) status.preview.attemptId = entry.previewAttempt.id;
+    else delete status.preview.attemptId;
     if (status.preview.state !== 'running') delete status.preview.representativePage;
     return status;
   };
@@ -261,16 +290,27 @@ export function createDeveloperToolsService(
     if (attempt.runId) return active.includes(attempt.runId);
     return active.length > 0 || Date.now() < attempt.awaitingUntil;
   };
-  const failPreview = (entry: Entry, error: string) => {
+  const failPreview = (entry: Entry, error: string, expected?: PreviewAttempt) => {
+    if (expected && entry.previewAttempt !== expected) return;
+    const applyAttempt = () => {
+      if (expected?.id) entry.status.preview.attemptId = expected.id;
+      else delete entry.status.preview.attemptId;
+    };
     if (attemptActive(entry)) {
       // Withheld: the panel keeps showing "starting" instead of a retry button.
       entry.heldPreviewFailure = { error, output: entry.status.preview.output };
       Object.assign(entry.status.preview, {
-        state: 'starting', url: null, pid: null, error, canRestart: true,
+        state: 'starting', launchStarted: expected?.launchStarted ?? false,
+        url: null, pid: null, error, canRestart: true,
       });
+      applyAttempt();
       return;
     }
-    Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error });
+    Object.assign(entry.status.preview, {
+      state: 'failed', launchStarted: expected?.launchStarted ?? false,
+      url: null, pid: null, error,
+    });
+    applyAttempt();
   };
   /**
    * Publish a withheld failure once nothing is working on it any more. Called
@@ -308,6 +348,38 @@ export function createDeveloperToolsService(
     const next = entry.queue.catch(() => {}).then(operation);
     entry.queue = next;
     return next;
+  };
+  const normalizeAttemptId = (value: string | undefined, fallback: string): string => {
+    const trimmed = value?.trim();
+    return trimmed && trimmed.length <= 256 ? trimmed : fallback;
+  };
+  const beginPreviewAttempt = (entry: Entry, requestedId?: string): PreviewAttempt => {
+    const attempt: PreviewAttempt = {
+      id: normalizeAttemptId(requestedId, randomUUID()),
+      controller: new AbortController(),
+      launchStarted: false,
+    };
+    entry.previewAttempt = attempt;
+    entry.controller = attempt.controller;
+    delete entry.child;
+    delete entry.server;
+    delete entry.childClosed;
+    Object.assign(entry.status.preview, {
+      state: 'starting',
+      launchStarted: false,
+      attemptId: attempt.id,
+      url: null,
+      pid: null,
+      error: null,
+      output: '',
+      canRestart: true,
+    });
+    return attempt;
+  };
+  const cancelPreviewAttempt = (entry: Entry, attempt: PreviewAttempt, kind: PreviewCancelKind) => {
+    if (entry.previewAttempt !== attempt) return;
+    attempt.cancelKind = kind;
+    attempt.controller.abort(new Error(kind ?? 'Preview cancelled'));
   };
   const registerPreviewConfig = async (root: string, runtimeRoot?: string): Promise<boolean> => {
     try {
@@ -360,9 +432,14 @@ export function createDeveloperToolsService(
     if (process.platform !== 'win32') { try { process.kill(-rootPid, 'SIGKILL'); } catch { /* already exited */ } }
   }
 
-  async function stopBuildProcess(key: string): Promise<boolean> {
+  async function stopBuildProcess(key: string, buildId?: string): Promise<boolean> {
     const tracked = buildProcesses.get(key);
-    if (!tracked) return startedBuilds.delete(key);
+    // The receipt id is the build's identity: a fenced Stop that names a
+    // different build must leave this command alone.
+    if (buildId && tracked && tracked.buildId !== buildId.trim()) return false;
+    if (!tracked) {
+      return startedBuilds.delete(key);
+    }
     tracked.stopRequested = true;
     if (tracked.pid) {
       const pids = collectProcessTreePids(await listProcessSnapshots(), [tracked.pid]);
@@ -394,11 +471,9 @@ export function createDeveloperToolsService(
     }));
     if (failures.length) throw new Error([...new Set(failures)].join('; '));
   }
-  async function stopOwned(entry: Entry) {
-    entry.status.preview.state = 'stopping';
+  const stopPreviewResources = async (entry: Entry, expected?: PreviewAttempt) => {
+    if (expected && entry.previewAttempt !== expected) return;
     delete entry.status.preview.representativePage;
-    delete entry.heldPreviewFailure;
-    entry.controller?.abort();
     const server = entry.server;
     if (server) {
       delete entry.server;
@@ -414,17 +489,37 @@ export function createDeveloperToolsService(
     await entry.childClosed;
     delete entry.child;
     delete entry.childClosed;
-    Object.assign(entry.status.preview, { state: 'stopped', pid: null, url: null, error: null });
+    Object.assign(entry.status.preview, { pid: null, url: null });
+  };
+  const failPreviewAttempt = async (entry: Entry, attempt: PreviewAttempt, message: string) => {
+    await stopPreviewResources(entry, attempt);
+    failPreview(entry, message, attempt);
+  };
+  async function stopOwned(entry: Entry, expected?: PreviewAttempt) {
+    if (expected && entry.previewAttempt !== expected) return;
+    entry.status.preview.state = 'stopping';
+    delete entry.status.preview.representativePage;
+    delete entry.heldPreviewFailure;
+    entry.previewAttempt?.controller.abort();
+    await stopPreviewResources(entry, expected);
+    if (!expected || entry.previewAttempt === expected) delete entry.previewAttempt;
+    Object.assign(entry.status.preview, {
+      state: 'stopped', launchStarted: false,
+      pid: null, url: null, error: null,
+    });
+    delete entry.status.preview.attemptId;
   }
-  async function startStaticOwned(entry: Entry, config: StaticPreviewLaunchConfig, cwd: string) {
+  async function startStaticOwned(entry: Entry, config: StaticPreviewLaunchConfig, cwd: string, attempt: PreviewAttempt) {
     if ([...entries.values()].filter(item => item.server).length >= MAX_STATIC_PREVIEWS) {
       throw new Error(`Cannot start more than ${MAX_STATIC_PREVIEWS} static previews; stop an existing preview first`);
     }
-    const controller = new AbortController();
-    entry.config = config; entry.controller = controller;
+    if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+    entry.config = config;
+    entry.controller = attempt.controller;
     Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
       generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
     try {
+      attempt.controller.signal.throwIfAborted();
       // A Git runner serves the page, but registered resources belong to the
       // task that launched this preview. Recheck its access on every request.
       const taskRoot = entry.root;
@@ -433,125 +528,187 @@ export function createDeveloperToolsService(
         legacyGitResources: Boolean(entry.runtimeRoot) && config.cwd === '.',
         ...(config.cwd === '.' && readPreviewResource
           ? { readResource: (file: string) => readPreviewResource(entry.key, taskRoot, file) } : {}),
+        signal: attempt.controller.signal,
+        onLaunch: () => {
+          if (entry.previewAttempt !== attempt) return;
+          attempt.launchStarted = true;
+          entry.status.preview.launchStarted = true;
+        },
       });
+      if (entry.previewAttempt !== attempt) {
+        await closeStaticPreviewServer(preview.server);
+        throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+      }
       entry.server = preview.server;
-      controller.signal.throwIfAborted();
+      attempt.controller.signal.throwIfAborted();
       const url = new URL(config.path!, preview.origin);
       if (url.origin !== preview.origin) throw new Error('Preview path must stay on its allocated local origin');
       const response = await fetch(url, {
-        redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        redirect: 'manual', signal: AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(5000)]),
       });
       await response.body?.cancel();
       if (response.status < 200 || response.status >= 400) {
         throw new Error(`Static preview is not HTTP-ready (${response.status})`);
       }
-      controller.signal.throwIfAborted();
+      attempt.controller.signal.throwIfAborted();
       // Persist the effective SPA mode so a new, explicit static launch
       // cannot be mistaken for an old automatic HTML card receipt.
       db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
         .run(entry.key, entry.root, JSON.stringify({ ...config, spa: config.spa === true }));
       entry.lastLaunch = config;
-      Object.assign(entry.status.preview, { state: 'running', url: url.href });
+      Object.assign(entry.status.preview, { state: 'running', launchStarted: true, url: url.href });
       return snapshot(entry);
     } catch (error) {
-      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      if (entry.previewAttempt !== attempt) return snapshot(entry);
+      if (attempt.cancelKind) {
+        await stopOwned(entry, attempt);
+        return snapshot(entry);
+      }
+      const failure = attempt.controller.signal.aborted ? attempt.controller.signal.reason : error;
       const message = failure instanceof Error ? failure.message : String(failure);
-      await stopOwned(entry);
-      failPreview(entry, message);
+      await failPreviewAttempt(entry, attempt, message);
       return snapshot(entry);
     }
   }
-  async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
+  async function startOwned(entry: Entry, raw: PreviewLaunchConfig, requestedAttemptId?: string) {
     if (closed) throw new Error('Daemon is shutting down');
     if (entry.abandoned) throw new Error('Task is being deleted');
+    const previous = entry.previewAttempt;
+    if (previous) {
+      cancelPreviewAttempt(entry, previous, 'replace');
+      await stopOwned(entry, previous);
+    }
     delete entry.heldPreviewFailure;
-    await ensurePreviewConfigRegistered(entry);
-    const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
-    if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
-    if (entry.child || entry.server) await stopOwned(entry);
-    delete entry.status.preview.representativePage;
-    if (isStaticLaunchConfig(config)) return startStaticOwned(entry, config, cwd);
-    const executionRoot = entry.runtimeRoot ?? entry.root;
-    const processFilesBefore = await snapshotTaskProcessFiles(executionRoot).catch(() => null);
-    const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
-    const url = new URL(config.path!, origin);
-    if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
-    const controller = new AbortController();
-    entry.config = config; entry.controller = controller;
-    Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
-      generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
-    // Engineering tools receive normal OS/toolchain inputs, never daemon credentials.
-    const env = withNodeRuntimeEnv(Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-      !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(name)
-      && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(name))));
-    const args = config.args.map(arg => arg.replaceAll('{port}', String(port)));
-    // A packaged daemon runs on Electron-as-Node, whose bundled Node cannot
-    // read `package.json` past the Windows MAX_PATH limit; run the toolchain
-    // on the official Node build instead. `isVite` below still reads the
-    // authored `config.command`.
-    const command = resolveNodeCommand(config.command);
-    const invocation = createCommandInvocation({ command, args, env });
-    const child = spawn(invocation.command, invocation.args, {
-      cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    entry.child = child; entry.status.preview.pid = child.pid ?? null;
-    entry.childClosed = new Promise<void>(resolve => child.once('close', () => resolve()));
-    const append = (bytes: Buffer) => { entry.status.preview.output = (entry.status.preview.output + bytes.toString()).slice(-8192); };
-    child.stdout?.on('data', append); child.stderr?.on('data', append);
-    const failed = (message: string) => {
-      if (entry.child !== child || entry.status.preview.state === 'stopping') return;
-      failPreview(entry, message);
-      controller.abort(new Error(message));
-    };
-    child.once('error', error => failed(error.message));
-    child.once('exit', (code, signal) => {
-      if (entry.child !== child || entry.status.preview.state === 'stopping') return;
-      const message = `Preview exited (${code ?? signal ?? 'unknown'})`;
-      failed(message);
-      // Reap mock-server descendants immediately if the supervising launcher crashes.
-      void serial(entry, async () => {
-        if (entry.child !== child) return;
-        await stopOwned(entry);
-        failPreview(entry, message);
-      }).catch(error => { entry.status.preview.error = String(error); });
-    });
-    const deadline = Date.now() + PREVIEW_START_TIMEOUT_MS;
-    const readinessSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(PREVIEW_START_TIMEOUT_MS)]);
+    const attempt = beginPreviewAttempt(entry, requestedAttemptId);
     try {
-      const isVite = config.command === 'node' && config.args[0] === viteEntry;
-      while (Date.now() < deadline) {
-        controller.signal.throwIfAborted();
-        let response: Response | undefined;
-        try {
-          const signal = isVite ? readinessSignal : AbortSignal.any([readinessSignal, AbortSignal.timeout(1500)]);
-          response = await fetch(url, { redirect: 'manual', signal });
-        } catch { controller.signal.throwIfAborted(); }
-        if (response?.ok && isVite && response.headers.get('content-type')?.includes('text/html')) {
-          await verifyViteEntryModules(response, readinessSignal);
-        } else await response?.body?.cancel();
-        // Redirects stay the browser's responsibility; 4xx/5xx do not mean ready.
-        if (response && response.status >= 200 && response.status < 400) {
-          controller.signal.throwIfAborted();
-          db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
-            .run(entry.key, entry.root, JSON.stringify(config));
-          entry.lastLaunch = config;
-          Object.assign(entry.status.preview, { state: 'running', url: url.href });
+      return await startOwnedWithAttempt(entry, raw, attempt);
+    } catch (error) {
+      // A rejected launch (bad config, escaping cwd, ...) must not leave the
+      // attempt it created showing "starting" forever.
+      if (entry.previewAttempt === attempt && !attempt.cancelKind) await stopOwned(entry, attempt);
+      throw error;
+    }
+  }
+  async function startOwnedWithAttempt(entry: Entry, raw: PreviewLaunchConfig, attempt: PreviewAttempt) {
+    try {
+      await ensurePreviewConfigRegistered(entry);
+      attempt.controller.signal.throwIfAborted();
+      if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+      const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
+      attempt.controller.signal.throwIfAborted();
+      if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
+      if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+      delete entry.status.preview.representativePage;
+      if (isStaticLaunchConfig(config)) return startStaticOwned(entry, config, cwd, attempt);
+      const executionRoot = entry.runtimeRoot ?? entry.root;
+      const processFilesBefore = await snapshotTaskProcessFiles(executionRoot).catch(() => null);
+      attempt.controller.signal.throwIfAborted();
+      const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
+      attempt.controller.signal.throwIfAborted();
+      const url = new URL(config.path!, origin);
+      if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
+      if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+      entry.config = config;
+      entry.controller = attempt.controller;
+      Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
+        generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
+      // Engineering tools receive normal OS/toolchain inputs, never daemon credentials.
+      const env = withNodeRuntimeEnv(Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(name)
+        && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(name))));
+      const args = config.args.map(arg => arg.replaceAll('{port}', String(port)));
+      const command = resolveNodeCommand(config.command);
+      const invocation = createCommandInvocation({ command, args, env });
+      attempt.controller.signal.throwIfAborted();
+      if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+      const child = spawn(invocation.command, invocation.args, {
+        cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      // `spawn` returning is the irreversible process launch boundary. It is
+      // marked in the same synchronous turn as the final abort check above.
+      attempt.launchStarted = true;
+      entry.status.preview.launchStarted = true;
+      entry.child = child; entry.status.preview.pid = child.pid ?? null;
+      entry.childClosed = new Promise<void>(resolve => child.once('close', () => resolve()));
+      const append = (bytes: Buffer) => {
+        if (entry.previewAttempt !== attempt) return;
+        entry.status.preview.output = (entry.status.preview.output + bytes.toString()).slice(-8192);
+      };
+      child.stdout?.on('data', append); child.stderr?.on('data', append);
+      const failed = (message: string) => {
+        if (entry.previewAttempt !== attempt || entry.status.preview.state === 'stopping') return;
+        failPreview(entry, message, attempt);
+        attempt.controller.abort(new Error(message));
+      };
+      child.once('error', error => failed(error.message));
+      child.once('exit', (code, signal) => {
+        if (entry.previewAttempt !== attempt || entry.status.preview.state === 'stopping') return;
+        const message = `Preview exited (${code ?? signal ?? 'unknown'})`;
+        failed(message);
+        void serial(entry, async () => {
+          if (entry.previewAttempt !== attempt) return;
+          await failPreviewAttempt(entry, attempt, message);
+        }).catch(error => {
+          if (entry.previewAttempt === attempt) entry.status.preview.error = String(error);
+        });
+      });
+      const deadline = Date.now() + PREVIEW_START_TIMEOUT_MS;
+      const readinessSignal = AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(PREVIEW_START_TIMEOUT_MS)]);
+      try {
+        const isVite = config.command === 'node' && config.args[0] === viteEntry;
+        while (Date.now() < deadline) {
+          attempt.controller.signal.throwIfAborted();
+          let response: Response | undefined;
+          try {
+            const signal = isVite ? readinessSignal : AbortSignal.any([readinessSignal, AbortSignal.timeout(1500)]);
+            response = await fetch(url, { redirect: 'manual', signal });
+          } catch { attempt.controller.signal.throwIfAborted(); }
+          if (response?.ok && isVite && response.headers.get('content-type')?.includes('text/html')) {
+            await verifyViteEntryModules(response, readinessSignal);
+          } else await response?.body?.cancel();
+          if (response && response.status >= 200 && response.status < 400) {
+            attempt.controller.signal.throwIfAborted();
+            if (entry.previewAttempt !== attempt) throw attempt.controller.signal.reason ?? new Error('Preview attempt changed');
+            db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
+              .run(entry.key, entry.root, JSON.stringify(config));
+            entry.lastLaunch = config;
+            Object.assign(entry.status.preview, { state: 'running', launchStarted: true, url: url.href });
+            return snapshot(entry);
+          }
+          await delay(250, undefined, { signal: attempt.controller.signal });
+        }
+        throw new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`);
+      } catch (error) {
+        if (entry.previewAttempt !== attempt) return snapshot(entry);
+        if (attempt.cancelKind) {
+          await stopOwned(entry, attempt);
           return snapshot(entry);
         }
-        await delay(250, undefined, { signal: controller.signal });
+        const failure = attempt.controller.signal.aborted ? attempt.controller.signal.reason
+          : readinessSignal.aborted ? new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`)
+          : error;
+        const message = failure instanceof Error ? failure.message : String(failure);
+        await failPreviewAttempt(entry, attempt, message);
+        return snapshot(entry);
+      } finally {
+        if (entry.previewAttempt === attempt) {
+          await registerProcessFiles(entry.root, executionRoot, processFilesBefore);
+        }
       }
-      throw new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`);
     } catch (error) {
-      const failure = controller.signal.aborted ? controller.signal.reason
-        : readinessSignal.aborted ? new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`)
-        : error;
-      const message = failure instanceof Error ? failure.message : String(failure);
-      await stopOwned(entry);
-      failPreview(entry, message);
+      if (entry.previewAttempt !== attempt) return snapshot(entry);
+      if (attempt.cancelKind) {
+        await stopOwned(entry, attempt);
+        return snapshot(entry);
+      }
+      // Configuration and path validation run before the spawn boundary.
+      // They are caller errors and keep rejecting; only a launched preview
+      // that fails to come up is reported as a failed status.
+      if (!attempt.launchStarted) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      await failPreviewAttempt(entry, attempt, message);
       return snapshot(entry);
-    } finally {
-      await registerProcessFiles(entry.root, executionRoot, processFilesBefore);
     }
   }
   return {
@@ -606,10 +763,15 @@ export function createDeveloperToolsService(
         return status;
       });
     },
-    preparePreview(key: string, root: string, runtimeRoot?: string) {
+    preparePreview(key: string, root: string, runtimeRoot?: string, requestedAttemptId?: string) {
       const entry = entryFor(key, root, runtimeRoot);
       return serial(entry, async () => {
         await settle(entry);
+        // A fenced Stop may have arrived before this request created the
+        // attempt it names; that action is already over and must not launch.
+        if (requestedAttemptId && consumeStoppedAttempt(entry, requestedAttemptId)) {
+          return { status: snapshot(entry), config: entry.config, attemptedProjectConfig: false };
+        }
         let attemptedProjectConfig = false;
         const state = entry.status.preview.state;
         const live = Boolean(entry.child || entry.server);
@@ -619,19 +781,48 @@ export function createDeveloperToolsService(
         // blind: the same deterministic failure would only burn the start
         // timeout again.
         if (!live && state !== 'running' && entry.status.preview.ownership !== 'external') {
+          const hadHeldFailure = Boolean(entry.heldPreviewFailure);
+          const pendingLike = state === 'stopped' || state === 'starting' || hadHeldFailure;
+          let attempt: PreviewAttempt | undefined;
+          if (pendingLike) {
+            const previous = entry.previewAttempt;
+            if (previous) {
+              cancelPreviewAttempt(entry, previous, 'replace');
+              await stopOwned(entry, previous);
+            }
+            delete entry.heldPreviewFailure;
+            attempt = beginPreviewAttempt(entry, requestedAttemptId);
+          }
           try {
             const projectConfig = await projectPreview(root, runtimeRoot, !entry.lastLaunch && !entry.runtimeRoot);
-            const retry = state === 'stopped' || Boolean(entry.heldPreviewFailure) || projectConfig !== undefined;
             attemptedProjectConfig = projectConfig !== undefined;
+            const retry = pendingLike || projectConfig !== undefined;
             if (retry) {
+              if (!attempt) {
+                delete entry.heldPreviewFailure;
+                attempt = beginPreviewAttempt(entry, requestedAttemptId);
+              }
               await ensurePreviewConfigRegistered(entry);
               const config = projectConfig ?? entry.lastLaunch;
-              if (config) await startOwned(entry, config);
-              else attemptedProjectConfig = false;
+              if (config) await startOwnedWithAttempt(entry, config, attempt);
+              else {
+                attemptedProjectConfig = false;
+                // Nothing to launch: release the attempt so the panel returns
+                // to "stopped" instead of waiting for a start that never comes.
+                if (attempt && entry.previewAttempt === attempt) await stopOwned(entry, attempt);
+              }
             }
           }
           catch (error) {
-            failPreview(entry, error instanceof Error ? error.message : String(error));
+            if (attempt && entry.previewAttempt === attempt) {
+              if (attempt.cancelKind) {
+                await stopOwned(entry, attempt);
+              } else {
+                await failPreviewAttempt(entry, attempt, error instanceof Error ? error.message : String(error));
+              }
+            } else if (!attempt) {
+              failPreview(entry, error instanceof Error ? error.message : String(error));
+            }
           }
         }
         return { status: snapshot(entry), config: entry.config, attemptedProjectConfig };
@@ -819,13 +1010,33 @@ export function createDeveloperToolsService(
       const entry = entryFor(key, root, runtimeRoot);
       return serial(entry, () => entry.status.preview.state === 'running' ? Promise.resolve(snapshot(entry)) : startOwned(entry, config));
     },
-    stop(key: string, root: string, instanceId?: string) {
+    stop(key: string, root: string, instanceId?: string, attemptId?: string) {
       const entry = entryFor(key, root);
       if (instanceId && instanceId !== entry.status.preview.instanceId) return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
-      entry.controller?.abort(new Error('Preview stopped'));
+      // A fenced Stop names the attempt it owns. Once that attempt has been
+      // replaced it must do nothing, least of all abort the newer launch.
+      const expected = attemptId
+        ? entry.previewAttempt?.id === attemptId ? entry.previewAttempt : null
+        : entry.previewAttempt;
+      if (attemptId && !expected) return serial(entry, async () => {
+        // The Stop can outrun the prompt-preview that creates its attempt.
+        // Re-check inside the queue: a prepare that ran ahead of us now owns a
+        // live attempt and must be stopped like any other; otherwise remember
+        // the id so the late prepare cannot launch behind this Stop.
+        const raced = entry.previewAttempt?.id === attemptId ? entry.previewAttempt : undefined;
+        if (raced) {
+          cancelPreviewAttempt(entry, raced, 'explicit-stop');
+          await stopOwned(entry, raced);
+        } else {
+          rememberStoppedAttempt(entry, attemptId);
+        }
+        return snapshot(entry);
+      });
+      if (expected) cancelPreviewAttempt(entry, expected, 'explicit-stop');
       return serial(entry, async () => {
         if (instanceId && instanceId !== entry.status.preview.instanceId) throw new Error('Preview instance changed');
-        await stopOwned(entry); return snapshot(entry);
+        if (attemptId && entry.previewAttempt !== expected) return snapshot(entry);
+        await stopOwned(entry, expected ?? undefined); return snapshot(entry);
       });
     },
     restart(key: string, root: string, instanceId?: string, runtimeRoot?: string) {
@@ -888,8 +1099,9 @@ export function createDeveloperToolsService(
       }
     },
     /** An explicit stop ends the current build even when its command has not started. */
-    async abandonBuild(key: string, root: string, reason: string) {
+    async abandonBuild(key: string, root: string, reason: string, buildId?: string) {
       const entry = entryFor(key, root);
+      if (buildId && entry.status.build?.id !== buildId) return snapshot(entry);
       delete entry.heldBuildFailure;
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
@@ -904,11 +1116,16 @@ export function createDeveloperToolsService(
       root: string,
       reason: string,
       owner: { runId?: string; allowUnowned?: boolean },
+      buildId?: string,
     ) {
       if (buildProcesses.has(key) || startedBuilds.has(key)) return snapshot(entryFor(key, root));
       const entry = entryFor(key, root);
       const failure = entry.heldBuildFailure;
-      entry.status.build = await abandonCompiledArtifact(root, key, reason, { ...owner, failure });
+      entry.status.build = await abandonCompiledArtifact(root, key, reason, {
+        ...owner,
+        ...(failure ? { failure } : {}),
+        ...(buildId ? { buildId } : {}),
+      });
       if (failure && entry.heldBuildFailure === failure
         && (entry.status.build?.id !== failure.buildId || entry.status.build.status !== 'building')) {
         delete entry.heldBuildFailure;
@@ -916,8 +1133,8 @@ export function createDeveloperToolsService(
       }
       return snapshot(entry);
     },
-    stopBuildProcess(key: string) {
-      return stopBuildProcess(key);
+    stopBuildProcess(key: string, buildId?: string) {
+      return stopBuildProcess(key, buildId);
     },
     /**
      * Force-stop everything this service still runs for a task that is about

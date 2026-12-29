@@ -665,29 +665,38 @@ vi.mock('../../src/components/ChatPane', () => ({
 
 const developerToolsMocks = vi.hoisted(() => ({
   previewSignal: null as AbortSignal | null,
+  activityRef: null as { current: { cancel: () => void } | null } | null,
 }));
 
 vi.mock('../../src/components/DeveloperToolsMenu', () => ({
   DeveloperToolsMenu: ({
     onPrompt,
+    activityRef,
   }: {
     onPrompt: (
       prompt: string,
       action: 'preview' | 'build',
       signal?: AbortSignal,
     ) => Promise<unknown> | unknown;
+    activityRef?: { current: { cancel: () => void } | null };
   }) => (
-    <button
-      type="button"
-      data-testid="developer-preview-action"
-      onClick={() => {
-        const controller = new AbortController();
-        developerToolsMocks.previewSignal = controller.signal;
-        void onPrompt('developer preview prompt', 'preview', controller.signal);
-      }}
-    >
-      developer preview
-    </button>
+    <>
+      {(() => {
+        developerToolsMocks.activityRef = activityRef ?? null;
+        return null;
+      })()}
+      <button
+        type="button"
+        data-testid="developer-preview-action"
+        onClick={() => {
+          const controller = new AbortController();
+          developerToolsMocks.previewSignal = controller.signal;
+          void onPrompt('developer preview prompt', 'preview', controller.signal);
+        }}
+      >
+        developer preview
+      </button>
+    </>
   ),
 }));
 
@@ -907,6 +916,7 @@ describe('ProjectView conversation run isolation', () => {
     resolveConversationBMessages = null;
     conversationAMessages = [runningAssistant];
     developerToolsMocks.previewSignal = null;
+    developerToolsMocks.activityRef = null;
     patchConversation.mockReset();
     listConversations.mockResolvedValue(conversations);
     listMessages.mockImplementation(async (_projectId: string, conversationId: string) => {
@@ -3082,6 +3092,49 @@ describe('ProjectView conversation run isolation', () => {
     expect(developerToolsMocks.previewSignal?.aborted).toBe(false);
     expect(finishReattach).toBeTypeOf('function');
     expect(reattachHandlers).not.toBeNull();
+  });
+
+  it('cancels a pending developer-tools preparation when a new ordinary turn is sent', async () => {
+    const cancel = vi.fn();
+    renderProjectView();
+
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-b'));
+    expect(developerToolsMocks.activityRef?.current).toBeNull();
+    act(() => {
+      developerToolsMocks.activityRef!.current = { cancel };
+    });
+    act(() => {
+      resolveConversationBMessages?.([]);
+    });
+    await waitFor(() => expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false));
+
+    fireEvent.click(screen.getByTestId('send-message'));
+
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the developer-tools preparation alive when its own prompt is sent', async () => {
+    const cancel = vi.fn();
+    streamViaDaemon.mockImplementation(async (input: unknown) => {
+      const options = input as { onRunCreated?: (runId: string) => void };
+      options.onRunCreated?.('run-preview');
+    });
+    renderProjectView();
+
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    act(() => {
+      developerToolsMocks.activityRef!.current = { cancel };
+    });
+
+    fireEvent.click(screen.getByTestId('developer-preview-action'));
+
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    const payload = streamViaDaemon.mock.calls[0]?.[0] as { developmentAction?: string };
+    expect(payload.developmentAction).toBe('preview');
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('keeps ordinary queued sends waiting until a developer-tools action finishes its handoff', async () => {

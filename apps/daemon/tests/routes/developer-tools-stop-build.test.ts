@@ -436,7 +436,7 @@ it('restores an unstarted build when a conversation stop cancels the handoff', a
   }
 });
 
-it('leaves a started build for explicit Stop when the conversation stops', async () => {
+it('stops a started build when the conversation stops', async () => {
   const { db, root } = await createScenario();
   const service = createDeveloperToolsService();
   const cancel = vi.fn(async () => ({}));
@@ -471,14 +471,54 @@ it('leaves a started build for explicit Stop when the conversation stops', async
     await new Promise(resolve => setTimeout(resolve, 100));
 
     const conversationStop = await post({ action: 'stop-build', conversationStop: true });
-    expect(cancel).not.toHaveBeenCalled();
-    expect(conversationStop.status.build).toMatchObject({ id: buildId, status: 'building' });
-
-    const explicitStop = await post({ action: 'stop-build' });
     await commandPromise;
-    expect(explicitStop.status.build).toMatchObject({
+    expect(cancel).not.toHaveBeenCalled();
+    expect(conversationStop.status.build).toMatchObject({
       id: previousId, status: 'failed', error: 'previous compiler failed',
     });
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('leaves the current build alone when a conversation Stop names a replaced build', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-build' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const prompt = await post({ action: 'prompt-build' });
+    const buildId = prompt.status.build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const commandPromise = service.runLogged('conversation', root, {
+      command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], cwd: root, scope, buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const stale = await post({ action: 'stop-build', buildId: 'replaced-build', conversationStop: true });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(stale.status.build).toMatchObject({ id: buildId, status: 'building' });
+
+    // The named build is not this one, so the command survived the Stop.
+    await post({ action: 'stop-build' });
+    await commandPromise;
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));

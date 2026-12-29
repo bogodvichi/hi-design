@@ -734,6 +734,8 @@ export async function isCompiledArtifactBuilding(root: string, conversationId: s
 type CompiledArtifactBuildOwner = {
   runId?: string;
   allowUnowned?: boolean;
+  /** When set, only this exact build may be withdrawn; any other id is left untouched. */
+  buildId?: string;
   failure?: { buildId: string; error: string } | undefined;
 };
 
@@ -822,10 +824,12 @@ export async function abandonCompiledArtifact(
   if (!build || build.status !== 'building' || (owner && !withdrawable && !ownsCompiledArtifactBuild(build, owner))) {
     return build ?? null;
   }
+  if (owner?.buildId && build.id !== owner.buildId) return build;
   return mutate(root, receipt => {
     const current = receipt.builds[conversationId];
     const currentPrepared = owner?.allowUnowned === false ? undefined : receipt.preparedBuilds?.[conversationId];
     const currentWithdrawable = !!currentPrepared && !current?.runId && currentPrepared.buildId === current?.id;
+    if (owner?.buildId && current?.id !== owner.buildId) return current ?? build;
     if (!current || current.status !== 'building'
       || (owner && !currentWithdrawable && !ownsCompiledArtifactBuild(current, owner))) {
       return current ?? build;

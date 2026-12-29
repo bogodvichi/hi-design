@@ -31,19 +31,26 @@ export async function runTaskCommandWithLogs(input: {
   args: string[];
   cwd: string;
   scope: TaskCommandLogScope;
+  signal?: AbortSignal;
   onSpawn?: (child: LoggedCommandProcess) => void;
 }) {
-  const { command, args, scope } = input;
+  const { command, args, scope, signal } = input;
+  signal?.throwIfAborted();
   const cwd = await realpath(input.cwd);
+  signal?.throwIfAborted();
   const root = await realpath(scope.taskRoot);
+  signal?.throwIfAborted();
   const roots = [root];
   if (scope.runtimeRoot) roots.push(await realpath(scope.runtimeRoot));
+  signal?.throwIfAborted();
   if (!roots.some(root => pathContains(root, cwd))) {
     throw new Error('Run the command from inside the current task directory or its Git runtime directory');
   }
   const storageRoot = await realpath(scope.processRoot ?? root);
+  signal?.throwIfAborted();
   const target = path.resolve(storageRoot, scope.logDirectory);
   const directory = await realpath(target);
+  signal?.throwIfAborted();
   if (directory !== target || !pathContains(storageRoot, directory)
       || !/^\.od-process\/[a-zA-Z0-9_-]{1,128}\/command-[a-zA-Z0-9]+$/.test(scope.logDirectory)) {
     throw new Error('Invalid allocated command log directory');
@@ -58,11 +65,16 @@ export async function runTaskCommandWithLogs(input: {
   // directory the command ran from, so callers receive absolute locations.
   const stdoutFile = taskCommandLogFile(directory, 'stdout');
   const stderrFile = taskCommandLogFile(directory, 'stderr');
+  signal?.throwIfAborted();
   const stdout = await open(taskCommandLogFile(directory, 'stdout'), 'wx+', 0o600);
   try {
+    signal?.throwIfAborted();
     const stderr = await open(taskCommandLogFile(directory, 'stderr'), 'wx+', 0o600);
     try {
+      // This check and spawn are one synchronous turn: once cancelled no
+      // pending build can cross into a real child process.
       const result = await new Promise<{ exitCode: number; signal: NodeJS.Signals | null; launchError?: string }>((resolve) => {
+        signal?.throwIfAborted();
         const child = spawn(invocation.command, invocation.args, {
           cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
           stdio: ['inherit', stdout.fd, stderr.fd],

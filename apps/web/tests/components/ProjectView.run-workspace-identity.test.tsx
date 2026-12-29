@@ -277,6 +277,8 @@ vi.mock('../../src/components/ChatPane', () => ({
     messages?: ChatMessage[];
     messagesConversationId?: string | null;
     previewComments?: unknown[];
+    projectMetadata?: Project['metadata'];
+    projectMetadataLoading?: boolean;
     onDeleteComment?: (commentId: string) => void;
     onSelectConversation?: (conversationId: string) => void;
     sendDisabled?: boolean;
@@ -288,9 +290,15 @@ vi.mock('../../src/components/ChatPane', () => ({
     ) => unknown;
   }) => {
     chatPaneSpy(props);
+    const gitBranch = props.projectMetadata?.defaultGitBranch;
     return (
       <div>
         <div data-testid="active-conversation">{props.activeConversationId ?? ''}</div>
+        {props.projectMetadataLoading || gitBranch ? (
+          <div data-testid="git-branch-picker">
+            {gitBranch?.branch ?? 'loading'}
+          </div>
+        ) : null}
         <button
           type="button"
           data-testid="normal-send"
@@ -1361,6 +1369,95 @@ describe('a Home auto-send observes a project billing scope that settles after m
         CALLER_CONTEXT,
       );
     });
+  });
+
+  it('refreshes an authoritative detail on first stream readiness so an initialized repository branch appears', async () => {
+    window.sessionStorage.removeItem(`od:auto-send-first:${PROJECT_ID}`);
+    workspaceScopeMocks.projectScope = {
+      loading: false,
+      scope: {
+        kind: 'team',
+        projectId: PROJECT_ID,
+        workspaceId: TEAM_WORKSPACE,
+        visibility: 'team',
+        context: CALLER_CONTEXT as WorkspaceCollabContext & { workspaceType: 'team' },
+      },
+    };
+    const staleProject: Project = {
+      ...project(),
+      pendingPrompt: '',
+      metadata: { kind: 'prototype' },
+    };
+    const initializedProject: Project = {
+      ...staleProject,
+      updatedAt: 2,
+      metadata: {
+        kind: 'prototype',
+        defaultGitBranch: {
+          repositoryUrl: 'https://example.com/team/repo.git',
+          branch: 'main',
+          worktreeState: 'active',
+        },
+      },
+    };
+    const fetchMock = vi.fn(async (
+      input: RequestInfo | URL,
+      _init?: RequestInit,
+    ) => {
+      if (String(input) === `/api/projects/${PROJECT_ID}`) {
+        return Response.json({
+          project: initializedProject,
+          resolvedDir: '/tmp/od/projects/caustic-pool-project',
+        });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const view = renderProjectView({
+      project: staleProject,
+      initialProjectDetail: {
+        project: staleProject,
+        resolvedDir: '/tmp/od/projects/caustic-pool-project',
+        authoritative: true,
+      },
+    });
+    await waitFor(() => {
+      expect(mockedUseProjectFileEvents).toHaveBeenCalledWith(
+        PROJECT_ID,
+        true,
+        expect.any(Function),
+        expect.objectContaining({ onReady: expect.any(Function) }),
+        CALLER_CONTEXT,
+      );
+    });
+    await waitFor(() => expect(view.getByTestId('active-conversation')).toHaveTextContent(
+      `conv-${PROJECT_ID}`,
+    ));
+    expect(view.queryByTestId('git-branch-picker')).toBeNull();
+    expect(fetchMock.mock.calls.filter(([input]) =>
+      String(input) === `/api/projects/${PROJECT_ID}`,
+    )).toHaveLength(0);
+
+    const options = mockedUseProjectFileEvents.mock.calls.at(-1)?.[3];
+    await act(async () => {
+      options?.onReady?.();
+    });
+
+    await waitFor(() => {
+      expect(view.getByTestId('git-branch-picker')).toHaveTextContent('main');
+    });
+    await act(async () => {
+      options?.onReady?.();
+    });
+    const detailCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input) === `/api/projects/${PROJECT_ID}`,
+    );
+    expect(detailCalls).toHaveLength(1);
+    expect(new Headers(detailCalls[0]?.[1]?.headers).get('x-od-workspace-id'))
+      .toBe(TEAM_WORKSPACE);
+    expect(new Headers(detailCalls[0]?.[1]?.headers).get('x-od-workspace-member-id'))
+      .toBe(TEAM_MEMBER);
   });
 
   it('keeps established project data while the same workspace authority object settles', async () => {

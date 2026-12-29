@@ -796,7 +796,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           let lastRecipe;
           let service = false;
           if (body.action === 'prompt-preview') {
-            const prepared = await ctx.developerTools.preparePreview(key, root, runtimeRoot ?? undefined);
+            const prepared = await ctx.developerTools.preparePreview(
+              key, root, runtimeRoot ?? undefined, body.attemptId,
+            );
             status = prepared.status;
             previewConfig = prepared.config;
             if (status.preview.state === 'running') return await finish(status, 'preview');
@@ -834,27 +836,16 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         case 'stop-build': {
           let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
-          if (body.conversationStop) {
-            // A conversation stop may withdraw an unstarted preparation, but a
-            // daemon-owned build that already started stays alive for the
-            // explicit Stop control.
-            status = await ctx.developerTools.abandonBuildIfNotStarted(
-              key,
-              root,
-              RUN_STOPPED_BUILD_ERROR,
-              {
-                ...(status.build?.runId ? { runId: status.build.runId } : {}),
-                allowUnowned: true,
-              },
-            );
-            if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
-            return res.json({ status });
-          }
+          const buildId = typeof body.buildId === 'string' && body.buildId.trim()
+            ? body.buildId.trim() : undefined;
+          // A fenced Stop names the build it owns: once that receipt has been
+          // replaced, the newer build must survive it.
+          if (buildId && status.build?.id !== buildId) return res.json({ status });
           if (status.build?.status === 'building') {
-            // Compilation is always interruptible: a chat turn taking over or
-            // the user stopping the conversation stops the build command, the
-            // Run that owns the attempt, and the receipt itself.
-            await ctx.developerTools.stopBuildProcess(key);
+            // Compilation is always interruptible: a chat turn taking over, a
+            // conversation Stop, and the explicit Stop control all end the
+            // build command, the Run that owns the attempt, and the receipt.
+            await ctx.developerTools.stopBuildProcess(key, buildId);
             const activeRuns = ctx.design.runs.list({ conversationId: key, status: 'active' }) as { id: string }[];
             // The Run that began this attempt owns it: stopping the build cancels
             // that Run and nothing else, even when the user has since chatted in
@@ -871,10 +862,10 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
                 run => ctx.design.runs.cancel(run, 'user_stop'),
               ));
             }
-            status = await ctx.developerTools.abandonBuild(key, root, RUN_STOPPED_BUILD_ERROR);
+            status = await ctx.developerTools.abandonBuild(key, root, RUN_STOPPED_BUILD_ERROR, buildId);
           }
-          // The user stopped the compile themselves: whatever was withheld is
-          // now the final answer, not something an agent is still fixing.
+          // Whatever was withheld is now the final answer, not something an
+          // agent is still fixing.
           if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
           return res.json({ status });
         }
@@ -928,10 +919,20 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'stop': {
           const previewState = ctx.developerTools.previewStatus(key, root).state;
           if (body.conversationStop) {
-            // A chat stop must not take over a preview the agent has already
-            // launched; only an explicit developer-tools Stop does that.
-            if (['starting', 'running', 'stopping'].includes(previewState)) {
+            // A chat Stop owns only the attempt it interrupted. Once the
+            // agent's launch has crossed the spawn boundary the preview keeps
+            // running; only the explicit developer-tools Stop takes it down.
+            const fenced = typeof body.attemptId === 'string' && body.attemptId.trim()
+              ? body.attemptId.trim() : undefined;
+            const live = ctx.developerTools.previewStatus(key, root);
+            if ((fenced && live.attemptId !== fenced) || live.launchStarted
+              || ['running', 'stopping'].includes(previewState)) {
               return res.json({ status: await ctx.developerTools.status(key, root, runtimeRoot ?? undefined) });
+            }
+            if (previewState === 'starting') {
+              const status = await ctx.developerTools.stop(key, root, undefined, fenced);
+              if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);
+              return res.json({ status });
             }
             await closePreviewWatcher(key);
             if (!toolGrant) await ctx.developerTools.clearAgentAttempt(key, root);

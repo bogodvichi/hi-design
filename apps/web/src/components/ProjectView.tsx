@@ -1,5 +1,9 @@
 import { notifyToast } from './toast-context';
-import { DeveloperToolsMenu, type PreviewCommand } from './DeveloperToolsMenu';
+import {
+  DeveloperToolsMenu,
+  type DeveloperToolsActivityHandle,
+  type PreviewCommand,
+} from './DeveloperToolsMenu';
 import { userFacingError } from '../utils/userFacingError';
 import {
   startTransition,
@@ -4828,6 +4832,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
         invalidateHtmlSourceSnapshotProject(project.id);
         collabCheckStatusNow();
         void recoverMaterializedConversations(project.id, projectRunAuthorityKey);
+        // The daemon record is also the authority for the Git binding that
+        // drives the composer's branch picker. Task-entry worktree activation
+        // and the first repository initialization land after the route
+        // bootstrap read, and the list-prop reconciliation below only
+        // propagates rendered-field changes, so re-read the detail cache too.
+        void projectDetail.refresh().catch(() => {});
         // The daemon also pushes this signal when a pull just swapped the
         // shared-project placeholder record for the real name
         // (registerPulledProject → notifyProjectMetadataChanged). App.tsx's
@@ -4949,6 +4959,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     openTabsState.browserTabs,
     project.id,
     projectAuthorizationKey,
+    projectDetail.refresh,
     projectRunAuthorityKey,
     projectRunWorkspaceContext,
     taskWorkspaceCacheKey,
@@ -4974,6 +4985,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const previousReady = readyFileWatcherRef.current;
       if (previousReady?.projectId !== project.id || previousReady.authorityKey !== projectRunAuthorityKey) {
         readyFileWatcherRef.current = { projectId: project.id, authorityKey: projectRunAuthorityKey };
+        // Repository initialization can finish after the route bootstrap
+        // detail read but before this stream is listening, so its metadata
+        // event may fall into the handshake gap. Re-read the authoritative
+        // detail once here; the guard above keeps reconnects from polling it.
+        void projectDetail.refresh().catch(() => {});
         // The first handshake can race the initial file read. Reconcile
         // against the current directory without treating the handshake as a write.
         invalidateProjectFilesCache(project.id, projectRunWorkspaceContextRef.current);
@@ -7499,6 +7515,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
     return next;
   }, [cancelReattachTextBuffers, cancelSendTextBuffer, persistMessage]);
 
+  // The menu owns its preparations; the chat reaches them through this handle
+  // so Stop and a new turn can retire a prompt that has not reached the agent.
+  const developerToolsActivityRef = useRef<DeveloperToolsActivityHandle | null>(null);
+
   const handleSend = useCallback(
     async (
       prompt: string,
@@ -7784,6 +7804,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
       // without creating a run, so emitting earlier would over-count blocked
       // attempts and then suppress the real retry via the once-only guard. By
       // here the send is committed to creating a run.
+      // A genuinely new turn takes over from any developer-tool preparation
+      // that is still waiting for its prompt. Development-tool prompts are
+      // excluded: they own the preparation that produced them.
+      if (!meta?.developmentAction) developerToolsActivityRef.current?.cancel();
       if (
         onboardingEntryRef.current &&
         !hasSentFirstOnboardingPrompt(project.id) &&
@@ -9437,6 +9461,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     };
   }, []);
   const cancelDevelopmentPreparation = useCallback(() => {
+    developerToolsActivityRef.current?.cancel();
     developmentPreparationCancelRef.current?.();
     developmentPreparationCancelRef.current = null;
   }, []);
@@ -11942,6 +11967,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 activeConversationId ? (
                   <DeveloperToolsMenu
                     previewCommandRef={previewCommandRef}
+                    activityRef={developerToolsActivityRef}
                     key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                     taskId={project.id}
                     conversationId={activeConversationId}

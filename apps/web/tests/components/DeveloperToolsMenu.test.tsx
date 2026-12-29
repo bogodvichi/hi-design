@@ -3,7 +3,11 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsResponse, type DeveloperToolsStatus } from '@open-design/contracts';
-import { DeveloperToolsMenu, type PreviewCommand } from '../../src/components/DeveloperToolsMenu';
+import {
+  DeveloperToolsMenu,
+  type DeveloperToolsActivityHandle,
+  type PreviewCommand,
+} from '../../src/components/DeveloperToolsMenu';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
@@ -14,6 +18,8 @@ const initial = (): DeveloperToolsStatus => ({ preview: {
 let state: DeveloperToolsStatus;
 const onPrompt = vi.fn(), onOpenPreview = vi.fn(), onOpenBuild = vi.fn(), onError = vi.fn();
 const settle = () => act(async () => { await Promise.resolve(); });
+/** Preparing actions carry a client-generated attempt id, so match the shape only. */
+const action = (expected: Record<string, unknown>) => expect.objectContaining(expected);
 beforeEach(() => {
   vi.useFakeTimers(); state = initial();
   vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
@@ -43,7 +49,7 @@ it('routes explicit chat starts through the preview action while leaving ambiguo
   expect(requestDeveloperTools).not.toHaveBeenCalled();
   await act(async () => { await command.current!('启动本地服务'); });
   expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'conversation', undefined,
-    { action: 'prompt-preview' }, expect.any(AbortSignal));
+    action({ action: 'prompt-preview' }), expect.any(AbortSignal));
   expect(onPrompt).toHaveBeenCalledExactlyOnceWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
 });
 
@@ -197,7 +203,7 @@ it('serializes preparations so a second prompt cannot overtake the first', async
   expect(compile).toBeDisabled();
   fireEvent.click(compile);
   expect(requestDeveloperTools).not.toHaveBeenCalledWith('task', 'conversation', undefined,
-    { action: 'prompt-build' }, expect.any(AbortSignal));
+    action({ action: 'prompt-build' }), expect.any(AbortSignal));
   await settle();
   expect(onPrompt).toHaveBeenNthCalledWith(1, 'AI:prompt-preview', 'preview', expect.any(AbortSignal));
   expect(compile).toBeDisabled();
@@ -290,7 +296,8 @@ it('stops an active build directly without sending an AI message', async () => {
   const stop = build.getByRole('menuitem', { name: /^Stop$/ });
   expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
   fireEvent.click(stop); await settle();
-  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop-build' }, expect.any(AbortSignal));
+  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+    action({ action: 'stop-build', buildId: 'build' }), expect.any(AbortSignal));
   expect(onPrompt).not.toHaveBeenCalled();
   menu();
   expect(screen.getByRole('region', { name: 'Compiled delivery' })).toHaveTextContent('Build stopped');
@@ -480,7 +487,8 @@ it('opens, stops and restarts existing services directly without sending AI mess
   const restart = screen.getByRole('menuitem', { name: 'Restart' });
   expect(restart.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['restart-line']);
   fireEvent.click(restart); await settle();
-  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'restart' }, expect.any(AbortSignal));
+  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+    action({ action: 'restart' }), expect.any(AbortSignal));
   expect(onPrompt).not.toHaveBeenCalled();
 });
 
@@ -586,7 +594,7 @@ describe('chat lock around a preparation', () => {
     viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'prompt-build' }, expect.any(AbortSignal));
+      action({ action: 'prompt-build' }), expect.any(AbortSignal));
     expect(onPrepare).toHaveBeenCalledWith('build', expect.any(Function));
     expect(release).not.toHaveBeenCalled();
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-build' }); });
@@ -606,7 +614,7 @@ describe('chat lock around a preparation', () => {
     viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'prompt-preview' }, expect.any(AbortSignal));
+      action({ action: 'prompt-preview' }), expect.any(AbortSignal));
     // "Not started" means no launch recipe exists yet, so the agent is always
     // needed: the chat locks before the request, not after the daemon answers.
     expect(onPrepare).toHaveBeenCalledWith('preview', expect.any(Function));
@@ -652,7 +660,7 @@ describe('chat lock around a preparation', () => {
     viewWithLock(onPrepare); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'prompt-preview' }, expect.any(AbortSignal));
+      action({ action: 'prompt-preview' }), expect.any(AbortSignal));
     expect(onPrepare).not.toHaveBeenCalled();
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
     expect(onPrepare).toHaveBeenCalledWith('preview', expect.any(Function));
@@ -709,19 +717,31 @@ describe('chat lock around a preparation', () => {
     await act(async () => { cancelStart(); });
     await settle();
     expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'conversation', undefined,
-      { action: 'prompt-preview' }, expect.objectContaining({ aborted: true }));
+      action({ action: 'prompt-preview' }), expect.objectContaining({ aborted: true }));
     expect(release).toHaveBeenCalledOnce();
     expect(onError).not.toHaveBeenCalled();
     expect(onPrompt).not.toHaveBeenCalled();
     expect(trigger.querySelector('[data-status]')).toHaveAttribute('data-status', 'none');
   });
 
-  it('cancels a pending first preview without calling the managed stop command', async () => {
+  it('stops a pending first preview by naming its own attempt and ending the chat turn', async () => {
     capable();
     const release = vi.fn();
     const onPrepare = vi.fn(() => release);
     const onStopDevelopmentConversation = vi.fn();
-    const answer = hang();
+    // The preparation never answers, but the fenced Stop does: the daemon can
+    // drop an attempt it has not accepted yet.
+    let answer!: (value: DeveloperToolsResponse) => void;
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+      if (!action) return { status: structuredClone(state) };
+      if (action.action === 'stop') {
+        return { status: { ...structuredClone(state), preview: { ...state.preview, state: 'stopped', generation: 0 } } };
+      }
+      return await new Promise<DeveloperToolsResponse>((resolve, reject) => {
+        answer = resolve;
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    });
     viewWithLock(onPrepare, onStopDevelopmentConversation); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     menu();
@@ -733,14 +753,22 @@ describe('chat lock around a preparation', () => {
     const request = vi.mocked(requestDeveloperTools).mock.calls
       .find(([, , , action]) => action?.action === 'prompt-preview')![4]!;
     expect(request.aborted).toBe(true);
-    expect(requestDeveloperTools).not.toHaveBeenCalledWith('task', 'conversation', undefined,
-      { action: 'stop' }, expect.any(AbortSignal));
-    expect(vi.mocked(requestDeveloperTools).mock.calls
-      .some(([, , , action]) => action?.action === 'stop' || action?.action === 'stop-build')).toBe(false);
-    expect(onStopDevelopmentConversation).not.toHaveBeenCalled();
+    const prepared = vi.mocked(requestDeveloperTools).mock.calls
+      .find(([, , , action]) => action?.action === 'prompt-preview')![3]!;
+    const attemptId = (prepared as { attemptId?: string }).attemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    // The Stop names the attempt the client created, so the daemon can drop
+    // exactly this pending start and leave any other attempt alone.
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'stop', attemptId }, expect.any(AbortSignal));
+    expect(onStopDevelopmentConversation).toHaveBeenCalledWith('preview');
     expect(release).toHaveBeenCalledOnce();
     expect(onPrompt).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+    // The Stop request is in flight, so the dot passes through "stopping"
+    // before the restored state settles.
+    await settle();
+    await settle();
     const trigger = screen.getByRole('button', { name: 'Developer tools' });
     expect(trigger.querySelector('[data-status]')).toHaveAttribute('data-status', 'none');
     await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
@@ -779,7 +807,7 @@ describe('chat lock around a preparation', () => {
     expect(handoffSignal.aborted).toBe(true);
     expect(onStopDevelopmentConversation).toHaveBeenCalledExactlyOnceWith('preview');
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'stop', instanceId: 'preview-1' }, expect.any(AbortSignal));
+      action({ action: 'stop', instanceId: 'preview-1' }), expect.any(AbortSignal));
     expect(release).toHaveBeenCalledOnce();
     expect(onError).not.toHaveBeenCalled();
     await act(async () => { finishHandoff(); });
@@ -820,7 +848,7 @@ describe('chat lock around a preparation', () => {
     expect(handoffSignal.aborted).toBe(true);
     expect(onStopDevelopmentConversation).toHaveBeenCalledExactlyOnceWith('build');
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'stop-build' }, expect.any(AbortSignal));
+      action({ action: 'stop-build' }), expect.any(AbortSignal));
     expect(release).toHaveBeenCalledOnce();
     await act(async () => { finishHandoff(); });
     await settle();
@@ -833,12 +861,20 @@ describe('chat lock around a preparation', () => {
     const release = vi.fn();
     const onPrepare = vi.fn(() => release);
     const onStopDevelopmentConversation = vi.fn();
-    hang();
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+      if (!action) return { status: structuredClone(state) };
+      if (action.action === 'stop') {
+        return { status: { ...structuredClone(state), preview: { ...state.preview, state: 'stopped', generation: 0 } } };
+      }
+      return await new Promise<DeveloperToolsResponse>(() => {});
+    });
     viewWithLock(onPrepare, onStopDevelopmentConversation); await settle(); menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     menu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' })); await settle();
-    expect(onStopDevelopmentConversation).not.toHaveBeenCalled();
+    // Stopping a pending preparation also ends the chat turn that is waiting
+    // for its prompt, so the agent never receives a start it cannot own.
+    expect(onStopDevelopmentConversation).toHaveBeenCalledExactlyOnceWith('preview');
     expect(release).toHaveBeenCalledOnce();
 
     vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
@@ -921,7 +957,7 @@ describe('chat lock around a preparation', () => {
     await act(async () => { cancelStart(); });
     await settle();
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'stop', instanceId: 'preview-1', conversationStop: true }, expect.any(AbortSignal));
+      action({ action: 'stop', instanceId: 'preview-1', conversationStop: true }), expect.any(AbortSignal));
     expect(release).toHaveBeenCalledOnce();
     expect(trigger.querySelector('[data-status]')).toHaveAttribute('data-status', 'none');
   });
@@ -958,7 +994,7 @@ describe('chat lock around a preparation', () => {
     await act(async () => { cancelCompile(); });
     await settle();
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
-      { action: 'stop-build', conversationStop: true }, expect.any(AbortSignal));
+      action({ action: 'stop-build', conversationStop: true }), expect.any(AbortSignal));
     expect(release).toHaveBeenCalledOnce();
     expect(trigger.querySelector('[data-status]')).toHaveAttribute('data-status', 'none');
   });
@@ -1021,5 +1057,168 @@ describe('Vue preview from an agent turn', () => {
     state.preview.generation++;
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(onOpenPreview).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a new turn taking over a preparation', () => {
+  const capable = () => { state.capabilities = { preview: true, build: true, service: false, checkoutPending: false }; };
+
+  /** A preparation that never answers; a fenced Stop does answer. */
+  function hangPreparation() {
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+      if (!action) return { status: structuredClone(state) };
+      if (action.action === 'stop' || action.action === 'stop-build') {
+        return { status: structuredClone(state) };
+      }
+      return await new Promise<DeveloperToolsResponse>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    });
+  }
+
+  function mount(onPrepare?: (action: 'preview' | 'build', cancel: () => void) => () => void) {
+    const activity = createRef<DeveloperToolsActivityHandle>();
+    render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false}
+      activityRef={activity} onPrepare={onPrepare} onPrompt={onPrompt} onOpenPreview={onOpenPreview}
+      onOpenBuild={onOpenBuild} onError={onError} />);
+    return activity;
+  }
+
+  const dot = () => screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]');
+
+  it('cancels a preview that has not started and names the attempt it withdraws', async () => {
+    capable();
+    const release = vi.fn();
+    hangPreparation();
+    const activity = mount(() => release);
+    await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    expect(dot()).toHaveAttribute('data-status', 'starting');
+    const prepared = vi.mocked(requestDeveloperTools).mock.calls
+      .find(([, , , action]) => action?.action === 'prompt-preview')![3]!;
+    const attemptId = (prepared as { attemptId?: string }).attemptId;
+
+    await act(async () => { activity.current!.cancel(); });
+    await settle();
+
+    const request = vi.mocked(requestDeveloperTools).mock.calls
+      .find(([, , , action]) => action?.action === 'prompt-preview')![4]!;
+    expect(request.aborted).toBe(true);
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'stop', attemptId, conversationStop: true }, expect.any(AbortSignal));
+    expect(release).toHaveBeenCalledOnce();
+    expect(onPrompt).not.toHaveBeenCalled();
+    expect(dot()).toHaveAttribute('data-status', 'none');
+  });
+
+  it('leaves a preview alone once the daemon reports it past the spawn boundary', async () => {
+    capable();
+    const release = vi.fn();
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+      if (!action) return { status: structuredClone(state) };
+      if (action.action === 'prompt-preview') {
+        return {
+          status: {
+            ...structuredClone(state),
+            preview: {
+              ...state.preview, state: 'starting', generation: 1,
+              attemptId: (action as { attemptId?: string }).attemptId, launchStarted: true,
+            },
+          },
+          prompt: 'AI:prompt-preview',
+        };
+      }
+      return { status: structuredClone(state) };
+    });
+    const activity = mount(() => release);
+    await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    await settle();
+    expect(onPrompt).toHaveBeenCalledOnce();
+
+    await act(async () => { activity.current!.cancel(); });
+    await settle();
+
+    expect(vi.mocked(requestDeveloperTools).mock.calls
+      .some(([, , , action]) => action?.action === 'stop' || action?.action === 'stop-build')).toBe(false);
+    expect(dot()).toHaveAttribute('data-status', 'starting');
+  });
+
+  it('always cancels a pending compile before the daemon has named a build', async () => {
+    capable();
+    const release = vi.fn();
+    hangPreparation();
+    const activity = mount(() => release);
+    await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
+    expect(dot()).toHaveAttribute('data-status', 'building');
+    const prepared = vi.mocked(requestDeveloperTools).mock.calls
+      .find(([, , , action]) => action?.action === 'prompt-build')![3]!;
+    // A compile has no client-owned id: its receipt is the daemon's build id,
+    // which this hanging request has not reported yet.
+    expect(prepared).not.toHaveProperty('buildId');
+
+    await act(async () => { activity.current!.cancel(); });
+    await settle();
+
+    const request = vi.mocked(requestDeveloperTools).mock.calls
+      .find(([, , , action]) => action?.action === 'prompt-build')![4]!;
+    expect(request.aborted).toBe(true);
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'stop-build', conversationStop: true }, expect.any(AbortSignal));
+    expect(release).toHaveBeenCalledOnce();
+    expect(onPrompt).not.toHaveBeenCalled();
+    expect(dot()).toHaveAttribute('data-status', 'none');
+  });
+
+  it('keeps the build slot when a preview action answers without build data', async () => {
+    capable();
+    state.build = {
+      id: 'build', status: 'ready', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+      sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: null,
+    };
+    state.buildOutput = 'ready';
+    state.artifactPresent = true;
+    state.artifactFile = 'preview-dist/index.html';
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+      if (!action) return { status: structuredClone(state) };
+      if (action.action === 'prompt-preview') {
+        return {
+          status: {
+            ...structuredClone(state),
+            build: null,
+            preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5173/', generation: 1 },
+          },
+        };
+      }
+      return { status: structuredClone(state) };
+    });
+    mount();
+    await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+    await settle();
+
+    menu();
+    const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+    expect(build.getByRole('menuitem', { name: 'Compiled artifact' })).toBeEnabled();
+    expect(build.getByRole('status')).toHaveTextContent('Compiled');
+  });
+
+  it('lets an in-progress action win the status dot over a failure', async () => {
+    const blinking = ['starting', 'building'];
+    capable();
+    state.build = {
+      id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+      sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'boom',
+    };
+    Object.assign(state.preview, { state: 'starting', generation: 1 });
+    mount();
+    await settle();
+    expect(blinking).toContain(dot()?.getAttribute('data-status'));
+
+    state.preview.state = 'failed';
+    state.build = { ...state.build!, status: 'building', completedAt: null, error: null };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(blinking).toContain(dot()?.getAttribute('data-status'));
   });
 });
