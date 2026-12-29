@@ -328,6 +328,32 @@ export function updateRecentlyOpenedProjectName(
   notifyRecentlyOpenedProjectsChanged();
 }
 
+/** Keep a moved task's recent card pointed at its new Workspace binding. */
+export function updateRecentlyOpenedProjectWorkspace(
+  project: Pick<Project, 'id' | 'workspaceId' | 'workspaceVisibility'>,
+): boolean {
+  const entries = read();
+  const entry = entries.find((candidate) => candidate.id === project.id);
+  if (!entry) return false;
+  let changed = false;
+  const nextWorkspaceId = project.workspaceId?.trim() || null;
+  if (nextWorkspaceId !== null && entry.workspaceId !== nextWorkspaceId) {
+    entry.workspaceId = nextWorkspaceId;
+    changed = true;
+  }
+  if (
+    project.workspaceVisibility
+    && entry.workspaceVisibility !== project.workspaceVisibility
+  ) {
+    entry.workspaceVisibility = project.workspaceVisibility;
+    changed = true;
+  }
+  if (!changed) return false;
+  write(entries);
+  notifyRecentlyOpenedProjectsChanged();
+  return true;
+}
+
 /** Fill authoritative creator metadata on an existing recent entry. */
 export function updateRecentlyOpenedProjectOwner(
   projectId: string,

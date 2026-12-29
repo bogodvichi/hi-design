@@ -399,17 +399,50 @@ it('abandons an in-progress build when its conversation run stops', async () => 
     await expect(service.releaseRuntimeRoot(runtimeRoot)).rejects.toThrow('build is running');
 
     const abandoned = await service.abandonBuild('build', root, 'Run ended before the build completed');
-    expect(abandoned.build).toMatchObject({
-      id: buildId,
-      status: 'failed',
-      error: 'Run ended before the build completed',
-    });
-    expect((await service.status('build', root, runtimeRoot)).build?.status).toBe('failed');
+    expect(abandoned.build).toBeNull();
+    expect((await service.status('build', root, runtimeRoot)).build).toBeNull();
     await expect(service.releaseRuntimeRoot(runtimeRoot)).resolves.toBeUndefined();
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('repairs a legacy stopped-build failure when status is read', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'legacy-stopped-build-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+    await service.failBuild('build', root, buildId, RUN_STOPPED_BUILD_ERROR);
+    expect((await service.status('build', root)).build).toBeNull();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('restores a legacy stopped-build failure that still has an artifact', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'legacy-stopped-artifact-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    await mkdir(path.join(root, 'preview-dist'));
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<html><body>artifact</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+    await service.failBuild('build', root, buildId, RUN_STOPPED_BUILD_ERROR);
+    expect(await service.status('build', root)).toMatchObject({
+      artifactPresent: true,
+      build: { status: 'ready', error: null, outputFile: 'preview-dist/index.html' },
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -603,9 +636,7 @@ it('keeps a started build protected after its command exits until it is reported
     const retired = await service.abandonBuildIfNotStarted(
       'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
-    expect(retired.build).toMatchObject({
-      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
-    });
+    expect(retired.build).toBeNull();
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true });
@@ -677,6 +708,25 @@ it('restores the previous build when a Run ends before begin-build', async () =>
   }
 });
 
+it('prepares a first build without a previous receipt', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'first-prepared-build-'));
+  const service = createDeveloperToolsService();
+  try {
+    const prepared = await service.beginBuild('build', root);
+    expect(prepared.build).toMatchObject({ status: 'building', outputFile: 'preview-dist/index.html' });
+    expect((await service.status('build', root)).build?.status).toBe('building');
+
+    const stopped = await service.abandonBuildIfNotStarted(
+      'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'preview-run', allowUnowned: true },
+    );
+    expect(stopped.build).toBeNull();
+    expect((await service.status('build', root)).build).toBeNull();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('does not let a preview Run retire a legacy build receipt without Run ownership', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'legacy-build-task-'));
   const service = createDeveloperToolsService();
@@ -694,9 +744,7 @@ it('does not let a preview Run retire a legacy build receipt without Run ownersh
     const fromBuildRun = await service.abandonBuildIfNotStarted(
       'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: true },
     );
-    expect(fromBuildRun.build).toMatchObject({
-      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
-    });
+    expect(fromBuildRun.build).toBeNull();
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });

@@ -162,7 +162,7 @@ export interface DeveloperToolsStatus {
 
 export type DeveloperToolsAction = (
   | { action: 'prompt-preview' | 'prompt-build' }
-  | { action: 'stop-build' }
+  | { action: 'stop-build'; conversationStop?: boolean }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   /**
    * `volatile` declares source-root-relative paths the compilation itself is
@@ -175,7 +175,8 @@ export type DeveloperToolsAction = (
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }
   | { action: 'start'; config: PreviewLaunchConfig }
-  | { action: 'stop' | 'restart'; instanceId?: string }
+  | { action: 'stop'; instanceId?: string; conversationStop?: boolean }
+  | { action: 'restart'; instanceId?: string }
   | { action: 'capture-cover' }
   /**
    * Convert the running preview page into a standalone offline document. Only

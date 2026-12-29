@@ -312,6 +312,9 @@ vi.mock('../../src/components/EntryView', () => ({
       <button type="button" onClick={() => void onOpenProject('project-missing')}>
         Open missing project
       </button>
+      <button type="button" onClick={() => void onOpenProject('project-moved-recent')}>
+        Open moved recent task
+      </button>
       <button type="button" onClick={() => void onOpenProject('project-received')}>
         Open received project from history
       </button>
@@ -2553,6 +2556,86 @@ describe('App project creation routing', () => {
     });
     expect(window.location.pathname).toBe('/');
     expect(screen.queryByTestId('project-view')).toBeNull();
+  });
+
+  it('opens a recently moved task through its persisted Workspace binding', async () => {
+    localStorage.removeItem('od:recently-opened-projects');
+    stubWorkspaceContext('ws-1', 'wm-1');
+    const source = {
+      ...workspaceContext('ws-1', 'wm-1'),
+      workspaceType: 'personal' as const,
+    };
+    const target = workspaceContext('ws-target', 'wm-target');
+    const moved: Project = {
+      ...existingProject,
+      id: 'project-moved-recent',
+      name: 'Moved task',
+      workspaceId: target.workspaceId,
+    };
+    const staleRecent: Project = {
+      ...moved,
+      workspaceId: source.workspaceId,
+    };
+    recordRecentlyOpenedProject(staleRecent);
+
+    const baseFetch = globalThis.fetch;
+    const scopeRequests: RequestInit[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json({
+          ...workspaceDirectoryFixture([source, target]),
+          activeWorkspaceId: source.workspaceId,
+        });
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json({ context: source });
+      }
+      if (pathname.endsWith('/workspace/projects/team')) {
+        return Response.json({ projects: [] });
+      }
+      if (pathname === `/api/projects/${moved.id}/workspace-scope`) {
+        scopeRequests.push(init!);
+        return Response.json({ scope: {
+          kind: 'team',
+          projectId: moved.id,
+          workspaceId: target.workspaceId,
+          visibility: 'team',
+          context: target,
+        } });
+      }
+      if (pathname === `/api/projects/${moved.id}`) {
+        return Response.json({ project: moved, resolvedDir: null, folderId: null });
+      }
+      return baseFetch(input, init);
+    }));
+    mockedListProjects.mockReset().mockResolvedValue([]);
+    mockedGetProject.mockReset().mockResolvedValue(null);
+
+    try {
+      render(<App />);
+      await waitFor(() => expect(
+        screen.getByTestId('entry-projects-loading').textContent,
+      ).toBe('false'));
+      fireEvent.click(screen.getByRole('button', { name: 'Open moved recent task' }));
+
+      await screen.findByTestId('project-view');
+      expect(screen.getByTestId('project-title').textContent).toBe(moved.name);
+      expect(screen.getByTestId('project-workspace-id').textContent).toBe(target.workspaceId);
+      expect(screen.getByTestId('project-route-workspace-context').textContent)
+        .toBe(`${target.workspaceId}:${target.workspaceMemberId}`);
+      expect(window.location.pathname).toBe(`/projects/${moved.id}`);
+      expect(screen.queryByRole('alert')).toBeNull();
+      // Headerless scope discovers the binding; the repeated scoped request and
+      // project GET prove the exact target Workspace authority.
+      expect(scopeRequests.length).toBeGreaterThanOrEqual(2);
+      expect(new Headers(scopeRequests[1]!.headers).get('x-od-workspace-id')).toBe(target.workspaceId);
+      const recent = JSON.parse(localStorage.getItem('od:recently-opened-projects') ?? '[]')
+        .find((entry: { id: string }) => entry.id === moved.id);
+      expect(recent.workspaceId).toBe(target.workspaceId);
+    } finally {
+      localStorage.removeItem('od:recently-opened-projects');
+    }
   });
 
   it('opens a local project before the owner catalog responds, then backfills recent metadata', async () => {

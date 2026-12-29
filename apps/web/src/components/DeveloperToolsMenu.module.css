@@ -160,7 +160,7 @@
   background: var(--text-soft, #848484);
 }
 
-.buildDot[data-status='ready'] { background: var(--green, #00aa54); }
+.buildDot:is([data-status='running'], [data-status='ready']) { background: var(--green, #00aa54); }
 .buildDot[data-status='stale'] { background: var(--blue, #1a74ff); }
 .buildDot:is([data-status='failed'], [data-status='missing']) { background: var(--danger, #d44545); }
 .buildDot:is([data-status='checking'], [data-status='starting'], [data-status='restarting'],

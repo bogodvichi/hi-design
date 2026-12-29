@@ -30,10 +30,21 @@ afterEach(() => {
 function renderComposer(options: {
   conversationStarted?: boolean;
   defaultGitBranch?: ProjectDefaultGitBranch | null;
+  projectMetadataLoading?: boolean;
   streaming?: boolean;
   gitWorktreeInitializing?: boolean;
 } = {}) {
-  return render(
+  return render(composerElement(options));
+}
+
+function composerElement(options: {
+  conversationStarted?: boolean;
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
+  projectMetadataLoading?: boolean;
+  streaming?: boolean;
+  gitWorktreeInitializing?: boolean;
+} = {}) {
+  return (
     <I18nProvider initial="zh-CN">
       <ChatComposer
         projectId="project-1"
@@ -45,12 +56,13 @@ function renderComposer(options: {
         onStop={vi.fn()}
         skills={[]}
         conversationStarted={options.conversationStarted}
+        projectMetadataLoading={options.projectMetadataLoading}
         projectMetadata={{
           kind: 'prototype',
           defaultGitBranch: options.defaultGitBranch ?? null,
         }}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
 }
 
@@ -92,6 +104,35 @@ it('hides the branch picker after the conversation starts without a branch', asy
   await flushMounts();
 
   expect(screen.queryByTestId('git-branch-picker')).toBeNull();
+});
+
+it('keeps a read-only picker mounted until project metadata resolves', async () => {
+  const view = render(composerElement({
+    conversationStarted: true,
+    projectMetadataLoading: true,
+  }));
+  await flushMounts();
+
+  const pendingTrigger = screen.getByTestId('git-branch-trigger');
+  expect(pendingTrigger.textContent).toContain('选择仓库分支');
+  fireEvent.click(pendingTrigger);
+  expect(screen.queryByTestId('git-branch-panel')).toBeNull();
+
+  view.rerender(composerElement({
+    conversationStarted: true,
+    projectMetadataLoading: false,
+    defaultGitBranch: {
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'main',
+      worktreeState: 'active',
+    },
+  }));
+  await flushMounts();
+
+  const trigger = screen.getByTestId('git-branch-trigger');
+  expect(trigger.textContent).toContain('main');
+  fireEvent.click(trigger);
+  expect(screen.getByTestId('git-branch-actions-panel')).toBeTruthy();
 });
 
 it('keeps the branch picker available before the conversation starts', async () => {

@@ -708,7 +708,10 @@ try {
       if (!workspaceId) return res.status(400).json({ error: 'workspace_id is required' });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
       const record = await hdwClient.getResource(workspaceId, resourceId);
-      if (!record || record.ownerMemberId !== authority.scope.principal.memberId) return res.status(403).json({ error: 'NOT_RESOURCE_OWNER' });
+      if (!record || record.kind !== 'mcp') return res.status(404).json({ error: 'CLOUD_MCP_NOT_FOUND' });
+      if (record.ownerMemberId !== authority.scope.principal.memberId) {
+        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER' });
+      }
       const data = await hdwPut<{ resource: Record<string, unknown> }>(
         `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
         { metadata: sanitizeCloudMcpMetadata(template) },
@@ -739,7 +742,13 @@ try {
     if (!authority.ok) return res.status(authority.status).json({ error: authority.code, message: authority.message });
     if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
     try {
-      const result = await updateCommunityPublication(hdwClient, String(req.params.resourceId), authority.scope, sanitizeCloudMcpMetadata);
+      const result = await updateCommunityPublication(
+        hdwClient,
+        String(req.params.resourceId),
+        authority.scope,
+        sanitizeCloudMcpMetadata,
+        'mcp',
+      );
       return res.json({ ok: true, ...result });
     } catch (error) {
       if (error instanceof TeamResourceShareForbiddenError) return res.status(403).json({ error: 'NOT_RESOURCE_OWNER_OR_NOT_REFERENCE' });
@@ -762,7 +771,7 @@ try {
      if (!workspaceId) return res.status(400).json({ error: 'workspace_id is required' });
      if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
      const record = await hdwClient.getResource(workspaceId, resourceId);
-     if (!record) return res.status(404).json({ error: 'CLOUD_MCP_NOT_FOUND' });
+     if (!record || record.kind !== 'mcp') return res.status(404).json({ error: 'CLOUD_MCP_NOT_FOUND' });
      if (record.ownerMemberId !== authority.scope.principal.memberId) {
        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
      }
@@ -837,7 +846,7 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
      const homeWsId = typeof req.query.home_workspace_id === 'string' ? req.query.home_workspace_id : '';
       const lookupWsId = homeWsId || workspaceId;
       const record = await hdwClient.getResource(lookupWsId, resourceId);
-      if (!record) {
+      if (!record || record.kind !== 'mcp') {
         return res.status(404).json({ error: 'CLOUD_MCP_NOT_FOUND' });
       }
       if (!canInstallCloudResource(record, {
@@ -931,7 +940,7 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
     // their original template and run the strict legacy config matcher.
     if (!hdwClient) return res.json({ ok: true, serverId: '' });
     const record = await hdwClient.getResource(lookupWsId, resourceId);
-    if (!record) return res.json({ ok: true, serverId: '' });
+    if (!record || record.kind !== 'mcp') return res.json({ ok: true, serverId: '' });
     const cloudTpl = {
       resourceId: record.id, ownerMemberId: record.ownerMemberId,
       ...((record.metadata as Record<string, unknown>) ?? {}),
@@ -966,7 +975,8 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
     }
     try {
       const data = await hdwGetRaw<{ exists?: boolean }>(`/workspaces/${encodeURIComponent(workspaceId)}/resources/check`, { kind: 'tool', name: label }, getSsoCookies());
-      res.json({ exists: data?.exists ?? false });
+      if (!data) return res.status(503).json({ error: 'NAME_CHECK_UNAVAILABLE' });
+      res.json({ exists: data.exists === true });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud tool check failed' });
     }
@@ -981,19 +991,24 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
     try {
       const ownerMemberId = typeof req.query.owner_member_id === 'string' ? req.query.owner_member_id : '';
       const scope = typeof req.query.scope === 'string' ? req.query.scope : '';
+      const authority = await ctx.cloudResourceAccess.resolveScope(req);
+      if (!authority.ok) return res.status(authority.status).json({ error: authority.code, message: authority.message });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
       const records: Array<HdwResourceRecord & Partial<CloudResourceWorkspaceContext>> =
-        scope === 'community' && ownerMemberId
-          ? await listCloudResourceRecords({
-            kind: 'tool',
-            client: hdwClient,
-            workspace: { workspaceId, workspaceMemberId: ownerMemberId, workspaceType: 'team' },
-            ownerMemberId,
-            scope,
-            includeUnpublished: req.query.include_unpublished === 'true',
-            readDirectory: ctx.cloudResourceAccess.readDirectory,
-          })
-          : await hdwClient.listResources(workspaceId, 'tool', ownerMemberId || undefined, scope || undefined);
+        await listCloudResourceRecords({
+          kind: 'tool',
+          client: hdwClient,
+          workspace: {
+            workspaceId: authority.scope.principal.teamId,
+            workspaceMemberId: authority.scope.principal.memberId,
+            workspaceType: 'team',
+          },
+          ...(ownerMemberId ? { ownerMemberId } : {}),
+          ...(scope ? { scope } : {}),
+          range: req.query.range === 'department' ? 'department' : 'all',
+          includeUnpublished: req.query.include_unpublished === 'true',
+          readDirectory: ctx.cloudResourceAccess.readDirectory,
+        });
       const tools = records.map((r) => ({
         ...r.metadata,
         resourceId: r.id,
@@ -1072,7 +1087,7 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
       if (!workspaceId) return res.status(400).json({ error: 'workspace_id is required' });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
       const record = await hdwClient.getResource(workspaceId, resourceId);
-      if (!record) return res.status(404).json({ error: 'CLOUD_TOOL_NOT_FOUND' });
+      if (!record || record.kind !== 'tool') return res.status(404).json({ error: 'CLOUD_TOOL_NOT_FOUND' });
       if (record.ownerMemberId !== getOwnerMemberId(req)) {
         return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
       }
@@ -1096,9 +1111,9 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
      if (!workspaceId) return res.status(400).json({ error: 'workspace_id is required' });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
     const record = await hdwClient.getResource(workspaceId, resourceId);
-    if (!record) {
+    if (!record || record.kind !== 'tool') {
       return res.status(404).json({ error: 'CLOUD_TOOL_NOT_FOUND' });
-      }
+    }
       if (record.ownerMemberId !== getOwnerMemberId(req)) {
         return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only delete resources you own' });
       }
@@ -1111,6 +1126,7 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
       }
       res.json({ ok: true });
     } catch (err) {
+      if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud tool delete failed' });
     }
   });

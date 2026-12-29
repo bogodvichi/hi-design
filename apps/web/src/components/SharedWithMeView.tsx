@@ -19,6 +19,7 @@ import { CenteredLoader } from './Loading';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { FolderCardMenu } from './FolderCardMenu';
 import { FolderCardTitle } from './FolderCardTitle';
+import { FolderProjectCover } from './FolderProjectCover';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
 import {
@@ -178,19 +179,7 @@ function FolderCard({
           }
           if (item.kind === 'project') {
             const coverSrc = projectCardCoverUrl(item.projectId, item.coverDigest, false);
-            if (coverSrc) {
-              return (
-                <div
-                  key={i}
-                  className={`${styles.gridCell} ${styles.gridCellCover}`}
-                  style={{ backgroundImage: `url(${coverSrc})` }}
-                  title={item.name}
-                />
-              );
-            }
-            return (
-              <div key={i} className={`${styles.gridCell} ${styles.gridCellProject}`} title={item.name} />
-            );
+            return <FolderProjectCover key={i} projectId={item.projectId} name={item.name} coverSrc={coverSrc} />;
           }
           return (
             <div key={i} className={styles.gridCell} title={item.name}>

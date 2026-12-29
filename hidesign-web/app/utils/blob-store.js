@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 // filesystem side. A future S3 backend would swap this module out.
 
 let blobDir = '';
+const SHA256_DIGEST = /^[0-9a-f]{64}$/;
 
 function init(dir) {
   blobDir = dir;
@@ -53,6 +54,17 @@ async function readBlob(digest) {
   return fs.readFile(blobPath(digest));
 }
 
+async function removeBlob(digest) {
+  if (typeof digest !== 'string' || !SHA256_DIGEST.test(digest)) return false;
+  try {
+    await fs.unlink(blobPath(digest));
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return true;
+    throw err;
+  }
+}
+
 module.exports = {
   init,
   getDir,
@@ -60,4 +72,5 @@ module.exports = {
   exists,
   writeBlob,
   readBlob,
+  removeBlob,
 };

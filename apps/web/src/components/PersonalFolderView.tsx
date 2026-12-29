@@ -13,6 +13,7 @@ import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
 import { FolderCardTitle } from './FolderCardTitle';
+import { FolderProjectCover } from './FolderProjectCover';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { ShareFolderDialog } from './ShareFolderDialog';
@@ -592,19 +593,7 @@ const [renamingFolder, setRenamingFolder] = useState(false);
                }
                 if (item.kind === 'project') {
                   const coverSrc = item.projectId ? projectCardCoverUrl(item.projectId, item.coverDigest, true) : null;
-                  if (coverSrc) {
-                    return (
-                      <div
-                        key={i}
-                        className={`${styles.gridCell} ${styles.gridCellCover}`}
-                        style={{ backgroundImage: `url(${coverSrc})` }}
-                        title={item.name}
-                      />
-                    );
-                  }
-                  return (
-                    <div key={i} className={`${styles.gridCell} ${styles.gridCellProject}`} title={item.name} />
-                  );
+                  return <FolderProjectCover key={i} projectId={item.projectId} name={item.name} coverSrc={coverSrc} />;
                 }
                 return (
                   <div key={i} className={styles.gridCell} title={item.name}>

@@ -18408,7 +18408,7 @@ async function openReviewListModal() {
         projectName={projectName || ''}
         entryFile={file?.name || null}
         workspaceContext={workspaceContext}
-        canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest && !gitContextFile}
+        canPublishToCommunity={!viewerOnly && !collab.viewerOnly && !collab.materializationPending && !isTeamGuest && !gitContextFile}
         canShareFile={canShareProjectFile}
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}

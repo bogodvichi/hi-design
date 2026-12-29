@@ -291,6 +291,11 @@ describe('HDW marketplace project remix', () => {
         syncState: 'local_only',
       });
       expect(workspaceProjects[0]?.createdByWorkspaceMemberId).toBeTruthy();
+      expect(body.project).toMatchObject({
+        workspaceId: getSharedSpaceTeamId(),
+        createdByWorkspaceMemberId: workspaceProjects[0]?.createdByWorkspaceMemberId,
+        workspaceVisibility: 'personal',
+      });
     } finally {
       await close(server.server);
     }

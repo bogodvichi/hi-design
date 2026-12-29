@@ -13,6 +13,36 @@ afterEach(() => {
 });
 
 describe('GitBranchPicker', () => {
+  it('closes the branch panel when focus moves into the preview iframe', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, options: [] })));
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker
+          teamId={null}
+          value={{ repositoryUrl: 'https://example.com/des/hui-assets.git', branch: 'main' }}
+          onChange={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    expect(screen.getByTestId('git-branch-panel')).toBeVisible();
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    Object.defineProperty(document, 'activeElement', {
+      configurable: true,
+      get: () => iframe,
+    });
+    try {
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+      });
+    } finally {
+      delete (document as unknown as { activeElement?: Element }).activeElement;
+      iframe.remove();
+    }
+    expect(screen.queryByTestId('git-branch-panel')).toBeNull();
+  });
+
   it.each([false, true])('shows both full names when either label overflows (readOnly=%s)', async readOnly => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, options: [] })));
     const value = { repositoryUrl: 'https://example.com/des/hui-assets.git', branch: 'feature/showcase' };

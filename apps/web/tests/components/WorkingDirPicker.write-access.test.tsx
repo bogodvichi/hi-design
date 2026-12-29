@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { WorkingDirPicker } from '../../src/components/WorkingDirPicker';
@@ -55,5 +55,27 @@ describe('WorkingDirPicker menu', () => {
     expect(screen.getAllByRole('menuitem')).toHaveLength(2);
     expect(screen.getByTestId('working-dir-pick')).toBeVisible();
     expect(screen.getByTestId('working-dir-recent')).toBeVisible();
+  });
+
+  it('closes the open panel when focus moves into the preview iframe', () => {
+    renderPicker({ recentDirs: ['/Users/dev/other'] });
+    openPanel();
+    fireEvent.click(screen.getByTestId('working-dir-recent'));
+    expect(screen.getByTestId('working-dir-pick')).toBeVisible();
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    Object.defineProperty(document, 'activeElement', {
+      configurable: true,
+      get: () => iframe,
+    });
+    try {
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+      });
+    } finally {
+      delete (document as unknown as { activeElement?: Element }).activeElement;
+      iframe.remove();
+    }
+    expect(screen.queryByTestId('working-dir-pick')).toBeNull();
   });
 });

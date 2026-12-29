@@ -21,7 +21,7 @@ import type {
   AuthorizeProjectToolRequest,
 } from './collab/project-request-authority.js';
 import { enforceLocalProjectDataPlaneRequest } from './collab/project-request-authority.js';
-import { workspaceResourceContextFromRequest } from './collab/workspace-resource-mutation.js';
+import { isWorkspaceResourceLocked, workspaceResourceContextFromRequest } from './collab/workspace-resource-mutation.js';
 import { prepareApplicationBuild } from './artifacts/application-build.js';
 import { resolveBuiltPreviewDocument } from './artifacts/built-preview.js';
 import { resolveProjectDir } from './projects.js';
@@ -2074,6 +2074,13 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       const publicationDate = new Date(publishedAt);
 
       if (!await authorizeExportRead(req, res, { deriveWorkspaceFromProject: true })) return;
+      // Export can derive the creator for reads. Publishing needs the caller's own write authority.
+      if (!await ctx.authorizeProjectRequest(req, res, req.params.id, { mode: 'write', capability: 'writeFiles' })) return;
+      const caller = workspaceResourceContextFromRequest(req);
+      if (caller === 'missing' || (caller && (caller.role === 'guest' || caller.memberStatus !== 'active'
+        || !caller.canWriteSyncedFiles || isWorkspaceResourceLocked(caller)))) {
+        return sendApiError(res, 403, 'WORKSPACE_PROJECT_PERMISSION_DENIED', 'Publishing requires edit access');
+      }
       const project = getProject(db, req.params.id);
       if (!project) {
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');

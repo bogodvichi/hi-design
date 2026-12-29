@@ -804,6 +804,7 @@ interface RouteProjectSnapshot {
   project: Project;
   accountGeneration: number;
   capturedAfterListGeneration: number;
+  projectDetailAuthoritative?: boolean;
   workspaceScope?: ProjectWorkspaceScope;
   resolvedDir?: string | null;
   folderId?: string | null;
@@ -4327,6 +4328,43 @@ if (fetchedProject) {
    await ensureShareBootstrapWitness(fetchedProject);
     return navigateToOpenedProject(fetchedProject);
 }
+  // A recent task can retain the Workspace binding from before it was moved
+  // into another 项目. The stale scoped reads above cannot see the new binding;
+  // discover it through the route bootstrap's persisted scope, but only after
+  // the normal Workspace-scoped path has failed and any share grant was
+  // revalidated. Unlike a collection card, the moved task stays in a route
+  // snapshot instead of being injected into the ambient current list.
+  if (!requiresSharedGrant || sharedGrantVerified) {
+    const bootstrap = await bootstrapProjectRoute(id, {
+      accountGeneration: openingAccountGeneration,
+      exactContext: null,
+    });
+    if (openingScopeIsCurrent() && bootstrap.kind === 'found') {
+      const targetContext = bootstrap.scope.context;
+      routeProjectSnapshotRef.current = {
+        project: bootstrap.project,
+        accountGeneration: openingAccountGeneration,
+        capturedAfterListGeneration: latestAppliedProjectListGenerationRef.current,
+        projectDetailAuthoritative: true,
+        workspaceScope: bootstrap.scope,
+        resolvedDir: bootstrap.resolvedDir,
+        folderId: bootstrap.folderId,
+        ...(targetContext ? { workspaceContext: targetContext } : {}),
+      };
+      setRouteProjectSnapshotRevision((current) => current + 1);
+      if (targetContext) {
+        projectOpenWorkspaceWitnessRef.current = {
+          projectId: id,
+          projectWorkspaceId: bootstrap.project.workspaceId?.trim() ?? '',
+          context: targetContext,
+          accountGeneration: openingAccountGeneration,
+        };
+      }
+      recordRecentlyOpenedProject(bootstrap.project);
+      navigate({ kind: 'project', projectId: id, fileName: routeFileName });
+      return true;
+    }
+  }
 } catch {
     // Fall through to the same visible missing-project state. The daemon can
     // return 404 or transiently fail while reconciling a deleted backing
@@ -4842,6 +4880,7 @@ if (fetchedProject) {
         project: listedProject,
         accountGeneration: activeAccountGeneration,
         capturedAfterListGeneration: latestAppliedProjectListGenerationRef.current,
+        projectDetailAuthoritative: false,
         ...(preservesBootstrapWitness && previous.workspaceScope
           ? { workspaceScope: previous.workspaceScope }
           : {}),
@@ -5211,6 +5250,7 @@ if (fetchedProject) {
           project: bootstrap.project,
           accountGeneration,
           capturedAfterListGeneration: latestAppliedProjectListGenerationRef.current,
+          projectDetailAuthoritative: true,
           workspaceScope: bootstrap.scope,
           resolvedDir: bootstrap.resolvedDir,
           folderId: bootstrap.folderId,
@@ -5257,6 +5297,7 @@ if (fetchedProject) {
             project: progressive.project,
             accountGeneration,
             capturedAfterListGeneration: latestAppliedProjectListGenerationRef.current,
+            projectDetailAuthoritative: true,
             workspaceScope: progressive.scope,
             resolvedDir: progressive.resolvedDir,
             folderId: progressive.folderId,
@@ -5893,6 +5934,8 @@ if (fetchedProject) {
                   project: routeProjectSnapshotRef.current.project,
                   resolvedDir: routeProjectSnapshotRef.current.resolvedDir,
                   folderId: routeProjectSnapshotRef.current.folderId ?? null,
+                  authoritative:
+                    routeProjectSnapshotRef.current.projectDetailAuthoritative === true,
                 }
               : undefined
           }

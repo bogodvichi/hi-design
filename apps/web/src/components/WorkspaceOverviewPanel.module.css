@@ -59,6 +59,12 @@
 .dialog { width: min(540px, calc(100vw - 48px)); }
 .sourceDialog { width: min(700px, calc(100vw - 48px)); }
 .form { display: flex; flex-direction: column; gap: 18px; }
+.location { position: relative; }
+.location > svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.location .locationTrigger { height: 36px; padding-left: 34px; border-radius: 7px; background: var(--bg-elevated); font-size: 13px; }
+.locationMenu:global(.od-select-menu) { border-radius: 9px; background: var(--bg-elevated); box-shadow: var(--shadow-md); }
+.locationMenu :global(.od-select-option-label) { white-space: normal; overflow-wrap: anywhere; }
+.locationMenu :global(.od-select-option-label) > svg { margin-right: 8px; vertical-align: middle; color: var(--text-muted); }
 .sourcePicker { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .selectedCount { color: var(--text-muted); font-weight: 400; }
 .sourceFilters { display: flex; flex-shrink: 0; align-items: center; gap: 4px; overflow-x: auto; }
@@ -78,9 +84,10 @@
 .sourceList { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
 .sourceList .sourceTask { display: grid; grid-template-columns: 40px minmax(0, 1fr) 20px; height: auto; min-height: 54px; text-align: left; cursor: default; }
 .sourceTaskCover { display: block; flex-shrink: 0; width: 24px; height: 18px; object-fit: cover; border-radius: 3px; }
-.sourceTask > .sourceTaskCover { width: 40px; height: 30px; }
+span.sourceTaskCover { display: grid; place-items: center; overflow: hidden; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent); color: var(--text-soft); font: 600 11px/1 var(--serif); }
+.sourceTask > .sourceTaskCover { width: 40px; height: 30px; font-size: 14px; }
 .sourceTask > svg { flex-shrink: 0; color: var(--text-muted); }
-.sourceTask > span { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
+.sourceTask > span:not(.sourceTaskCover) { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
 .sourceTask strong { color: var(--text); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .sourceTask small { color: var(--text-muted); font-size: 11px; font-weight: 400; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
 .dialog .sourceOption { display: grid; grid-template-columns: 42px minmax(0, 1fr) 20px; gap: 10px; min-height: 54px; cursor: default; }

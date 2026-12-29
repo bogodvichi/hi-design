@@ -60,6 +60,11 @@ describe('ChatPane git branch locking', () => {
     expect(composerProps.conversationStarted).toBe(true);
   });
 
+  it('forwards project metadata loading while the Git binding is unresolved', () => {
+    render(chatPaneElement({ projectMetadataLoading: true }));
+    expect(composerProps.projectMetadataLoading).toBe(true);
+  });
+
   it('leaves the binding open before a project exists', () => {
     render(chatPaneElement({ projectMetadata: { kind: 'prototype' }, projectId: null }));
 
@@ -72,9 +77,11 @@ describe('ChatPane git branch locking', () => {
 function chatPaneElement({
   projectId = 'project-1',
   projectMetadata: metadata = projectMetadata(),
+  projectMetadataLoading = false,
 }: {
   projectId?: string | null;
   projectMetadata?: ProjectMetadata;
+  projectMetadataLoading?: boolean;
 }) {
   return (
     <ChatPane
@@ -87,6 +94,7 @@ function chatPaneElement({
       onSend={vi.fn()}
       onStop={vi.fn()}
       projectMetadata={metadata}
+      projectMetadataLoading={projectMetadataLoading}
       conversations={[]}
       activeConversationId={null}
       onSelectConversation={vi.fn()}

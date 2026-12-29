@@ -339,6 +339,42 @@ export function removeMarketplace(db: SqliteDb, id: string): boolean {
   return info.changes > 0;
 }
 
+export function removeMarketplacePlugin(
+  db: SqliteDb,
+  marketplaceId: string,
+  pluginName: string,
+): boolean {
+  const row = db
+    .prepare(`SELECT manifest_json FROM plugin_marketplaces WHERE id = ?`)
+    .get(marketplaceId) as { manifest_json: string } | undefined;
+  if (!row) return false;
+
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(row.manifest_json);
+  } catch {
+    return false;
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return false;
+  const record = manifest as Record<string, unknown>;
+  if (!Array.isArray(record.plugins)) return false;
+
+  let removed = false;
+  const plugins = record.plugins.filter((plugin) => {
+    if (!plugin || typeof plugin !== 'object' || Array.isArray(plugin)) return true;
+    if ((plugin as Record<string, unknown>).name === pluginName) {
+      removed = true;
+      return false;
+    }
+    return true;
+  });
+  if (!removed) return false;
+
+  db.prepare(`UPDATE plugin_marketplaces SET manifest_json = ? WHERE id = ?`)
+    .run(JSON.stringify({ ...record, plugins }), marketplaceId);
+  return true;
+}
+
 export function setMarketplaceTrust(
   db: SqliteDb,
   id: string,

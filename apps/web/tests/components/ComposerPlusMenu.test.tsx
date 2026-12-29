@@ -515,7 +515,8 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
       expect(flyout?.style.bottom).toBe('');
       expect(flyout?.style.width).toBe('');
 
-      const css = readFileSync(join(process.cwd(), 'src/styles/home/plus-menu.css'), 'utf8');
+      const css = readFileSync(join(process.cwd(), 'src/styles/home/plus-menu.css'), 'utf8')
+        .replace(/\r\n/g, '\n');
       expect(css).toContain('.plus-menu__submenu-row {\n  position: relative;\n}');
       expect(css).toContain('.plus-menu__flyout {\n  position: absolute;\n  left: 100%;');
     } finally {
@@ -659,6 +660,27 @@ describe('ComposerPlusMenu module wiring', () => {
     openSubmenu('Select MCP');
     fireEvent.click(screen.getByRole('menuitem', { name: 'Browse Community' }));
     expect(props.onManageMcp).toHaveBeenCalledOnce();
+  });
+
+  it('closes when focus moves into the preview iframe', () => {
+    renderMenu();
+    openMenu();
+    expect(screen.getByRole('menu')).toBeVisible();
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    Object.defineProperty(document, 'activeElement', {
+      configurable: true,
+      get: () => iframe,
+    });
+    try {
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+      });
+    } finally {
+      delete (document as unknown as { activeElement?: Element }).activeElement;
+      iframe.remove();
+    }
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
 

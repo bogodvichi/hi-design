@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Hi Design — 开源、本地运行的智能设计工作台">
+  <title>Hi Design — Vibe Design Workspace</title>
+  <style>
+    @font-face{font-family:"Albert Sans";src:url("/images/AlbertSans-VariableFont_wght.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+    @font-face{font-family:"Albert Sans";src:url("/images/AlbertSans-Italic-VariableFont_wght.woff2") format("woff2");font-weight:100 900;font-style:italic;font-display:swap}
+    @font-face{font-family:"Remix Icon";src:url("/images/remixicon.subset.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+    :root{--ink:#262626;--ink-soft:#434343;--ink-mute:#595959;--ink-faint:#8c8c8c;--paper:#fafafa;--green:#63fe13;--line:#d9d9d9;--line-soft:#f0f0f0;--sans:"Albert Sans","PingFang SC","Microsoft YaHei",sans-serif;--ease:cubic-bezier(.23,1,.32,1)}
+    *{box-sizing:border-box}
+    html{width:100%;max-width:100%;scroll-behavior:smooth;overflow-x:clip}
+    body{width:100%;max-width:100%;margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.55;-webkit-font-smoothing:antialiased;overflow-x:clip}
+    body.nav-open{overflow:hidden}
+    a{color:inherit;text-decoration:none}
+    button{font:inherit;color:inherit}
+    img{max-width:100%}
+    .container{width:100%;max-width:1360px;margin:0 auto;padding:0 64px;position:relative}
+    .ri{font-family:"Remix Icon";font-style:normal;font-weight:400;line-height:1}
+    .sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+
+    .site-chrome{position:fixed;inset:0 0 auto;z-index:50;pointer-events:none}
+    .nav{padding:22px 0;transition:padding .42s var(--ease)}
+    .nav-inner{height:40px;display:flex;align-items:center;justify-content:space-between;gap:24px;transition:max-width .42s var(--ease),padding .42s var(--ease),height .42s var(--ease),background .42s var(--ease),border-radius .42s var(--ease),box-shadow .42s var(--ease);pointer-events:auto}
+    .site-chrome.is-condensed .nav{padding:14px 0}
+    .site-chrome.is-condensed .nav-inner{max-width:1280px;height:54px;padding:0 28px;background:rgba(250,250,250,.76);border:1px solid rgba(21,20,15,.08);border-radius:999px;box-shadow:0 18px 50px -34px rgba(15,23,42,.48);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%)}
+    .brand{display:inline-flex;align-items:center}
+    .brand img{display:block;width:auto;height:40px;transition:height .42s var(--ease)}
+    .site-chrome.is-condensed .brand img{height:33px}
+    .nav-main{margin-left:auto}
+    .nav-links{display:flex;align-items:center;gap:34px;margin:0;padding:0;list-style:none}
+    .nav-link{display:inline-flex;align-items:center;padding:8px 0;font-size:14px;font-weight:600;transition:color .18s}
+    .nav-link:hover{color:#42ef00}
+    .caret{font-size:14px;color:var(--ink-faint)}
+    .drop-col{padding:4px 12px}
+    .drop-col+.drop-col{border-left:1px solid var(--line)}
+    .drop-label{display:block;margin:0 0 8px;color:var(--ink-faint);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+    .drop-link{display:block;padding:8px 0;font-size:14px;font-weight:600;transition:color .16s,transform .16s}
+    .drop-link:hover{color:#42ef00;transform:translateX(2px)}
+    .nav-toggle{display:none;width:38px;height:38px;align-items:center;justify-content:center;border:1px solid rgba(21,20,15,.16);border-radius:9px;background:rgba(250,250,250,.72);font-size:12px;font-weight:750;cursor:pointer}
+
+    .hero{position:relative;min-height:calc(min(100vw * 980 / 2880,980px) + 8vw);display:flex;flex-direction:column;overflow:hidden}
+    .hero-bg{position:absolute;top:8vw;left:50%;width:100%;max-width:2880px;height:auto;transform:translateX(-50%);pointer-events:none;user-select:none;z-index:0}
+    .hero-grid{z-index:1;display:flex;justify-content:center;align-items:flex-start}
+    .hero-copy{width:min(1080px,100%);margin:0 auto;padding:calc(-12px + 12vw) 0 4vh;display:flex;flex-direction:column;align-items:center;text-align:center}
+    .hero-title{position:relative;width:fit-content;max-width:100%;margin:30px auto 8px;padding:clamp(16px,3.2vw,28px) clamp(18px,5vw,48px);display:flex;flex-direction:column;align-items:center;gap:8px;border:1px solid var(--green);line-height:1}
+    .hero-title-corner{position:absolute;width:9px;height:9px;background:var(--green)}
+    .hero-title-corner.tl{top:0;left:0;transform:translate(-50%,-50%)}.hero-title-corner.tr{top:0;right:0;transform:translate(50%,-50%)}.hero-title-corner.bl{bottom:0;left:0;transform:translate(-50%,50%)}.hero-title-corner.br{right:0;bottom:0;transform:translate(50%,50%)}
+    .hero-title-brand{font-family:Georgia,"Times New Roman","Songti SC",serif;font-size:clamp(30px,6vw,54px);font-weight:800;letter-spacing:-.01em}
+    .hero-title-position{font-size:clamp(18px,2.8vw,27px);line-height:1.08;font-weight:700;letter-spacing:-.015em;color:var(--ink-soft)}
+    .hero-title-main{margin-top:.14em;font-size:clamp(24px,2vw,34px);line-height:1.12;font-weight:800;letter-spacing:-.02em}
+    .hero-title-main-line{display:block;width:fit-content;margin-inline:auto;white-space:nowrap;padding-inline:.08em}
+    .hero-task-emphasis{display:inline-block;padding:0 .08em .04em;background:linear-gradient(transparent 56%,rgba(99,254,19,.34) 0)}
+    .blur-word{display:inline-block;opacity:0;filter:blur(12px);transform:translateY(8px)}
+    .is-ready .blur-word{animation:blurTextIn .48s var(--ease) forwards;animation-delay:calc(var(--i,0) * 55ms)}
+    @keyframes blurTextIn{to{opacity:1;filter:blur(0);transform:translateY(0)}}
+    .hero-actions{display:inline-flex;align-items:center;justify-content:center;gap:14px;margin-top:42px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:14px 22px;border:1px solid transparent;border-radius:999px;font-size:14px;font-weight:500;transition:transform .18s,box-shadow .18s,background .18s,border-color .18s}
+    .btn:hover{transform:translateY(-2px)}
+    .btn-primary{position:relative;width:310px;background:var(--ink);color:#fff;box-shadow:0 14px 26px -16px rgba(38,38,38,.42)}
+    .hero-actions .btn-primary{padding:0}
+    .btn-primary:hover{background:#111;box-shadow:0 18px 32px -16px rgba(38,38,38,.55)}
+    .hero-download-attention::after{content:"";position:absolute;top:1px;right:3px;width:12px;height:12px;border:2px solid #fff;border-radius:50%;background:#ff3b30;transform:translate(45%,-45%);animation:pulse 1.8s var(--ease) infinite}
+    @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(255,59,48,0)}}
+    .btn-meta{color:#bdbdbd}
+    .hero-sub{max-width:760px;margin:28px 0 0;color:var(--ink-mute);font-size:18px;line-height:1.25;font-weight:400}
+    .hero-sub-highlight{padding:0 .08em .04em;color:var(--ink);font-weight:700;background:linear-gradient(transparent 56%,rgba(99,254,19,.34) 0)}
+    .hero-shot{width:min(1080px,92vw);margin:48px 0 0}
+    .hero-shot-img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:16px;box-shadow:0 30px 80px -40px rgba(38,38,38,.28)}
+
+    .about{position:relative;padding:130px 0 42px;}
+    .about-grid{display:grid;grid-template-columns:minmax(0,1fr);place-items:center}
+    .about-copy{width:100%;max-width:900px;text-align:center}
+    .about-kicker{width:203px;max-width:100%;margin:0 0 26px;font-size:16px;line-height:1.15;font-weight:800;text-align:left}
+    .about-reveal{position:relative;margin:0 0 36px}
+    .about-reveal-text{margin:0;max-width:900px;color:var(--ink);font-size:26px;line-height:1.35;font-weight:800;letter-spacing:0;text-align:left}
+    .reveal-char{opacity:.18;transition:opacity .12s linear}
+    .about-scrolly{position:relative;width:100%;height:192vh}
+    .about-sticky{position:sticky;top:110px;bottom:42px}
+    .about-tabs{margin:0 auto 42px;text-align:left}
+    .about-radio{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+    .about-tablist{display:flex;gap:4px;padding:6px;border:1px solid rgba(21,20,15,.1);border-radius:999px;background:rgba(255,255,255,.72);overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+    .about-tablist::-webkit-scrollbar{display:none}
+    .about-tab{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 18px;border-radius:999px;color:var(--ink-faint);font-size:15px;line-height:1.2;font-weight:700;text-align:center;white-space:nowrap;cursor:pointer;user-select:none;transition:background .2s var(--ease),color .2s var(--ease)}
+    .about-tab .ri{color:var(--green);font-size:18px}
+    #about-tab-1:checked~.about-tablist label[for="about-tab-1"],#about-tab-2:checked~.about-tablist label[for="about-tab-2"],#about-tab-3:checked~.about-tablist label[for="about-tab-3"]{background:var(--ink);color:#fff}
+    .about-panels{position:relative;overflow:hidden;margin-top:16px;aspect-ratio:1768/1144}
+    .about-track{position:absolute;inset:0}
+    .about-panel{position:absolute;inset:0;transform:translateY(104%);transition:transform .5s var(--ease);will-change:transform}
+    #about-tab-1:checked~.about-panels .about-panel:nth-child(1),#about-tab-2:checked~.about-panels .about-panel:nth-child(2),#about-tab-3:checked~.about-panels .about-panel:nth-child(3){transform:translateY(0)}
+    .about-panel-img{position:relative;overflow:hidden;line-height:0}
+    .about-panel-img img{display:block;width:100%;height:auto;aspect-ratio:1768/1144;background:rgba(0,0,0,.04)}
+    .about-caption{position:absolute;left:50%;top:53.5%;width:86%;margin:0;transform:translateX(-50%);color:var(--ink);font-size:clamp(12px,1.25vw,20px);line-height:1.5;font-weight:550;text-align:center}
+    .about-panel:nth-child(3) .about-caption{top:57.5%}
+    .about-ctas{display:flex;justify-content:center;gap:12px;margin-top:26px}
+    .page-end{height:70px}
+
+    @media (max-width:1280px){.container{padding-inline:44px}}
+    @media (max-width:1080px){.container{padding-inline:32px}.nav-toggle{display:inline-flex;margin-left:auto}.nav-main{position:absolute;top:calc(100% + 10px);left:32px;right:32px;max-height:calc(100dvh - 100px);overflow:auto;padding:18px 20px;background:rgba(250,250,250,.97);border:1px solid rgba(21,20,15,.1);border-radius:22px;box-shadow:0 22px 48px -28px rgba(17,17,26,.35);opacity:0;visibility:hidden;transform:translateY(-8px);transition:.2s var(--ease);backdrop-filter:blur(18px)}.nav.is-open .nav-main{opacity:1;visibility:visible;transform:translateY(0)}.nav-links{display:grid;grid-template-columns:1fr;align-items:start;gap:8px}.nav-link{width:100%;justify-content:space-between;padding:11px 4px}}
+    @media (max-width:880px){.container{padding-inline:24px}.hero{min-height:0;padding:92px 0 56px}.hero-bg{top:64px;width:860px;max-width:none}.hero-copy{padding:18px 0 8px}.hero-title-main{font-size:clamp(20px,6.4vw,28px)}.hero-title-main-line{width:auto;white-space:normal}.hero-actions{width:100%;flex-wrap:wrap;margin-top:96px}.hero-actions .btn{width:min(100%,310px)}.hero-sub{font-size:18px;line-height:1.25}.hero-shot{width:100%;margin-top:48px}.about{padding:56px 0}.about-grid{gap:50px}.about-kicker{margin-bottom:28px}.about-reveal-text{font-size:28px;line-height:1.35}.about-scrolly{height:auto}.about-sticky{position:static}.about-tabs{margin-bottom:0}.about-tablist{flex-direction:column;border-radius:16px}.about-tab{justify-content:flex-start}.about-panels{margin-top:20px}.about-caption{font-size:11px}.about-ctas{flex-direction:column;align-items:center;margin-top:28px}.about-ctas .btn{width:min(100%,310px)}}
+    @media (max-width:600px){.container{padding-inline:15px}.nav{padding:14px 0}.nav-inner{height:40px;padding-inline:15px}.site-chrome.is-condensed .nav-inner{max-width:calc(100% - 32px);padding:0 14px}.brand img{height:36px}.nav-main{left:15px;right:15px}.hero-title{margin-top:30px;padding:17px 12px}.hero-title-brand{font-size:36px}.hero-title-position{font-size:19px}.hero-actions{margin-top:96px}.about-caption{font-size:10px;line-height:1.35}}
+    @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.blur-word{opacity:1;filter:none;transform:none}.is-ready .blur-word,.hero-download-attention::after{animation:none}.reveal-char{opacity:1!important}.about-panel,.btn{transition:none}}
+  </style>
+</head>
+<body>
+  <header class="site-chrome" id="siteChrome">
+    <div class="nav" id="mainNav">
+      <div class="container nav-inner">
+        <a class="brand" href="#top" aria-label="Hi Design 首页"><img src="/images/hi-design-logo.svg" alt="Hi Design"></a>
+        <button class="nav-toggle" id="navToggle" type="button" aria-label="切换导航菜单" aria-expanded="false"><span class="menu-label" aria-hidden="true">菜单</span></button>
+        <nav class="nav-main" aria-label="主导航">
+          <ul class="nav-links">
+            <li><a class="nav-link" href="/guide.html">操作指南</a></li>
+            <li><a class="nav-link" href="/version.html">版本介绍</a></li>
+          </ul>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" aria-labelledby="heroTitle">
+      <img class="hero-bg" src="/images/hero-home-1440.webp" alt="" aria-hidden="true">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title" id="heroTitle">
+            <span class="hero-title-corner tl" aria-hidden="true"></span><span class="hero-title-corner tr" aria-hidden="true"></span><span class="hero-title-corner bl" aria-hidden="true"></span><span class="hero-title-corner br" aria-hidden="true"></span>
+            <span class="hero-title-brand"><span class="blur-word" style="--i:2">Hi</span> <span class="blur-word" style="--i:3">Design</span></span>
+            <span class="hero-title-position"><span class="blur-word" style="--i:4">Vibe</span> <span class="blur-word" style="--i:5">Design</span> <span class="blur-word" style="--i:6">Workspace</span></span>
+            <span class="hero-title-main"><span class="hero-title-main-line"><span class="hero-task-emphasis">一套设计系统</span>，让网页、PPT、原型、</span><span class="hero-title-main-line">数据看板、图像与视频保持品牌一致</span></span>
+          </h1>
+          <div class="hero-actions">
+            <a class="btn btn-primary hero-download-attention" id="heroDownloadBtn" href="#" download><span class="ri" aria-hidden="true"></span><span id="heroDownloadText">下载桌面端</span> <span class="btn-meta" id="heroDownloadMeta">· </span></a>
+          </div>
+          <p class="hero-sub">Hi Design 是基于开源的 Open Design 项目改造的 IUX 特定版本，一款本地运行的设计工作台——<strong class="hero-sub-highlight">把你已有的 Coding Agent 变成设计引擎</strong>，从想法到原型、网页、演示文稿和 HTML 视频，全流程在你自己的设备上完成。<br>支持 21 款编程助手、151 套设计系统，采用 Apache-2.0 许可证。</p>
+          <div class="hero-shot"><picture><source media="(max-width:700px)" srcset="/images/hero-product-800.webp"><img class="hero-shot-img" src="/images/hero-product-1280.webp" alt="Hi Design 桌面端中的设计文件与网页预览"></picture></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="about" id="why" aria-labelledby="whyTitle">
+      <div class="container about-grid">
+        <div class="about-copy">
+          <p class="about-kicker">为什么选择 Hi Design？</p>
+          <div class="about-reveal">
+            <h2 class="about-reveal-text" id="whyTitle" data-text="Hi Design 通过预置 HUI V2.6.1 设计系统知识库、Hik-D2C-Skill、IUX 社区广场等一系列功能改造，使之更适合我们的工作流使用场景。"></h2>
+          </div>
+          <div class="about-scrolly" id="aboutScrolly">
+            <div class="about-sticky">
+              <div class="about-tabs">
+                <input class="about-radio" type="radio" name="about-tabs" id="about-tab-1" checked>
+                <input class="about-radio" type="radio" name="about-tabs" id="about-tab-2">
+                <input class="about-radio" type="radio" name="about-tabs" id="about-tab-3">
+                <div class="about-tablist" role="tablist" aria-label="Hi Design 核心能力">
+                  <label class="about-tab" for="about-tab-1" role="tab"><span class="ri" aria-hidden="true"></span>桌面端原生</label>
+                  <label class="about-tab" for="about-tab-2" role="tab"><span class="ri" aria-hidden="true"></span>不另造助手，接入你已有的工具</label>
+                  <label class="about-tab" for="about-tab-3" role="tab"><span class="ri" aria-hidden="true"></span>越用越懂你</label>
+                </div>
+                <div class="about-panels">
+                  <div class="about-track">
+                    <article class="about-panel"><div class="about-panel-img"><img src="/images/about-desktop-native.webp" alt="桌面端原生能力"><p class="about-caption">设计在桌面端发生。<br>本地文件、Figma 导出和代码仓库都能直接读取，编程助手也能完整使用终端能力</p></div></article>
+                    <article class="about-panel"><div class="about-panel-img"><img src="/images/about-access-agent.webp" alt="接入已有的编程助手"><p class="about-caption">你电脑上的 Claude Code / Codex / Cursor 已经够强。<br>Hi Design 做的是把它们接进完整设计工作流</p></div></article>
+                    <article class="about-panel"><div class="about-panel-img"><img src="/images/about-self-evolution.webp" alt="持续沉淀设计记忆"><p class="about-caption">每次选择都会沉淀为设计系统、偏好和记忆，让下一次生成更接近你想要的结果</p></div></article>
+                  </div>
+                </div>
+                <div class="about-ctas"><a class="btn btn-primary" id="aboutDownloadBtn" href="#" download><span class="ri" aria-hidden="true"></span><span id="aboutDownloadText">下载桌面端</span> <span class="btn-meta" id="aboutDownloadMeta">· </span></a></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function(){
+      // 动态下载链接：根据操作系统判断
+      var VERSION_NO = '0.16.8';
+      var DOWNLOADS = {
+        macArm: `https://pixso.hikvision.com.cn/hik-plugin/ai-builder-web/public/webresources/download/hi-design/stable/versions/v${VERSION_NO}/Hi.Design-${VERSION_NO}-mac-arm64.dmg`,
+        macX64: `https://pixso.hikvision.com.cn/hik-plugin/ai-builder-web/public/webresources/download/hi-design/stable/versions/v${VERSION_NO}/Hi.Design-${VERSION_NO}-mac-x64.dmg`,
+        win: `https://pixso.hikvision.com.cn/hik-plugin/ai-builder-web/public/webresources/download/hi-design/stable/versions/v${VERSION_NO}/Hi.Design-${VERSION_NO}-win-x64-setup.exe`
+      };
+      var VERSION = 'v'+VERSION_NO;
+
+      /**
+       * 检测 macOS 架构。
+       * 优先使用 Client Hints API (navigator.userAgentData)，回退到 User Agent 字符串检测。
+       * 注意：现代浏览器在 macOS 上的 UA 通常都包含 "Intel Mac OS X"，无法区分 Intel/Apple Silicon，
+       * 所以仅靠 UA 检测不可靠，必须配合 Client Hints API。
+       */
+      function detectMacArch() {
+        var ua = navigator.userAgent;
+        // 1. 优先使用 Client Hints API（最准确）
+        if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+          return navigator.userAgentData.getHighEntropyValues(['architecture'])
+            .then(function(hints) {
+              if (hints.architecture === 'arm') {
+                return { arch: 'arm64', label: 'Apple Silicon' };
+              }
+              return { arch: 'x64', label: 'Intel' };
+            })
+            .catch(function() {
+              return detectMacArchFallback(ua);
+            });
+        }
+        // 2. 回退到 UA 检测（不可靠，但总比没有好）
+        return Promise.resolve(detectMacArchFallback(ua));
+      }
+
+      function detectMacArchFallback(ua) {
+        // 部分旧版 Safari / iPad 上的 macOS UA 可能包含 ARM 标识
+        if (/\barm\b|\baarch64\b/i.test(ua)) {
+          return { arch: 'arm64', label: 'Apple Silicon' };
+        }
+        // 默认回退到 Intel（因为无法确定时，x64 兼容性更好）
+        return { arch: 'x64', label: 'Intel' };
+      }
+
+      function getDownloadInfoAsync() {
+        var ua = navigator.userAgent;
+        var platform = navigator.platform || '';
+
+        if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) {
+          return detectMacArch().then(function(result) {
+            return {
+              url: result.arch === 'arm64' ? DOWNLOADS.macArm : DOWNLOADS.macX64,
+              label: result.label,
+              fallback: result.arch === 'arm64' ? DOWNLOADS.macX64 : DOWNLOADS.macArm
+            };
+          });
+        }
+
+        if (/Win/i.test(platform) || /Windows/i.test(ua)) {
+          return Promise.resolve({ url: DOWNLOADS.win, label: 'Windows', fallback: null });
+        }
+
+        // 默认：macOS Apple Silicon
+        return Promise.resolve({ url: DOWNLOADS.macArm, label: 'Apple Silicon', fallback: DOWNLOADS.macX64 });
+      }
+      getDownloadInfoAsync().then(function(info){
+        var heroBtn = document.getElementById('heroDownloadBtn');
+        var heroText = document.getElementById('heroDownloadText');
+        var heroMeta = document.getElementById('heroDownloadMeta');
+        var aboutBtn = document.getElementById('aboutDownloadBtn');
+        var aboutText = document.getElementById('aboutDownloadText');
+        var aboutMeta = document.getElementById('aboutDownloadMeta');
+        if (heroBtn) { heroBtn.href = info.url; }
+        if (heroText) { heroText.textContent = '下载桌面端'; }
+        if (heroMeta) { heroMeta.textContent = '· ' + info.label + ' · ' + VERSION; }
+        if (aboutMeta) { aboutMeta.textContent = '· ' + info.label + ' · ' + VERSION; }
+      });
+
+      var chrome=document.getElementById('siteChrome');
+      var nav=document.getElementById('mainNav');
+      var navToggle=document.getElementById('navToggle');
+      var menuLabel=navToggle.querySelector('.menu-label');
+      var about=document.getElementById('aboutScrolly');
+      var radios=Array.prototype.slice.call(document.querySelectorAll('.about-radio'));
+      var reveal=document.getElementById('whyTitle');
+      var reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      var tabList=document.querySelector('.about-tablist');
+      if(tabList){
+        tabList.addEventListener('wheel',function(e){var isHorizontal=Math.abs(e.deltaX)>Math.abs(e.deltaY);if(isHorizontal){e.preventDefault();tabList.scrollLeft+=e.deltaX+e.deltaY}else{var atLeft=tabList.scrollLeft<=0;var atRight=tabList.scrollLeft+tabList.clientWidth>=tabList.scrollWidth-1;if((e.deltaY<0&&atLeft)||(e.deltaY>0&&atRight)){e.preventDefault()}}},{passive:false});
+      }
+
+      document.body.classList.add('is-ready');
+      var label=reveal.getAttribute('data-text');
+      reveal.setAttribute('aria-label',label);
+      reveal.innerHTML=Array.from(label).map(function(ch){return ch===' '?'<span aria-hidden="true"> </span>':'<span class="reveal-char" aria-hidden="true">'+ch+'</span>'}).join('');
+      var chars=Array.prototype.slice.call(reveal.querySelectorAll('.reveal-char'));
+
+      navToggle.addEventListener('click',function(){var open=nav.classList.toggle('is-open');document.body.classList.toggle('nav-open',open);navToggle.setAttribute('aria-expanded',String(open));menuLabel.textContent=open?'关闭':'菜单'})
+      document.addEventListener('keydown',function(e){if(e.key==='Escape'){nav.classList.remove('is-open');document.body.classList.remove('nav-open');navToggle.setAttribute('aria-expanded','false');menuLabel.textContent='菜单'}});
+
+      function update(){
+        chrome.classList.toggle('is-condensed',window.scrollY>80);
+        var rect=reveal.getBoundingClientRect();
+        var start=window.innerHeight*.78;
+        var end=window.innerHeight*.28;
+        var p=Math.max(0,Math.min(1,(start-rect.top)/(start-end)));
+        chars.forEach(function(ch,i){ch.style.opacity=reduce?1:(i/Math.max(1,chars.length-1)<=p?1:.18)});
+        if(window.innerWidth>880){
+          var sr=about.getBoundingClientRect();
+          var travel=Math.max(1,sr.height-window.innerHeight*.78);
+          var progress=Math.max(0,Math.min(.999,(110-sr.top)/travel));
+          var index=Math.min(2,Math.floor(progress*3));
+          if(!radios[index].checked)radios[index].checked=true;
+        }
+      }
+      var ticking=false;
+      function requestUpdate(){if(!ticking){requestAnimationFrame(function(){update();ticking=false});ticking=true}}
+      window.addEventListener('scroll',requestUpdate,{passive:true});
+      window.addEventListener('resize',requestUpdate);
+      update();
+    })();
+  </script>
+</body>
+</html>

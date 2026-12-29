@@ -1,12 +1,13 @@
 import { Modal } from './Modal';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, TreeView, installNativeScrollbars } from '@open-design/components';
 import { WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type CollabSyncStatusResponse, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutableScriptType, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey, workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
+import { CustomSelect } from './CustomSelect';
 import { ImagePreview } from './ImagePreview';
 import { useProjectFileEvents } from '../providers/project-events';
 import { requestProjectPreviewDocument } from '../providers/registry';
@@ -16,10 +17,13 @@ import {
   categoryLabel, fileCategory, fileSection, fileSubtypeGroups, SECTION_ORDER, sectionLabel, subtypeLabel,
   type FileSection, type FileSubtype,
 } from './design-files/fileSection';
+import { useServiceThumbnails, type ServiceThumbnails } from './design-files/service-thumbnails';
 import { Icon, type IconName } from './Icon';
 import { OD_PREVIEW_KEEP_ALIVE, PooledIframe } from './IframeKeepAlivePool';
 import { CenteredLoader } from './Loading';
 import { OverviewFileComments } from './OverviewFileComments';
+import { useInView } from './plugins-home/useInView';
+import { projectFallbackVisual } from './project-cover';
 import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { loadOverview, loadOverviewFiles, loadOverviewSourceNodes, overviewContentUrl, overviewSourceToView, saveOverview } from './workspace-overview-api';
 import { notifyToast } from './toast-context';
@@ -458,7 +462,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
       {menu.item.kind === 'folder' && <button role="menuitem" aria-disabled={!canEdit} onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={16} />{t('workspaceOverview.ungroupFolder')}</button>}
       <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={16} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
     </div>, portalTarget)}
-    {action && portalTarget && createPortal(<OverviewActionDialog key={JSON.stringify(action)} action={action} session={session} loadCatalog={loadCatalog} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} onClose={() => setAction(null)} onSave={(next, id) => {
+    {action && portalTarget && createPortal(<OverviewActionDialog key={JSON.stringify(action)} action={action} session={session} loadCatalog={loadCatalog} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} workspaceContext={workspaceContext} onClose={() => setAction(null)} onSave={(next, id) => {
       if (!allowEdit()) return;
       commit(next); setAction(null); setQuery('');
       if (id) { setSelectedId(id); setExpanded(new Set(next.items.filter(item => item.kind === 'folder').map(item => item.id))); }
@@ -669,7 +673,7 @@ function OverviewHtmlPreview({ html, name, baseUrl }: {
   return <OverviewHtmlFrame name={name} srcDoc={previewDocument.srcDoc} allowScripts={previewDocument.allowScripts} />;
 }
 
-function OverviewActionDialog({ action, session, loadCatalog, workspaceId, workspaceName, workspaceKind, onClose, onSave }: { action: Action; session: OverviewSession; loadCatalog?: boolean; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {
+function OverviewActionDialog({ action, session, loadCatalog, workspaceId, workspaceName, workspaceKind, workspaceContext, onClose, onSave }: { action: Action; session: OverviewSession; loadCatalog?: boolean; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; workspaceContext?: WorkspaceCollabContext | null; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {
   const t = useT();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -696,7 +700,7 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const node = root.current;
-    (node?.querySelector<HTMLElement>('input[type="search"]') ?? node?.querySelector<HTMLElement>('input, select') ?? node?.querySelector<HTMLElement>('button'))?.focus();
+    (node?.querySelector<HTMLElement>('input[type="search"]') ?? node?.querySelector<HTMLElement>('[role="combobox"]') ?? node?.querySelector<HTMLElement>('button'))?.focus();
     return () => { if (previous?.isConnected) previous.focus(); };
   }, []);
   function save() {
@@ -735,8 +739,23 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
   }}><Dialog as="form" ariaLabelledBy={id} className={`${styles.dialog}${sourceSelection ? ` ${styles.sourceDialog}` : ''}`} backdropClassName={styles.dialogBackdrop} onClose={onClose} closeOnEscape onSubmit={event => { event.preventDefault(); save(); }}>
     <DialogHeader><DialogTitle id={id}>{title}</DialogTitle><Button variant="ghost" size="icon" data-dialog-part="close" aria-label={t('common.close')} onClick={onClose}><Icon name="close" size={18} /></Button></DialogHeader>
     <DialogBody><div className={styles.form}>
-      {action.kind === 'reference' && <FieldGroup label={t('workspaceOverview.location')}><Select aria-label={t('workspaceOverview.location')} value={destination} onChange={event => { setDestination(event.target.value); setError(''); }}><option value="">{t('workspaceOverview.root')}</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{overviewPath(session.items, folder)}</option>)}</Select></FieldGroup>}
-      {sourceSelection && (catalog === null ? <p role={catalogError ? 'alert' : 'status'}>{t(catalogError ? 'workspaceOverview.loadFailed' : 'common.loading')}</p> : <OverviewSourcePicker session={{ ...session, sources: pickedSources, sourceNodes: catalog }} loadCatalog={loadCatalog} onFiles={files => setPickedSources(current => [...new Map([...current, ...files].map(file => [file.id, file])).values()])} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} sourceIds={sourceIds} multiple={multiple} onChange={values => {
+      {action.kind === 'reference' && <FieldGroup label={t('workspaceOverview.location')}>
+        <div className={styles.location}>
+          <CustomSelect
+            ariaLabel={t('workspaceOverview.location')}
+            triggerClassName={styles.locationTrigger}
+            menuClassName={styles.locationMenu}
+            value={destination}
+            onChange={value => { setDestination(value); setError(''); }}
+            options={[
+              { value: '', label: t('workspaceOverview.root'), icon: <Icon name="folder-project" size={16} /> },
+              ...folders.map(folder => ({ value: folder.id, label: overviewPath(session.items, folder), icon: <Icon name="folder" size={16} /> })),
+            ]}
+          />
+          <Icon name={destination ? 'folder' : 'folder-project'} size={16} />
+        </div>
+      </FieldGroup>}
+      {sourceSelection && (catalog === null ? <p role={catalogError ? 'alert' : 'status'}>{t(catalogError ? 'workspaceOverview.loadFailed' : 'common.loading')}</p> : <OverviewSourcePicker session={{ ...session, sources: pickedSources, sourceNodes: catalog }} loadCatalog={loadCatalog} onFiles={files => setPickedSources(current => [...new Map([...current, ...files].map(file => [file.id, file])).values()])} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} workspaceContext={workspaceContext} sourceIds={sourceIds} multiple={multiple} onChange={values => {
         setSourceIds(values); setError('');
       }} />)}
 
@@ -753,9 +772,11 @@ function OverviewSourceIcon({ node }: { node: OverviewSourceNode }) {
     <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
   </svg>;
   const coverUrl = node.coverUrl;
-  return coverUrl && coverUrl !== failedCoverUrl
-    ? <img className={styles.sourceTaskCover} src={coverUrl} alt="" loading="lazy" onError={() => setFailedCoverUrl(coverUrl)} />
-    : <Icon name="image" size={16} />;
+  if (coverUrl && coverUrl !== failedCoverUrl) {
+    return <img className={styles.sourceTaskCover} src={coverUrl} alt="" loading="lazy" onError={() => setFailedCoverUrl(coverUrl)} />;
+  }
+  const { style, initial } = projectFallbackVisual(node.id, node.name);
+  return <span className={styles.sourceTaskCover} style={style} aria-hidden="true">{initial}</span>;
 }
 
 // Published file kinds drive preview handling. Classify the original path separately for display.
@@ -768,7 +789,22 @@ function pickerFile(source: OverviewSource) {
   return { source, ...file, section, rowType, searchText };
 }
 
-function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKind, sourceIds, multiple, onChange, loadCatalog, onFiles }: { session: OverviewSession; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void; loadCatalog?: boolean; onFiles: (files: OverviewSource[]) => void }) {
+function OverviewPageCover({ path, thumbnails }: { path: string; thumbnails: ServiceThumbnails }) {
+  const { ref, inView } = useInView<HTMLSpanElement>({ rootMargin: '0px' });
+  const [image, setImage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!inView) return;
+    let active = true;
+    void thumbnails.get(path).then(url => { if (active) setImage(url); });
+    return () => { active = false; };
+  }, [inView, path, thumbnails]);
+
+  return <span ref={ref} className={pickerStyles.projectOptionCover}>
+    {image ? <img src={image} alt="" onError={() => setImage(null)} /> : <Icon name={SECTION_ICONS.html} size={20} />}
+  </span>;
+}
+
+function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKind, workspaceContext, sourceIds, multiple, onChange, loadCatalog, onFiles }: { session: OverviewSession; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; workspaceContext?: WorkspaceCollabContext | null; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void; loadCatalog?: boolean; onFiles: (files: OverviewSource[]) => void }) {
   const t = useT();
   const id = useId();
   const rootId = `${id}-root`;
@@ -792,6 +828,7 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
   const onFilesRef = useRef(onFiles);
   useEffect(() => { onFilesRef.current = onFiles; }, [onFiles]);
   const taskId = task?.id;
+  const thumbnails = useServiceThumbnails(taskId ?? '', null, workspaceContext, []);
   useEffect(() => {
     if (!loadCatalog || !taskId) return;
     const controller = new AbortController();
@@ -887,7 +924,9 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
         )}
         <div ref={list} className={`${pickerStyles.projectOptions} ${styles.sourceList}`} role={multiple ? 'group' : 'radiogroup'} aria-label={t('workspaceOverview.selectSource')}>
             {visible.map(({ source, name, section, rowType }) => <label key={source.id} className={`${pickerStyles.projectOption} ${sourceIds.includes(source.id) ? pickerStyles.projectOptionActive : ''} ${styles.sourceOption}`}>
-              <span className={pickerStyles.projectOptionCover}><Icon name={SECTION_ICONS[section]} size={20} /></span>
+              {section === 'html' && workspaceContext
+                ? <OverviewPageCover key={workspaceIdentityCacheKey(workspaceContext)} path={name} thumbnails={thumbnails} />
+                : <span className={pickerStyles.projectOptionCover}><Icon name={SECTION_ICONS[section]} size={20} /></span>}
               <span className={styles.sourceDetails}><strong>{source.name}</strong>{' '}<small>{categoryLabel(rowType, t)} · {name}</small></span>
               <input type={multiple ? 'checkbox' : 'radio'} name={`${id}-source`} value={source.id} checked={sourceIds.includes(source.id)} onChange={() => onChange(multiple ? sourceIds.includes(source.id) ? sourceIds.filter(id => id !== source.id) : [...sourceIds, source.id] : [source.id])} />
             </label>)}

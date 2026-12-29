@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPicker } from '../../src/components/UnifiedModelPicker';
 import { configWithDefaultCli, selectionForConfig } from '../../src/state/model-connections';
@@ -198,4 +198,43 @@ it('uses the detected CLI as the first-run selection after probing', () => {
   fireEvent.click(screen.getByRole('combobox', { name: 'modelConnections.connection' }));
   expect(screen.getByRole('option', { name: 'Claude' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.queryByRole('option', { name: /unavailable/i })).toBeNull();
+});
+
+it('closes when focus moves into the preview iframe', () => {
+  render(
+    <UnifiedModelPicker
+      config={{
+        ...DEFAULT_CONFIG,
+        executionSelection: { kind: 'cli', agentId: 'codex', model: 'default' },
+      }}
+      agents={[{
+        id: 'codex',
+        name: 'Codex',
+        bin: 'codex',
+        available: true,
+        models: [{ id: 'default', label: 'Default' }],
+      }]}
+      onChange={() => {}}
+      onOpenSettings={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'inlineSwitcher.modelDefault' }));
+  expect(screen.getByRole('combobox', { name: 'modelConnections.connection' })).toBeTruthy();
+
+  const iframe = document.createElement('iframe');
+  document.body.appendChild(iframe);
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => iframe,
+  });
+  try {
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+  } finally {
+    delete (document as unknown as { activeElement?: Element }).activeElement;
+    iframe.remove();
+  }
+
+  expect(screen.queryByRole('combobox', { name: 'modelConnections.connection' })).toBeNull();
 });

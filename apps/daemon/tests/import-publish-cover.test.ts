@@ -87,6 +87,7 @@ describe('community project publishing cover selection', () => {
     hdwMocks.publishedInputs.length = 0;
     const desktopArtifactExporter = vi.fn();
 
+    const authorizeProjectRequest = vi.fn(async () => true);
     const app = express();
     app.use(express.json());
     registerProjectExportRoutes(app, {
@@ -144,7 +145,7 @@ describe('community project publishing cover selection', () => {
         daemonUrlRef: { current: 'http://127.0.0.1:1234' },
         sanitizeArchiveFilename: vi.fn(),
       },
-      authorizeProjectRequest: vi.fn(async () => true),
+      authorizeProjectRequest,
       authorizeProjectToolRequest: vi.fn(async () => ({
         workspace: { workspaceId: 'workspace-1', workspaceMemberId: 'member-1' },
       })),
@@ -157,6 +158,23 @@ describe('community project publishing cover selection', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('test server did not start');
+      if (mode === 'cover') {
+        const denied = await fetch(
+          `http://127.0.0.1:${address.port}/api/projects/${projectId}/publish-community`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-od-workspace-id': 'workspace-1',
+              'x-od-workspace-member-id': 'member-1',
+              'x-od-workspace-can-write-synced-files': 'false',
+            },
+            body: JSON.stringify({ title: 'Read only' }),
+          },
+        );
+        expect(denied.status).toBe(403);
+        expect(hdwMocks.publishedInputs).toHaveLength(0);
+      }
       const analysisId = randomUUID();
       const analysis = mode !== 'cover' ? fetch(
         `http://127.0.0.1:${address.port}/api/projects/${projectId}/community-design`,
@@ -180,6 +198,8 @@ describe('community project publishing cover selection', () => {
           }),
         },
       );
+      expect(authorizeProjectRequest).toHaveBeenCalledWith(expect.anything(), expect.anything(), projectId,
+        { mode: 'write', capability: 'writeFiles' });
       expect(response.status, await response.clone().text()).toBe(200);
       if (analysis) {
         if (mode.endsWith('failed')) rejectNotes(new Error('provider unavailable'));

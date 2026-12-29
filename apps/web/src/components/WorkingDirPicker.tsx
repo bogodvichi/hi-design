@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { Icon } from './Icon';
 import styles from './WorkingDirPicker.module.css';
@@ -77,6 +78,11 @@ export function WorkingDirPicker({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  useDismissOnIframeFocus(open || recentOpen, () => {
+    setOpen(false);
+    setRecentOpen(false);
+  });
 
   const label = t('homeWorkingDir.triggerShort');
   const selectedFolder = workingDir ? basename(workingDir) : null;

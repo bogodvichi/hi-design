@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { forwardRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -78,6 +78,33 @@ describe('ChatPane session switcher', () => {
 
     expect(onSelectConversation).toHaveBeenCalledTimes(1);
     expect(onSelectConversation).toHaveBeenCalledWith('conv-2');
+  });
+
+  it('closes the conversation history menu when focus moves into the preview iframe', () => {
+    renderChatPane({
+      conversations: [conversation({ id: 'conv-1', title: 'Contract review draft' })],
+      activeConversationId: 'conv-1',
+    });
+
+    fireEvent.click(screen.getByTestId('conversation-history-trigger'));
+    expect(screen.getByTestId('conversation-history-menu')).toBeTruthy();
+
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    Object.defineProperty(document, 'activeElement', {
+      configurable: true,
+      get: () => iframe,
+    });
+    try {
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+      });
+    } finally {
+      delete (document as unknown as { activeElement?: Element }).activeElement;
+      iframe.remove();
+    }
+
+    expect(screen.queryByTestId('conversation-history-menu')).toBeNull();
   });
 
   it('shows an untitled label for conversations without a title', () => {

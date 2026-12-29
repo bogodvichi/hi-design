@@ -25,6 +25,12 @@ export interface ProjectDetailSeed {
   project: Project;
   resolvedDir: string | null;
   folderId?: string | null;
+  /**
+   * False when the seed came from the project-list summary. The summary can
+   * seed the first paint, but only GET /api/projects/:id is authoritative for
+   * fields that the list projection omits, such as the Git binding.
+   */
+  authoritative?: boolean;
 }
 
 export function useProjectDetail(
@@ -40,6 +46,8 @@ export function useProjectDetail(
       || initialDetail.project.workspaceId === persistedProjectWorkspaceId.trim()
     ),
   );
+  const skipInitialFetch =
+    initialDetailCanSeed && initialDetail?.authoritative !== false;
   const [project, setProject] = useState<Project | null>(
     initialDetailCanSeed ? initialDetail?.project ?? null : null,
   );
@@ -49,7 +57,7 @@ export function useProjectDetail(
   const [folderId, setFolderId] = useState<string | null>(
     initialDetailCanSeed ? initialDetail?.folderId ?? null : null,
   );
-  const [loading, setLoading] = useState(!initialDetailCanSeed);
+  const [loading, setLoading] = useState(!skipInitialFetch);
   const [error, setError] = useState<Error | null>(null);
   const initialDetailConsumedRef = useRef(false);
   const boundWorkspaceId =
@@ -122,14 +130,14 @@ export function useProjectDetail(
   );
 
   useEffect(() => {
-    if (initialDetailCanSeed && !initialDetailConsumedRef.current) {
+    if (skipInitialFetch && !initialDetailConsumedRef.current) {
       initialDetailConsumedRef.current = true;
       return;
     }
     const controller = new AbortController();
     void fetchOnce(controller.signal);
     return () => controller.abort();
-  }, [fetchOnce, initialDetailCanSeed]);
+  }, [fetchOnce, skipInitialFetch]);
 
   const refresh = useCallback(() => fetchOnce(), [fetchOnce]);
 

@@ -17,6 +17,7 @@ import {
   touchRecentlyOpenedProject,
   updateRecentlyOpenedProjectName,
   updateRecentlyOpenedProjectOwner,
+  updateRecentlyOpenedProjectWorkspace,
 } from '../../src/lib/recently-opened-projects';
 import type { Project } from '../../src/types';
 
@@ -155,6 +156,41 @@ describe('recentlyOpenedSharedWithMeWorkspaceId', () => {
       workspaceMemberId: 'self-member',
       isSharedSpace: true,
     })).toBeNull();
+  });
+});
+
+describe('updateRecentlyOpenedProjectWorkspace', () => {
+  it('syncs an existing recent card after a task moves into another Workspace', () => {
+    recordRecentlyOpenedProject(makeProject({
+      id: 'moved',
+      workspaceId: 'ws-personal',
+      workspaceVisibility: 'personal',
+    }));
+    recordRecentlyOpenedProject(makeProject({ id: 'other' }));
+    const before = readRecentlyOpenedProjectEntries();
+
+    expect(updateRecentlyOpenedProjectWorkspace({
+      id: 'moved',
+      workspaceId: 'ws-project',
+      workspaceVisibility: 'team',
+    })).toBe(true);
+
+    const entries = readRecentlyOpenedProjectEntries();
+    expect(entries.map((entry) => entry.id)).toContain('moved');
+    expect(entries.find((entry) => entry.id === 'moved')).toEqual({
+      ...before.find((entry) => entry.id === 'moved'),
+      workspaceId: 'ws-project',
+      workspaceVisibility: 'team',
+    });
+  });
+
+  it('does not create a recent entry for a project that was never opened', () => {
+    expect(updateRecentlyOpenedProjectWorkspace({
+      id: 'not-opened',
+      workspaceId: 'ws-project',
+      workspaceVisibility: 'team',
+    })).toBe(false);
+    expect(readRecentlyOpenedProjects()).toHaveLength(0);
   });
 });
 

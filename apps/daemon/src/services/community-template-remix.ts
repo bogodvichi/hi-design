@@ -80,6 +80,7 @@ export async function createCommunityRemix(input: {
   const projectId = randomUUID();
   const conversationId = randomUUID();
   const memberId = getSharedSpaceMemberId();
+  const workspaceId = getSharedSpaceTeamId();
   const metadata: ProjectMetadata = { kind: 'prototype' };
   let scratch: string | undefined;
   let destination: string | undefined;
@@ -119,7 +120,7 @@ export async function createCommunityRemix(input: {
       });
       if (!created) throw new Error('Could not create template task');
       ensureWorkspaceProject(db, {
-        projectId, workspaceId: getSharedSpaceTeamId(), visibility: 'personal', resourceState: 'active',
+        projectId, workspaceId, visibility: 'personal', resourceState: 'active',
         createdByWorkspaceMemberId: memberId, updatedByWorkspaceMemberId: memberId, syncState: 'local_only',
         resourceHubResourceId: null, cloudTombstonedAt: null, createdAt: now, updatedAt: now,
       });
@@ -127,7 +128,7 @@ export async function createCommunityRemix(input: {
         id: conversationId, projectId, title: null, sessionMode: 'design', createdAt: now, updatedAt: now,
       });
       if (primary) setTabs(db, projectId, [primary], primary);
-      return created;
+      return { ...created, workspaceId, createdByWorkspaceMemberId: memberId, workspaceVisibility: 'personal' as const };
     })();
     committed = true;
     return {

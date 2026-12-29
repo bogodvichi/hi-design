@@ -12,7 +12,6 @@ import { ToastProvider } from '../../src/components/ToastProvider';
 import {
   readRecentlyOpenedProjects,
 } from '../../src/lib/recently-opened-projects';
-import { getSharedSpaceMemberId } from '../../src/utils/deterministicId';
 import type { Project } from '../../src/types';
 
 const AUTH_SESSION_KEY = 'open-design:auth-session';
@@ -63,7 +62,8 @@ function installDaemonStub(): void {
     if (pathname === '/api/marketplaces/hdw-community/plugins/square-deck/remix') {
       return jsonResponse({
         ok: true, conversationId: 'square-remixed-conversation',
-        project: { ...REMIXED_PROJECT, metadata: { kind: 'prototype', entryFile: 'dist/board.html' } },
+        project: { ...REMIXED_PROJECT, workspaceId: 'shared-space', createdByWorkspaceMemberId: 'copy-creator',
+          metadata: { kind: 'prototype', entryFile: 'dist/board.html' } },
         pluginId: null, message: 'Created a project from Square deck.',
       });
     }
@@ -523,16 +523,12 @@ describe('SquareView remix recents', () => {
   });
 
   it('records a remixed project in recently opened projects and polls its cover', async () => {
-    const selfSharedSpaceMemberId = await getSharedSpaceMemberId('square-tester');
-
     render(
       <I18nProvider initial="en">
         <SquareView />
       </I18nProvider>,
     );
 
-    // SquareView derives the shared-space member id asynchronously via Web Crypto.
-    await new Promise((resolve) => window.setTimeout(resolve, 25));
     fireEvent.click(await screen.findByRole('button', { name: 'Remix' }));
 
     await waitFor(() => {
@@ -540,7 +536,8 @@ describe('SquareView remix recents', () => {
       expect(recents).toHaveLength(1);
       expect(recents[0]?.id).toBe(REMIXED_PROJECT.id);
       expect(recents[0]?.workspaceVisibility).toBe('personal');
-      expect(recents[0]?.createdByWorkspaceMemberId).toBe(selfSharedSpaceMemberId);
+      expect(recents[0]?.workspaceId).toBe('shared-space');
+      expect(recents[0]?.createdByWorkspaceMemberId).toBe('copy-creator');
     });
 
     await waitFor(() => {

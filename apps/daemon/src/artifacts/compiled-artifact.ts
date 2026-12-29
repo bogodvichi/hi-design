@@ -6,7 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathContains } from '@open-design/platform';
-import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, TaskBrowserResponse } from '@open-design/contracts';
+import {
+  RUN_STOPPED_BUILD_ERROR,
+  type BuildRecipe, type CompiledArtifactBuild, type DeveloperToolsStatus, type TaskBrowserResponse,
+} from '@open-design/contracts';
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 import {
@@ -40,6 +43,7 @@ type PreparedBuildSnapshot = {
   buildId: string;
   previousBuild?: CompiledArtifactBuild;
   previousRunnerCheck?: RunnerCheck;
+  previousSourceRoot?: string;
 };
 type Receipt = {
   version: 1;
@@ -50,6 +54,8 @@ type Receipt = {
   runnerChecks?: Record<string, RunnerCheck>;
   /** Internal rollback state for a prompt-build receipt that begin-build has not claimed yet. */
   preparedBuilds?: Record<string, PreparedBuildSnapshot>;
+  /** Internal rollback state retained while a claimed build is running. */
+  rollbackBuilds?: Record<string, PreparedBuildSnapshot>;
 };
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
@@ -100,6 +106,12 @@ async function records(root: string): Promise<Receipt> {
       value.preparedBuilds = Object.assign(
         Object.create(null) as Record<string, PreparedBuildSnapshot>,
         value.preparedBuilds,
+      );
+    }
+    if (value.rollbackBuilds) {
+      value.rollbackBuilds = Object.assign(
+        Object.create(null) as Record<string, PreparedBuildSnapshot>,
+        value.rollbackBuilds,
       );
     }
     return value;
@@ -644,6 +656,29 @@ export async function readCompiledArtifactStatus(
     && await lstat(path.join(root, build.outputFile)).then(info => info.isFile(), () => false));
   const artifactFile = inventory.outputFile ?? (registeredPresent && build ? build.outputFile : null);
   const artifactPresent = artifactFile !== null;
+  if (build?.status === 'failed' && build.error === RUN_STOPPED_BUILD_ERROR) {
+    // Older receipts recorded an explicit stop as a compiler failure. Recover
+    // them on the next status read: the on-disk artifact is the previous state,
+    // while no artifact means the compile was restored to "uncompiled".
+    const repaired = await mutate(root, receipt => {
+      const current = receipt.builds[conversationId];
+      if (!current || current.id !== build.id || current.status !== 'failed'
+        || current.error !== RUN_STOPPED_BUILD_ERROR) return current ?? build;
+      if (!artifactPresent) {
+        delete receipt.builds[conversationId];
+        return null;
+      }
+      const restored = { ...current, status: 'ready' as const, error: null };
+      receipt.builds[conversationId] = restored;
+      return restored;
+    });
+    if (repaired === null) return { build: null, artifactFile: null, artifactPresent: false };
+    return {
+      build: await readCompiledArtifact(root, conversationId, runtimeRoot, inventory),
+      artifactFile,
+      artifactPresent,
+    };
+  }
   if (build?.status === 'building') {
     // An agent still working on the compile keeps the receipt in progress past
     // the completion timeout; it settles when that attempt ends.
@@ -718,6 +753,9 @@ function restorePreparedBuild(receipt: Receipt, conversationId: string, prepared
   if (prepared.previousRunnerCheck) {
     (receipt.runnerChecks ??= Object.create(null))[prepared.previousBuild.id] = prepared.previousRunnerCheck;
   }
+  if (prepared.previousSourceRoot) {
+    (receipt.sourceRoots ??= Object.create(null))[prepared.previousBuild.id] = prepared.previousSourceRoot;
+  }
   return prepared.previousBuild;
 }
 
@@ -725,6 +763,45 @@ function discardPreparedBuild(receipt: Receipt, conversationId: string, buildId:
   if (receipt.preparedBuilds?.[conversationId]?.buildId === buildId) {
     delete receipt.preparedBuilds[conversationId];
   }
+}
+
+function captureBuildRollback(receipt: Receipt, conversationId: string, previousBuild?: CompiledArtifactBuild) {
+  if (!previousBuild) {
+    (receipt.rollbackBuilds ??= Object.create(null))[conversationId] = { buildId: '' };
+    return;
+  }
+  const previousRunnerCheck = receipt.runnerChecks?.[previousBuild.id];
+  const rollback: PreparedBuildSnapshot = {
+    buildId: previousBuild.id,
+    previousBuild: { ...previousBuild },
+    ...(previousRunnerCheck ? { previousRunnerCheck: { ...previousRunnerCheck } } : {}),
+    ...(receipt.sourceRoots?.[previousBuild.id] ? { previousSourceRoot: receipt.sourceRoots[previousBuild.id] } : {}),
+  };
+  (receipt.rollbackBuilds ??= Object.create(null))[conversationId] = rollback;
+}
+
+function restoreBuildRollback(receipt: Receipt, conversationId: string): CompiledArtifactBuild | null {
+  const rollback = receipt.rollbackBuilds?.[conversationId];
+  if (!rollback) return receipt.builds[conversationId] ?? null;
+  if (receipt.rollbackBuilds) delete receipt.rollbackBuilds[conversationId];
+  delete receipt.sourceRoots?.[rollback.buildId];
+  delete receipt.runnerChecks?.[rollback.buildId];
+  if (!rollback.previousBuild) {
+    delete receipt.builds[conversationId];
+    return null;
+  }
+  receipt.builds[conversationId] = rollback.previousBuild;
+  if (rollback.previousRunnerCheck) {
+    (receipt.runnerChecks ??= Object.create(null))[rollback.previousBuild.id] = rollback.previousRunnerCheck;
+  }
+  if (rollback.previousSourceRoot) {
+    (receipt.sourceRoots ??= Object.create(null))[rollback.previousBuild.id] = rollback.previousSourceRoot;
+  }
+  return rollback.previousBuild;
+}
+
+function discardBuildRollback(receipt: Receipt, conversationId: string) {
+  if (receipt.rollbackBuilds) delete receipt.rollbackBuilds[conversationId];
 }
 
 /**
@@ -740,24 +817,31 @@ export async function abandonCompiledArtifact(
   owner?: CompiledArtifactBuildOwner,
 ): Promise<CompiledArtifactBuild | null> {
   const initial = await records(root), build = initial.builds[conversationId];
-  const prepared = owner?.allowUnowned ? initial.preparedBuilds?.[conversationId] : undefined;
+  const prepared = owner?.allowUnowned === false ? undefined : initial.preparedBuilds?.[conversationId];
   const withdrawable = !!prepared && !build?.runId && prepared.buildId === build?.id;
   if (!build || build.status !== 'building' || (owner && !withdrawable && !ownsCompiledArtifactBuild(build, owner))) {
     return build ?? null;
   }
   return mutate(root, receipt => {
     const current = receipt.builds[conversationId];
-    const currentPrepared = owner?.allowUnowned ? receipt.preparedBuilds?.[conversationId] : undefined;
+    const currentPrepared = owner?.allowUnowned === false ? undefined : receipt.preparedBuilds?.[conversationId];
     const currentWithdrawable = !!currentPrepared && !current?.runId && currentPrepared.buildId === current?.id;
     if (!current || current.status !== 'building'
       || (owner && !currentWithdrawable && !ownsCompiledArtifactBuild(current, owner))) {
       return current ?? build;
     }
-    if (owner && currentWithdrawable) return restorePreparedBuild(receipt, conversationId, currentPrepared!);
-    const reason = owner?.failure?.buildId === current.id ? owner.failure.error : error;
-    Object.assign(current, { status: 'failed', error: reason.slice(0, 4096), completedAt: Date.now() });
+    if (currentWithdrawable) return restorePreparedBuild(receipt, conversationId, currentPrepared!);
+    if (owner?.failure?.buildId === current.id) {
+      discardBuildRollback(receipt, conversationId);
+      Object.assign(current, {
+        status: 'failed',
+        error: owner.failure.error.slice(0, 4096),
+        completedAt: Date.now(),
+      });
+      return current;
+    }
     if (!owner) discardPreparedBuild(receipt, conversationId, current.id);
-    return current;
+    return restoreBuildRollback(receipt, conversationId);
   });
 }
 
@@ -819,12 +903,28 @@ export async function beginCompiledArtifact(
         buildId: build.id,
         ...(prior ? { previousBuild: { ...prior } } : {}),
         ...(previousRunnerCheck ? { previousRunnerCheck: { ...previousRunnerCheck } } : {}),
+        ...(prior && receipt.sourceRoots?.[prior.id]
+          ? { previousSourceRoot: receipt.sourceRoots[prior.id] }
+          : {}),
       };
-    } else if (receipt.preparedBuilds) {
-      delete receipt.preparedBuilds[conversationId];
+    } else {
+      const prepared = receipt.preparedBuilds?.[conversationId];
+      if (prepared && prepared.buildId === prior?.id) {
+        delete receipt.preparedBuilds?.[conversationId];
+        if (prepared.previousBuild?.id !== build.id) {
+          (receipt.rollbackBuilds ??= Object.create(null))[conversationId] = {
+            ...prepared,
+            ...(prepared.previousRunnerCheck
+              ? { previousRunnerCheck: { ...prepared.previousRunnerCheck } }
+              : {}),
+          };
+        }
+      } else if (prior?.id !== build.id) {
+        captureBuildRollback(receipt, conversationId, prior);
+      }
     }
     if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
-    if (prior && receipt.runnerChecks) delete receipt.runnerChecks[prior.id];
+    if (prior && receipt.runnerChecks?.[prior.id]) delete receipt.runnerChecks[prior.id];
     if (runnerRoot && input?.runId) {
       (receipt.runnerChecks ??= Object.create(null))[build.id] = { runId: input.runId, attempt: randomUUID() };
     }
@@ -1007,6 +1107,7 @@ export async function completeCompiledArtifact(
     Object.assign(build, { status: 'ready', sourceFile: sourceRelative, outputFile: relative,
       sourceDigest: input, outputDigest: digest(buffer), outputTreeDigest: treeDigest,
       completedAt: Date.now(), error: null });
+    discardBuildRollback(receipt, conversationId);
     if (saved) (receipt.recipes ??= Object.create(null))[conversationId] = saved;
     if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
     return build;
@@ -1023,6 +1124,7 @@ export async function failCompiledArtifact(
       return restorePreparedBuild(receipt, conversationId, prepared);
     }
     discardPreparedBuild(receipt, conversationId, buildId);
+    discardBuildRollback(receipt, conversationId);
     Object.assign(build, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() }); return build;
   });
 }

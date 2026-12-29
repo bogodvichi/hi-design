@@ -33,6 +33,7 @@ test('missing local historical manifest returns safe recoverable status without 
     return {
       join() { return this; },
       where() { return this; },
+      whereNull() { return this; },
       select() { return this; },
       async first() { return { version: 1, version_id: 'v1', manifest_digest: 'a'.repeat(64) }; },
     };

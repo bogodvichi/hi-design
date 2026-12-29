@@ -13,9 +13,10 @@ import { useT } from '../i18n';
 import { vueArtifactPresentFromBuild } from '../hooks/useVueShareCompileGate';
 import { requestDeveloperTools } from '../providers/developer-tools';
 import {
-  adoptDeveloperToolsStatus,
+  getDeveloperToolsStatus,
   markDeveloperToolsStatusUnavailable,
   refreshDeveloperToolsStatus,
+  updateDeveloperToolsStatusSlot,
   useDeveloperToolsStatus,
 } from '../providers/developer-tools-status';
 import { Icon } from './Icon';
@@ -25,8 +26,22 @@ import styles from './DeveloperToolsMenu.module.css';
 /** Null keeps the message on the normal chat path. */
 export type PreviewCommand = (text: string) => Promise<void | 'restore-draft'> | null;
 
+export interface DevelopmentActivity {
+  /** The developer-tools preparation or observation currently owning the chat. */
+  action: DevelopmentAction | null;
+  /** A preview has reached the daemon-managed starting/running state. */
+  previewStarted: boolean;
+}
+
+export interface DeveloperToolsActivityHandle {
+  /** Cancel an in-flight menu preparation/observation before it owns the chat. */
+  cancel(): void;
+}
+
 export interface DeveloperToolsMenuProps {
   previewCommandRef?: Ref<PreviewCommand>;
+  activityRef?: Ref<DeveloperToolsActivityHandle>;
+  onActivityChange?: (activity: DevelopmentActivity) => void;
   /** A self-contained lesson supplies all state and owns the action boundary. */
   example?: { status: DeveloperToolsStatus; portalHost: HTMLElement; onBuild: () => void };
   taskId: string;
@@ -40,13 +55,18 @@ export interface DeveloperToolsMenuProps {
   disabled?: boolean;
   aiDisabled?: boolean;
   streaming: boolean;
-  onPrompt: (prompt: string, action: DevelopmentAction) => Promise<unknown> | unknown;
+  onPrompt: (prompt: string, action: DevelopmentAction, signal?: AbortSignal) => Promise<unknown> | unknown;
   /**
    * Locks the chat composer before a prompt is prepared. The returned release
    * runs once the prompt has really been handed to the agent, or once the
    * preparation ended without one.
    */
-  onPrepare?: (action: DevelopmentAction) => () => void;
+  /** The cancel handle lets the chat's stop action revoke preparation before
+   *  its prompt reaches the agent. */
+  onPrepare?: (action: DevelopmentAction, cancel: () => void) => () => void;
+  /** Stops the ongoing agent turn that started this action, when it is still
+   *  the latest turn of the conversation. */
+  onStopDevelopmentConversation?: (action: DevelopmentAction) => void;
   onOpenPreview: (url: string) => void;
   onOpenBuild: (file: string) => Promise<void> | void;
   onError: (message: string) => void;
@@ -55,6 +75,65 @@ export interface DeveloperToolsMenuProps {
 // Abort preparation if the daemon never answers so a late prompt cannot
 // reach the agent after the composer unlocks.
 const PREPARATION_REQUEST_TIMEOUT_MS = 3 * 60_000;
+
+type DevelopmentKind = 'preview' | 'build';
+
+type BuildStatusSlot = Pick<
+  DeveloperToolsStatus,
+  'build' | 'buildOutput' | 'artifactPresent' | 'artifactFile'
+>;
+
+function readBuildStatusSlot(status: DeveloperToolsStatus | null | undefined): BuildStatusSlot {
+  const slot: BuildStatusSlot = { build: status?.build ?? null };
+  if (status?.buildOutput !== undefined) slot.buildOutput = status.buildOutput;
+  if (status?.artifactPresent !== undefined) slot.artifactPresent = status.artifactPresent;
+  if (status?.artifactFile !== undefined) slot.artifactFile = status.artifactFile;
+  return slot;
+}
+
+function applyBuildStatusSlot(
+  status: DeveloperToolsStatus,
+  slot: BuildStatusSlot,
+): DeveloperToolsStatus {
+  const next = { ...status, build: slot.build };
+  if (slot.buildOutput === undefined) delete next.buildOutput;
+  else next.buildOutput = slot.buildOutput;
+  if (slot.artifactPresent === undefined) delete next.artifactPresent;
+  else next.artifactPresent = slot.artifactPresent;
+  if (slot.artifactFile === undefined) delete next.artifactFile;
+  else next.artifactFile = slot.artifactFile;
+  return next;
+}
+
+function applyStatusSlot(
+  current: DeveloperToolsStatus | null,
+  incoming: DeveloperToolsStatus,
+  kind: DevelopmentKind,
+): DeveloperToolsStatus {
+  const base = current ?? incoming;
+  return kind === 'preview'
+    ? { ...base, preview: incoming.preview }
+    : applyBuildStatusSlot(base, readBuildStatusSlot(incoming));
+}
+
+interface PreparationRequest {
+  kind: DevelopmentKind;
+  token: number;
+  controller: AbortController;
+  awaitingPrompt: boolean;
+  explicitStop: boolean;
+  cancelHandled: boolean;
+  handoffResolved: boolean;
+  started: boolean;
+  cleanup: () => void;
+  unlock?: () => void;
+  restore: () => void;
+  /** Status observed when the daemon answered this preparation, if any. */
+  observedStatus?: DeveloperToolsStatus;
+  preparedStatus?: DeveloperToolsStatus;
+  previousPreview: DeveloperToolsStatus['preview'] | undefined;
+  previousBuild: BuildStatusSlot;
+}
 
 function GroupStatus({ heading, label, state }: { heading: string; label: string; state: string }) {
   return <div className={styles.groupStatus}>
@@ -136,54 +215,74 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   // Compare against the pre-turn service so polling and restoring a conversation
   // never reopen an existing preview that the user has closed.
   const agentPreview = useRef<{ baseline: DeveloperToolsStatus['preview'] | undefined } | null>(null);
-  const snapshot = useDeveloperToolsStatus({
-    ...statusInput,
-    active: !props.example,
-    interval: () => pending.current.size > 0 || agentPreview.current ? 2500 : 10_000,
-  });
-  const status = props.example?.status ?? snapshot.status;
-  const capabilities = status?.capabilities;
   const [busy, setBusy] = useState<{ preview: DeveloperToolsAction['action'] | null; build: boolean }>({
     preview: null, build: false,
   });
   const [preparingPreview, setPreparingPreview] = useState(false);
+  const [preparingBuild, setPreparingBuild] = useState(false);
   const [preparingKind, setPreparingKind] = useState<DevelopmentAction | null>(null);
-  const unavailable = snapshot.unavailable;
   const anchor = useRef<HTMLButtonElement>(null);
   const callbacks = useRef(props); callbacks.current = props;
-  type Pending = { since: number; generation: number; buildId?: string };
-  const pending = useRef(new Map<'preview' | 'build', Pending>());
+  type Pending = {
+    since: number;
+    generation: number;
+    buildId?: string;
+    preparation: PreparationRequest;
+  };
+  const pending = useRef(new Map<DevelopmentKind, Pending>());
+  const snapshot = useDeveloperToolsStatus({
+    ...statusInput,
+    active: !props.example && (open || props.streaming || busy.preview !== null || busy.build
+      || preparingPreview || agentPreview.current !== null),
+    initialFetch: !props.example,
+    interval: () => pending.current.size > 0 || agentPreview.current ? 2500 : 10_000,
+  });
+  const status = props.example?.status ?? snapshot.status;
+  const capabilities = status?.capabilities;
+  const unavailable = snapshot.unavailable;
   const releasePreparation = useRef<(() => void) | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
+  const preparationRequests = useRef(new Map<DevelopmentKind, PreparationRequest>());
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
   acceptStatus.current = next => {
     const previewRequest = pending.current.get('preview');
     if (previewRequest) {
+      const endPreviewObservation = () => {
+        pending.current.delete('preview');
+        setPreparingPreview(false);
+        previewRequest.preparation.cleanup();
+      };
       if (next.preview.generation > previewRequest.generation && next.preview.state === 'running' && next.preview.url) {
-        pending.current.delete('preview'); setPreparingPreview(false);
+        endPreviewObservation();
         callbacks.current.onOpenPreview(next.preview.url);
       } else if (next.preview.generation > previewRequest.generation && next.preview.state === 'failed') {
-        pending.current.delete('preview'); setPreparingPreview(false);
+        endPreviewObservation();
         callbacks.current.onError(localizeDeveloperToolsError(next.preview.error, t, 'developerTools.failed'));
       } else if (Date.now() - previewRequest.since > 15 * 60_000) {
-        pending.current.delete('preview'); setPreparingPreview(false);
+        endPreviewObservation();
         callbacks.current.onError(t('developerTools.preparationTimeout'));
       }
     }
     const buildRequest = pending.current.get('build');
     if (buildRequest) {
+      const endBuildObservation = () => {
+        pending.current.delete('build');
+        setPreparingBuild(false);
+        buildRequest.preparation.cleanup();
+      };
       const current = next.build;
       if (current?.status === 'building' && current.startedAt >= buildRequest.since) {
         buildRequest.buildId = current.id;
       } else if (current?.status === 'ready' && (current.id === buildRequest.buildId || (current.completedAt ?? 0) >= buildRequest.since)) {
-        pending.current.delete('build');
+        endBuildObservation();
         void Promise.resolve(callbacks.current.onOpenBuild(current.outputFile))
           .catch(error => callbacks.current.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed')));
       } else if (current?.status === 'failed' && (current.id === buildRequest.buildId || current.startedAt >= buildRequest.since)) {
-        pending.current.delete('build');
+        endBuildObservation();
         callbacks.current.onError(localizeDeveloperToolsError(current.error, t, 'developerTools.build.failed'));
       } else if (Date.now() - buildRequest.since > 15 * 60_000) {
-        pending.current.delete('build'); callbacks.current.onError(t('developerTools.preparationTimeout'));
+        endBuildObservation();
+        callbacks.current.onError(t('developerTools.preparationTimeout'));
       }
     }
   };
@@ -191,8 +290,13 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const controller = new AbortController(); lifecycle.current = controller;
     setBusy({ preview: null, build: false });
     setPreparingPreview(false);
+    setPreparingBuild(false);
     return () => {
-      controller.abort(); pending.current.clear(); agentPreview.current = null;
+      controller.abort();
+      pending.current.clear();
+      for (const preparation of [...preparationRequests.current.values()]) preparation.cleanup();
+      preparationRequests.current.clear();
+      agentPreview.current = null;
       // A conversation switch must never leave the chat locked by a
       // preparation that can no longer reach the agent.
       releasePreparation.current?.();
@@ -230,6 +334,72 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     if (!props.example && props.refreshKey) refreshDeveloperToolsStatus(statusInput);
   }, [props.refreshKey]);
 
+  function isAbortError(error: unknown): boolean {
+    return error instanceof DOMException && error.name === 'AbortError';
+  }
+
+  async function stopActiveDevelopment(kind: 'preview' | 'build'): Promise<void> {
+    const preparation = preparationRequests.current.get(kind);
+    if (preparation?.awaitingPrompt && !preparation.controller.signal.aborted) {
+      // The daemon has not handed the startup prompt to the agent yet, so
+      // there is no managed script/process to stop: cancel only the request.
+      preparation.explicitStop = true;
+      preparationRequests.current.delete(kind);
+      pending.current.delete(kind);
+      if (kind === 'preview') setPreparingPreview(false);
+      else setPreparingBuild(false);
+      setBusy(value => kind === 'build' ? { ...value, build: false } : { ...value, preview: null });
+      preparation.restore();
+      releasePreparation.current?.();
+      preparation.cleanup();
+      preparation.controller.abort();
+      return;
+    }
+    if (preparation && !preparation.controller.signal.aborted) {
+      // The explicit Stop owns cleanup and the final status; suppress the
+      // preparation's own restore path so it cannot race this request.
+      preparation.explicitStop = true;
+      preparationRequests.current.delete(kind);
+      pending.current.delete(kind);
+      if (kind === 'preview') setPreparingPreview(false);
+      else setPreparingBuild(false);
+      setBusy(value => kind === 'build' ? { ...value, build: false } : { ...value, preview: null });
+      releasePreparation.current?.();
+      preparation.cleanup();
+      preparation.controller.abort();
+    }
+    // Once the prompt has been handed to the agent, Stop also ends that turn
+    // when it is still the conversation's latest one. A later chat turn has
+    // already taken over and must keep running.
+    props.onStopDevelopmentConversation?.(kind);
+    const instanceId = preparation?.observedStatus?.preview.instanceId ?? status?.preview.instanceId;
+    setBusy(value => kind === 'build'
+      ? { ...value, build: false }
+      : { ...value, preview: 'stop' });
+    try {
+      const result = await requestDeveloperTools(
+        props.taskId,
+        props.conversationId,
+        props.workspaceContext,
+        kind === 'preview'
+          ? { action: 'stop', ...(instanceId ? { instanceId } : {}) }
+          : { action: 'stop-build' },
+        new AbortController().signal,
+      );
+      adoptDeveloperToolsStatus(statusInput, result.status);
+    } catch (error) {
+      if (!isAbortError(error)) {
+        markDeveloperToolsStatusUnavailable(statusInput);
+        props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error),
+          t, 'developerTools.requestFailed'));
+      }
+    } finally {
+      setBusy(value => kind === 'build'
+        ? { ...value, build: false }
+        : { ...value, preview: null });
+    }
+  }
+
   async function run(action: DeveloperToolsAction): Promise<void | 'restore-draft'> {
     if (props.example) {
       if (action.action === 'prompt-build') props.example.onBuild();
@@ -257,9 +427,49 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     let unlock: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let handoffResolved = false;
+    let cancelHandled = false;
+    let preparedStatus: DeveloperToolsStatus | undefined;
+    let discardListener: (() => void) | undefined;
+    const previousStatus = status;
+    const restoreStatusBeforePreparation = (fallbackStatus?: DeveloperToolsStatus) => {
+      if (controller.signal.aborted) return;
+      const restored = previousStatus ?? (kind === 'preview' && fallbackStatus ? {
+        ...fallbackStatus,
+        preview: {
+          ...fallbackStatus.preview,
+          state: 'stopped' as const,
+          url: null,
+          pid: null,
+          error: null,
+          canRestart: false,
+          generation: 0,
+          instanceId: undefined,
+          representativePage: undefined,
+        },
+      } : undefined);
+      if (restored) adoptDeveloperToolsStatus(statusInput, restored);
+    };
+    let preparation: PreparationRequest | undefined;
+    if (prepares) {
+      preparation = {
+        controller: request,
+        awaitingPrompt: true,
+        explicitStop: false,
+        cleanup: () => {
+          if (discardListener) request.signal.removeEventListener('abort', discardListener);
+          controller.signal.removeEventListener('abort', abortRequest);
+          if (preparation && preparationRequests.current.get(kind) === preparation) {
+            preparationRequests.current.delete(kind);
+          }
+        },
+        restore: () => restoreStatusBeforePreparation(),
+      };
+      preparationRequests.current.set(kind, preparation);
+    }
     const lockChat = () => {
       if (releasePreparation.current) return;
-      const release = props.onPrepare?.(kind);
+      const release = props.onPrepare?.(kind, abortRequest);
       unlock = () => {
         if (releasePreparation.current !== unlock) return;
         releasePreparation.current = null;
@@ -268,6 +478,20 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       };
       releasePreparation.current = unlock;
       setPreparingKind(kind);
+    };
+    const cancelPreparedDevelopment = async (kind: 'preview' | 'build', prepared?: DeveloperToolsStatus) => {
+      try {
+        const cancelled = await requestDeveloperTools(
+          props.taskId,
+          props.conversationId,
+          props.workspaceContext,
+          kind === 'preview'
+            ? { action: 'stop', instanceId: prepared?.preview.instanceId, conversationStop: true }
+            : { action: 'stop-build', conversationStop: true },
+          new AbortController().signal,
+        );
+        adoptDeveloperToolsStatus(statusInput, cancelled.status);
+      } catch { /* Keep the already-restored UI state; a late stop failure is non-fatal. */ }
     };
     try {
       // A compile prompt is always handed to the agent, so the chat locks from
@@ -279,6 +503,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (prepares && (action.action === 'prompt-build' || firstStart)) lockChat();
       if (prepares) timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
+      if (preparation) {
+        preparation.awaitingPrompt = false;
+        preparation.observedStatus = result.status;
+      }
       clearTimeout(timer);
       if (controller.signal.aborted) return 'restore-draft';
       request.signal.throwIfAborted();
@@ -289,14 +517,53 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.previewNeedsAgent'));
           return 'restore-draft';
         }
-        pending.current.set(kind, { since: Date.now(), generation: result.status.preview.generation, buildId: result.status.build?.id });
-        if (kind === 'preview') lockChat();
-        if (kind === 'preview') setPreparingPreview(true);
-        const outcome = await props.onPrompt(result.prompt, kind);
-        if (!controller.signal.aborted && outcome === 'restore-draft') {
+        const discardPreparation = () => {
+          // The explicit Stop button owns cancellation and sends the final
+          // stop itself; suppress the conversation-stop restore path.
+          if (preparation?.explicitStop || cancelHandled) return;
+          // The composer unlocks as soon as the prompt handoff resolves. A
+          // later terminal status may also clear the pending observation, so
+          // only a live observation remains cancellable after that point.
+          if (handoffResolved && !pending.current.has(kind)) return;
+          cancelHandled = true;
           pending.current.delete(kind);
           if (kind === 'preview') setPreparingPreview(false);
-          return 'restore-draft';
+          else setPreparingBuild(false);
+          setBusy(value => kind === 'build' ? { ...value, build: false } : { ...value, preview: null });
+          restoreStatusBeforePreparation(preparedStatus ?? result.status);
+          unlock?.();
+          void cancelPreparedDevelopment(kind, preparedStatus ?? result.status);
+          preparation?.cleanup();
+        };
+        discardListener = discardPreparation;
+        request.signal.addEventListener('abort', discardListener);
+        if (request.signal.aborted) discardPreparation();
+        else {
+          preparedStatus = result.status;
+          if (preparation) {
+            pending.current.set(kind, {
+              since: Date.now(),
+              generation: result.status.preview.generation,
+              buildId: result.status.build?.id,
+              preparation,
+            });
+          }
+          if (kind === 'preview') lockChat();
+          if (kind === 'preview') setPreparingPreview(true);
+          else setPreparingBuild(true);
+          try {
+            const outcome = await props.onPrompt(result.prompt, kind, request.signal);
+            request.signal.throwIfAborted();
+            handoffResolved = true;
+            if (outcome === 'restore-draft') {
+              discardPreparation();
+              return 'restore-draft';
+            }
+          } finally {
+            // Keep cancellation armed after the prompt handoff resolves: the
+            // agent may still not have executed its start command, so Stop
+            // must clear the observed "starting" state.
+          }
         }
       } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
@@ -306,20 +573,46 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         }
       }
     } catch (error) {
+      if (preparation?.explicitStop) return 'restore-draft';
+      const cancelledByStop = request.signal.aborted && !controller.signal.aborted && !timedOut;
       if (!controller.signal.aborted) {
-        pending.current.delete(kind);
-        if (kind === 'preview') setPreparingPreview(false);
-        if (timedOut) props.onError(t('developerTools.preparationTimeout'));
-        else {
+        if (cancelledByStop) {
+          if (!cancelHandled) {
+            cancelHandled = true;
+            pending.current.delete(kind);
+            if (kind === 'preview') setPreparingPreview(false);
+            else setPreparingBuild(false);
+            restoreStatusBeforePreparation(previousStatus ?? undefined);
+            if (kind === 'build' || previousStatus?.preview.state !== 'running') {
+              void cancelPreparedDevelopment(kind, preparedStatus);
+            }
+          }
+        } else if (timedOut) {
+          pending.current.delete(kind);
+          if (kind === 'preview') setPreparingPreview(false);
+          else setPreparingBuild(false);
+          restoreStatusBeforePreparation(previousStatus ?? undefined);
+          void cancelPreparedDevelopment(kind, preparedStatus);
+          props.onError(t('developerTools.preparationTimeout'));
+        } else {
+          pending.current.delete(kind);
+          if (kind === 'preview') setPreparingPreview(false);
+          else setPreparingBuild(false);
           markDeveloperToolsStatusUnavailable(statusInput);
           props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
         }
       }
       return 'restore-draft';
     } finally {
-      controller.signal.removeEventListener('abort', abortRequest);
+      // A prompt handoff resolving is not the end of cancellation: the agent
+      // may still not have executed start. Keep the lifecycle linked to that
+      // preparation until its observation is cleared.
+      if (!pending.current.has(kind)) {
+        controller.signal.removeEventListener('abort', abortRequest);
+        preparation?.cleanup();
+      }
       clearTimeout(timer);
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !preparation?.explicitStop) {
         setBusy(value => kind === 'build' ? { ...value, build: false } : { ...value, preview: null });
       }
       unlock?.();
@@ -346,32 +639,56 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
 
   const build = status?.build;
   const assumed = Boolean(props.assumedCapabilities);
-  const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : undefined;
   const canStart = assumed || (capabilities ? Boolean(capabilities.preview || capabilities.service) : Boolean(status));
   // A branch that can only start a local service still compiles: static
   // templates are built by hand, otherwise the preview page is captured.
   const canBuild = assumed || (capabilities ? Boolean(capabilities.build || capabilities.service) : Boolean(status));
-  const detecting = capabilities?.checkoutPending === true;
-  const triggerLabel = detecting ? t('developerTools.detecting') : t('developerTools.label');
+  // A linked checkout may still be prepared after a known capability answer.
+  // That is Git preparation, not a new capability scan: metadata and confirmed
+  // scans already answer preview/build/service and must not re-enter the label.
+  const capabilityAnswer = Boolean(capabilities?.preview || capabilities?.build || capabilities?.service);
+  const detecting = capabilities?.checkoutPending === true && !capabilityAnswer;
+  const triggerLabel = t('developerTools.label');
   const building = build?.status === 'building';
   const artifactFile = status && vueArtifactPresentFromBuild(status)
     ? (build?.status === 'ready' ? build.outputFile : status.artifactFile ?? build?.outputFile)
     : undefined;
-  const buildState = building || busy.build ? 'building'
+  const buildState = building || busy.build || preparingBuild ? 'building'
     : !status ? pendingStatus
     : (build?.status === 'stale' || build?.status === 'ready') && !artifactFile ? 'missing' : build?.status ?? 'none';
   const buildLabel = t(`developerTools.build.${buildState}`);
   const buildError = buildState === 'missing' ? t('developerTools.error.compiledMissing')
     : buildState === 'building' ? null : localizeDeveloperToolsError(build?.error, t);
+  // A prompt request must lock every other entry until the daemon hands back
+  // the prompt. Once it has, only Stop remains as the escape hatch.
+  const prePromptLock = (busy.preview === 'prompt-preview' || busy.preview === 'restart' || busy.build)
+    && !preparingPreview && !building ? t(`developerTools.preparing.${busy.build ? 'build' : 'preview'}`) : undefined;
+  const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : prePromptLock;
   const buildActionLabel = artifactFile || buildState === 'missing' ? t('developerTools.build.recompile')
     : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build.start');
   const previewInProgress = previewState === 'starting' || previewState === 'restarting' || previewState === 'stopping';
   const checking = detecting || previewState === 'checking' || buildState === 'checking';
-  const statusDotState = checking ? 'checking' : previewInProgress ? previewState : buildState;
-  const showStatusDot = canBuild || Boolean(build) || previewInProgress || checking;
+  const developmentError = previewState === 'failed' || buildState === 'failed' || buildState === 'missing';
+  const developmentUpdate = buildState === 'stale';
+  const developmentActivity = previewInProgress || buildState === 'building';
+  const developmentReady = previewState === 'running' || buildState === 'ready';
+  const statusDotState = previewState === 'starting' ? 'starting'
+    : buildState === 'building' ? 'building'
+    : checking ? 'checking'
+    : developmentError ? 'failed'
+    : developmentUpdate ? 'stale'
+    : developmentActivity ? (previewInProgress ? previewState : 'building')
+    : developmentReady ? (previewState === 'running' ? 'running' : 'ready')
+    : buildState;
+  const showStatusDot = !detecting && (canBuild || Boolean(build)
+    || previewState === 'running' || previewState === 'failed' || previewInProgress || checking);
   const showPreview = active || canStart || preview?.canRestart || preview?.state === 'stopping';
-  const showBuild = canBuild || building || Boolean(artifactFile);
+  const showBuild = canBuild || building || busy.build || preparingBuild || Boolean(artifactFile);
   const { readProjectText } = props;
+  const canCancelPreparation = !active && previewState !== 'stopping'
+    && (busy.preview === 'prompt-preview' || busy.preview === 'restart' || preparingPreview);
+  const showPreviewStop = active || canCancelPreparation;
+  const buildInProgress = building || busy.build || preparingBuild;
   const localFiles = props.fileNames;
   const previewOnly = !assumed && capabilities?.preview && !capabilities.build && !capabilities.service && !detecting;
   const [staticFiles, setStaticFiles] = useState<ReadonlySet<string>>();
@@ -386,9 +703,6 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const hideStatic = previewOnly && localFiles && staticFiles === localFiles && preview?.state === 'stopped'
     && !busy.preview && !preparingPreview && !showBuild;
   const hasActions = !hideStatic && (showPreview || showBuild);
-  useEffect(() => {
-    if (!hasActions || detecting) setOpen(false);
-  }, [detecting, hasActions]);
   const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
     && (canStart || preview?.canRestart);
   const actionDisabledReason = writeReason ?? locked;
@@ -404,6 +718,14 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   });
   if (!hasActions && !capabilities?.checkoutPending) return null;
 
+  const detectingEntries = detecting ? [{
+    id: 'detecting', label: t('developerTools.label'),
+    content: <section className={styles.section} data-development-section="detecting" aria-label={t('developerTools.label')}>
+      <GroupStatus heading={t('developerTools.label')} label={t('developerTools.detecting')} state="checking" />
+      <PanelDetail message={t('developerTools.checkoutPending')} />
+    </section>,
+  }] : [];
+
   const buildWritesDisabled = writesDisabled || busy.build || Boolean(locked);
   const previewEntries = showPreview ? [{
     id: 'preview-group', label: previewHeading,
@@ -415,12 +737,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           error={observation.state === 'render-error'} /> : null}
       {previewUrl ? <ResultButton label={t('developerTools.open')} detail={previewUrl} icon="computer-line" locked={locked}
         onOpen={() => props.onOpenPreview(previewUrl)} /> : null}
-      {active || canStartNow || preview?.canRestart ? <div className={styles.actions}>
-        {active ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
+      {showPreviewStop || canStartNow || preview?.canRestart ? <div className={styles.actions}>
+        {showPreviewStop ? <Button role="menuitem" className={styles.action}
+          disabled={props.disabled || busy.preview === 'stop'}
+          title={props.disabled ? writeReason : undefined}
           onClick={() => {
-            pending.current.delete('preview');
-            setPreparingPreview(false);
-            void run({ action: 'stop' });
+            void stopActiveDevelopment('preview');
           }}>
           <RemixIcon name={preview?.ownership === 'external' ? 'stop-line' : 'stop-circle-line'} size={16} />
           {t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop')}
@@ -452,9 +774,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         note={buildState !== 'ready' ? t('developerTools.build.previous') : undefined}
         onOpen={() => void Promise.resolve(props.onOpenBuild(artifactFile))
           .catch(error => props.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed')))} /> : null}
-      {building || canBuild ? <div className={styles.actions}>
-        {building ? <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled}
-          title={actionDisabledReason} onClick={() => void run({ action: 'stop-build' })}>
+      {buildInProgress || canBuild ? <div className={styles.actions}>
+        {buildInProgress ? <Button role="menuitem" className={styles.action} disabled={props.disabled}
+          title={props.disabled ? writeReason : undefined} onClick={() => void stopActiveDevelopment('build')}>
           <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.stop')}
         </Button> : <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled || props.aiDisabled}
           title={actionDisabledReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
@@ -482,7 +804,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   return <span className={styles.root}>
     {/* A pending preparation locks the entries, never the popup itself. */}
     <Button ref={anchor} variant="ghost" data-developer-tools-trigger="" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      disabled={!hasActions || detecting} aria-label={triggerLabel}
+      disabled={!hasActions && !detecting} aria-label={triggerLabel}
       title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{triggerLabel}</span>
@@ -491,6 +813,6 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     </Button>
     {createPortal(<ActionMenu label={t('developerTools.label')} className={styles.panel} anchorRef={anchor}
       open={open} onClose={() => setOpen(false)} submenuId={null} onSubmenuChange={() => {}}
-      groups={[unavailableEntries, previewEntries, buildEntries]} />, props.example?.portalHost ?? document.body)}
+      groups={[unavailableEntries, detectingEntries, previewEntries, buildEntries]} />, props.example?.portalHost ?? document.body)}
   </span>;
 }

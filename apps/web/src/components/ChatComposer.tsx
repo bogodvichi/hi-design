@@ -19,6 +19,7 @@ import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import slashStyles from './SlashPopover.module.css';
 import controlsStyles from './ChatComposerControls.module.css';
 import { useI18n } from '../i18n';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
 import type { Dict } from '../i18n/types';
 import {
@@ -248,6 +249,12 @@ interface Props {
   researchAvailable?: boolean;
   projectMetadata?: ProjectMetadata;
   /**
+   * True while the project detail that decides whether Git is linked is still
+   * loading. Keep the read-only trigger mounted so entering an existing task
+   * does not flash the picker out and back in.
+   */
+  projectMetadataLoading?: boolean;
+  /**
    * True once the project is established, so the Git binding is decided: a
    * linked branch can no longer change and an unlinked project hides the picker.
    */
@@ -352,6 +359,8 @@ export interface ChatComposerHandle {
 
 export interface ChatSendMeta {
   developmentAction?: import('@open-design/contracts').DevelopmentAction;
+  /** UI-only guard for transient handoffs; it is never persisted or sent to the daemon. */
+  cancellationSignal?: AbortSignal;
   /** Presentation-only: the daemon persists and echoes it but never acts on it. */
   actionCard?: import('@open-design/contracts').ChatActionCard;
   /** Stable identity for one confirmed user submission. Queueing and the
@@ -503,6 +512,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       onOpenConnectors,
       researchAvailable = false,
       projectMetadata,
+      projectMetadataLoading = false,
       conversationStarted = false,
       onProjectMetadataChange,
       activeWorkspaceContext = null,
@@ -587,7 +597,15 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
     );
     const gitScopeReady = !workspaceContextLoading && !selectedProjectUnavailable
       && projectResourceAuthority !== 'pending' && projectResourceAuthority !== 'denied';
-    const gitBranchPickerVisible = gitBranchLocked || (!conversationStarted && gitScopeReady);
+    const gitMetadataPending = Boolean(
+      projectId
+      && projectMetadataLoading
+      && !selectedProjectUnavailable,
+    );
+    const gitBranchPickerVisible =
+      gitBranchLocked
+      || gitMetadataPending
+      || (!conversationStarted && gitScopeReady);
     const gitActionsAvailable = Boolean(
       projectId
       && !selectedProjectUnavailable
@@ -1091,6 +1109,17 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
         document.removeEventListener('focusin', dismissOutsideMention);
       };
     }, [mentionOpen]);
+
+    useDismissOnIframeFocus(mentionOpen || slash !== null || pluginsPanelOpen, () => {
+      setMention(null);
+      setMentionTab('all');
+      setSlash(null);
+      setSlashIndex(0);
+      setCaretRect(null);
+      cancelComposerPanelClose();
+      panelOpenerRef.current = null;
+      setPluginsPanelOpen(false);
+    });
 
     // Refresh account connections when the MCP picker opens.
     const handleMcpOpen = useCallback(() => {
@@ -3390,7 +3419,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
                 workspaceName={workspaceContext?.workspaceName}
                 workspaceContext={workspaceContext}
                 placement="up"
-                readOnly={streaming || gitBranchLocked}
+                readOnly={streaming || gitBranchLocked || gitMetadataPending}
                 showGitActions={gitBranchSelection}
                 actionsBusy={gitWorktreeInitializing}
                 onPull={() => submitPullSelectedGitBranch()}

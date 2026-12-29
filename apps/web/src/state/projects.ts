@@ -7,6 +7,7 @@
 // result changes behavior must preserve failure as a typed error instead.
 
 import { coalescedGet, evictCoalescedGet } from '../lib/coalesced-get';
+import { updateRecentlyOpenedProjectWorkspace } from '../lib/recently-opened-projects';
 import { isDaemonProxyConnectionFailure } from '../runtime/daemon-proxy-failure';
 import { BackoffController, type BackoffOptions } from '../lib/backoff';
 import { markProjectCreatedByViewer } from '../collab/useProjectCollab';
@@ -268,6 +269,11 @@ export async function moveWorkspaceProject(input: {
   // replay the pre-move snapshot into the immediate refresh.
   invalidateWorkspaceProjectLists(context);
   const json = (await resp.json()) as { project: WorkspaceProjectSummary };
+  updateRecentlyOpenedProjectWorkspace({
+    id: json.project.id,
+    workspaceId: json.project.workspaceId,
+    workspaceVisibility: json.project.visibility,
+  });
   return json.project;
 }
 

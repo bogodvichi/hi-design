@@ -23,6 +23,7 @@ import {
 import type { AmrWalletSnapshot } from '@open-design/contracts';
 import { VisuallyHidden } from '@open-design/components';
 import { useT } from '../i18n';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import {
   agentIdToTracking,
   byokProtocolToTracking,
@@ -638,6 +639,8 @@ function LegacyInlineModelSwitcher({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  useDismissOnIframeFocus(open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;
