@@ -58,11 +58,25 @@ describe('project Git connection', () => {
   });
 
   it.each([['main', 'connected'], ['deleted', 'unavailable']])('checks the exact branch %s', async (branch, status) => {
-    execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
+    execFile.mockReset().mockImplementation((_file, _args, _options, callback) => {
       callback(null, { stdout: 'abc123\trefs/heads/main\n' });
     });
-    await expect(checkProjectGitConnection('https://example.com/repo.git', branch, new AbortController().signal))
+    await expect(checkProjectGitConnection('https://example.com/team/repo.git', branch, new AbortController().signal))
       .resolves.toEqual({ status });
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'https://example.com:8443/team/repo.git',
+    'https://user@example.com/team/repo.git',
+    'https://example.com/team/repo.git?ref=dev',
+  ])('does not guess an SSH endpoint for %s', async (url) => {
+    execFile.mockReset().mockImplementation((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error(), { stderr: 'fatal: Authentication failed' }));
+    });
+    await expect(checkProjectGitConnection(url, 'main', new AbortController().signal))
+      .resolves.toEqual({ status: 'authentication' });
+    expect(execFile).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -82,6 +96,8 @@ describe('git remote branch request failures', () => {
     const rawDetail = 'raw git output must not reach the client';
     execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
       callback(Object.assign(new Error(rawDetail), details, { stderr: [stderr, rawDetail].join('\n') }));
+    }).mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error(), { stderr: 'Permission denied (publickey).' }));
     });
 
     const app = express();
@@ -135,7 +151,7 @@ describe('git remote branch request failures', () => {
   });
 });
 
-describe('git remote branch SSH fallback', () => {
+describe('git remote branch transport fallback', () => {
   async function startBranchServer(): Promise<string> {
     const app = express();
     registerGitRemoteBranchRoutes(app, { http: { requireLocalDaemonRequest: (_req, _res, next) => next() } });
@@ -146,6 +162,23 @@ describe('git remote branch SSH fallback', () => {
     if (!address || typeof address === 'string') throw new Error('expected a TCP address');
     return `http://127.0.0.1:${address.port}/api/git/remote-branches`;
   }
+
+  it('lists branches over SSH when HTTPS lacks credentials and keeps the configured URL', async () => {
+    const repo = 'https://iris.hikvision.com.cn/huidesign/platform/private-hik-designs-skills.git';
+    const ssh = 'git@iris.hikvision.com.cn:huidesign/platform/private-hik-designs-skills.git';
+    execFile.mockReset()
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error(), { stderr: 'fatal: could not read Username: terminal prompts disabled' }));
+      })
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(null, { stdout: 'abc123\trefs/heads/main\n' });
+      });
+
+    const response = await fetch(`${await startBranchServer()}?url=${encodeURIComponent(repo)}`);
+
+    expect(await response.json()).toEqual({ ok: true, url: repo, branches: ['main'] });
+    expect(execFile.mock.calls.map(([, args]) => args[3])).toEqual([repo, ssh]);
+  });
 
   it('lists branches on the configured SSH address first', async () => {
     execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
@@ -210,7 +243,7 @@ describe('git remote branch SSH fallback', () => {
     const response = await fetch(`${await startBranchServer()}?url=${encodeURIComponent(repo)}`);
 
     expect(response.status).toBe(502);
-    // The last attempt decides the reported error, so it is the HTTPS one.
+    // Keep HTTPS credential recovery available when both transports fail.
     await expect(response.json()).resolves.toMatchObject({ ok: false, error: 'GIT_HTTP_AUTH_FAILED' });
     expect(execFile).toHaveBeenCalledTimes(2);
   });

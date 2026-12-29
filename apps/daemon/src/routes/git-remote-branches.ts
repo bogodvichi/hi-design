@@ -1,9 +1,9 @@
 import { execFile, type ExecFileException } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode, ProjectGitConnectionResponse } from '@open-design/contracts';
+import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode, GitRemoteBranchesResponse, ProjectGitConnectionResponse } from '@open-design/contracts';
 import type { Express, RequestHandler } from 'express';
 
-import { gitRemoteUrlAttempts } from '../services/git-remote-url.js';
+import { projectGitRemoteUrlAttempts } from '../services/git-remote-url.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -97,23 +97,38 @@ async function listRemoteHeads(
   return parseGitLsRemoteBranches(stdout);
 }
 
+async function queryRemoteBranches(
+  url: string,
+  signal: AbortSignal,
+  credentialPrompt: boolean,
+  branch?: string,
+): Promise<GitRemoteBranchesResponse | GitRemoteBranchesError> {
+  let code: GitRemoteBranchesErrorCode = 'GIT_COMMAND_FAILED';
+  for (const remoteUrl of projectGitRemoteUrlAttempts(url)) {
+    try {
+      const branches = await listRemoteHeads(remoteUrl, signal, credentialPrompt, branch);
+      return { ok: true, url, branches };
+    } catch (error) {
+      if (signal.aborted) break;
+      // Keep the HTTPS failure in either order so the UI can request credentials.
+      if (remoteUrl === url.trim() || /^https:\/\//i.test(remoteUrl)) {
+        code = classifyGitError(error as ExecFileException & { stderr?: string });
+      }
+      if (code === 'GIT_NOT_FOUND') break;
+    }
+  }
+  return branchError(code);
+}
+
 export async function checkProjectGitConnection(
   url: string,
   branch: string,
   signal: AbortSignal,
 ): Promise<ProjectGitConnectionResponse> {
   if (!isSupportedGitRemoteUrl(url) || !branch) return { status: 'unavailable' };
-  let code: GitRemoteBranchesErrorCode = 'GIT_COMMAND_FAILED';
-  for (const remoteUrl of gitRemoteUrlAttempts(url)) {
-    try {
-      const heads = await listRemoteHeads(remoteUrl, signal, false, branch);
-      return { status: heads.includes(branch) ? 'connected' : 'unavailable' };
-    } catch (error) {
-      if (signal.aborted) break;
-      code = classifyGitError(error as ExecFileException & { stderr?: string });
-    }
-  }
-  switch (code) {
+  const result = await queryRemoteBranches(url, signal, false, branch);
+  if (result.ok) return { status: result.branches.includes(branch) ? 'connected' : 'unavailable' };
+  switch (result.error) {
     case 'GIT_HTTP_CREDENTIALS_REQUIRED':
     case 'GIT_HTTP_AUTH_FAILED':
     case 'GIT_SSH_AUTH_FAILED':
@@ -144,26 +159,11 @@ export function registerGitRemoteBranchRoutes(
       if (!res.writableEnded) controller.abort();
     });
 
-    // The configured address is queried as typed. An SSH address that cannot
-    // list branches is retried over its HTTPS form; the last attempt decides
-    // the reported error.
-    let lastError: unknown;
-    for (const remoteUrl of gitRemoteUrlAttempts(url)) {
-      try {
-        const branches = await listRemoteHeads(remoteUrl, controller.signal, credentialPrompt);
-        return res.json({
-          ok: true,
-          url,
-          branches,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        lastError = error;
-      }
-    }
-
-    const code = classifyGitError(lastError as ExecFileException & { stderr?: string });
+    const result = await queryRemoteBranches(url, controller.signal, credentialPrompt);
+    if (controller.signal.aborted) return;
+    if (result.ok) return res.json(result);
+    const code = result.error;
     const status = code === 'GIT_NOT_FOUND' ? 400 : code === 'GIT_REMOTE_TIMEOUT' ? 504 : 502;
-    return res.status(status).json(branchError(code));
+    return res.status(status).json(result);
   });
 }

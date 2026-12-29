@@ -232,10 +232,12 @@ describe('HomeHero Git repository scope', () => {
     expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(2);
   });
 
-  it('configures Git repositories only for the selected project in a project task draft', async () => {
+  it.each([
+    'https://iris.hikvision.com.cn/huidesign/platform/private-hik-designs-skills.git',
+    'git@iris.hikvision.com.cn:huidesign/platform/private-hik-designs-skills.git',
+  ])('loads branches and saves %s only for the selected project', async (newRepository) => {
     const teamAGitRefs = '/api/hdw/api/team/team-a/git-refs';
     const teamBGitRefs = '/api/hdw/api/team/team-b/git-refs';
-    const newRepository = 'https://example.com/team/new.git';
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/git/repository-options' && !init?.method) {
@@ -251,10 +253,10 @@ describe('HomeHero Git repository scope', () => {
       if (url === teamBGitRefs && !init?.method) {
         return Response.json({ code: 0, data: { git_refs: [] } });
       }
-      if (url.startsWith(`${teamBGitRefs}/check?`)) {
+      if (url === `${teamBGitRefs}/check?git_url=${encodeURIComponent(newRepository)}&git_branch_name=dev`) {
         return Response.json({ code: 0, data: { available: true } });
       }
-      if (url.startsWith('/api/git/remote-branches?')) {
+      if (url === `/api/git/remote-branches?url=${encodeURIComponent(newRepository)}`) {
         return Response.json({ ok: true, branches: ['dev'] });
       }
       if (url === teamBGitRefs && init?.method === 'POST') {
@@ -294,7 +296,9 @@ describe('HomeHero Git repository scope', () => {
     fireEvent.click(dialog.getByRole('button', { name: '添加仓库' }));
 
     vi.useFakeTimers();
-    fireEvent.change(dialog.getByLabelText('仓库地址'), { target: { value: newRepository } });
+    const address = dialog.getByLabelText('仓库地址');
+    expect(address.getAttribute('placeholder')).toContain('SSH 或 HTTPS');
+    fireEvent.change(address, { target: { value: newRepository } });
     await act(() => vi.advanceTimersByTimeAsync(300));
     await act(async () => {
       fireEvent.change(dialog.getByLabelText('分支'), { target: { value: 'dev' } });

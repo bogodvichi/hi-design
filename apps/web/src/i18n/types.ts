@@ -1531,6 +1531,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.gitNewRepository': string;
   'projectConfig.gitNameAutoDetected': string;
   'projectConfig.gitRepositoryUrl': string;
+  'projectConfig.gitRepositoryUrlPlaceholder': string;
   'projectConfig.gitBranch': string;
   'projectConfig.gitRepositoryUrlRequired': string;
   'projectConfig.gitRepositoryUrlInvalid': string;

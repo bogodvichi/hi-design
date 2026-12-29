@@ -2453,23 +2453,25 @@ describe('SSH remote fallback', () => {
   const httpsUrl = 'https://git.example.com/team/repo.git';
   const insteadOf = (target: string): string => `url.${target.replace(/\\/gu, '/')}.insteadOf`;
 
-  it('fetches a new cache over HTTPS when SSH cannot reach the repository', { timeout: 120_000 }, async () => {
+  it.each([
+    [repositoryUrl, httpsUrl],
+    [httpsUrl, repositoryUrl],
+  ])('fetches a new cache when %s fails and %s works', { timeout: 120_000 }, async (configured, fallback) => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/ssh-fallback');
-    // SSH cannot reach the host, and the HTTPS address resolves to the fixture
-    // remote instead of the network.
+    // Both transports resolve locally, but only the fallback has a repository.
     useGitConfigEnv([
-      ['core.sshCommand', 'false'],
-      [insteadOf(remoteDir), httpsUrl],
+      [insteadOf(path.join(root, 'missing')), configured],
+      [insteadOf(remoteDir), fallback],
     ]);
 
     const projectId = 'git-workspace-ssh-fallback';
     const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const result = await prepareProjectGitWorktree({
-      metadata: branchMetadata('feature/ssh-fallback', repositoryUrl),
+      metadata: branchMetadata('feature/ssh-fallback', configured),
       projectId,
       projectsRoot,
       dataDir,
@@ -2478,10 +2480,10 @@ describe('SSH remote fallback', () => {
     expect(result?.worktreeCreated).toBe(true);
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
     // The cache keeps the address that worked, so the task worktree shares it.
-    const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
-    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(httpsUrl);
+    const cachePath = repositoryObjectCachePath(dataDir, configured);
+    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(fallback);
     // The configured address is what task metadata and worktree markers keep.
-    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(repositoryUrl);
+    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(configured);
   });
 
   it('keeps the configured SSH address when it reaches the repository', { timeout: 120_000 }, async () => {

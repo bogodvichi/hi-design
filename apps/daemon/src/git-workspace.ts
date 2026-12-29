@@ -57,7 +57,7 @@ import {
   resolveRepositoryObjectCachePath,
   sameRepositoryUrlForCache,
 } from './git-cache-paths.js';
-import { gitRemoteUrlAttempts } from './services/git-remote-url.js';
+import { gitRemoteUrlAttempts, projectGitRemoteUrlAttempts } from './services/git-remote-url.js';
 import { withProjectGitRuntimeRunnerOperation } from './services/project-git-runtime-operation.js';
 import { TASK_TEMP_FILES_MANIFEST_NAME } from './task-temp-files.js';
 
@@ -530,9 +530,8 @@ async function isRemoteObjectCacheBranchMissing(
 ): Promise<boolean> {
   const configured = await configuredValue(cachePath, 'remote.origin.url');
   if (configured == null) return false;
-  // The first address that reaches the repository decides: an SSH address that
-  // cannot connect says nothing about whether the branch exists.
-  for (const remoteUrl of gitRemoteUrlAttempts(configured)) {
+  // Only an address that reaches the repository can tell us whether the branch exists.
+  for (const remoteUrl of projectGitRemoteUrlAttempts(configured)) {
     const reachability = await probeGitRemoteBranch(cachePath, remoteUrl, branch);
     if (reachability !== 'unreachable') return reachability === 'branch-missing';
   }
@@ -579,8 +578,8 @@ async function probeGitRemoteBranch(
 
 /**
  * Runs a network operation against `origin` on the address configured there.
- * An SSH address that cannot reach the repository is retried over its HTTPS
- * form, and `origin` then keeps the address that worked so agents in the
+ * An unreachable address is retried over the alternate transport, and
+ * `origin` then keeps the address that worked so agents in the
  * worktree use the same transport. Task metadata and `od.repositoryUrl` always
  * keep the configured address.
  */
@@ -594,7 +593,7 @@ async function runGitRemoteOperation(
     return;
   } catch (error) {
     const configured = await configuredValue(cwd, 'remote.origin.url');
-    const fallback = configured == null ? undefined : gitRemoteUrlAttempts(configured)[1];
+    const fallback = configured == null ? undefined : projectGitRemoteUrlAttempts(configured)[1];
     if (!configured || !fallback) throw error;
     // Only an address that cannot reach the repository justifies switching
     // transports; a missing branch or a rejected push must surface unchanged.

@@ -953,7 +953,7 @@ export function useGitRepositoryConfig({
                   }));
                   scheduleBranchFetch(repositoryUrl);
                 }}
-                placeholder="https://gitlab.example.com/hidesign/hidesign-server.git"
+                placeholder={t('projectConfig.gitRepositoryUrlPlaceholder')}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={saving}

@@ -3,8 +3,7 @@
  *
  * Configuration keeps the address the user typed: project settings, the
  * personal Git repository configuration, and task metadata are never
- * rewritten. Repository operations run on the configured address and only
- * hand Git the converted value when SSH cannot reach the repository.
+ * rewritten. Repository operations try the configured address first.
  */
 
 const URL_FORM = /^([a-z][a-z0-9+.-]*):\/\//iu;
@@ -48,4 +47,16 @@ export function gitRemoteUrlAttempts(value: string): string[] {
   const trimmed = value.trim();
   const httpsUrl = toHttpsGitRemoteUrl(trimmed);
   return httpsUrl === trimmed ? [trimmed] : [trimmed, httpsUrl];
+}
+
+/** Project repositories can also use an existing SSH key when HTTPS fails. */
+export function projectGitRemoteUrlAttempts(value: string): string[] {
+  const url = value.trim();
+  // Only infer the standard git@host:path form for plain clone URLs. Custom
+  // ports, credentials, query strings and encoded paths have no clear mapping.
+  const match = /^https:\/\/([\w.-]+)\/([\w.-]+\/[\w./-]+)$/iu.exec(url);
+  if (!match || match[2]!.split('/').some(part => !part || part === '.' || part === '..')) {
+    return gitRemoteUrlAttempts(url);
+  }
+  return [url, `git@${match[1]}:${match[2]}`];
 }
