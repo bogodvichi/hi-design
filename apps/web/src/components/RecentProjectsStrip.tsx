@@ -40,6 +40,7 @@ import { isDesignSystemProject, isPublishedDesignSystemProject } from './design-
 import type { SharedProjectPredicate } from '../collab/all-projects-list';
 import {
   notifyTeamProjectsChanged,
+  readCachedBoundProjectWorkspaceContext,
   resolveBoundProjectWorkspaceContext,
   useWorkspaceContext,
   useSharedSpaceTeamId,
@@ -1062,6 +1063,11 @@ const disabledKeys = useMemo(() => {
  const isGuest = operator
    ? operator.role === 'guest'
    : workspaceContext?.role === 'guest';
+ const publishMemberId = sharedSpaceTarget && resolveProjectMemberId(sharedSpaceTarget);
+ const publishWorkspaceId = sharedSpaceTarget?.workspaceId?.trim() || homeWorkspaceId;
+ const publishContext = workspaceContext?.workspaceId === publishWorkspaceId
+   ? workspaceContext
+   : sharedSpaceTarget && publishWorkspaceId ? readCachedBoundProjectWorkspaceContext(publishWorkspaceId) : null;
  const isTeamProjectCollection = space === 'team' && badgeOverride !== 'shared';
  const canShowCardActions = actionsAvailable && (isRecentCollection || isSharedWithMeCollection || isTeamProjectCollection || !isGuest);
 
@@ -2874,11 +2880,16 @@ function requestDelete(project: Project) {
            projectName={sharedSpaceTarget.name}
            entryFile={sharedSpaceTarget.metadata?.entryFile ?? null}
            workspaceContext={sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id) ? null : workspaceContext}
-           canPublishToCommunity={sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id)
-             ? false
-             : space === 'team'
-               ? resolveCreator(sharedSpaceTarget).ownedBySelf && !isGuest
-               : true}
+           canPublishToCommunity={
+             !isSharedWithMeCollection && !sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id)
+             && sharedSpaceTarget.metadata?.sharedProjectPlaceholderAt == null
+             && !(operator ? isGuest : publishContext?.role === 'guest')
+             && resolveCreator(sharedSpaceTarget).canMutate
+             && publishContext?.permissions.canWriteSyncedFiles !== false
+           }
+           publishIdentity={publishWorkspaceId && publishMemberId
+             ? { workspaceId: publishWorkspaceId, workspaceMemberId: publishMemberId }
+             : undefined}
            canShareFile={sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id)
              ? false
              : isTeamProjectCollection

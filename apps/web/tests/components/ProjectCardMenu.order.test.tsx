@@ -128,6 +128,31 @@ describe('project card action order', () => {
     fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '从分享给我的删除' }));
     expect(onRemoveSharedWithMe).toHaveBeenCalledExactlyOnceWith('menu-project');
   });
+  it('offers community publishing on a personal template copy in recents', async () => {
+    await recent({
+      projects: [{ ...project(), workspaceVisibility: 'personal', metadata: { kind: 'prototype' } }],
+      homeWorkspaceId: null, space: 'recent',
+    });
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '分享' }));
+    expect(state.shareDialogProps).toMatchObject({
+      canPublishToCommunity: true,
+      publishIdentity: { workspaceId: 'ws-1', workspaceMemberId: 'wm-1' },
+    });
+  });
+  it('withholds community publishing for a read-only creator in recents', async () => {
+    state.context!.permissions.canWriteSyncedFiles = false;
+    await recent({ projects: [{ ...project(), workspaceVisibility: 'team' }], space: 'recent' });
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '分享' }));
+    expect(state.shareDialogProps?.canPublishToCommunity).toBe(false);
+  });
+  it.each(['wm-1', 'other'])('uses task edit rights in recents for %s', async (memberId) => {
+    await recent({
+      projects: [{ ...project(), workspaceVisibility: 'team' }],
+      space: 'recent', operator: { memberId, role: 'admin' },
+    });
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '分享' }));
+    expect(state.shareDialogProps?.canPublishToCommunity).toBe(memberId === 'wm-1');
+  });
   it('gives a team project creator the same project actions as personal', async () => {
     await recent({ space: 'team', operator: { memberId: 'wm-1', role: 'member' } });
     const menu = openMenu();

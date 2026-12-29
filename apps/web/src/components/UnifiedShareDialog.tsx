@@ -57,6 +57,7 @@ interface UnifiedShareDialogProps {
   entryFile?: string | null;
   workspaceContext: WorkspaceCollabContext | null;
   canPublishToCommunity?: boolean;
+  publishIdentity?: Pick<WorkspaceCollabContext, 'workspaceId' | 'workspaceMemberId'>;
   canShareFile?: boolean;
   canGenerateLink?: boolean;
   canRevokeLink?: boolean;
@@ -105,6 +106,7 @@ export function UnifiedShareDialog({
   projectName,
   entryFile,
   workspaceContext,
+  publishIdentity,
   canPublishToCommunity = true,
   canShareFile = true,
   canGenerateLink = true,
@@ -121,9 +123,12 @@ export function UnifiedShareDialog({
   const t = useT();
   const effectiveWorkspaceId =
     workspaceContext?.workspaceId.trim() || workspaceId.trim();
-  const [activeTab, setActiveTab] = useState<ShareTab>(
+  const [selectedTab, setActiveTab] = useState<ShareTab>(
     example ? 'link' : canPublishToCommunity ? 'community' : canShareFile ? 'file' : 'link',
   );
+  const activeTab = selectedTab === 'community' && !canPublishToCommunity
+    ? canShareFile ? 'file' : 'link'
+    : selectedTab;
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
@@ -248,7 +253,12 @@ export function UnifiedShareDialog({
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}),
+            ...(workspaceContext && (!publishIdentity || workspaceContext.workspaceId === publishIdentity.workspaceId)
+              ? workspaceProjectHeaders(workspaceContext) : {}),
+            ...(publishIdentity ? {
+              'x-od-workspace-id': publishIdentity.workspaceId,
+              'x-od-workspace-member-id': publishIdentity.workspaceMemberId,
+            } : {}),
           },
           body: JSON.stringify({
             title: communityTitle.trim(),

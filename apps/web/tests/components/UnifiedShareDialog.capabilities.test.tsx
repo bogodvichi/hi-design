@@ -106,6 +106,21 @@ describe('UnifiedShareDialog capabilities', () => {
     await screen.findByDisplayValue('两列布局');
   });
 
+  it('publishes using the task membership instead of the current navigation workspace', async () => {
+    const http = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ designNotes: 'Grid' }));
+    vi.stubGlobal('fetch', http);
+    renderDialog({
+      workspaceContext: workspaceContextFixture({ workspaceId: 'ambient', workspaceMemberId: 'other' }),
+      publishIdentity: { workspaceId: 'task-space', workspaceMemberId: 'editor' },
+    });
+    await screen.findByDisplayValue('Grid');
+    fireEvent.click(screen.getByRole('button', { name: '发布' }));
+    await waitFor(() => expect(http).toHaveBeenCalledWith('/api/projects/project-1/publish-community',
+      expect.objectContaining({ headers: expect.objectContaining({
+        'x-od-workspace-id': 'task-space', 'x-od-workspace-member-id': 'editor',
+      }) })));
+  });
+
   it('shows community, file and link sharing for a project creator', () => {
     renderDialog({ canPublishToCommunity: true, canShareFile: true });
 

@@ -12,7 +12,10 @@ it('analyzes and publishes edited design notes with the same task endpoints as t
   await runCommunityDesignCli(['analyze', '--task', 'one', '--json'], base);
   expect(http.mock.calls[0]?.[0]).toBe('http://localhost:1234/api/projects/one/community-design');
   expect(JSON.parse(output.mock.calls[0]?.[0])).toEqual({ designNotes: 'Two columns' });
-  await runCommunityDesignCli(['publish', '--task', 'one', '--title', 'Card', '--notes', 'Edited', '--json'], base);
+  await runCommunityDesignCli(['publish', '--task', 'one', '--title', 'Card', '--notes', 'Edited', '--workspace', 'ws', '--member', 'me', '--json'], base);
+  expect(http.mock.calls[1]?.[1].headers).toMatchObject({
+    'x-od-workspace-id': 'ws', 'x-od-workspace-member-id': 'me',
+  });
   expect(http.mock.calls[1]?.[0]).toBe('http://localhost:1234/api/projects/one/publish-community');
   expect(JSON.parse(String(http.mock.calls[1]?.[1].body))).toMatchObject({ designNotes: 'Edited', title: 'Card' });
 });

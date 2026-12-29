@@ -2892,7 +2892,7 @@ export function DesignBrowserPanel({
               projectName={projectName || ''}
               entryFile={null}
               workspaceContext={workspaceContext}
-              canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest}
+              canPublishToCommunity={!viewerOnly && !collab.materializationPending && !isTeamGuest}
               canShareFile={canShareProjectFile}
               canGenerateLink={canGenerateProjectLink}
               canRevokeLink={collab.isOwner && !viewerOnly}
