@@ -170,7 +170,8 @@ describe('project members', () => {
   it('combines name or email search with the role filter and clears a no-match state', async () => {
     renderMembers();
     const tools = within((await screen.findByRole('tablist')).parentElement!);
-    const search = await tools.findByRole('searchbox', { name: '搜索姓名或邮箱' });
+    const search = await tools.findByRole('searchbox', { name: '搜索成员姓名' });
+    expect(search).toHaveAttribute('placeholder', '搜索成员姓名');
     fireEvent.change(search, { target: { value: ' SHI@' } });
     expect(screen.getByText('施立强')).toBeInTheDocument();
     expect(screen.getByRole('table')).not.toHaveTextContent('@');
@@ -182,6 +183,7 @@ describe('project members', () => {
     expect(screen.getByRole('menuitemradio', { name: '成员 (1)' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitemradio', { name: '访客 (0)' }));
     expect(screen.getByText('未找到匹配的成员')).toBeInTheDocument();
+    expect(screen.getByText('试试其他姓名，或调整角色筛选。')).toBeInTheDocument();
     const active = header.getByRole('button', { name: '筛选角色，访客' });
     expect(active).toHaveTextContent('角色 · 访客');
     fireEvent.click(active);

@@ -163,7 +163,7 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     expect(screen.queryByRole('button', { name: 'Upload materials' })).toBeNull();
-    expect(await within(tabRow).findByRole('searchbox', { name: 'Search by name or email' })).toBeTruthy();
+    expect(await within(tabRow).findByRole('searchbox', { name: 'Search by name' })).toHaveAttribute('placeholder', 'Search by name');
     expect(await screen.findByRole('button', { name: 'Add member' })).toBeEnabled();
   });
 
