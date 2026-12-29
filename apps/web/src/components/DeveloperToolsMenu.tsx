@@ -490,11 +490,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     // conversation alone.
     const firstStart = previewState === 'none';
     const viaAgent = action.action === 'prompt-build' || (action.action === 'prompt-preview' && firstStart);
-    // One preparation at a time: chat stays locked until the prompt has been
-    // handed to the agent, so a second preparation must not overtake it. A
-    // preview start the daemon can serve without the agent never locks the
-    // chat, but its request still counts as busy so nothing else starts.
-    if (releasePreparation.current || busy.preview || busy.build) return 'restore-draft';
+    // A prompt that owns the chat serializes every other entry until the
+    // daemon answers. A command-based preview action only owns its own slot,
+    // so a compile may start beside it (and interrupt it, as before).
+    if (releasePreparation.current || (kind === 'preview' && busy.build)) return 'restore-draft';
     agentPreview.current = null;
     setBusy(value => kind === 'build' ? { ...value, build: true } : { ...value, preview: action.action });
     // Taking over the other slot is a local decision the click already made:
@@ -751,10 +750,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const buildLabel = t(`developerTools.build.${buildState}`);
   const buildError = buildState === 'missing' ? t('developerTools.error.compiledMissing')
     : buildState === 'building' ? null : localizeDeveloperToolsError(build?.error, t);
-  // A prompt request must lock every other entry until the daemon hands back
-  // the prompt. Once it has, only Stop remains as the escape hatch.
-  const prePromptLock = (busy.preview === 'prompt-preview' || busy.preview === 'restart' || busy.build)
-    && !preparingPreview && !building ? t(`developerTools.preparing.${busy.build ? 'build' : 'preview'}`) : undefined;
+  // A compile prompt locks every other entry until the daemon hands back the
+  // prompt. A preview request only does so while it owns the chat (tracked by
+  // preparingKind): a start or restart the daemon serves from a recorded
+  // command, like Stop, leaves the compile usable.
+  const prePromptLock = busy.build && !preparingPreview && !building
+    ? t('developerTools.preparing.build') : undefined;
   const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : prePromptLock;
   const buildActionLabel = artifactFile || buildState === 'missing' ? t('developerTools.build.recompile')
     : buildState === 'failed' ? t('developerTools.build.retry') : t('developerTools.build.start');
@@ -842,21 +843,24 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         {showPreviewStop ? <Button role="menuitem" className={styles.action}
           disabled={props.disabled || busy.preview === 'stop'}
           title={props.disabled ? writeReason : undefined}
-          onClick={() => {
+          onClick={event => {
+            event.preventDefault();
             void stopActiveDevelopment('preview');
           }}>
           <RemixIcon name={preview?.ownership === 'external' ? 'stop-line' : 'stop-circle-line'} size={16} />
           {t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop')}
         </Button> : null}
         {canStartNow ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
-          onClick={() => {
+          onClick={event => {
+            event.preventDefault();
             void run({ action: 'prompt-preview' });
           }}>
           <RemixIcon name="play-line" size={16} />
           {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.preview.start')}
         </Button> : null}
         {showPreviewRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
-          onClick={() => {
+          onClick={event => {
+            event.preventDefault();
             void run({ action: 'restart' });
           }}>
           <RemixIcon name="restart-line" size={16} />{t('developerTools.restart')}
@@ -877,11 +881,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           .catch(error => props.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed')))} /> : null}
       {buildInProgress || canBuild ? <div className={styles.actions}>
         {buildInProgress ? <Button role="menuitem" className={styles.action} disabled={props.disabled}
-          title={props.disabled ? writeReason : undefined} onClick={() => void stopActiveDevelopment('build')}>
+          title={props.disabled ? writeReason : undefined}
+          onClick={event => { event.preventDefault(); void stopActiveDevelopment('build'); }}>
           <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.stop')}
         </Button> : <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled || props.aiDisabled}
           title={actionDisabledReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
-          onClick={() => void run({ action: 'prompt-build' })}>
+          onClick={event => { event.preventDefault(); void run({ action: 'prompt-build' }); }}>
           <RemixIcon name="hammer-line" size={16} />{buildActionLabel}
         </Button>}
       </div> : null}

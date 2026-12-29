@@ -34,7 +34,11 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
 const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled} disabled={disabled}
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
-function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
+/** Action buttons keep the popup open, so this only opens it when closed. */
+function menu() {
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+}
 
 it('routes explicit chat starts through the preview action while leaving ambiguous requests in chat', async () => {
   const command = createRef<PreviewCommand>();
@@ -181,6 +185,23 @@ it('shows tool detection in the popup without closing it', async () => {
   expect(popup).toHaveTextContent('Detecting available tools...');
   expect(screen.queryByRole('region', { name: 'Live preview' })).toBeNull();
   expect(screen.queryByRole('region', { name: 'Compiled delivery' })).toBeNull();
+});
+
+it('keeps the popup open when an action button is clicked', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  view(); await settle(); menu();
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  // The panel stays up so the user can watch the state change and use Stop.
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
+  expect(preview.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+  fireEvent.click(preview.getByRole('menuitem', { name: 'Stop' })); await settle();
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(within(screen.getByRole('region', { name: 'Live preview' })).getByRole('menuitem', { name: 'Start' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(within(screen.getByRole('region', { name: 'Compiled delivery' })).getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
 });
 
 it('serializes preparations so a second prompt cannot overtake the first', async () => {
@@ -759,6 +780,33 @@ describe('chat lock around a preparation', () => {
       .some(([, , , action]) => action?.action === 'stop-build')).toBe(true);
     expect(onPrepare).toHaveBeenCalledWith('preview', expect.any(Function));
     expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
+  });
+
+  it.each([
+    ['Start', { state: 'stopped', canRestart: true, generation: 1 }],
+    ['Restart', { state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true, generation: 1 }],
+    ['Stop', { state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true, generation: 1 }],
+  ] as const)('keeps compilation usable while the command-based preview action %s is in flight', async (label, preview) => {
+    capable();
+    Object.assign(state.preview, preview);
+    const onPrepare = vi.fn(() => vi.fn());
+    const respond = vi.mocked(requestDeveloperTools).getMockImplementation()!;
+    vi.mocked(requestDeveloperTools).mockImplementation(async (...args) => {
+      const current = args[3]?.action;
+      if (current === 'prompt-preview' || current === 'restart' || current === 'stop') {
+        return await new Promise<DeveloperToolsResponse>(() => {});
+      }
+      return respond(...args);
+    });
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: label }));
+    const compile = screen.getByRole('menuitem', { name: /^Start compilation/ }) as HTMLButtonElement;
+    expect(compile.disabled).toBe(false);
+    fireEvent.click(compile); await settle();
+    expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'conversation', undefined,
+      action({ action: 'prompt-build' }), expect.any(AbortSignal));
+    expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+    expect(onPrepare).not.toHaveBeenCalledWith('preview', expect.any(Function));
   });
 
   it('locks a restart only if the daemon turns out to need the agent after all', async () => {
