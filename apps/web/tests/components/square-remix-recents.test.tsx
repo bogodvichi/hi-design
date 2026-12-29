@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../../src/i18n';
+import { takeHomePromptHandoff } from '../../src/components/home-hero/plugin-authoring';
+import { navigate } from '../../src/router';
 import { SquareView } from '../../src/components/SquareView';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import {
@@ -80,6 +82,7 @@ function installDaemonStub(): void {
         plugins: [{
           name: 'square-deck',
           title: 'Square deck',
+          prompt: 'Legacy SKILL.md body',
           version: '1.0.0',
           publisher: {
             id: 'alice',
@@ -110,6 +113,24 @@ describe('SquareView remix recents', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['card', 'preview'])('hands the selected template to Home from the %s without its legacy prompt', async origin => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const title = await screen.findByText('Square deck');
+    if (origin === 'preview') {
+      fireEvent.click(title.closest('button')!);
+      fireEvent.click(await screen.findByLabelText('More ways to Remix'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Reference/ }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Reference'));
+    }
+    expect(navigate).toHaveBeenCalledWith({ kind: 'home', view: 'home' });
+    const handoff = takeHomePromptHandoff();
+    expect(handoff).toMatchObject({
+      source: 'community-reference', reference: { name: 'square-deck', version: '1.0.0', title: 'Square deck' },
+    });
+    expect(handoff).not.toHaveProperty('prompt');
   });
 
   it('shows the publisher initial after an avatar fails, even with the shared image display rule', async () => {

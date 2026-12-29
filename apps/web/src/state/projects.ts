@@ -3161,13 +3161,18 @@ export interface RemixHdwPluginResult {
 export async function prepareCommunityTemplate(
   name: string,
   request: CommunityTemplateContextRequest,
-): Promise<CommunityTemplateContextResponse> {
+  signal: AbortSignal,
+): Promise<CommunityTemplateContextResponse | null> {
   const response = await fetch(
     `/api/marketplaces/hdw-community/plugins/${encodeURIComponent(name)}/design-context`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal },
   );
+  if (response.status === 404 || response.status === 409) return null;
   if (!response.ok) throw new Error(`Template context unavailable (HTTP ${response.status})`);
-  return response.json();
+  const result = await response.json() as CommunityTemplateContextResponse;
+  const ref = result?.template;
+  if (!ref?.snapshotId || ref.name !== name || ref.version !== request.version || ref.mode !== request.mode) return null;
+  return result;
 }
 
 /**

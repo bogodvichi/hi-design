@@ -34,7 +34,7 @@ import { projectKindFromMetadataToTracking } from '@open-design/contracts/analyt
 import { useAnalytics } from '../analytics/provider';
 import { useDesktopTray } from '../hooks/useDesktopTray';
 import { trackCommunityGalleryClick, trackHomeChatComposerClick, trackPageView, trackPluginDetailModalClick, trackPluginReplacementModalClick, trackPluginReplacementModalSurfaceView, trackPluginReplacementResult, trackRecentProjectsClick } from '../analytics/events';
-import { applyPlugin, bootstrapProjectRoute, createProject, duplicatePluginAsProject, listPlugins, listPluginsFresh, pluginCatalogCacheKey, readCachedVisiblePlugins, resolvedWorkspaceContextForWrite, ProjectCreateError, renderPluginBriefTemplate, resolvePluginQueryFallback } from '../state/projects';
+import { applyPlugin, prepareCommunityTemplate, bootstrapProjectRoute, createProject, duplicatePluginAsProject, listPlugins, listPluginsFresh, pluginCatalogCacheKey, readCachedVisiblePlugins, resolvedWorkspaceContextForWrite, ProjectCreateError, renderPluginBriefTemplate, resolvePluginQueryFallback } from '../state/projects';
 import { fetchMcpServers } from '../state/mcp';
 import { useI18n, useT } from '../i18n';
 import { notifyTeamProjectsChanged } from '../collab/useWorkspaceContext';
@@ -114,6 +114,7 @@ import {
   buildPluginAuthoringPromptForInputs,
   PLUGIN_AUTHORING_PROMPT,
   PLUGIN_AUTHORING_PROMPT_TEMPLATE,
+  type CommunityReference,
   type HomePromptHandoff,
 } from './home-hero/plugin-authoring';
 import {
@@ -414,7 +415,7 @@ interface HomeComposerTransientDraft {
   selectedConnectorContexts: SelectedConnectorContext[];
   contextWorkspaceItems: WorkspaceContextItem[];
   stagedFiles: File[];
-  communityReference: { title: string } | null;
+  communityReference: CommunityReference | null;
   workingDir: string | null;
   workingDirToken: string | null;
   defaultGitBranch: ProjectDefaultGitBranch | null;
@@ -807,9 +808,11 @@ export function HomeView({
   // Community reference context: set when the user picks "参考" from Hi广场.
   // Shows a context chip so the reference origin is visible and removable,
   // matching the UX of plugin/MCP/connector context chips.
-  const [communityReference, setCommunityReference] = useState<{ title: string } | null>(
+  const [communityReference, setCommunityReference] = useState<CommunityReference | null>(
     () => restoredTransientDraft?.communityReference ?? null,
   );
+  const referenceRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => referenceRequest.current?.abort(), [communityReference]);
   const [workingDir, setWorkingDir] = useState<string | null>(
     () => restoredTransientDraft?.workingDir ?? null,
   );
@@ -1460,23 +1463,14 @@ const handleMcpOpen = useCallback(() => {
     }
 
     if (promptHandoff.source === 'community-reference') {
-      // Pre-fill the composer with the community plugin's prompt text (SKILL.md)
-      // and surface a context chip so the reference origin is visible and
-      // removable, matching the UX of plugin/MCP/connector context chips.
+      // Carry the selection separately from the brief and user-added resources.
       setActive(null);
-      setSelectedSkills([]);
-      setActiveSkillCatalogScope(null);
-      setSelectedPluginContexts([]);
-      setSelectedMcpContexts([]);
-      setSelectedConnectorContexts([]);
-      setFallbackProjectKind('other');
+      setPendingChipRestore(null);
+      setPendingPluginUseHandoff(null);
+      setFallbackProjectKind(null);
       setFallbackProjectMetadata(null);
-      setCommunityReference({ title: promptHandoff.title });
-      setPrompt(promptHandoff.prompt);
-      setPromptEditedByUser(false);
-      if (promptHandoff.focus) {
-        pendingPromptFocusEndRef.current = true;
-      }
+      setCommunityReference(promptHandoff.reference);
+      if (promptHandoff.focus) focusPromptAtEnd();
       scrollHomeToTop();
       return;
     }
@@ -2253,7 +2247,7 @@ const handleMcpOpen = useCallback(() => {
     // A live hand-off or another explicit intent may have bound a plugin in
     // the same catalog-resolution turn. It supersedes the default prototype and is
     // just as ready to submit.
-    if (active) {
+    if (active || communityReference) {
       defaultChipSeededRef.current = true;
       setDefaultChipSeedPending(false);
       return;
@@ -2281,7 +2275,7 @@ const handleMcpOpen = useCallback(() => {
     });
     setDefaultChipSeedPending(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginsLoading, active, pendingPluginUseHandoff, pendingChipRestore, plugins]);
+  }, [pluginsLoading, active, communityReference, pendingPluginUseHandoff, pendingChipRestore, plugins]);
 
   function addPluginContext(record: InstalledPluginRecord, nextPrompt: string | null) {
     setSelectedPluginContexts((prev) => {
@@ -3162,13 +3156,13 @@ const handleMcpOpen = useCallback(() => {
     // path lands here directly — swallow re-entry during the in-flight window.
     if (sending) return;
     const trimmed = prompt.trim();
+    if (communityReference && !trimmed) return;
     const hasContextOnlyPayload = Boolean(
       activeSkill
       || selectedPluginContexts.some((item) => !item.inlineBacked)
       || selectedMcpContexts.some((item) => !item.inlineBacked)
       || selectedConnectorContexts.some((item) => !item.inlineBacked)
       || contextWorkspaceItems.length > 0
-      || communityReference
     );
     if (!trimmed && stagedFiles.length === 0 && !pendingLibraryFiles?.items.length && !hasContextOnlyPayload) return;
     // P0 ui_click area=chat_composer element=send_button. Fires before the
@@ -3225,6 +3219,8 @@ const handleMcpOpen = useCallback(() => {
     // must resolve first) and the project-creation roundtrip are both windows
     // a second click could otherwise re-enter.
     setSending(true);
+    const controller = communityReference ? new AbortController() : null;
+    referenceRequest.current = controller;
     try {
       // Composer inputs are forwarded as-is; the deferred footer/media fields are
       // stripped from this set just below to form the run-facing inputs.
@@ -3324,13 +3320,36 @@ const handleMcpOpen = useCallback(() => {
       const contextLinkedDirs = contextLinkedDirCandidates;
       const submittedProjectKind =
         inferredAction?.projectKind ?? submittedActive?.projectKind ?? fallbackProjectKind ?? projectKindForSkill(activeSkill) ?? 'other';
-      const submittedProjectMetadata = submittedActive?.mediaSurface
+      let submittedProjectMetadata = submittedActive?.mediaSurface
         ? metadataForHomeMediaComposer(submittedActive.mediaSurface, submittedActive.inputs, promptTemplates)
         : homeCreateProjectMetadata(
             submittedProjectKind,
             submittedActive?.inputs ?? null,
             inferredAction?.projectMetadata ?? submittedActive?.projectMetadata ?? fallbackProjectMetadata ?? null,
           );
+      if (communityReference && controller) {
+        if (controller.signal.aborted) return;
+        try {
+          const prepared = await prepareCommunityTemplate(
+            communityReference.name,
+            { version: communityReference.version, mode: 'reference' },
+            controller.signal,
+          );
+          if (controller.signal.aborted) return;
+          if (!prepared) {
+            setError(t('squareScope.referenceChanged'));
+            return;
+          }
+          submittedProjectMetadata = {
+            ...submittedProjectMetadata,
+            kind: submittedProjectKind,
+            communityTemplate: prepared.template,
+          };
+        } catch {
+          if (!controller.signal.aborted) setError(t('squareScope.referenceFailed'));
+          return;
+        }
+      }
       // A mentioned Skill travels with whatever the composer selected, rather
       // than replacing it: the pick decides the route, the Skill is material
       // inside it.
@@ -3480,6 +3499,7 @@ const handleMcpOpen = useCallback(() => {
         }
       }
     } finally {
+      referenceRequest.current = null;
       setSending(false);
     }
   }
@@ -3637,7 +3657,12 @@ const handleMcpOpen = useCallback(() => {
         contextOnlyConnectors={selectedConnectorContexts.filter((item) => !item.inlineBacked).map((item) => item.connector)}
        contextWorkspaceItems={contextWorkspaceItems}
        communityReference={communityReference}
-       onClearCommunityReference={() => setCommunityReference(null)}
+       onClearCommunityReference={() => {
+         setCommunityReference(null);
+         resourceOrder.remove('community-reference');
+         setError(null);
+         focusPromptAtEnd();
+       }}
        onRemovePluginContext={removePluginContext}
         onRemoveMcpContext={removeMcpContext}
         onRemoveConnectorContext={removeConnectorContext}
@@ -3705,6 +3730,7 @@ const handleMcpOpen = useCallback(() => {
         pendingPluginId={pendingApplyId}
         pendingChipId={pendingChipId}
         submitDisabled={
+          Boolean(communityReference && !prompt.trim()) ||
           (defaultChipSeedPending && !hasExplicitSubmitRoute) ||
           Boolean(pendingChipRestore) ||
           Boolean(pendingPluginUseHandoff) ||

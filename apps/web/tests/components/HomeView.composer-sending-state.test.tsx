@@ -30,6 +30,7 @@ vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => {
   };
 });
 
+import { createCommunityReferenceHandoff } from '../../src/components/home-hero/plugin-authoring';
 import { HomeView } from '../../src/components/HomeView';
 import { I18nProvider } from '../../src/i18n';
 import { ProjectCreateError } from '../../src/state/projects';
@@ -72,6 +73,100 @@ function renderHome(onSubmit: (payload: unknown) => Promise<boolean> | void) {
 }
 
 describe('home composer sending state', () => {
+  it('keeps the written brief when attaching and removing a community reference', async () => {
+    const onSubmit = vi.fn();
+    const view = renderHome(onSubmit);
+    setHomeHeroPrompt('Design a booking page');
+    const handoff = createCommunityReferenceHandoff(1, { name: 'grid', title: 'Gallery grid', version: '2' });
+    view.rerender(
+      <I18nProvider initial="en">
+        <HomeView projects={[]} onSubmit={onSubmit} promptHandoff={handoff}
+          onOpenProject={() => undefined} onViewAllProjects={() => undefined} />
+      </I18nProvider>,
+    );
+    expect(await screen.findByTestId('home-hero-context-community-reference')).toHaveTextContent('Gallery grid');
+    expect(screen.getByTestId('home-hero-input')).toHaveTextContent('Design a booking page');
+    fireEvent.click(screen.getByLabelText('Remove Gallery grid'));
+    expect(screen.queryByTestId('home-hero-context-community-reference')).toBeNull();
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0].prompt).toBe('Design a booking page');
+    expect(onSubmit.mock.calls[0]?.[0].projectMetadata?.communityTemplate).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/design-context'), expect.anything());
+  });
+
+  it('retries the selected template version and binds its snapshot only when preparation succeeds', async () => {
+    writeHomeGuideStage('done');
+    const template = { name: 'grid', version: '2', mode: 'reference', snapshotId: 'd'.repeat(64) };
+    const url = '/api/marketplaces/hdw-community/plugins/grid/design-context';
+    let attempts = 0;
+    const http = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (input === url) {
+        attempts++;
+        if (attempts === 1) return new Response(null, { status: 502 });
+        return Response.json({ template, title: 'Gallery grid', sourceFiles: ['index.html'], hasScreenshot: true, hasDesignNotes: false });
+      }
+      return Response.json({ plugins: [] });
+    });
+    vi.stubGlobal('fetch', http);
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(
+      <I18nProvider initial="en">
+        <HomeView projects={[]} onSubmit={onSubmit}
+          promptHandoff={createCommunityReferenceHandoff(2, { name: 'grid', title: 'Gallery grid', version: '2' })}
+          onOpenProject={() => undefined} onViewAllProjects={() => undefined} />
+      </I18nProvider>,
+    );
+    const submit = screen.getByTestId('home-hero-submit');
+    expect(submit).toBeDisabled();
+    setHomeHeroPrompt('A city guide');
+    fireEvent.click(submit);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/template.*try again/i);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('home-hero-input')).toHaveTextContent('A city guide');
+    expect(screen.getByTestId('home-hero-context-community-reference')).toHaveTextContent('Gallery grid');
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const requests = http.mock.calls.filter(([path]) => path === url);
+    expect(requests).toHaveLength(2);
+    for (const [, options] of requests) {
+      expect(options?.method).toBe('POST');
+      expect(JSON.parse(String(options?.body))).toEqual({ version: '2', mode: 'reference' });
+    }
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      prompt: 'A city guide', projectMetadata: { communityTemplate: template }, pluginId: null,
+    });
+    await waitFor(() => expect(screen.queryByTestId('home-hero-context-community-reference')).toBeNull());
+  });
+
+  it('keeps the draft and asks for a new selection when the snapshot belongs to another version', async () => {
+    writeHomeGuideStage('done');
+    const onSubmit = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/design-context')) return Response.json({
+        template: { name: 'grid', version: '3', mode: 'reference', snapshotId: 'a'.repeat(64) },
+        title: 'Gallery grid', sourceFiles: [], hasScreenshot: true, hasDesignNotes: true,
+      });
+      return Response.json({ plugins: [] });
+    }));
+    render(
+      <I18nProvider initial="en">
+        <HomeView projects={[]} onSubmit={onSubmit}
+          promptHandoff={createCommunityReferenceHandoff(3, { name: 'grid', title: 'Gallery grid', version: '2' })}
+          onOpenProject={() => undefined} onViewAllProjects={() => undefined} />
+      </I18nProvider>,
+    );
+    setHomeHeroPrompt('A train timetable');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(screen.getByTestId('home-hero-submit')).not.toHaveClass('is-sending'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Select it again');
+    expect(screen.getByTestId('home-hero-input')).toHaveTextContent('A train timetable');
+    fireEvent.click(screen.getByLabelText('Remove Gallery grid'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    setHomeHeroPrompt('');
+  });
+
   it('uses automatic routing for a free-form Design submit without installed templates', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true);
     renderHome(onSubmit);

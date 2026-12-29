@@ -390,9 +390,11 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
  }, [isMyPublishes, onPendingPublishedProjectVisible, pendingPublishedProject, refreshKey, username]);
 
   function handleReference(entry: MarketplacePluginEntry) {
-    const prompt = String(entry.prompt ?? entry.description ?? '');
-    const title = String(entry.title ?? entry.name);
-    stashHomePromptHandoff(createCommunityReferenceHandoff(Date.now(), prompt, title));
+    stashHomePromptHandoff(createCommunityReferenceHandoff(Date.now(), {
+      name: entry.name,
+      version: entry.version,
+      title: entry.title?.trim() || entry.name,
+    }));
     navigate({ kind: 'home', view: 'home' });
   }
 
@@ -989,7 +991,7 @@ function SquarePluginPreview({
           },
           {
             label: t('squareScope.reference'),
-            description: t('preview.replicateContentDesc'),
+            description: t('squareScope.referenceDescription'),
             onClick: () => onReference(entry),
           },
           {
