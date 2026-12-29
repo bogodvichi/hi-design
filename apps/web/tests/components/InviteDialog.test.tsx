@@ -76,6 +76,19 @@ it('distinguishes loading, no results, and search failures and lets the user ret
   expect(screen.getByText('还未选择成员')).toBeTruthy();
 });
 
+it('keeps matching names intact in available, existing and picked results', async () => {
+  directory();
+  openDialog();
+  await query(' 林 ');
+  const existing = screen.getByRole('button', { name: /林晨.*产品中心.*已是成员/ });
+  const available = screen.getByRole('button', { name: /林晨.*体验设计部.*选择/ });
+  expect(existing.querySelector('mark')).toBeNull();
+  expect(available.querySelector('mark')).toBeNull();
+  fireEvent.click(available);
+  await query('林晨');
+  expect(screen.getByRole('button', { name: /林晨.*体验设计部.*已选/ }).querySelector('mark')).toBeNull();
+});
+
 it('keeps selections across searches, blocks duplicates and lets the last person be removed', async () => {
   directory();
   openDialog();

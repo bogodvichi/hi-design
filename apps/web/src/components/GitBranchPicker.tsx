@@ -532,13 +532,6 @@ export function GitBranchPicker({
   );
 }
 
-function highlightMatch(text: string, search: string) {
-  const index = text.toLowerCase().indexOf(search);
-  if (!search || index < 0) return text;
-  const end = index + search.length;
-  return <>{text.slice(0, index)}<mark>{text.slice(index, end)}</mark>{text.slice(end)}</>;
-}
-
 function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
   repos: GitBranchRepositoryGroup[];
   selectedKey: string | null;
@@ -646,12 +639,12 @@ function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
                 <Icon name="archive-2" size={15} />
                 <span className={styles.itemLabel}>
                   <strong className={`${styles.repoName} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={repo.repositoryUrl}>
-                    {highlightMatch(display.name, search)}
+                    {display.name}
                   </strong>
                   <span className={`${styles.namespace} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={repo.repositoryUrl}>
                     <span>{display.service}</span>
                     {display.service && display.namespace && ' · '}
-                    {highlightMatch(display.namespace, search)}
+                    {display.namespace}
                   </span>
                 </span>
                 <span className={styles.count}>{options.length}</span>
@@ -671,7 +664,7 @@ function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
                   >
                     <Icon name="fork" size={15} className={styles.itemIcon} />
                     <span className={`${styles.itemLabel} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={branch}>
-                      {highlightMatch(branch, search)}
+                      {branch}
                     </span>
                     {selected && <Icon name="check" size={15} className={styles.itemActiveIcon} />}
                   </button>

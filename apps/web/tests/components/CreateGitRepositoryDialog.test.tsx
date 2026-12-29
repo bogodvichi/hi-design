@@ -208,6 +208,8 @@ describe('CreateGitRepositoryDialog', () => {
     const save = screen.getByRole('button', { name: '保存更改' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'feature' } });
+    expect(screen.getByText('feature/one')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'dev' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '全选' }));
     expect(screen.getByText('（3 / 4）')).toBeTruthy();
     await act(async () => { fireEvent.click(save); });

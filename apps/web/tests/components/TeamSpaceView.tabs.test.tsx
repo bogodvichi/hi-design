@@ -163,8 +163,8 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     expect(screen.queryByRole('button', { name: 'Upload materials' })).toBeNull();
-    expect(within(tabRow).queryByRole('searchbox')).toBeNull();
-    expect(await screen.findByRole('button', { name: 'Invite member' })).toBeTruthy();
+    expect(await within(tabRow).findByRole('searchbox', { name: 'Search by name or email' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Add member' })).toBeEnabled();
   });
 
   it.each(['skill', 'mcp'])('redirects the retired %s team tab to Community', async (tab) => {
@@ -233,7 +233,7 @@ describe('team space tab navigation', () => {
     const newTask = await screen.findByRole('button', { name: 'New task' });
     const actions = newTask.parentElement!;
     expect(within(actions).getByRole('button', { name: 'New group' })).toBeVisible();
-    expect(within(actions).queryByRole('button', { name: 'Invite member' })).toBeNull();
+    expect(within(actions).queryByRole('button', { name: 'Add member' })).toBeNull();
     const heading = screen.getByRole('heading', { name: 'Design Team' });
     const settings = within(heading.parentElement!).getByRole('button', { name: 'Project settings' });
     expect(settings).toHaveAttribute('data-tooltip', 'Project settings');
@@ -243,7 +243,7 @@ describe('team space tab navigation', () => {
     });
 
     expect(within(actions).getAllByRole('button')).toEqual([
-      screen.getByRole('button', { name: 'Invite member' }),
+      screen.getByRole('button', { name: 'Add member' }),
     ]);
     expect(within(heading.parentElement!).getByRole('button', { name: 'Project settings' })).toBe(settings);
   });

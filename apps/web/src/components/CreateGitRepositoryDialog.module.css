@@ -417,11 +417,6 @@
   color: var(--text-muted);
 }
 
-.option mark {
-  background: color-mix(in srgb, var(--orange, #da9021) 22%, transparent);
-  color: inherit;
-}
-
 .badge {
   gap: 4px;
   padding: 1px 7px;

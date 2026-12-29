@@ -57,8 +57,9 @@
 .folderToggle:hover:not(:disabled) { background: var(--bg-subtle); }
 .table .actionCell { overflow: visible; }
 .rowActions { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-.rowActions button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; padding: 0; background: transparent; color: var(--blue); cursor: pointer; }
-.rowActions button:hover:not(:disabled) { background: transparent; }
+.rowActions button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 6px; padding: 0; background: transparent; color: light-dark(#686970, #b5b6be); cursor: pointer; }
+.rowActions button:is(:hover, :focus-visible):not(:disabled) { background: color-mix(in srgb, currentColor 11%, transparent); }
+.rowActions button:is(:active, [aria-expanded="true"]):not(:disabled) { background: color-mix(in srgb, currentColor 19%, transparent); }
 .dangerText { color: var(--red, #d74a49); }
 
 /* Row actions share the task card menu visuals; only portal placement differs. */
