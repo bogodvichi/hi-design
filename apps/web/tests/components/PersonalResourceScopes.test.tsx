@@ -86,8 +86,9 @@ it('manages the existing personal Git list and refreshes the composer picker', a
   const close = dialog.getAllByRole('button', { name: 'common.close' })[0]!;
   expect(document.activeElement).toBe(close);
   expect(dialog.queryByRole('tablist')).toBeNull();
-  expect(await dialog.findByDisplayValue(repository.branch)).toBeTruthy();
-  fireEvent.click(dialog.getByRole('button', { name: 'projectConfig.gitDeleteRepository personal / site' }));
+  expect(await dialog.findByText(repository.branch)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'projectConfig.gitDeleteRepository site' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'projectConfig.gitConfirm' }));
   expect(await dialog.findByText('projectConfig.gitEmpty')).toBeTruthy();
   expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options?id=personal-repo', expect.objectContaining({ method: 'DELETE' }));
   expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/git-refs'))).toBe(false);

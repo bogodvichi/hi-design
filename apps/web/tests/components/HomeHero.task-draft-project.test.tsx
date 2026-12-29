@@ -121,10 +121,12 @@ describe('HomeHero Git repository scope', () => {
     expect(await screen.findByText(expected)).toBeTruthy();
     expect(screen.queryByText(excluded)).toBeNull();
     fireEvent.click(screen.getByTestId('git-branch-configure'));
+    expect(await screen.findByLabelText('仓库地址')).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
     expect(dialog.queryByRole('tablist')).toBeNull();
-    expect(await dialog.findByDisplayValue(expected)).toBeTruthy();
-    expect(dialog.queryByDisplayValue(excluded)).toBeNull();
+    expect(await dialog.findByText(expected)).toBeTruthy();
+    expect(dialog.queryByText(excluded)).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain(selected ? personal : project);
   });
 
@@ -277,10 +279,12 @@ describe('HomeHero Git repository scope', () => {
 
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(await screen.findByTestId('git-branch-configure'));
+    expect(await screen.findByLabelText('仓库地址')).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
     let dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
     expect(dialog.queryByRole('tablist')).toBeNull();
     expect(dialog.getByText('Team A')).toBeTruthy();
-    expect(await dialog.findByDisplayValue('team-a-main')).toBeTruthy();
+    expect(await dialog.findByText('team-a-main')).toBeTruthy();
 
     await act(async () => {
       localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
@@ -290,21 +294,18 @@ describe('HomeHero Git repository scope', () => {
       window.dispatchEvent(new Event('od:folder-context-changed'));
     });
 
-    dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
-    expect(dialog.getByText('Team B')).toBeTruthy();
-    expect(dialog.queryByDisplayValue('team-a-main')).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: '添加仓库' }));
-
+    dialog = within(screen.getByRole('dialog', { name: '添加 Git 仓库' }));
+    const address = await dialog.findByLabelText('仓库地址');
+    expect(dialog.queryByText('team-a-main')).toBeNull();
     vi.useFakeTimers();
-    const address = dialog.getByLabelText('仓库地址');
     expect(address.getAttribute('placeholder')).toContain('SSH 或 HTTPS');
     fireEvent.change(address, { target: { value: newRepository } });
     await act(() => vi.advanceTimersByTimeAsync(300));
     await act(async () => {
-      fireEvent.change(dialog.getByLabelText('分支'), { target: { value: 'dev' } });
+      fireEvent.click(dialog.getByRole('checkbox', { name: 'dev' }));
     });
     await act(async () => {
-      fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+      fireEvent.click(dialog.getByRole('button', { name: '添加分支' }));
     });
 
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
@@ -315,6 +316,7 @@ describe('HomeHero Git repository scope', () => {
         git_branch_name: 'dev',
       }) })],
     ]);
-    expect(dialog.getByDisplayValue(newRepository)).toBeTruthy();
+    expect(dialog.getByText('Team B')).toBeTruthy();
+    expect(dialog.getByText('private-hik-designs-skills').getAttribute('data-tooltip')).toBe(newRepository);
   });
 });

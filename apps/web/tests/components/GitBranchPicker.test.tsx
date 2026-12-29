@@ -46,6 +46,7 @@ describe('GitBranchPicker', () => {
     })));
     render(
       <I18nProvider initial="zh-CN">
+        <TooltipLayer />
         <GitBranchPicker teamId={null} placement="up" value={{ repositoryUrl, branch: 'main' }} onChange={vi.fn()} />
       </I18nProvider>,
     );
@@ -54,7 +55,22 @@ describe('GitBranchPicker', () => {
     fireEvent.click(trigger);
     expect(await screen.findByText('GitHub')).toBeTruthy();
     expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('up');
-    expect(screen.getByText('Iris').closest('[title]')?.getAttribute('title')).toBe(repositoryUrl);
+    const namespace = screen.getByText('Iris').parentElement!;
+    expect(namespace.closest('[title]')).toBeNull();
+    fireEvent.pointerOver(namespace);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    Object.defineProperty(namespace, 'scrollWidth', { value: 210 });
+    fireEvent.pointerOver(namespace);
+    expect(screen.getByRole('tooltip').textContent).toBe(repositoryUrl);
+    fireEvent.pointerOut(namespace);
+    const branch = screen.getByText('feature/demo');
+    expect(branch.closest('[title]')).toBeNull();
+    fireEvent.pointerOver(branch);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    Object.defineProperty(branch, 'scrollWidth', { value: 210 });
+    fireEvent.pointerOver(branch);
+    expect(screen.getByRole('tooltip').textContent).toBe('feature/demo');
+    fireEvent.pointerOut(branch);
     expect(screen.getByRole('button', { name: /docs/ })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getAllByTestId('git-branch-item')).toHaveLength(2);
     const search = screen.getByRole('searchbox');
@@ -168,19 +184,24 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-panel').getAttribute('data-placement')).toBe('down');
     expect(screen.queryByRole('searchbox')).toBeNull();
     expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
-    expect(screen.queryByText('不在仓库中工作')).toBeNull();
+    expect(screen.queryByText('取消关联仓库')).toBeNull();
     expect(await screen.findByText(role === 'owner' ? '还没有可选仓库' : '项目还没有配置仓库')).toBeTruthy();
     expect(screen.queryByText('main')).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/git/repository-options');
     if (role === 'owner') {
-      expect(screen.getByRole('button', { name: '添加 Git 仓库' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '添加 Git 仓库' }));
+      expect(screen.getByRole('dialog', { name: '添加 Git 仓库' })).toBeTruthy();
+      expect(await screen.findByLabelText('仓库地址')).toHaveFocus();
+      expect(screen.queryByTestId('git-repository-empty')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '返回' }));
+      expect(await screen.findByTestId('git-repository-empty')).toBeTruthy();
     } else {
       expect(screen.queryByTestId('git-branch-configure')).toBeNull();
       expect(screen.getByText('请联系项目所有者或管理员添加仓库。')).toBeTruthy();
     }
   });
 
-  it.each(['清除默认分支', '不在仓库中工作'])('clears the bound branch via %s without persisting it', async action => {
+  it.each(['清除默认分支', '取消关联仓库'])('clears the bound branch via %s without persisting it', async action => {
     const onChange = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -261,7 +282,7 @@ describe('GitBranchPicker', () => {
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
     expect(actionsPanel.firstElementChild?.textContent).toBe('NEVMS / main');
-    expect(actionsPanel.firstElementChild?.getAttribute('title')).toBe(`${repositoryUrl}\nmain`);
+    expect(actionsPanel.firstElementChild?.hasAttribute('title')).toBe(false);
     expect(Array.from(actionsPanel.querySelectorAll('[role="menuitem"]')).map((item) => (
       item.getAttribute('data-testid')
     ))).toEqual([
@@ -330,7 +351,15 @@ describe('GitBranchPicker', () => {
     rerender(renderPicker(true));
     const header = screen.getByTestId('git-branch-actions-panel').firstElementChild;
     expect(header?.textContent).toBe(`repo / ${branch}`);
-    expect(header?.getAttribute('title')).toBe(`https://example.com/team/repo.git\n${branch}`);
+    expect(header?.hasAttribute('title')).toBe(false);
+    const prefix = header!.querySelector('strong > span')!;
+    render(<TooltipLayer />);
+    fireEvent.pointerOver(prefix);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    Object.defineProperty(prefix, 'scrollWidth', { value: 210 });
+    fireEvent.pointerOver(prefix);
+    expect(screen.getByRole('tooltip').textContent).toBe(branch);
+    fireEvent.pointerOut(prefix);
 
     const actionIds = [
       'git-branch-commit',
@@ -521,7 +550,7 @@ describe('GitBranchPicker', () => {
 
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     const selectedOption = (await screen.findAllByTestId('git-branch-item'))
-      .find((item) => item.title === 'dev');
+      .find((item) => item.textContent === 'dev');
     expect(selectedOption).toBeTruthy();
     if (selectedOption) fireEvent.click(selectedOption);
 

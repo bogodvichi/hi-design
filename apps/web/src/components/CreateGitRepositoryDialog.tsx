@@ -1,23 +1,21 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
   DialogBody,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Select,
 } from '@open-design/components';
 import type {
   SharedGitRepositoryOption,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
-import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { createPortal } from 'react-dom';
 import {
   deriveGitRepositoryUrl,
   parseGitRepository,
+  repositoryDisplay,
   projectGitRepositoryKey,
   projectGitTeamId,
   resolveGitRepositoryUrlEdit,
@@ -34,7 +32,6 @@ import styles from './CreateGitRepositoryDialog.module.css';
 
 type GitRepositoryScope = 'project' | 'personal';
 type GitDraftMode = 'idle' | 'new' | 'edit';
-type GitRefCheckStatus = 'idle' | 'loading' | 'available' | 'unavailable' | 'error';
 
 interface HdwApiPayload<TData = unknown> {
   code?: unknown;
@@ -70,12 +67,6 @@ interface GitRepositoryRecord {
   id: string;
   repositoryUrl: string;
   branch: string;
-  name: string;
-  provider: string;
-}
-
-interface GitRefCheckState {
-  status: GitRefCheckStatus;
 }
 
 interface GitBranchRequest {
@@ -90,11 +81,6 @@ interface GitScopeState {
   error: string | null;
 }
 
-interface GitRepositoryDraft {
-  repositoryUrl: string;
-  branch: string;
-}
-
 export interface ExampleRepository {
   portalHost: HTMLElement;
   repositoryUrl: string;
@@ -104,6 +90,7 @@ export interface ExampleRepository {
 
 interface Props {
   example?: ExampleRepository;
+  startInAddMode?: boolean;
   teamId: string | null;
   isTeamProject: boolean;
   workspaceName?: string | null;
@@ -126,32 +113,19 @@ function toGitRepository(payload: unknown): GitRepositoryRecord {
   const row = (payload ?? {}) as GitRefPayload;
   const repositoryUrl = typeof row.git_url === 'string' ? row.git_url.trim() : '';
   const branch = typeof row.git_branch_name === 'string' ? row.git_branch_name.trim() : '';
-  const parsed = parseGitRepository(repositoryUrl);
   return {
     id: toGitRefId(row.id) ?? '',
     repositoryUrl,
     branch,
-    name: parsed?.name ?? repositoryUrl,
-    provider: parsed?.provider ?? '',
   };
 }
 
 function toSharedRepository(payload: SharedGitRepositoryOption): GitRepositoryRecord {
-  const parsed = parseGitRepository(payload.repositoryUrl);
   return {
     id: payload.id,
     repositoryUrl: payload.repositoryUrl,
     branch: payload.branch,
-    name: parsed?.name ?? payload.repositoryUrl,
-    provider: parsed?.provider ?? '',
   };
-}
-
-function toGitRefCheck(payload: unknown): GitRefCheckState {
-  const available = (payload ?? {}) as GitRefCheckPayload;
-  if (available.available === true) return { status: 'available' };
-  if (available.available === false) return { status: 'unavailable' };
-  return { status: 'error' };
 }
 
 async function readHdwResponse<TData>(
@@ -172,6 +146,7 @@ async function readHdwResponse<TData>(
 
 export function CreateGitRepositoryDialog({
   example,
+  startInAddMode,
   teamId,
   isTeamProject,
   workspaceName,
@@ -184,8 +159,9 @@ export function CreateGitRepositoryDialog({
   const activeScope = projectGitTeamId(isTeamProject ? teamId : null, workspaceContext)
     ? 'project'
     : 'personal';
-  const { panel, isMutating } = useGitRepositoryConfig({
+  const { panel, footer, title, back, isMutating } = useGitRepositoryConfig({
     example,
+    startInAddMode,
     activeScope,
     teamId,
     operatorMemberId: workspaceContext?.workspaceMemberId,
@@ -204,22 +180,18 @@ export function CreateGitRepositoryDialog({
   const dialog = (
     <Dialog
       className={styles.dialog}
+      data-testid={example ? 'git-repository-draft-card' : undefined}
       backdropClassName="modal-backdrop--app-modal"
-      onClose={isMutating ? undefined : onClose}
+      onClose={isMutating ? undefined : back ?? onClose}
       closeOnEscape={!isMutating}
       ariaLabelledBy="create-git-repository-title"
-      ariaDescribedBy="create-git-repository-description"
     >
       <DialogHeader>
-        <div>
-          <DialogTitle id="create-git-repository-title">
-            {t('homeGitBranch.configure')}
-          </DialogTitle>
-          <DialogDescription id="create-git-repository-description">
-            {activeScope === 'project'
-              ? t('homeGitBranch.configureHintProject')
-              : t('homeGitBranch.configureHintPersonal')}
-          </DialogDescription>
+        <div className={styles.heading}>
+          {back && <Button variant="ghost" size="icon" aria-label={t('common.back')} disabled={isMutating} onClick={back}>
+            <Icon name="arrow-left" size={17} />
+          </Button>}
+          <DialogTitle id="create-git-repository-title">{title}</DialogTitle>
         </div>
         <Button
           ref={closeButtonRef}
@@ -234,7 +206,7 @@ export function CreateGitRepositoryDialog({
         </Button>
       </DialogHeader>
       <DialogBody>
-        {activeScope === 'project' ? (
+        {activeScope === 'project' && !back ? (
           <div className={styles.projectField} data-testid="git-repository-project-field">
             <span className={styles.projectFieldIcon} aria-hidden>
               <Icon name="archive-2" size={14} />
@@ -243,8 +215,9 @@ export function CreateGitRepositoryDialog({
               {t('homeGitBranch.projectOwner')}
             </span>
             <span
-              className={styles.projectFieldValue}
-              title={workspaceName?.trim() || teamId || undefined}
+              className={`${styles.projectFieldValue} od-tooltip`}
+              data-tooltip-overflow-only=""
+              data-tooltip={workspaceName?.trim() || teamId || undefined}
             >
               {workspaceName?.trim() || teamId}
             </span>
@@ -257,22 +230,12 @@ export function CreateGitRepositoryDialog({
         ) : null}
         {panel}
       </DialogBody>
-      <DialogFooter>
-        <button
-          type="button"
-          className={styles.cancelButton}
-          onClick={onClose}
-          disabled={isMutating}
-        >
-          {t('common.close')}
-        </button>
-      </DialogFooter>
+      {footer}
     </Dialog>
   );
   // Escape nav/entry stacking and overflow scopes the same way as sign-out.
   if (typeof document === 'undefined') return dialog;
   return createPortal(dialog, example?.portalHost ?? document.body);
-
 }
 
 export function useGitRepositoryConfig({
@@ -280,6 +243,7 @@ export function useGitRepositoryConfig({
   teamId,
   operatorMemberId,
   canManageProject = false,
+  startInAddMode = false,
   example,
   enabled: requested = true,
   onChanged,
@@ -288,6 +252,7 @@ export function useGitRepositoryConfig({
   teamId: string | null;
   operatorMemberId?: string | null;
   canManageProject?: boolean;
+  startInAddMode?: boolean;
   enabled?: boolean;
   example?: ExampleRepository;
   onChanged?: () => void;
@@ -301,74 +266,49 @@ export function useGitRepositoryConfig({
     project: { loaded: false, loading: false, repositories: [], error: null },
     personal: { loaded: false, loading: false, repositories: [], error: null },
   });
-  const [draftMode, setDraftMode] = useState<GitDraftMode>(example ? 'new' : 'idle');
-  const [draftId, setDraftId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<GitRepositoryDraft>(() => ({
-    repositoryUrl: example?.repositoryUrl ?? '',
-    branch: example?.branch ?? '',
-  }));
+  const [draftMode, setDraftMode] = useState<GitDraftMode>(example || startInAddMode ? 'new' : 'idle');
+  const [url, setUrl] = useState(example?.repositoryUrl ?? '');
+  const [selected, setSelected] = useState(new Set(example ? [example.branch] : []));
+  const [query, setQuery] = useState('');
+  const [success, setSuccess] = useState('');
   const [branches, setBranches] = useState<GitBranchesState>(() => example
     ? { status: 'ready', options: [example.branch] }
     : { status: 'idle', options: [] });
   const [branchRequest, setBranchRequest] = useState<GitBranchRequest | null>(null);
-  const [refCheck, setRefCheck] = useState<GitRefCheckState>({ status: 'idle' });
+  const [confirm, setConfirm] = useState<'repository' | 'branches' | null>(null);
   const [saving, setSaving] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [failed, setFailed] = useState(new Map<string, string>());
   const [actionError, setActionError] = useState<string | null>(null);
-
   const scopeState = scopeStates[activeScope];
-  const repositoryKey = activeScope === 'project' ? projectGitRepositoryKey : normalizeGitRepositoryUrl;
-  // Keep every stored row intact. Only collapse aliases in the project view.
-  const visibleRepositories = useMemo(() => {
-    if (activeScope !== 'project') return scopeState.repositories;
-    const seen = new Set<string>();
-    return scopeState.repositories.filter(({ repositoryUrl, branch }) => {
-      const key = JSON.stringify([projectGitRepositoryKey(repositoryUrl), branch]);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [activeScope, scopeState.repositories]);
+  const refsUrl = `/api/hdw/api/team/${encodeURIComponent(teamId ?? '')}/git-refs`;
+  const groups = useMemo(() => {
+    const grouped = new Map<string, GitRepositoryRecord[]>();
+    for (const row of scopeState.repositories) {
+      const key = projectGitRepositoryKey(row.repositoryUrl);
+      const rows = grouped.get(key) ?? [];
+      rows.push(row);
+      grouped.set(key, rows);
+    }
+    return grouped;
+  }, [scopeState.repositories]);
+  const visibleRepositories = [...groups.values()];
+  const branchCount = visibleRepositories.reduce((total, rows) => total + new Set(rows.map(r => r.branch)).size, 0);
   const draftOpen = draftMode !== 'idle';
-  const trimmedBranch = draft.branch.trim();
-  const draftRepositoryUrl = draft.repositoryUrl.trim();
-  const parsedDraft = useMemo(
-    () => (draftOpen ? parseGitRepository(draftRepositoryUrl) : null),
-    [draftOpen, draftRepositoryUrl],
-  );
-  const draftRepositoryUrlKey = draftRepositoryUrl
-    ? repositoryKey(draftRepositoryUrl)
-    : '';
-  const isScopeDuplicate = useMemo(() => Boolean(
-    draftOpen
-    && draftRepositoryUrlKey
-    && trimmedBranch
-    && scopeState.repositories.some((repository) => (
-      repository.id !== draftId
-      && repositoryKey(repository.repositoryUrl) === draftRepositoryUrlKey
-      && repository.branch === trimmedBranch
-    )),
-  ), [
-    draftId,
-    draftOpen,
-    draftRepositoryUrlKey,
-    repositoryKey,
-    scopeState.repositories,
-    trimmedBranch,
-  ]);
-  const branchIsAvailable = branches.status === 'ready' && branches.options.includes(trimmedBranch);
-  const canSave = Boolean(
-    draftOpen
-    && parsedDraft
-    && trimmedBranch
-    && branchIsAvailable
-    && !isScopeDuplicate
-    && (activeScope === 'personal' || refCheck.status === 'available')
-  );
-  const isMutating = saving || deletingId !== null;
+  const draftRepositoryUrl = url.trim();
+  const parsedDraft = useMemo(() => parseGitRepository(draftRepositoryUrl), [draftRepositoryUrl]);
+  const rows = groups.get(projectGitRepositoryKey(draftRepositoryUrl)) ?? [];
+  const stored = new Set(rows.map(row => row.branch));
+  const remote = new Set(branches.options);
+  const options = [...new Set([...remote, ...stored])];
+  const additions = [...selected].filter(branch => !stored.has(branch));
+  const removals = [...stored].filter(branch => !selected.has(branch));
+  const retry = additions.length > 0 && additions.every(name => failed.has(name)) && !removals.length;
+  const canSave = parsedDraft && branches.status === 'ready' && selected.size > 0
+    && (additions.length > 0 || removals.length > 0) && additions.every(b => remote.has(b));
   const canManageRepositories = activeScope === 'personal' || canManageProject;
   const canRetryBranchFetch = Boolean(
     draftOpen
+    && !saving
     && parsedDraft
     && branchRequest
     && branchRequest.repositoryUrl === draftRepositoryUrl
@@ -392,49 +332,38 @@ export function useGitRepositoryConfig({
 
   function resetDraft() {
     if (branchTimerRef.current) clearTimeout(branchTimerRef.current);
-    branchTimerRef.current = null;
     autoGitSuffixRef.current = null;
     setActionError(null);
+    setFailed(new Map());
+    setQuery('');
+    setConfirm(null);
     setDraftMode('idle');
-    setDraftId(null);
-    setDraft({ repositoryUrl: '', branch: '' });
+    setUrl('');
+    setSelected(new Set());
     setBranches({ status: 'idle', options: [] });
     setBranchRequest(null);
-    setRefCheck({ status: 'idle' });
   }
 
-  function startAdd() {
-    if (draftOpen || isMutating || !canManageRepositories) return;
-    autoGitSuffixRef.current = null;
-    setActionError(null);
-    setDraftMode('new');
-    setDraftId(null);
-    setDraft({ repositoryUrl: '', branch: '' });
-    setBranches({ status: 'idle', options: [] });
-    setBranchRequest(null);
-    setRefCheck({ status: 'idle' });
+  function openDraft(repository?: GitRepositoryRecord) {
+    setSuccess('');
+    setDraftMode(repository ? 'edit' : 'new');
+    if (repository) {
+      const repositoryUrl = deriveGitRepositoryUrl(repository.repositoryUrl);
+      setUrl(repositoryUrl);
+      setSelected(new Set(groups.get(projectGitRepositoryKey(repositoryUrl))?.map(r => r.branch)));
+      setBranchRequest({ repositoryUrl, attempt: Date.now() });
+    }
   }
 
-  function startEdit(repository: GitRepositoryRecord) {
-    if (draftOpen || isMutating || !canManageRepositories) return;
-    autoGitSuffixRef.current = null;
-    const repositoryUrl = deriveGitRepositoryUrl(repository.repositoryUrl);
-    setActionError(null);
-    setDraftMode('edit');
-    setDraftId(repository.id);
-    setDraft({ repositoryUrl, branch: repository.branch });
-    setBranches({ status: 'idle', options: [] });
-    setBranchRequest({
-      repositoryUrl,
-      attempt: Date.now(),
-    });
-    setRefCheck({ status: 'idle' });
-  }
-
-  function applyRepositoryUrlInput(value: string): string {
+  function changeUrl(value: string) {
     const edit = resolveGitRepositoryUrlEdit(value, autoGitSuffixRef.current);
     autoGitSuffixRef.current = edit.appended;
-    return edit.value;
+    setUrl(edit.value);
+    setQuery('');
+    setActionError(null);
+    setFailed(new Map());
+    setSelected(new Set(groups.get(projectGitRepositoryKey(edit.value))?.map(r => r.branch)));
+    scheduleBranchFetch(edit.value);
   }
 
   function scheduleBranchFetch(repositoryUrl: string) {
@@ -456,9 +385,7 @@ export function useGitRepositoryConfig({
         derivedRepositoryUrl,
       );
       if (derivedRepositoryUrl !== repositoryUrl) {
-        setDraft((current) => (current.repositoryUrl === repositoryUrl
-          ? { ...current, repositoryUrl: derivedRepositoryUrl }
-          : current));
+        setUrl(derivedRepositoryUrl);
       }
       setBranchRequest({
         repositoryUrl: derivedRepositoryUrl,
@@ -562,12 +489,9 @@ export function useGitRepositoryConfig({
 
   useEffect(() => {
     if (branches.status !== 'ready') return;
-    setDraft((current) => {
-      const branch = current.branch.trim();
-      return branch && !branches.options.includes(branch)
-        ? { ...current, branch: '' }
-        : current;
-    });
+    // A remote refresh must never implicitly remove a configured branch.
+    const allowed = new Set([...branches.options, ...stored]);
+    setSelected(current => new Set([...current].filter(b => allowed.has(b))));
   }, [branches]);
 
   useEffect(() => {
@@ -584,195 +508,103 @@ export function useGitRepositoryConfig({
     return () => window.removeEventListener('focus', retryBranchesAfterCredentialChange);
   }, [draftRepositoryUrl, enabled, shouldRetryBranchesOnFocus]);
 
-  useEffect(() => {
-    if (
-      !enabled
-      || activeScope !== 'project'
-      || !draftOpen
-      || !parsedDraft
-      || !trimmedBranch
-      || !branchIsAvailable
-      || isScopeDuplicate
-    ) {
-      setRefCheck({ status: 'idle' });
-      return;
-    }
-
-    const controller = new AbortController();
-    setRefCheck({ status: 'loading' });
-
-    async function checkRef() {
-      try {
-        const query = new URLSearchParams({
-          git_url: draftRepositoryUrl,
-          git_branch_name: trimmedBranch,
-        });
-        if (draftId) query.set('git_ref_id', draftId);
-        const res = await fetch(
-          `/api/hdw/api/team/${encodeURIComponent(teamId ?? '')}/git-refs/check?${query.toString()}`,
-          { signal: controller.signal },
-        );
-        const body = await readHdwResponse<GitRefCheckPayload>(
-          res,
-          t('projectConfig.gitRefCheckFailed'),
-        );
-        if (controller.signal.aborted) return;
-        setRefCheck(toGitRefCheck(body));
-      } catch {
-        if (!controller.signal.aborted) setRefCheck({ status: 'error' });
-      }
-    }
-
-    void checkRef();
-    return () => controller.abort();
-  }, [
-    activeScope,
-    branchIsAvailable,
-    draftId,
-    draftOpen,
-    draftRepositoryUrl,
-    enabled,
-    isScopeDuplicate,
-    parsedDraft,
-    teamId,
-    t,
-    trimmedBranch,
-  ]);
-
   useEffect(() => () => {
     if (branchTimerRef.current) clearTimeout(branchTimerRef.current);
   }, []);
 
-  async function saveDraft() {
-    if (!canSave || saving || !parsedDraft || !canManageRepositories) return;
-    if (example) return example.onSave();
-    const repositoryUrl = deriveGitRepositoryUrl(draftRepositoryUrl);
-    const branch = trimmedBranch;
-    const isEdit = draftMode === 'edit' && Boolean(draftId);
-    const editId = draftId;
-    setSaving(true);
-    setActionError(null);
-
-    const controller = new AbortController();
-    try {
-      if (activeScope === 'project') {
-        const body = await readHdwResponse<GitRefMutationPayload>(
-          await fetch(
-            isEdit
-              ? `/api/hdw/api/team/${encodeURIComponent(teamId ?? '')}/git-refs/update`
-              : `/api/hdw/api/team/${encodeURIComponent(teamId ?? '')}/git-refs`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: controller.signal,
-              body: JSON.stringify({
-                workspace_id: teamId,
-                operator_member_id: operatorMemberId,
-                ...(isEdit ? { id: editId } : {}),
-                git_url: repositoryUrl,
-                git_branch_name: branch,
-              }),
-            },
-          ),
-          t('projectConfig.gitSaveFailed'),
-        );
-        const repository = toGitRepository(body.git_ref);
-        setScopeStates((current) => {
-          const repositories = isEdit
-            ? current.project.repositories.map((item) => (item.id === editId ? repository : item))
-            : [repository, ...current.project.repositories];
-          return {
-            ...current,
-            project: { ...current.project, loaded: true, repositories },
-          };
-        });
-      } else {
-        const res = await fetch('/api/git/repository-options', {
-          method: isEdit ? 'PUT' : 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            ...(isEdit ? { id: editId } : {}),
-            repositoryUrl,
-            branch,
-          }),
-        });
-        const body = await res.json().catch(() => null) as
-          | { ok?: boolean; repository?: SharedGitRepositoryOption; error?: string }
-          | null;
-        if (!res.ok || !body?.ok || !body.repository) {
-          throw new Error(
-            body?.error === 'GIT_REPOSITORY_ALREADY_EXISTS'
-              ? t('homeGitBranch.repositoryExists')
-              : t('projectConfig.gitSaveFailed'),
-          );
-        }
-        const repository = toSharedRepository(body.repository);
-        setScopeStates((current) => {
-          const repositories = isEdit
-            ? current.personal.repositories.map((item) => (item.id === editId ? repository : item))
-            : [repository, ...current.personal.repositories];
-          return {
-            ...current,
-            personal: { ...current.personal, loaded: true, repositories },
-          };
-        });
+  async function addBranch(repositoryUrl: string, branch: string) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (activeScope === 'project') {
+      const ref = { git_url: repositoryUrl, git_branch_name: branch };
+      const check = await readHdwResponse<GitRefCheckPayload>(
+        await fetch(`${refsUrl}/check?${new URLSearchParams(ref)}`), t('projectConfig.gitRefCheckFailed'),
+      );
+      if (check.available !== true) {
+        throw new Error(t(check.available === false ? 'projectConfig.gitRefUnavailable' : 'projectConfig.gitRefCheckFailed'));
       }
+      const body = await readHdwResponse<GitRefMutationPayload>(await fetch(refsUrl, {
+        method: 'POST', headers,
+        body: JSON.stringify({ workspace_id: teamId, operator_member_id: operatorMemberId, ...ref }),
+      }), t('projectConfig.gitSaveFailed'));
+      const record = toGitRepository(body.git_ref);
+      if (!record.repositoryUrl || record.branch !== branch) throw new Error(t('projectConfig.gitSaveFailed'));
+      return record;
+    }
+    const res = await fetch('/api/git/repository-options', {
+      method: 'POST', headers, body: JSON.stringify({ repositoryUrl, branch }),
+    });
+    const body = await res.json() as { ok?: boolean; repository?: SharedGitRepositoryOption; error?: string };
+    if (!res.ok || !body.ok || !body.repository) {
+      throw new Error(t(body.error === 'GIT_REPOSITORY_ALREADY_EXISTS'
+        ? 'homeGitBranch.repositoryExists' : 'projectConfig.gitSaveFailed'));
+    }
+    return toSharedRepository(body.repository);
+  }
 
-      window.dispatchEvent(new Event(GIT_REPOSITORY_OPTIONS_CHANGED));
-      onChanged?.();
-      resetDraft();
-    } catch (error) {
-      setActionError(userFacingError(error, t, 'projectConfig.gitSaveFailed'));
-    } finally {
-      setSaving(false);
+  async function removeRecord(id: string) {
+    if (!id) throw new Error(t('projectConfig.gitDeleteFailed'));
+    if (activeScope === 'project') {
+      const params = new URLSearchParams({ git_ref_id: id, operator_member_id: operatorMemberId ?? '' });
+      await readHdwResponse(await fetch(`${refsUrl}?${params}`, { method: 'DELETE' }), t('projectConfig.gitDeleteFailed'));
+    } else {
+      const response = await fetch(`/api/git/repository-options?${new URLSearchParams({ id })}`, { method: 'DELETE' });
+      if (!response.ok || !(await response.json()).ok) throw new Error(t('projectConfig.gitDeleteFailed'));
     }
   }
 
-  async function deleteRepository(repository: GitRepositoryRecord) {
-    if (deletingId || saving || !repository.id || !canManageRepositories) return;
-    if (draftId === repository.id) resetDraft();
-    setDeletingId(repository.id);
+  async function saveDraft() {
+    if (saving || !canManageRepositories || (!canSave && confirm !== 'repository')) return;
+    if (removals.length && !confirm) {
+      setActionError(null);
+      setConfirm('branches');
+      return;
+    }
+    if (example) return example.onSave();
+    setSaving(true);
     setActionError(null);
-    const controller = new AbortController();
-
+    setFailed(new Map());
+    const created: GitRepositoryRecord[] = [];
+    const removed = new Set<string>();
     try {
-      if (activeScope === 'project') {
-        const query = new URLSearchParams({
-          git_ref_id: repository.id,
-          operator_member_id: operatorMemberId ?? '',
-        });
-        await readHdwResponse<Record<string, never>>(
-          await fetch(
-            `/api/hdw/api/team/${encodeURIComponent(teamId ?? '')}/git-refs?${query.toString()}`,
-            { method: 'DELETE', signal: controller.signal },
-          ),
-          t('projectConfig.gitDeleteFailed'),
-        );
-      } else {
-        const query = new URLSearchParams({ id: repository.id });
-        const res = await fetch(
-          `/api/git/repository-options?${query.toString()}`,
-          { method: 'DELETE', signal: controller.signal },
-        );
-        const body = await res.json().catch(() => null) as { ok?: boolean } | null;
-        if (!res.ok || body?.ok !== true) throw new Error(t('projectConfig.gitDeleteFailed'));
+      const repositoryUrl = deriveGitRepositoryUrl(draftRepositoryUrl);
+      const failures = new Map<string, string>();
+      for (const branch of additions) {
+        try {
+          created.push(await addBranch(repositoryUrl, branch));
+        } catch (error) {
+          failures.set(branch, userFacingError(error, t, 'projectConfig.gitSaveFailed'));
+        }
       }
-
-      setScopeStates((current) => {
-        const repositories = current[activeScope].repositories
-          .filter((item) => item.id !== repository.id);
-        return {
-          ...current,
-          [activeScope]: { ...current[activeScope], loaded: true, repositories },
-        };
-      });
-      window.dispatchEvent(new Event(GIT_REPOSITORY_OPTIONS_CHANGED));
-      onChanged?.();
+      if (failures.size) {
+        setQuery('');
+        setFailed(failures);
+        setActionError(created.length
+          ? t('projectConfig.gitPartial', { added: created.length, failed: failures.size })
+          : failures.values().next().value ?? t('projectConfig.gitSaveFailed'));
+        return;
+      }
+      // Keep the previous configuration if any replacement branch could not be added.
+      if (confirm) {
+        for (const row of rows) {
+          if (confirm === 'branches' && selected.has(row.branch)) continue;
+          await removeRecord(row.id);
+          removed.add(row.id);
+        }
+      }
+      resetDraft();
+      setSuccess(t(confirm === 'repository' ? 'projectConfig.gitRemoved'
+        : stored.size ? 'projectConfig.gitSaved' : 'projectConfig.gitCreated'));
     } catch (error) {
       setActionError(userFacingError(error, t, 'projectConfig.gitDeleteFailed'));
     } finally {
-      setDeletingId(null);
+      if (confirm === 'branches') setConfirm(null);
+      setSaving(false);
+      if (created.length || removed.size) {
+        const retained = scopeState.repositories.filter(row => !removed.has(row.id));
+        updateScopeState(activeScope, { repositories: [...retained, ...created] });
+        window.dispatchEvent(new Event(GIT_REPOSITORY_OPTIONS_CHANGED));
+        onChanged?.();
+      }
     }
   }
 
@@ -784,320 +616,307 @@ export function useGitRepositoryConfig({
     });
   }
 
-  function retryLoad() {
-    void loadRepositories(activeScope);
+  function toggle(names: string[], checked: boolean) {
+    setSelected(current => {
+      const next = new Set(current);
+      for (const name of names) {
+        if (checked) next.add(name);
+        else next.delete(name);
+      }
+      return next;
+    });
   }
+
+  const back = confirm === 'branches' ? () => { setConfirm(null); setActionError(null); }
+    : (draftOpen || confirm) && !example ? resetDraft : undefined;
+  const title = confirm === 'repository' ? t('projectConfig.gitConfirmRepo')
+    : confirm ? t('projectConfig.gitConfirmBranches', { count: removals.length })
+    : draftMode === 'new' ? t('homeGitBranch.addRepository')
+    : draftMode === 'edit' ? t('projectConfig.gitEditRepository') : t('homeGitBranch.configure');
+  const addButton = canManageRepositories && !scopeState.error && !scopeState.loading && (
+    <Button className={styles.addButton} variant={groups.size ? 'ghost' : 'primary'} onClick={() => openDraft()}>
+      <Icon name="plus" size={16} />{t('homeGitBranch.addRepository')}
+    </Button>
+  );
+  const actionLabel = example ? t('projectConfig.save')
+    : saving ? t('projectConfig.saving')
+    : confirm ? t('projectConfig.gitConfirm')
+    : retry ? t('projectConfig.gitRetryFailed')
+    : stored.size ? t('projectConfig.gitSaveChanges') : t('projectConfig.gitAddBranches');
+  const footer = draftOpen || confirm ? (
+    <DialogFooter className={styles.footer}>
+      {!example && <Button disabled={saving} onClick={back}>{t('common.cancel')}</Button>}
+      <Button variant="primary" data-guide-save={example ? '' : undefined}
+        disabled={!canManageRepositories || (!canSave && confirm !== 'repository') || saving} onClick={() => void saveDraft()}>
+        {actionLabel}
+      </Button>
+    </DialogFooter>
+  ) : groups.size && addButton ? <DialogFooter className={styles.footer}>{addButton}</DialogFooter> : null;
 
   const panel = (
     <div className={styles.panel} data-testid="git-repository-config-panel">
-      <div className={styles.panelHeader}>
-        <div className={styles.panelTitle}>
-          <span className={styles.panelIcon} aria-hidden>
-            <Icon name="fork" size={14} />
-          </span>
-          <span>
-            {t('projectConfig.gitCount', { count: visibleRepositories.length })}
-          </span>
-        </div>
-        <button
-          type="button"
-          className={styles.addButton}
-          onClick={startAdd}
-          disabled={draftOpen || isMutating || scopeState.loading || !canManageRepositories}
-        >
-          <Icon name="plus" size={14} />
-          <span>{t('projectConfig.gitAddRepository')}</span>
-        </button>
-      </div>
-
-      {draftMode === 'new' ? renderDraftCard(null) : null}
-      {scopeState.loading && visibleRepositories.length === 0 ? (
-        <div className={styles.listStatus}>
-          {t('projectConfig.gitListLoading')}
-        </div>
-      ) : null}
-      {!scopeState.loading && scopeState.error ? (
-        <div className={styles.listStatus}>
-          <span>{scopeState.error}</span>
-          <button
-            type="button"
-            className={styles.retryButton}
-            onClick={retryLoad}
-            disabled={isMutating}
-          >
-            {t('projectConfig.gitListRetry')}
-          </button>
-        </div>
-      ) : null}
-      {visibleRepositories.length === 0 && !draftOpen && !scopeState.loading && !scopeState.error ? (
-        <div className={styles.empty} data-testid="git-repository-empty">
-          <span className={styles.emptyIcon} aria-hidden>
-            <Icon name="fork" size={28} />
-          </span>
-          <p className={styles.emptyTitle}>{t('projectConfig.gitEmpty')}</p>
-          <p className={styles.hint}>
-            {t('homeGitBranch.scopeHint', {
-              scope: activeScope === 'personal'
-                ? t('homeGitBranch.tabPersonal')
-                : t('homeGitBranch.tabProject'),
-            })}
-          </p>
-        </div>
-      ) : null}
-      {visibleRepositories.map((repository) => (
-        <Fragment key={repository.id}>
-          {renderRepositoryCard(repository)}
-        </Fragment>
-      ))}
-      {!draftOpen && actionError ? (
-        <p className={styles.fieldError} role="alert">{actionError}</p>
-      ) : null}
+      {confirm ? (
+        <>
+          <span>{t('projectConfig.gitRemoveHint')}</span>
+          <strong className={`${styles.short} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={url}>{repositoryDisplay(url).name}</strong>
+          <BranchTags names={removals} />
+          {actionError && <span className={styles.error} role="alert">{actionError}</span>}
+        </>
+      ) : draftOpen && (example || (scopeState.loaded && !scopeState.error)) ? renderEditor() : renderList()}
     </div>
   );
-  return { panel, isMutating, resetDraft };
+  return { panel, footer, title, back, isMutating: saving };
 
-  function renderDraftCard(editingRepository: GitRepositoryRecord | null) {
-    const controlPrefix = editingRepository?.id ?? 'new';
-    const refStatusText = activeScope === 'project'
-      ? (
-        refCheck.status === 'loading'
-          ? t('projectConfig.gitRefChecking')
-          : refCheck.status === 'available'
-            ? t('projectConfig.gitRefAvailable')
-            : refCheck.status === 'unavailable'
-              ? t('projectConfig.gitRefUnavailable')
-              : refCheck.status === 'error'
-                ? t('projectConfig.gitRefCheckFailed')
-                : null
-      )
-      : null;
-    const branchStatus = actionError
-      ? { text: actionError, tone: 'error' as const }
-      : isScopeDuplicate
-        ? {
-            text: t(activeScope === 'personal' ? 'homeGitBranch.repositoryExists' : 'projectConfig.gitRefUnavailable'),
-            tone: 'error' as const,
-          }
-        : branches.status === 'loading'
-          ? { text: t('projectConfig.gitBranchLoading'), tone: 'status' as const }
-          : branches.status === 'empty'
-            ? { text: t('projectConfig.gitBranchEmptyManual'), tone: 'status' as const }
-            : branches.status === 'error'
-              ? { text: t(branches.messageKey), tone: 'error' as const }
-              : refStatusText
-                ? {
-                    text: refStatusText,
-                    tone: refCheck.status === 'available'
-                      ? 'status' as const
-                      : 'error' as const,
-                  }
-                : { text: '', tone: 'status' as const };
+  function renderList() {
+    if (scopeState.loading || !scopeState.loaded) return <div role="status">{t('projectConfig.gitListLoading')}</div>;
+    if (scopeState.error) return (
+      <div className={styles.empty} role="alert">
+        {scopeState.error}
+        <Button onClick={() => void loadRepositories(activeScope)}>{t('projectConfig.gitListRetry')}</Button>
+      </div>
+    );
     return (
-      <div className={`${styles.card} ${styles.newCard}`} data-testid="git-repository-draft-card">
-        <div className={styles.cardHeader}>
-          <div className={styles.cardIdentity}>
-            <span className={styles.cardIcon} aria-hidden>
-              <Icon name="fork" size={14} />
-            </span>
-            <div className={styles.cardMeta}>
-              <div className={styles.cardTitle}>
-                {parsedDraft?.name ?? (
-                  editingRepository?.name ?? t('projectConfig.gitNewRepository')
-                )}
+      <>
+        {success && <div className={styles.success} role="status"><Icon name="check" size={16} />{success}</div>}
+        <div className={styles.heading}>
+          <Icon name="fork" size={14} />
+          <strong>{t('projectConfig.gitCount', { count: groups.size, branches: branchCount })}</strong>
+          {!canManageRepositories && <span className={styles.badge}>{t('projectConfig.gitReadOnly')}</span>}
+        </div>
+        {!canManageRepositories && <div className={styles.notice}>{t('projectConfig.gitReadHint')}</div>}
+        {!groups.size && (
+          <div className={styles.empty} data-testid="git-repository-empty">
+            <span className={styles.cardIcon}><Icon name="archive-2" size={18} /></span>
+            <strong>{t('projectConfig.gitEmpty')}</strong>
+            {canManageRepositories && <span>{t('projectConfig.gitEmptyHint')}</span>}
+            {addButton}
+          </div>
+        )}
+        {visibleRepositories.map(renderRepositoryCard)}
+      </>
+    );
+  }
+
+  function renderEditor() {
+    const known = stored.size > 0;
+    const term = query.trim().toLowerCase();
+    const matches = options.filter(name => name.toLowerCase().includes(term));
+    const all = matches.length > 0 && matches.every(name => selected.has(name));
+    const ready = branches.status === 'ready';
+
+    function statusBadge(branch: string, checked: boolean) {
+      if (checked && failed.has(branch)) {
+        return (
+          <span className={`${styles.badge} od-tooltip`} data-tone="error" data-tooltip={failed.get(branch)}>
+            <Icon name="close" size={14} />{t('projectConfig.gitFailed')}
+          </span>
+        );
+      }
+      if (stored.has(branch)) {
+        return checked
+          ? <span className={styles.badge}><Icon name="check" size={14} />{t('projectConfig.gitAdded')}</span>
+          : <span className={styles.badge} data-tone="error">{t('projectConfig.gitPendingRemove')}</span>;
+      }
+      return known && checked && <span className={styles.badge} data-tone="success">{t('projectConfig.gitPending')}</span>;
+    }
+
+    return (
+      <div className={styles.panel} data-testid={example ? undefined : 'git-repository-draft-card'}>
+        <div data-dialog-field="">
+          <label htmlFor="git-repository-url-new" data-required={draftMode === 'new' ? '' : undefined}>
+            {t('projectConfig.gitRepositoryUrl')}
+          </label>
+          <div className={styles.address}>
+            <Icon name="link" size={15} />
+            <input id="git-repository-url-new" value={url} readOnly={!!example || draftMode === 'edit'}
+              autoFocus={!example && draftMode === 'new'}
+              disabled={saving} onChange={e => changeUrl(e.target.value)} autoComplete="off" spellCheck={false}
+              placeholder={t('projectConfig.gitRepositoryUrlPlaceholder')} />
+            {!example && draftRepositoryUrl && (
+              <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('projectConfig.gitCopyUrl')} data-tooltip={t('projectConfig.gitCopyUrl')}
+                onClick={() => void copyRepositoryUrl(draftRepositoryUrl)}><Icon name="copy" size={14} /></Button>
+            )}
+            {!example && <Button variant="ghost" size="icon" className="od-tooltip" onClick={refreshBranchFetch}
+              disabled={!canRetryBranchFetch} aria-label={t('projectConfig.gitBranchRetry')}
+              data-tooltip={canRetryBranchFetch ? t('projectConfig.gitBranchRetry') : undefined}>
+              <Icon name="refresh" size={15} />
+            </Button>}
+          </div>
+        </div>
+        {actionError ? (
+          <div className={styles.warning} role="alert"><Icon name="alert-triangle" size={16} />{actionError}</div>
+        ) : !draftRepositoryUrl ? (
+          <div className={styles.empty}>
+            <Icon name="fork" size={18} /><strong>{t('projectConfig.gitWaiting')}</strong>{t('projectConfig.gitWaitingHint')}
+          </div>
+        ) : !parsedDraft ? <div className={styles.error} role="alert">{t('projectConfig.gitRepositoryUrlInvalid')}</div>
+          : known && draftMode === 'new' ? (
+            <div className={styles.notice} role="status">
+              <Icon name="info" size={16} />
+              <span><strong>{t('projectConfig.gitDuplicate')}</strong> {t(ready && options.length === stored.size
+                ? 'projectConfig.gitAllAdded' : 'projectConfig.gitAdjust')}</span>
+            </div>
+          ) : ready && !known && (
+            <div className={styles.success} role="status">
+              <Icon name="check" size={16} /><strong>{t('projectConfig.gitConnected')}</strong> · {parsedDraft.name}
+            </div>
+          )}
+        {branches.status === 'loading' && (
+          <div className={styles.loading} role="status">{t('projectConfig.gitBranchLoading')}<i /><i /><i /></div>
+        )}
+        {(branches.status === 'error' || branches.status === 'empty') && (
+          <div className={styles.empty} role={branches.status === 'error' ? 'alert' : 'status'}>
+            <Icon name={branches.status === 'error' ? 'alert-triangle' : 'fork'} size={18} />
+            <strong>{t(branches.status === 'error' ? 'projectConfig.gitBranchLoadError' : 'projectConfig.gitBranchEmptyManual')}</strong>
+            <span>{t(branches.status === 'error' ? branches.messageKey : 'projectConfig.gitBranchEmptyHint')}</span>
+            <Button onClick={refreshBranchFetch}>{t('projectConfig.gitListRetry')}</Button>
+          </div>
+        )}
+        {ready && (
+          <>
+            <div>
+              <div className={styles.branchHeading}>
+                <strong>{t('projectConfig.gitChoose')}</strong>
+                <span aria-live="polite">{t('projectConfig.gitSelected', { selected: selected.size, total: options.length })}</span>
               </div>
-              <div className={styles.cardSubtitle}>
-                {parsedDraft?.provider ?? (
-                  editingRepository?.provider ?? t('projectConfig.gitNameAutoDetected')
-                )}
+              <div className={styles.branches}>
+                <div className={styles.tools}>
+                  <Icon name="search" size={15} />
+                  <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+                    aria-label={t('projectConfig.gitSearch')} placeholder={t('projectConfig.gitSearch')} />
+                  {query && <Button variant="ghost" size="icon" aria-label={t('homeGitBranch.clearSearch')} onClick={() => setQuery('')}>
+                    <Icon name="close" size={14} />
+                  </Button>}
+                  <Button variant="ghost" disabled={!!example || saving || !matches.length} onClick={() => toggle(matches, !all)}>
+                    {t(all ? 'projectConfig.gitClearAll' : 'projectConfig.gitSelectAll')}
+                  </Button>
+                </div>
+                <div className={styles.items} key={term}>
+                  {!matches.length && (
+                    <div className={styles.empty}>
+                      <strong>{t('projectConfig.gitNoResults')}</strong>
+                      {t('homeGitBranch.noMatchesHint', { query: query.trim() })}
+                      <Button onClick={() => setQuery('')}>{t('homeGitBranch.clearSearch')}</Button>
+                    </div>
+                  )}
+                  {matches.map(branch => {
+                    const checked = selected.has(branch);
+                    const index = branch.toLowerCase().indexOf(term);
+                    return (
+                      <label className={styles.option} key={branch}>
+                        <input type="checkbox" aria-label={branch} checked={checked} disabled={!!example || saving}
+                          onChange={e => toggle([branch], e.target.checked)} />
+                        <Icon name="fork" size={14} />
+                        <span className={`${styles.short} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={branch}>
+                          {term ? <>{branch.slice(0, index)}<mark>{branch.slice(index, index + term.length)}</mark>{branch.slice(index + term.length)}</> : branch}
+                        </span>
+                        {statusBadge(branch, checked)}
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-          <div className={styles.cardActions}>
-            <button
-              type="button"
-              className={styles.saveButton}
-              data-guide-save={example ? '' : undefined}
-              onClick={() => void saveDraft()}
-              disabled={!canManageRepositories || !canSave || saving}
-            >
-              {saving ? t('projectConfig.saving') : t('projectConfig.save')}
-            </button>
-            {!example && <button
-              type="button"
-              className={styles.textButton}
-              onClick={resetDraft}
-              disabled={saving}
-            >
-              {t('newTeam.cancel')}
-            </button>}
-          </div>
-        </div>
-        <div className={styles.fields}>
-          <div data-dialog-field="" className={styles.field}>
-            <label htmlFor={`git-repository-url-${controlPrefix}`} data-required>
-              {t('projectConfig.gitRepositoryUrl')}
-            </label>
-            <div className={styles.urlControl}>
-              <input
-                data-dialog-control=""
-                id={`git-repository-url-${controlPrefix}`}
-                type="text"
-                value={draft.repositoryUrl}
-                readOnly={Boolean(example)}
-                onChange={(event) => {
-                  const repositoryUrl = applyRepositoryUrlInput(event.target.value);
-                  setDraft((current) => ({
-                    ...current,
-                    repositoryUrl,
-                    branch: '',
-                  }));
-                  scheduleBranchFetch(repositoryUrl);
-                }}
-                placeholder={t('projectConfig.gitRepositoryUrlPlaceholder')}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={saving}
-              />
-              {!example && draftRepositoryUrl ? (
-                <button
-                  type="button"
-                  className={styles.copyButton}
-                  onClick={() => void copyRepositoryUrl(draftRepositoryUrl)}
-                  aria-label={t('projectConfig.gitCopyUrl')}
-                >
-                  <Icon name="copy" size={14} />
-                </button>
-              ) : null}
-            </div>
-            {draftRepositoryUrl && !parsedDraft ? (
-              <p className={styles.fieldError} role="alert">
-                {t('projectConfig.gitRepositoryUrlInvalid')}
-              </p>
-            ) : null}
-          </div>
-          <div data-dialog-field="" className={styles.field}>
-            <label htmlFor={`git-repository-branch-${controlPrefix}`} data-required>
-              {t('projectConfig.gitBranch')}
-            </label>
-            <div className={styles.branchControl}>
-              <Select
-                data-dialog-control=""
-                id={`git-repository-branch-${controlPrefix}`}
-                value={draft.branch}
-                onChange={(event) => setDraft((current) => ({
-                  ...current,
-                  branch: event.target.value,
-                }))}
-                disabled={saving || branches.status !== 'ready'}
-              >
-                <option value="" disabled>
-                  {t('projectConfig.gitBranchPlaceholder')}
-                </option>
-                {branches.options.map((option) => (
-                  <option key={option} value={option}>{option}</option>
-                ))}
-              </Select>
-              <button
-                type="button"
-                className={styles.branchRefreshButton}
-                onClick={refreshBranchFetch}
-                disabled={Boolean(example) || saving || !canRetryBranchFetch}
-                aria-label={t('projectConfig.gitBranchRetry')}
-              >
-                <Icon name="refresh" size={14} />
-              </button>
-            </div>
-          </div>
-        </div>
-        <div
-          className={`${styles.branchStatus} ${branchStatus.tone === 'error' ? styles.branchStatusError : ''}`.trim()}
-          role={branchStatus.tone === 'error' ? 'alert' : 'status'}
-        >
-          {branchStatus.text}
-        </div>
+            {!example && (additions.length > 0 || removals.length > 0) && (
+              <BranchTags names={[...additions, ...removals]} existing={stored} disabled={saving}
+                onUndo={branch => toggle([branch], stored.has(branch))} />
+            )}
+            {known && !selected.size && <div role="alert" className={styles.error}>{t('projectConfig.gitKeepOne')}</div>}
+          </>
+        )}
       </div>
     );
   }
 
-  function renderRepositoryCard(repository: GitRepositoryRecord) {
-    const isEditing = draftMode === 'edit' && draftId === repository.id;
-    if (isEditing) return renderDraftCard(repository);
+  function renderRepositoryCard(rows: GitRepositoryRecord[]) {
+    const repository = rows[0]!;
+    const { name, host, namespace } = repositoryDisplay(repository.repositoryUrl);
+    const subtitle = [host, namespace].filter(Boolean).join('/');
+    const branches = [...new Set(rows.map(row => row.branch))];
     return (
-      <div className={styles.card}>
+      <div className={styles.card} key={repository.repositoryUrl}>
         <div className={styles.cardHeader}>
-          <div className={styles.cardIdentity}>
-            <span className={styles.cardIcon} aria-hidden>
-              <Icon name="fork" size={14} />
-            </span>
-            <div className={styles.cardMeta}>
-              <div className={styles.cardTitle}>
-                {parseGitRepository(repository.repositoryUrl)?.name ?? repository.name}
-              </div>
-              <div className={styles.cardSubtitle}>
-                {parseGitRepository(repository.repositoryUrl)?.provider ?? repository.provider}
-              </div>
+          <span className={styles.cardIcon}><Icon name="archive-2" size={18} /></span>
+          <div className={styles.cardMeta}>
+            <strong className={`${styles.cardTitle} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={repository.repositoryUrl}>{name}</strong>
+            <div className={`${styles.cardSubtitle} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={subtitle}>{subtitle}</div>
+          </div>
+          {canManageRepositories && (
+            <div className={styles.cardActions}>
+              <Button variant="ghost" size="icon" className="od-tooltip" onClick={() => openDraft(repository)}
+                aria-label={`${t('projectConfig.gitEditRepository')} ${name}`} data-tooltip={t('projectConfig.gitEditRepository')}>
+                <Icon name="pencil" size={15} />
+              </Button>
+              <Button variant="ghost" size="icon" className="od-tooltip" onClick={() => {
+                setSuccess('');
+                setUrl(repository.repositoryUrl);
+                setConfirm('repository');
+              }}
+                aria-label={`${t('projectConfig.gitDeleteRepository')} ${name}`} data-tooltip={t('projectConfig.gitDeleteRepository')}>
+                <Icon name="trash" size={15} />
+              </Button>
             </div>
-          </div>
-          <div className={styles.cardActions}>
-            <button
-              type="button"
-              className={styles.iconButton}
-              onClick={() => startEdit(repository)}
-              disabled={draftOpen || isMutating || !canManageRepositories}
-              aria-label={`${t('projectConfig.gitEditRepository')} ${repository.name}`}
-            >
-              <Icon name="pencil" size={14} />
-            </button>
-            <button
-              type="button"
-              className={styles.iconButton}
-              onClick={() => void deleteRepository(repository)}
-              disabled={draftOpen || isMutating || !canManageRepositories}
-              aria-label={`${t('projectConfig.gitDeleteRepository')} ${repository.name}`}
-            >
-              <Icon name="trash" size={14} />
-            </button>
-          </div>
+          )}
         </div>
-        <div className={styles.fields}>
-          <div data-dialog-field="" className={styles.field}>
-            <label htmlFor={`git-repository-url-${repository.id}`}>
-              {t('projectConfig.gitRepositoryUrl')}
-            </label>
-            <div className={styles.urlControl}>
-              <input
-                data-dialog-control=""
-                id={`git-repository-url-${repository.id}`}
-                type="text"
-                value={repository.repositoryUrl}
-                readOnly
-                disabled
-              />
-              <button
-                type="button"
-                className={styles.copyButton}
-                onClick={() => void copyRepositoryUrl(repository.repositoryUrl)}
-                aria-label={t('projectConfig.gitCopyUrl')}
-              >
-                <Icon name="copy" size={14} />
-              </button>
-            </div>
-          </div>
-          <div data-dialog-field="" className={styles.field}>
-            <label htmlFor={`git-repository-branch-${repository.id}`}>
-              {t('projectConfig.gitBranch')}
-            </label>
-            <input
-              data-dialog-control=""
-              id={`git-repository-branch-${repository.id}`}
-              type="text"
-              value={repository.branch}
-              readOnly
-              disabled
-            />
-          </div>
-        </div>
+        <BranchTags names={branches} />
       </div>
     );
   }
+}
+
+function BranchTags({ names, existing, disabled, onUndo }: {
+  names: string[];
+  existing?: Set<string>;
+  disabled?: boolean;
+  onUndo?: (branch: string) => void;
+}) {
+  const t = useT();
+  const row = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(names.length);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (!el || expanded) return;
+    function fit() {
+      if (!el?.clientWidth) return;
+      // Keep overflow tags measurable when the dialog grows again.
+      const widths = Array.from(el.children, child => child.getBoundingClientRect().width);
+      const more = widths.pop()!;
+      const gap = parseFloat(getComputedStyle(el).columnGap);
+      let used = widths.reduce((sum, width) => sum + width + gap, -gap);
+      if (used > el.clientWidth) {
+        used += more + gap;
+        while (widths.length > 1 && used > el.clientWidth) used -= widths.pop()! + gap;
+      }
+      setLimit(widths.length);
+    }
+    fit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [names, expanded]);
+
+  const count = names.length - limit;
+  return (
+    <div ref={row} className={styles.tags} data-expanded={expanded}>
+      {names.map((branch, i) => {
+        const minus = existing?.has(branch);
+        const label = t(minus ? 'projectConfig.gitUndoRemove' : 'projectConfig.gitDeselect', { branch });
+        return (
+          <span key={branch} className={styles.chip} data-overflow={!expanded && i >= limit}>
+            {!onUndo ? <Icon name="fork" size={13} /> : existing?.size ? (minus ? '−' : '＋') : null}
+            <span className={`${styles.short} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={branch}>{branch}</span>
+            {onUndo && <Button variant="ghost" size="icon" className="od-tooltip" aria-label={label} data-tooltip={label}
+              disabled={disabled} onClick={() => onUndo(branch)}><Icon name="close" size={13} /></Button>}
+          </span>
+        );
+      })}
+      <Button variant="subtle" className={styles.more} data-overflow={!expanded && count <= 0}
+        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        aria-label={expanded ? t('projectConfig.gitCollapse') : t('projectConfig.gitExpand', { count })}>
+        {expanded ? t('projectConfig.gitCollapse') : `+${count > 0 ? count : names.length}`}
+      </Button>
+    </div>
+  );
 }

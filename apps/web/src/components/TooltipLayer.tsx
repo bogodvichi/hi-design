@@ -22,6 +22,7 @@ function isTooltipTarget(el: Element | null): el is HTMLElement {
   return el instanceof HTMLElement
     && el.classList.contains('od-tooltip')
     && Boolean(el.dataset.tooltip?.trim())
+    && (!el.hasAttribute('data-tooltip-overflow-only') || el.scrollWidth > el.clientWidth)
     // Layout toggles keep an action tooltip while their region is expanded;
     // menu/popover triggers retain the default suppression while open.
     && (el.getAttribute('aria-expanded') !== 'true'
@@ -296,6 +297,9 @@ export function TooltipLayer() {
 
   if (!state || typeof document === 'undefined') return null;
 
+  // App modals stack above the body tooltip layer. Keep their hints in the
+  // backdrop, outside the dialog's scrollable content.
+  const backdrop = state.target.closest('.modal-backdrop--app-modal');
   return createPortal(
     <div
       ref={tooltipRef}
@@ -309,6 +313,6 @@ export function TooltipLayer() {
     >
       {state.text}
     </div>,
-    document.fullscreenElement?.contains(state.target) ? document.fullscreenElement : document.body,
+    backdrop ?? (document.fullscreenElement?.contains(state.target) ? document.fullscreenElement : document.body),
   );
 }

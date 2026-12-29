@@ -80,7 +80,9 @@ it.each(['project', 'personal', 'shared'] as const)('isolates %s conversation br
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   expect((await screen.findByTestId('git-branch-item')).textContent).toBe(expected);
   fireEvent.click(screen.getByTestId('git-branch-configure'));
-  expect(await screen.findByDisplayValue(expected)).toBeTruthy();
+  expect(await screen.findByLabelText('仓库地址')).toHaveFocus();
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  expect(await screen.findByText(expected)).toBeTruthy();
   expect(screen.queryByRole('tablist')).toBeNull();
   expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(scope === 'project' ? personal : project);
 });

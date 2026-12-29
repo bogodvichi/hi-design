@@ -60,7 +60,7 @@ async function saveExample() {
   fireEvent.mouseDown(screen.getByLabelText('退出引导'));
   fireEvent.click(screen.getByTestId('git-branch-configure'));
   expect(screen.getByDisplayValue('https://git.example.com/design/charging-space.git')).toBeTruthy();
-  expect((screen.getByLabelText('分支') as HTMLSelectElement).value).toBe('dev');
+  expect(screen.getByRole('checkbox', { name: 'dev', checked: true })).toBeTruthy();
   expectStep(1);
   fireEvent.click(screen.getByText('保存'));
   expectStep(2);

@@ -115,7 +115,9 @@ export function ProjectConfigDialog({
   const [error, setError] = useState<string | null>(null);
   const isIrdms = workspaceContext?.workspaceKind === 'irdms';
   const canEdit = operator?.role === 'owner' || operator?.role === 'admin';
-  const { panel: gitPanel, isMutating: isGitMutating } = useGitRepositoryConfig({
+  const {
+    panel: gitPanel, footer: gitFooter, title: gitTitle, back: gitBack, isMutating: isGitMutating,
+  } = useGitRepositoryConfig({
     activeScope: 'project',
     teamId,
     operatorMemberId: operator?.memberId,
@@ -411,7 +413,7 @@ export function ProjectConfigDialog({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    await saveProjectDetails();
+    if (activeTab === 'info') await saveProjectDetails();
   }
 
   useEffect(() => {
@@ -624,9 +626,15 @@ export function ProjectConfigDialog({
             ) : null}
             {isIrdms ? <p className={styles.hint}>{t('projectConfig.irdmsNameHint')}</p> : null}
           </>
-        ) : gitPanel}
+        ) : (
+          <>
+            {gitBack && <strong>{gitTitle}</strong>}
+            {gitPanel}
+          </>
+        )}
         {error ? <p className={styles.error}>{error}</p> : null}
       </DialogBody>
+      {activeTab === 'git' && gitFooter}
     </Dialog>
     {showChangeConfirm ? createPortal(
       <ChangeIrdmsConfirmDialog

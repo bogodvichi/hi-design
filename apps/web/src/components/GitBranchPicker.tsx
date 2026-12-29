@@ -4,8 +4,7 @@ import type {
   ProjectDefaultGitBranch,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
-import { normalizeGitRepositoryUrl } from '@open-design/contracts';
-import { projectGitRepositoryKey, projectGitTeamId } from '../lib/git-repository';
+import { projectGitRepositoryKey, projectGitTeamId, repositoryDisplay } from '../lib/git-repository';
 import { useT } from '../i18n';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { useComposerPickerPanel } from './useComposerPickerPanel';
@@ -83,7 +82,9 @@ function ActionBranchName({ branch }: { branch: string }) {
   const chars = Array.from(branch);
   return (
     <strong className={styles.actionsBranch}>
-      <span>{chars.slice(0, -5).join('')}</span>
+      <span className="od-tooltip" data-tooltip-overflow-only="" data-tooltip={branch}>
+        {chars.slice(0, -5).join('')}
+      </span>
       <span>{chars.slice(-5).join('')}</span>
     </strong>
   );
@@ -142,7 +143,7 @@ async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchReposit
       : '';
     const branch = typeof payload.branch === 'string' ? payload.branch.trim() : '';
     if (!repositoryUrl || !branch) continue;
-    addBranch(groups, normalizeGitRepositoryUrl(repositoryUrl), { repositoryUrl, branch });
+    addBranch(groups, projectGitRepositoryKey(repositoryUrl), { repositoryUrl, branch });
   }
   return Array.from(groups.values());
 }
@@ -174,25 +175,6 @@ async function fetchGitRefGroups(
   }
 
   return Array.from(groups.values());
-}
-
-function repositoryDisplay(input: string) {
-  // Convert Git's scp-like syntax before parsing the full namespace.
-  const address = input.trim();
-  const normalized = address.includes('://')
-    ? address
-    : address.replace(/^(?:[^/@\s]+@)?([^/:@\s]+):/, 'ssh://$1/');
-  try {
-    const url = new URL(normalized);
-    const parts = url.pathname.split('/').filter(Boolean);
-    const name = parts.pop()?.replace(/\.git$/i, '') || url.hostname;
-    const prefix = url.hostname.replace(/^www\./, '').split('.')[0] ?? '';
-    const service = prefix === 'github' ? 'GitHub' : prefix === 'gitlab' ? 'GitLab'
-      : prefix.charAt(0).toUpperCase() + prefix.slice(1);
-    return { name, namespace: parts.join('/'), service };
-  } catch {
-    return { name: address, namespace: '', service: '' };
-  }
 }
 
 export function GitBranchPicker({
@@ -312,8 +294,7 @@ export function GitBranchPicker({
     }
   }
 
-  const repositoryKey = gitTeamId ? projectGitRepositoryKey : normalizeGitRepositoryUrl;
-  const selectedRepositoryKey = value ? repositoryKey(value.repositoryUrl) : null;
+  const selectedRepositoryKey = value ? projectGitRepositoryKey(value.repositoryUrl) : null;
   // Never offer a stale bound branch or results from another workspace.
   const visibleRepos = offline ? [] : reposScopeKey === repositoryScopeKey ? repos : null;
   const canManage = !gitTeamId || workspaceContext?.role === 'owner' || workspaceContext?.role === 'admin';
@@ -340,7 +321,6 @@ export function GitBranchPicker({
         data-testid="git-branch-trigger"
         aria-expanded={triggerControlsActions ? actionsPanelOpen : panelOpen}
         aria-label={value ? [t('homeGitBranch.trigger'), selectedName, value.branch].join(' / ') : t('homeGitBranch.trigger')}
-        title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
         onPointerOver={updateTriggerTooltip}
         onFocus={updateTriggerTooltip}
         clearAction={canClear ? {
@@ -390,9 +370,11 @@ export function GitBranchPicker({
           data-testid="git-branch-actions-panel"
           data-placement={placement}
         >
-          <div className={styles.actionsHeader} title={`${value.repositoryUrl}\n${value.branch}`}>
+          <div className={styles.actionsHeader}>
             <Icon name="fork" size={13} />
-            <span className={styles.actionsRepo}>{selectedName}</span>
+            <span className={`${styles.actionsRepo} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={value.repositoryUrl}>
+              {selectedName}
+            </span>
             <span> / </span>
             <ActionBranchName branch={value.branch} />
           </div>
@@ -533,6 +515,7 @@ export function GitBranchPicker({
 
       {createOpen ? (
         <CreateGitRepositoryDialog
+          startInAddMode={canManage}
           example={example && { ...example, onSave: () => {
             setCreateOpen(false);
             example.onSave();
@@ -657,14 +640,15 @@ function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
               <button
                 type="button"
                 className={`${styles.item} ${styles.repoHeader}`}
-                title={repo.repositoryUrl}
                 aria-expanded={isOpen}
                 onClick={() => toggle(repo.key)}
               >
                 <Icon name="archive-2" size={15} />
                 <span className={styles.itemLabel}>
-                  <strong className={styles.repoName}>{highlightMatch(display.name, search)}</strong>
-                  <span className={styles.namespace}>
+                  <strong className={`${styles.repoName} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={repo.repositoryUrl}>
+                    {highlightMatch(display.name, search)}
+                  </strong>
+                  <span className={`${styles.namespace} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={repo.repositoryUrl}>
                     <span>{display.service}</span>
                     {display.service && display.namespace && ' · '}
                     {highlightMatch(display.namespace, search)}
@@ -683,11 +667,12 @@ function GitBranchOptions({ repos, selectedKey, selectedBranch, onSelect }: {
                     aria-current={selected ? 'true' : undefined}
                     data-branch=""
                     data-testid="git-branch-item"
-                    title={branch}
                     onClick={() => onSelect(repo, branch)}
                   >
                     <Icon name="fork" size={15} className={styles.itemIcon} />
-                    <span className={styles.itemLabel}>{highlightMatch(branch, search)}</span>
+                    <span className={`${styles.itemLabel} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={branch}>
+                      {highlightMatch(branch, search)}
+                    </span>
                     {selected && <Icon name="check" size={15} className={styles.itemActiveIcon} />}
                   </button>
                 );

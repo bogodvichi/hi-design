@@ -154,3 +154,22 @@ export function resolveGitRepositoryUrlEdit(
   }
   return { value: GIT_SUFFIX.startsWith(remainder) ? appended.base : value, appended: null };
 }
+
+export function repositoryDisplay(input: string) {
+  // Convert Git's scp-like syntax before parsing the full namespace.
+  const address = input.trim();
+  const normalized = address.includes('://')
+    ? address
+    : address.replace(/^(?:[^/@\s]+@)?([^/:@\s]+):/, 'ssh://$1/');
+  try {
+    const url = new URL(normalized);
+    const parts = url.pathname.split('/').filter(Boolean);
+    const name = parts.pop()?.replace(/\.git$/i, '') || url.hostname;
+    const prefix = url.hostname.replace(/^www\./, '').split('.')[0] ?? '';
+    const service = prefix === 'github' ? 'GitHub' : prefix === 'gitlab' ? 'GitLab'
+      : prefix.charAt(0).toUpperCase() + prefix.slice(1);
+    return { name, host: url.host, namespace: parts.join('/'), service };
+  } catch {
+    return { name: address, host: '', namespace: '', service: '' };
+  }
+}
