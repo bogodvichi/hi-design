@@ -194,11 +194,11 @@ it('serializes preparations so a second prompt cannot overtake the first', async
   expect(trigger.disabled).toBe(false);
   expect(trigger.title).not.toContain('Preparing');
   menu();
-  const start = screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement;
-  expect(start.disabled).toBe(true);
   // The first start of the task always goes through the agent, so the chat
-  // locks from the click until the prompt has been handed over.
-  expect(start.title).toBe('Preparing to start the preview service...');
+  // locks from the click until the prompt has been handed over. Stop replaces
+  // Start for that whole window; there is nothing left to start.
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
   const compile = screen.getByRole('menuitem', { name: /^Start compilation/ });
   expect(compile).toBeDisabled();
   fireEvent.click(compile);
@@ -481,8 +481,19 @@ it('opens, stops and restarts existing services directly without sending AI mess
   menu();
   const stop = screen.getByRole('menuitem', { name: 'Stop' });
   expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({ status: { ...state,
+    preview: { ...state.preview, state: 'stopped', url: null } } });
   fireEvent.click(stop); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop' }, expect.any(AbortSignal));
+  menu();
+  // A stopped service is started again with Start; Restart is not offered
+  // until something is running again.
+  expect(screen.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
+  expect(screen.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({ status: { ...state,
+    preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5173/', generation: 2 } } });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onOpenPreview).toHaveBeenCalledTimes(2);
   menu();
   const restart = screen.getByRole('menuitem', { name: 'Restart' });
   expect(restart.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['restart-line']);
@@ -500,6 +511,21 @@ it('offers Stop but not Restart while the first start command is still being pre
   menu();
   expect(screen.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
   expect(screen.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+});
+
+it('offers only Stop while a replayable launch is starting, and keeps Restart for a failed one', async () => {
+  // The daemon is starting the recorded command itself: nothing can be
+  // started or restarted until it is up.
+  Object.assign(state.preview, { state: 'starting', canRestart: true, generation: 2 });
+  view(); await settle(); menu();
+  expect(screen.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
+  // A failed launch still has a command to replay without the agent.
+  Object.assign(state.preview, { state: 'failed', error: 'boom' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.getByRole('menuitem', { name: 'Retry starting preview' })).toBeEnabled();
+  expect(screen.getByRole('menuitem', { name: 'Restart' })).toBeEnabled();
 });
 
 it('locks every entry except Stop while an interrupting compile prompt is still awaiting the daemon', async () => {
@@ -525,6 +551,8 @@ it('locks every entry except Stop while an interrupting compile prompt is still 
   reopen();
   const preview = within(screen.getByRole('region', { name: 'Live preview' }));
   expect(preview.queryByRole('menuitem', { name: 'Stop' })).toBeNull();
+  // The interrupted preview is back to "not started", so Start remains, locked
+  // by the compile preparation in flight.
   expect(preview.getByRole('menuitem', { name: 'Start' })).toBeDisabled();
   expect(preview.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
   const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
@@ -690,6 +718,47 @@ describe('chat lock around a preparation', () => {
     expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
     expect(onPrepare).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+  });
+
+  it('leaves a pending compile and the chat alone when the daemon starts a preview it already knows', async () => {
+    capable();
+    Object.assign(state.preview, { generation: 1, canRestart: true });
+    const onPrepare = vi.fn(() => vi.fn());
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
+    expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+    vi.mocked(requestDeveloperTools).mockClear();
+    // The daemon replays the recorded launch itself; the status reads that
+    // follow the click keep the default behaviour.
+    const respond = vi.mocked(requestDeveloperTools).getMockImplementation()!;
+    vi.mocked(requestDeveloperTools).mockImplementation(async (...args) => args[3]?.action === 'prompt-preview'
+      ? { status: { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 2 } } }
+      : respond(...args));
+    menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
+    // A recorded launch is replayed as a plain command: nothing is sent for
+    // the compile, its Stop stays available, and the chat is never locked.
+    expect(vi.mocked(requestDeveloperTools).mock.calls.some(([, , , action]) => action?.action === 'stop-build')).toBe(false);
+    menu();
+    const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+    expect(build.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+    expect(onPrepare).not.toHaveBeenCalledWith('preview', expect.any(Function));
+  });
+
+  it('still takes over a pending compile on the first start of the task', async () => {
+    capable();
+    const onPrepare = vi.fn(() => vi.fn());
+    viewWithLock(onPrepare); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
+    expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+    vi.mocked(requestDeveloperTools).mockClear();
+    menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+    expect(vi.mocked(requestDeveloperTools).mock.calls
+      .some(([, , , action]) => action?.action === 'stop-build')).toBe(true);
+    expect(onPrepare).toHaveBeenCalledWith('preview', expect.any(Function));
+    expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
   });
 
   it('locks a restart only if the daemon turns out to need the agent after all', async () => {

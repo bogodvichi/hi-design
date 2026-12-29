@@ -484,6 +484,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const prepares = action.action === 'prompt-preview' || action.action === 'prompt-build'
       || action.action === 'restart';
     if (!controller || controller.signal.aborted || busy[kind] || props.disabled) return 'restore-draft';
+    // Only a start that needs the agent takes over the chat and the other
+    // slot. A start the daemon can serve from a recorded launch, like Stop and
+    // Restart, is a plain command: it must leave a running compile or
+    // conversation alone.
+    const firstStart = previewState === 'none';
+    const viaAgent = action.action === 'prompt-build' || (action.action === 'prompt-preview' && firstStart);
     // One preparation at a time: chat stays locked until the prompt has been
     // handed to the agent, so a second preparation must not overtake it. A
     // preview start the daemon can serve without the agent never locks the
@@ -495,7 +501,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     // retire it now instead of after this request answers, so the panel never
     // shows the interrupted action as still running while the daemon prepares
     // the new prompt.
-    if (action.action === 'prompt-preview' || action.action === 'prompt-build') cancelOtherPreparation(kind);
+    if (viaAgent) cancelOtherPreparation(kind);
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
       action = { ...action, instanceId: status.preview.instanceId };
     }
@@ -582,8 +588,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       // the daemon could reuse) also needs the agent, so it locks the same way.
       // Later starts run directly and keep the chat free; if the daemon still
       // asks for the agent, the lock begins as soon as that prompt arrives.
-      const firstStart = previewState === 'none';
-      if (prepares && (action.action === 'prompt-build' || firstStart)) lockChat();
+      if (prepares && viaAgent) lockChat();
       if (prepares) timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
       if (preparation) {
@@ -636,7 +641,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
               preparation,
             });
           }
-          if (kind === 'preview') lockChat();
+          if (kind === 'preview') {
+            // The daemon could not replay a launch after all, so this start
+            // needs the agent like a first start: it takes over the other slot.
+            cancelOtherPreparation('preview');
+            lockChat();
+          }
           if (kind === 'preview') setPreparingPreview(true);
           else setPreparingBuild(true);
           try {
@@ -785,8 +795,16 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const hideStatic = previewOnly && localFiles && staticFiles === localFiles && preview?.state === 'stopped'
     && !busy.preview && !preparingPreview && !showBuild;
   const hasActions = !hideStatic && (showPreview || showBuild);
-  const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
+  // Stop already covers every state a start could interrupt, so the two never
+  // appear together, matching the compile group.
+  const canStartNow = !showPreviewStop && !preparingPreview && previewState !== 'stopping'
     && (canStart || preview?.canRestart);
+  // A stopped preview is brought back with Start, and one that is already
+  // starting needs no Restart either. Restart only belongs to a service that
+  // is up (or being restarted), or to a failed launch whose recorded command
+  // can be replayed without the agent.
+  const showPreviewRestart = previewState !== 'stopped' && previewState !== 'starting'
+    && Boolean(preview?.canRestart);
   const actionDisabledReason = writeReason ?? locked;
   const previewWritesDisabled = writesDisabled || Boolean(busy.preview || locked);
   useImperativeHandle(props.previewCommandRef, () => (text: string) => {
@@ -820,7 +838,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           error={observation.state === 'render-error'} /> : null}
       {previewUrl ? <ResultButton label={t('developerTools.open')} detail={previewUrl} icon="computer-line" locked={locked}
         onOpen={() => props.onOpenPreview(previewUrl)} /> : null}
-      {showPreviewStop || canStartNow || preview?.canRestart ? <div className={styles.actions}>
+      {showPreviewStop || canStartNow || showPreviewRestart ? <div className={styles.actions}>
         {showPreviewStop ? <Button role="menuitem" className={styles.action}
           disabled={props.disabled || busy.preview === 'stop'}
           title={props.disabled ? writeReason : undefined}
@@ -837,7 +855,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           <RemixIcon name="play-line" size={16} />
           {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.preview.start')}
         </Button> : null}
-        {preview?.canRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
+        {showPreviewRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => {
             void run({ action: 'restart' });
           }}>
