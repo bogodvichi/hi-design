@@ -10,13 +10,14 @@ import type {
 export async function runCommunityDesignCli(args: string[], resolveBase: (flags: Record<string, unknown>) => Promise<string>) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     template: { type: 'string' }, version: { type: 'string' }, mode: { type: 'string' },
+    workspace: { type: 'string' }, member: { type: 'string' },
     task: { type: 'string' }, entry: { type: 'string' }, title: { type: 'string' },
     description: { type: 'string' }, notes: { type: 'string' }, 'prompt-file': { type: 'string' },
     'daemon-url': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   const [action] = positionals;
   const usage = 'od community-design analyze --task <id> [--entry <file>] [--json]\n'
-    + 'od community-design publish --task <id> --title <title> [--description <text>] [--entry <file>] '
+    + 'od community-design publish --task <id> [--workspace <id> --member <id>] --title <title> [--description <text>] [--entry <file>] '
     + '[--notes <text> | --prompt-file <path|->] [--json]\nWithout notes, publishing starts background analysis.\n'
     + 'od community-design context --template <name> --version <version> --mode reference|reuse [--json]\n'
     + 'od community-design reuse --template <name> --version <version> [--json]';
@@ -45,6 +46,7 @@ export async function runCommunityDesignCli(args: string[], resolveBase: (flags:
   if (!values.task || !['analyze', 'publish'].includes(action ?? '') || positionals.length !== 1
     || (action === 'publish' && !values.title?.trim())
     || (values.notes !== undefined && values['prompt-file'] !== undefined)) throw new Error(usage);
+  if (Boolean(values.workspace) !== Boolean(values.member)) throw new Error(usage);
   const file = values['prompt-file'];
   const notes = file === undefined ? values.notes : readFileSync(file === '-' ? 0 : file, 'utf8');
   const entry = values.entry ? { entryFile: values.entry } : {};
@@ -55,7 +57,12 @@ export async function runCommunityDesignCli(args: string[], resolveBase: (flags:
   const url = new URL('/api/projects/' + encodeURIComponent(values.task) + '/'
     + (action === 'analyze' ? 'community-design' : 'publish-community'), await resolveBase(values));
   const response = await fetch(url.href, {
-    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', redirect: 'error', headers: {
+      'Content-Type': 'application/json',
+      ...(values.workspace && values.member ? {
+        'x-od-workspace-id': values.workspace, 'x-od-workspace-member-id': values.member,
+      } : {}),
+    }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`Community ${action} failed (HTTP ${response.status})`);
   const result = await response.json() as CommunityDesignResponse | ProjectPublishCommunityResponse;

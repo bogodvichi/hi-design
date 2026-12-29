@@ -423,7 +423,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
     void recordProjectStat(entry, 'action');
     recordRecentlyOpenedProject({
       ...project,
-      createdByWorkspaceMemberId: workspaceMemberId,
+      createdByWorkspaceMemberId: project.createdByWorkspaceMemberId ?? workspaceMemberId,
       workspaceVisibility: 'personal',
     });
     void (async () => {
