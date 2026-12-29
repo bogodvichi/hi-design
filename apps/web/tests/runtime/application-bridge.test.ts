@@ -85,10 +85,13 @@ it('restores a comment to a dynamically mounted application view after starting 
   });
 });
 
-it('captures an application comment and restores it across a new preview lease and Tab', async () => {
+it.each([0, 415])('captures an application comment and restores it across a new preview lease and Tab (extra ms per frame: %i)', async frameDelay => {
   const source = '<!doctype html><html><body><div id="app"></div></body></html>';
   const messages: Array<{ type: string; [key: string]: unknown }> = [];
   const apps: JSDOM[] = [];
+  const requestId = 'saved-application-comment';
+  let onFocusResult: (message: unknown) => void;
+  const focusResult = new Promise<unknown>(resolve => { onFocusResult = resolve; });
 
   function mount(savedSource: string, lease: string, cameraActive: boolean) {
     const dom = new JSDOM(source, {
@@ -98,7 +101,10 @@ it('captures an application comment and restores it across a new preview lease a
     apps.push(dom);
     const app = dom.window;
     const doc = app.document;
-    vi.spyOn(app, 'postMessage').mockImplementation(data => { messages.push(data); });
+    vi.spyOn(app, 'postMessage').mockImplementation(data => {
+      if (data.type === 'od:comment-focus-result' && data.requestId === requestId) onFocusResult(data);
+      else if (data.type === 'od:comment-target') messages.push(data);
+    });
     doc.querySelector('body')!.innerHTML = `
       <div role="tablist">
         <button id="pile" role="tab" aria-selected="${!cameraActive}" aria-controls="piles">Piles</button>
@@ -133,6 +139,7 @@ it('captures an application comment and restores it across a new preview lease a
   }
 
   try {
+    if (frameDelay) vi.useFakeTimers({ toFake: ['Date'] });
     const first = mount(source, 'first-scope', true);
     first.target.dispatchEvent(new first.doc.defaultView!.MouseEvent('click', {
       bubbles: true, altKey: true, clientX: 30, clientY: 30,
@@ -146,14 +153,24 @@ it('captures an application comment and restores it across a new preview lease a
     expect(first.target.getAttribute('data-comment-anchor')).toBe(position.anchorId);
 
     const second = mount(source, 'second-scope', false);
-    second.fromHost({ ...draft, type: 'od:comment-focus', requestId: 'saved-application-comment' });
-    await vi.waitFor(() => expect(messages.find(message => message.type === 'od:comment-focus-result')).toMatchObject({
+    if (frameDelay) {
+      // Preserve JSDOM's frame ordering, but make two frame intervals span 830 ms.
+      const app = second.doc.defaultView!;
+      const advanceFrame = () => {
+        vi.advanceTimersByTime(frameDelay);
+        app.requestAnimationFrame(advanceFrame);
+      };
+      app.requestAnimationFrame(advanceFrame);
+    }
+    second.fromHost({ ...draft, type: 'od:comment-focus', requestId });
+    expect(await focusResult).toMatchObject({
       outcome: 'located', text: 'CAM-RD-02',
-    }));
+    });
     expect(second.doc.querySelector('#camera')!.getAttribute('aria-selected')).toBe('true');
     expect(second.target.getAttribute('data-comment-anchor')).toBe(position.anchorId);
   } finally {
     apps.forEach(dom => dom.window.close());
+    if (frameDelay) vi.useRealTimers();
   }
 });
 

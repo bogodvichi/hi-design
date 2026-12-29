@@ -6598,7 +6598,7 @@ function meaningfulDomFallbackTarget(el) {
     // to the next target and retain the same three-frame hit verification.
     await revealCommentAnchor(element, request, position, data.staged || data.homeOnly || !!completedCommentFocusId);
     if (signal.aborted) return;
-    element = await waitForCommentGeometry(element, findTarget, position, request, Date.now() + 750);
+    element = await waitForCommentGeometry(element, findTarget, position, request, Date.now() + commentRenderWait);
     var verified = findTarget();
     if (signal.aborted || !element || verified.el !== element || !mediaReady(element)) { post(null, verified.reason || 'notVisible'); return; }
     // The table resolver already verified the row and column. Recheck the
