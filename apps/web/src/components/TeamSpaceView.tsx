@@ -19,8 +19,7 @@ import { RemixIcon } from './RemixIcon';
 import { CenteredLoader } from './Loading';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
-import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
-import { avatarColorForDisplayName } from '../utils/avatarColor';
+import { ProjectMembersTable } from './ProjectMembersTable';
 import { FolderCardMenu } from './FolderCardMenu';
 import { FolderCardTitle } from './FolderCardTitle';
 import { ShareFolderDialog } from './ShareFolderDialog';
@@ -74,31 +73,9 @@ const TABS: TabDef[] = [
 
 type MemberRole = 'owner' | 'admin' | 'member' | 'guest';
 
-interface TeamMember {
-  workspaceMemberId: string;
-  displayName: string;
-  email: string;
-  role: MemberRole;
-  joinedAt: string;
-  avatarUrl?: string | null;
-}
-
 interface OperatorInfo {
   memberId: string;
   role: MemberRole;
-}
-
-const ROLE_KEY: Record<MemberRole, keyof Dict> = {
-  owner: 'teamSpace.roleOwner',
-  admin: 'teamSpace.roleAdmin',
-  member: 'teamSpace.roleMember',
-  guest: 'teamSpace.roleGuest',
-};
-
-function formatJoinedDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString();
 }
 
 interface Props {
@@ -148,7 +125,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
   const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
-  const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
+  const [listControlsEl, setListControlsEl] = useState<HTMLDivElement | null>(null);
+  const [membersReady, setMembersReady] = useState(false);
   const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const [fullscreenCommentActionsEl, setFullscreenCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -529,7 +507,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   );
 
   return (
-    <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
+    <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title" data-members-view={activeTab === 'members' || undefined}>
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <ModulePageHeader
        titleId="team-space-title"
@@ -605,6 +583,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             type="button"
             className={styles.outlineBtn}
             onClick={onInvite}
+            disabled={!membersReady}
           >
             <Icon name="users" size={16} aria-hidden />
             <span>{t('teamSpace.inviteMember')}</span>
@@ -635,7 +614,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             </button>
           ))}
         </div>
-        {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
+        {activeTab === 'library' || activeTab === 'members' ? <div ref={setListControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' && !deliverablesFullscreen ? (
           <div className={styles.typeTabsActions}>
             <div ref={setOverviewCommentActionsEl} />
@@ -664,7 +643,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
-        {activeTab === 'library' && teamId ? <WorkspaceLibraryPanel workspaceId={teamId} context={teamWorkspaceContext} headerActionsTarget={libraryActionsEl} controlsTarget={libraryControlsEl} /> : null}
+        {activeTab === 'library' && teamId ? <WorkspaceLibraryPanel workspaceId={teamId} context={teamWorkspaceContext} headerActionsTarget={libraryActionsEl} controlsTarget={listControlsEl} /> : null}
         {activeTab === 'deliverables' ? (
           <div
             ref={deliverablesPanelRef}
@@ -710,7 +689,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
           </div>
         ) : null}
         {activeTab === 'members' ? (
-          <MembersTable
+          <ProjectMembersTable
+            key={teamId}
+            controlsTarget={listControlsEl}
+            onReadyChange={setMembersReady}
             teamId={teamId}
             operator={operator}
             workspaceContext={teamWorkspaceContext}
@@ -1769,294 +1751,6 @@ function ProjectsPanel({
     </div>
   );
 }
-function MembersTable({
-  teamId,
-  operator,
-  workspaceContext,
-}: {
-  teamId?: string;
-  operator: OperatorInfo | null;
-  workspaceContext: WorkspaceCollabContext | null;
-}) {
-  const t = useT();
-  const { resolve: resolveMember } = useTeamMembers(
-    currentUserDirectoryEntry(workspaceContext),
-    workspaceContext,
-  );
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [loading, setLoading] = useState(false);
-
-
-  const [removeTarget, setRemoveTarget] = useState<TeamMember | null>(null);
-
-  const operatorMemberId = operator?.memberId ?? null;
-  const operatorRole = operator?.role ?? null;
-
-  useEffect(() => {
-    if (!teamId) { setMembers([]); return; }
-    setLoading(true);
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch(`/api/hdw/api/team/${teamId}/members`, { cache: 'no-store' });
-        if (!res.ok) { if (!cancelled) setMembers([]); return; }
-        const body = await res.json();
-        if (cancelled) return;
-        const list: any[] = body?.data?.members ?? [];
-        setMembers(list.map((m) => ({
-          workspaceMemberId: m.workspace_member_id || '',
-          displayName: m.displayname || '',
-          email: m.email || '',
-          role: m.role as MemberRole,
-          joinedAt: m.created_at || '',
-          avatarUrl: typeof m.avatar_url === 'string' && m.avatar_url.trim() ? m.avatar_url : null,
-        })));
-      } catch {
-        if (!cancelled) setMembers([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [teamId]);
-
-  // Refresh member list when an invite completes for this team.
-  useEffect(() => {
-    function onMembersUpdated(e: Event) {
-      const detail = (e as CustomEvent).detail;
-      if (detail?.teamId !== teamId) return;
-      setLoading(true);
-      let cancelled = false;
-      void (async () => {
-        try {
-          const res = await fetch(`/api/hdw/api/team/${teamId}/members`, { cache: 'no-store' });
-          if (!res.ok) { if (!cancelled) return; }
-         const body = await res.json();
-         if (cancelled) return;
-         const list: any[] = body?.data?.members ?? [];
-          setMembers(list.map((m) => ({
-            workspaceMemberId: m.workspace_member_id || '',
-            displayName: m.displayname || '',
-            email: m.email || '',
-            role: m.role as MemberRole,
-            joinedAt: m.created_at || '',
-            avatarUrl: typeof m.avatar_url === 'string' && m.avatar_url.trim() ? m.avatar_url : null,
-          })));
-        } catch {
-          // keep existing list on refresh error
-        } finally {
-          if (!cancelled) setLoading(false);
-        }
-      })();
-      return () => { cancelled = true; };
-    }
-    window.addEventListener('hdw:members-updated', onMembersUpdated);
-    return () => window.removeEventListener('hdw:members-updated', onMembersUpdated);
-  }, [teamId]);
-
-  // Permission logic mirrors HDW updateRole: owner/admin can change roles,
-  // but owner role is never editable (needs transfer), and admin can only
-  // change member-level roles (not other admins).
-  function canChangeRole(member: TeamMember): boolean {
-    if (member.role === 'owner') return false;
-    if (!operatorRole || !operatorMemberId) return false;
-    if (operatorRole === 'owner') return member.role === 'admin' || member.role === 'member' || member.role === 'guest';
-    if (operatorRole === 'admin') return member.role === 'member' || member.role === 'guest';
-    return false;
-  }
-
-  function canRemoveMember(member: TeamMember): boolean {
-    if (!operatorRole || !operatorMemberId) return false;
-    if (member.role === 'owner') return false;
-    if (member.workspaceMemberId === operatorMemberId) return false;
-    if (operatorRole === 'owner') return member.role === 'admin' || member.role === 'member' || member.role === 'guest';
-    if (operatorRole === 'admin') return member.role === 'member' || member.role === 'guest';
-    return false;
-  }
-
-  function requestRemove(member: TeamMember) {
-    setRemoveTarget(member);
-  }
-
-  async function confirmRemove() {
-    const member = removeTarget;
-    if (!member || !operatorMemberId) return;
-    setRemoveTarget(null);
-    if (!operatorMemberId) return;
-    // Optimistic removal.
-    setMembers((prev) => prev.filter((m) => m.workspaceMemberId !== member.workspaceMemberId));
-
-    try {
-      const res = await fetch('/api/hdw/api/team/member/remove', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_member_id: member.workspaceMemberId,
-          operator_member_id: operatorMemberId,
-        }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok || body?.code !== 0) {
-        // Re-add on failure.
-        setMembers((prev) => [...prev, member].sort((a, b) => a.displayName.localeCompare(b.displayName)));
-        notifyToast({ message: userFacingError(body?.error ?? body?.msg, t, 'feedback.deleteFailed'), tone: 'error' });
-      } else {
-        notifyToast({ message: t('feedback.memberRemoved'), tone: 'success' });
-      }
-    } catch (err: any) {
-      setMembers((prev) => [...prev, member].sort((a, b) => a.displayName.localeCompare(b.displayName)));
-      notifyToast({ message: userFacingError(err, t, 'feedback.deleteFailed'), tone: 'error' });
-    }
-  }
-
-  async function handleRoleChange(member: TeamMember, newRole: MemberRole) {
-    if (!operatorMemberId || newRole === member.role) return;
-    const prevRole = member.role;
-    // Optimistic update.
-    setMembers((prev) => prev.map((m) =>
-      m.workspaceMemberId === member.workspaceMemberId ? { ...m, role: newRole } : m,
-    ));
-
-    try {
-      const res = await fetch('/api/hdw/api/team/member/role', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_member_id: member.workspaceMemberId,
-          role: newRole,
-          operator_member_id: operatorMemberId,
-        }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok || body?.code !== 0) {
-        // Revert on failure.
-        setMembers((prev) => prev.map((m) =>
-          m.workspaceMemberId === member.workspaceMemberId ? { ...m, role: prevRole } : m,
-        ));
-        notifyToast({ message: userFacingError(body?.error ?? body?.msg, t, 'feedback.saveFailed'), tone: 'error' });
-      } else {
-        notifyToast({ message: t('feedback.roleUpdated'), tone: 'success' });
-      }
-    } catch (err: any) {
-      setMembers((prev) => prev.map((m) =>
-        m.workspaceMemberId === member.workspaceMemberId ? { ...m, role: prevRole } : m,
-      ));
-      notifyToast({ message: userFacingError(err, t, 'feedback.saveFailed'), tone: 'error' });
-    }
-  }
-
-  return (
-    <div className={styles.membersWrap}>
-      <div className={styles.tableScroll}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>{t('teamSpace.colMember')}</th>
-              <th>{t('teamSpace.colJoined')}</th>
-              <th>{t('teamSpace.colRole')}</th>
-              {(operatorRole === 'owner' || operatorRole === 'admin') ? <th>{t('teamSpace.colActions')}</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={4}>
-                  <CenteredLoader label={t('teamSpace.loading')} />
-                </td>
-              </tr>
-            ) : members.length === 0 ? (
-              <tr><td colSpan={4}>{t('teamSpace.noMembers')}</td></tr>
-            ) : members.map((m) => {
-              const initial = m.displayName.charAt(0).toUpperCase();
-              const avatarUrl = m.avatarUrl
-                ?? resolveMember(m.workspaceMemberId)?.avatarUrl
-                ?? null;
-              const roleClass = styles[`role_${m.role}`] ?? '';
-              const changeable = canChangeRole(m);
-              const removable = canRemoveMember(m);
-              return (
-                <tr key={m.workspaceMemberId}>
-                  <td>
-                    <div className={styles.memberCell}>
-                      <span
-                        className={styles.avatar}
-                        style={{ background: avatarColorForDisplayName(m.displayName) }}
-                        aria-hidden
-                      >
-                        {initial}
-                        {avatarUrl ? (
-                          <img
-                            src={avatarUrl}
-                            alt=""
-                            onError={(event) => {
-                              event.currentTarget.hidden = true;
-                            }}
-                            onLoad={(event) => {
-                              event.currentTarget.hidden = false;
-                            }}
-                          />
-                        ) : null}
-                      </span>
-                      <div className={styles.memberInfo}>
-                        <span className={styles.memberName}>{m.displayName}</span>
-                        <span className={styles.memberEmail}>{m.email}</span>
-                      </div>
-                    </div>
-                  </td>
-                  <td className={styles.lastActiveCell}>
-                    {formatJoinedDate(m.joinedAt)}
-                  </td>
-                  <td>
-                    {changeable ? (
-                      <select
-                        className={`${styles.roleSelect} ${roleClass}`.trim()}
-                        value={m.role}
-                        onChange={(e) => handleRoleChange(m, e.target.value as MemberRole)}
-                      >
-                        <option value="admin">{t('teamSpace.roleAdmin')}</option>
-                        <option value="member">{t('teamSpace.roleMember')}</option>
-                        <option value="guest">{t('teamSpace.roleGuest')}</option>
-                      </select>
-                    ) : (
-                      <span className={`${styles.roleTag} ${roleClass}`.trim()}>
-                        {t(ROLE_KEY[m.role])}
-                      </span>
-                    )}
-                  </td>
-                  {(operatorRole === 'owner' || operatorRole === 'admin') ? (
-                    <td className={styles.actionsCell}>
-                     {removable ? (
-                       <button
-                         type="button"
-                         className={styles.removeBtn}
-                         onClick={() => requestRemove(m)}
-                       >
-                         {t('teamSpace.removeMember')}
-                       </button>
-                     ) : null}
-                    </td>
-                  ) : null}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      {removeTarget ? (
-        <Modal
-          alert
-          title={t('teamSpace.removeConfirmTitle')}
-          description={t('teamSpace.removeConfirmMsg', { name: removeTarget.displayName })}
-          cancelLabel={t('common.cancel')}
-          confirmLabel={t('teamSpace.removeConfirmBtn')}
-          onCancel={() => setRemoveTarget(null)}
-          onConfirm={confirmRemove}
-        />
-      ) : null}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Folder view — /team/:teamId/folder/:folderId
 // ---------------------------------------------------------------------------

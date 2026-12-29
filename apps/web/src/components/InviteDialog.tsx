@@ -5,6 +5,7 @@ import { ArrowLeft, Check, ChevronDown, CircleCheck, ContactRound, Info, Plus, S
 import { getStoredUsername } from '../auth/auth';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { userFacingError } from '../utils/userFacingError';
+import { memberDepartment, searchMemberDirectory } from './member-directory';
 import type { Person } from './PersonPicker';
 import { useT } from '../i18n';
 import styles from './InviteDialog.module.css';
@@ -64,7 +65,7 @@ function PersonLabel({ person, avatars, lookup }: {
   const [failedImage, setFailedImage] = useState<string>();
   const direct = directoryImage(person);
   const image = direct && !failedImage ? direct : account ? avatars.get(account) : '';
-  const department = person.userDeptPath?.split('\\').filter(Boolean).slice(-2).join(' / ');
+  const department = memberDepartment(person.userDeptPath);
   return (
     <>
       <span className={styles.avatar} aria-hidden="true" data-color={id.charCodeAt(id.length - 1) % 5}>
@@ -77,7 +78,11 @@ function PersonLabel({ person, avatars, lookup }: {
       </span>
       <span className={styles.person}>
         <span title={person.name}>{person.name}</span>
-        {department && <small title={person.userDeptPath}>{department}</small>}
+        {department.short && (
+          <small className="od-tooltip" data-tooltip={department.full} data-tooltip-placement="bottom">
+            {department.short}
+          </small>
+        )}
       </span>
     </>
   );
@@ -180,18 +185,12 @@ function MemberDialog({ onClose, onSubmit, teamId, workspaceContext, canAssignRo
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
       try {
-        const [roster, response] = await Promise.all([
+        const [roster, people] = await Promise.all([
           members.current ?? loadMembers(workspaceId, signal),
-          fetch('/api/hik/uedro/userList', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-            body: JSON.stringify({ userName: query.trim(), pageNo: 1, pageSize: 30 }),
-          }),
+          searchMemberDirectory(query.trim(), signal),
         ]);
-        const body = await response.json();
-        if (!response.ok || body?.ok === false || !Array.isArray(body?.data?.list)) throw new Error();
         if (signal.aborted) return;
         members.current = roster;
-        const people: Person[] = body.data.list;
         setResults(people);
         void lookupAvatars(people.filter((p) => !directoryImage(p)).map((p) => username(p).toLowerCase()));
       } catch {
@@ -281,7 +280,7 @@ function MemberDialog({ onClose, onSubmit, teamId, workspaceContext, canAssignRo
           const existing = members.current?.has(account.toLowerCase());
           const picked = selected.some((row) => username(row.person).toLowerCase() === account.toLowerCase());
           return (
-            <button key={person.id} type="button" className={styles.row} data-picked={picked || undefined}
+            <button key={person.id} type="button" className={styles.row}
               disabled={!account || existing || picked}
               onClick={() => {
                 setSelected([{ person, role: 'member' }, ...selected]);

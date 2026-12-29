@@ -46,6 +46,23 @@
   flex-shrink: 0;
 }
 
+.scrollView[data-members-view] > .content {
+  padding-top: 0;
+}
+
+.view[data-members-view] .typeTabsRow { container: members-nav / inline-size; }
+.view[data-members-view] .typeTabsActions:empty { display: none; }
+.view[data-members-view] .tabActive { background: light-dark(#202022, #08080a); }
+
+@container members-nav (max-width: 570px) {
+  .typeTabsRow .typeTabsActions { flex: 1 1 100%; min-width: 0; }
+}
+
+@container members-nav (max-width: 370px) {
+  .typeTabs .tab, .typeTabs .tabActive { padding-inline: 8px; font-size: 13px; }
+  .tab svg, .tab i { display: none; }
+}
+
 .scrollView > .content:focus-visible {
   outline-offset: -2px;
 }
@@ -315,15 +332,6 @@
   }
 }
 
-.membersWrap {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
 .inviteBtn {
   min-height: 36px;
   border-radius: var(--radius-pill);
@@ -407,151 +415,6 @@
   border-radius: var(--radius-pill);
 }
 
-.tableScroll {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.table thead th {
-  text-align: left;
-  padding: 10px 16px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.table tbody td {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-
-.table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.table tbody tr:hover td {
-  background: var(--bg-subtle);
-}
-
-.memberCell {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.avatar {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  /* Background is set inline from avatarColorForDisplayName(); keep text white for
-     contrast against the deterministic HSL fill. */
-  color: #fff;
-  font-size: 13px;
-  font-weight: 600;
-  flex: 0 0 auto;
-  overflow: hidden;
-}
-
-.avatar img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: cover;
-}
-
-.memberInfo {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.memberName {
-  font-weight: 500;
-  color: var(--text-strong);
-  white-space: nowrap;
-}
-
-.memberEmail {
-  font-size: 12px;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-
-.lastActiveCell {
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.roleTag {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.role_owner {
-  background: rgba(135, 234, 92, 0.16);
-  color: #4d8a2a;
-}
-
-.role_admin {
-  background: rgba(99, 102, 241, 0.14);
-  color: #6366f1;
-}
-
-.role_member {
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-}
-
-.role_guest {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
-}
-
-.roleSelect {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 8px 3px 10px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  border: 1px solid var(--border-subtle, #e2e2e2);
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
-  width: auto;
-  min-width: 72px;
-  max-width: 120px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 6px center;
-}
-
-.roleSelect:focus-visible {
-  border-color: var(--border-focus, #6366f1);
-  outline: none;
-}
-
 .roleError {
   margin: 8px 0 0;
   padding: 6px 12px;
@@ -559,35 +422,6 @@
   color: #dc2626;
   background: rgba(220, 38, 38, 0.08);
   border-radius: 6px;
-}
-
-.actionsCell {
-  white-space: nowrap;
-  text-align: left;
-}
-
-.removeBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: #dc2626;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
-}
-
-.removeBtn:hover {
-  background: rgba(220, 38, 38, 0.08);
-  border-color: rgba(220, 38, 38, 0.3);
-}
-
-.removeBtn:active {
-  background: rgba(220, 38, 38, 0.14);
 }
 
 /* --- Remove confirmation dialog --- */

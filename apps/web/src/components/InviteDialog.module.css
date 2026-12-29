@@ -152,9 +152,7 @@
 
 .dialog button.row:focus-visible { background: var(--soft); }
 .dialog .row:hover:not(:disabled) { background: var(--soft); }
-.dialog .row:disabled { cursor: default; background: transparent; }
-.row:disabled:not([data-picked]) :is(.person, .avatar) { opacity: .6; }
-.row[data-picked] .person { color: var(--ink); }
+.dialog .row:disabled { cursor: default; background: transparent; color: var(--ink); opacity: 1; }
 
 .avatar {
   flex: none;

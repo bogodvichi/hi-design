@@ -801,14 +801,13 @@ export function useGitRepositoryConfig({
                   )}
                   {matches.map(branch => {
                     const checked = selected.has(branch);
-                    const index = branch.toLowerCase().indexOf(term);
                     return (
                       <label className={styles.option} key={branch}>
                         <input type="checkbox" aria-label={branch} checked={checked} disabled={!!example || saving}
                           onChange={e => toggle([branch], e.target.checked)} />
                         <Icon name="fork" size={14} />
                         <span className={`${styles.short} od-tooltip`} data-tooltip-overflow-only="" data-tooltip={branch}>
-                          {term ? <>{branch.slice(0, index)}<mark>{branch.slice(index, index + term.length)}</mark>{branch.slice(index + term.length)}</> : branch}
+                          {branch}
                         </span>
                         {statusBadge(branch, checked)}
                       </label>

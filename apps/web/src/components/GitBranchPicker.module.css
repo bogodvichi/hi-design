@@ -226,11 +226,6 @@
 .count {
   font-variant-numeric: tabular-nums;
 }
-.list mark {
-  background: color-mix(in srgb, var(--amber) 26%, transparent);
-  color: inherit;
-  border-radius: 3px;
-}
 .footer {
   flex: none;
   display: flex;

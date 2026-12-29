@@ -113,7 +113,8 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-item').textContent).toBe('stable');
     const search = screen.getByRole('searchbox');
     fireEvent.change(search, { target: { value: 'Search' } });
-    expect(screen.getByTestId('git-branch-item').querySelector('mark')?.textContent).toBe('search');
+    expect(screen.getByText('feature/search')).toBeInTheDocument();
+    expect(screen.getByTestId('git-branch-item').querySelector('mark')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect(screen.getByTestId('git-branch-item').textContent).toBe('stable');
     fireEvent.keyDown(search, { key: 'ArrowDown' });
