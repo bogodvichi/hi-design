@@ -3,6 +3,7 @@ import type http from 'node:http';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, openDatabase } from '../src/db.js';
 import {
@@ -30,6 +31,7 @@ interface HarnessOptions {
   publishResponse?: unknown;
   marketplacePlugins?: MarketplacePlugins;
   marketplaceFetchManifest?: PluginEntry[];
+  downloadCommunityArchive?: () => Promise<Buffer | null>;
 }
 
 const tempRoots: string[] = [];
@@ -159,6 +161,7 @@ async function createHarness(options: HarnessOptions = {}) {
         text: async () => JSON.stringify(marketplaceManifest(options.marketplaceFetchManifest!)),
       };
     },
+    ...(options.downloadCommunityArchive ? { downloadCommunityArchive: options.downloadCommunityArchive } : {}),
     marketplaceRegistryIdFromUrl: () => null,
   });
   const server = await listen(app);
@@ -597,6 +600,75 @@ describe('HDW marketplace community plugin deletion', () => {
       });
     },
   );
+
+  it('previews the owner snapshot after unpublish even when the public catalog no longer lists it', async () => {
+    const entry = pluginEntry('community-plugin', 'alice', {
+      dist: { integrity: `sha256-${archiveDigest}` },
+    });
+    const zip = new JSZip();
+    zip.file('index.html', '<main>unpublished preview</main>');
+    const archive = await zip.generateAsync({ type: 'nodebuffer' });
+    const downloadCommunityArchive = vi.fn(async () => archive);
+    await withHarness({
+      plugins: [],
+      marketplacePlugins: [],
+      downloadCommunityArchive,
+    }, async (harness) => {
+      writeHdwCommunityDeletion(harness.dataDir, harness.pluginName, deletedAt, {
+        entry,
+        archiveDigest,
+      });
+
+      const preview = await fetch(
+        `${harness.server.url}/api/marketplaces/${HDW_MARKETPLACE_ID}/plugins/${harness.pluginName}/preview`,
+      );
+
+      expect(preview.status).toBe(200);
+      expect(preview.headers.get('content-type')).toContain('text/html');
+      expect(await preview.text()).toContain('unpublished preview');
+      expect(downloadCommunityArchive).toHaveBeenCalledWith(
+        harness.pluginName,
+        '1.0.0',
+        harness.dataDir,
+        HDW_MARKETPLACE_URL,
+      );
+
+      // Remix still requires a published catalog entry.
+      const remix = await fetch(
+        `${harness.server.url}/api/marketplaces/${HDW_MARKETPLACE_ID}/plugins/${harness.pluginName}/remix`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      );
+      expect(remix.status).toBe(404);
+    });
+  });
+
+  it('does not preview another publisher snapshot after unpublish', async () => {
+    const entry = pluginEntry('community-plugin', 'alice', {
+      dist: { integrity: `sha256-${archiveDigest}` },
+    });
+    const downloadCommunityArchive = vi.fn(async () => null);
+    await withHarness({
+      plugins: [],
+      marketplacePlugins: [],
+      downloadCommunityArchive,
+    }, async (harness) => {
+      writeSsoConfigFile(harness.dataDir, {
+        username: 'bob',
+        cookies: [{ name: 'session', value: 'fixture-cookie', domain: 'pixso.hikvision.com.cn' }],
+      });
+      writeHdwCommunityDeletion(harness.dataDir, harness.pluginName, deletedAt, {
+        entry,
+        archiveDigest,
+      });
+
+      const preview = await fetch(
+        `${harness.server.url}/api/marketplaces/${HDW_MARKETPLACE_ID}/plugins/${harness.pluginName}/preview`,
+      );
+
+      expect(preview.status).toBe(404);
+      expect(downloadCommunityArchive).not.toHaveBeenCalled();
+    });
+  });
 
   it('republishes from the saved snapshot and clears the snapshot after HDW succeeds', async () => {
     const entry = pluginEntry('community-plugin', 'alice', {

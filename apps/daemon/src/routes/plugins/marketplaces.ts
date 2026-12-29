@@ -1045,11 +1045,29 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
      if (req.params.id !== HDW_MARKETPLACE_ID) {
        return res.status(400).json({ error: 'preview is only supported for the HDW community marketplace' });
      }
-     const { row, entry } = await resolveMarketplacePlugin(req.params.id, req.params.name);
+     const requestedName = String(req.params.name);
+     const { row, entry: catalogEntry } = await resolveMarketplacePlugin(req.params.id, requestedName);
      if (!row) return res.status(404).json({ error: 'marketplace not found' });
-     if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
-     const deletion = readHdwCommunityDeletions(dataDir)[String(entry.name)];
-      if (!communityEntryIsUsable(entry, deletion?.deletedAt)) {
+     const deletion = readHdwCommunityDeletions(dataDir)[requestedName];
+
+     // Unpublishing removes the plugin from the public catalog, so the owner's
+     // "unpublished" card can only be resolved from the snapshot saved at
+     // unpublish time. Only the signed-in publisher may use it; HDW likewise
+     // serves the withdrawn archive to the publisher, so the preview keeps
+     // working even when it was never cached locally before.
+     const { readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
+     const username = readSsoUsername(dataDir);
+     const snapshot = deletion?.deletedAt && username && communityDeletionMatchesOwner(deletion, username)
+       ? recordValue(deletion.entry)
+       : undefined;
+     const unpublishedEntry = snapshot && stringValue(snapshot.name) === requestedName
+       ? snapshot
+       : undefined;
+     if (deletion?.deletedAt && !unpublishedEntry) {
+       return res.status(404).json({ error: 'plugin not found in marketplace' });
+     }
+     const entry = unpublishedEntry ?? catalogEntry;
+     if (!entry || (!unpublishedEntry && !communityEntryIsUsable(entry))) {
        return res.status(404).json({ error: 'plugin not found in marketplace' });
      }
 

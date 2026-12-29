@@ -18,6 +18,9 @@ type DbEvent = { type: 'commit' | 'rollback' | 'removeBlob'; digest?: string };
 let archiveReads = 0;
 const removedBlobs: string[] = [];
 let onRemoveBlob: ((digest: string) => void) | null = null;
+// OA session state for the archive owner check; null means "no verified session".
+let oaSessionCookie: string | null = null;
+let oaVerifiedUsername: string | null = null;
 
 const communityModule = { exports: {} };
 runInNewContext(
@@ -48,8 +51,13 @@ runInNewContext(
       if (id === './himind_sso') {
         return {
           normalizeUsername: (value: string) => value,
-          oaSessionCookieFromRequest: () => null,
-          validateOASession: async () => null,
+          oaSessionCookieFromRequest: () => oaSessionCookie,
+          validateOASession: async (cookie: string | null, requestedUsername: string) => {
+            if (!cookie || !oaVerifiedUsername || oaVerifiedUsername !== requestedUsername) {
+              throw new Error('OA session identity does not match requested username');
+            }
+            return { username: oaVerifiedUsername };
+          },
         };
       }
       if (id === 'node:crypto') return nodeRequire(id);
@@ -561,6 +569,57 @@ test('community detail and archive expose only active published publications', a
   assert.equal(publishedArchive.ctx.status, undefined);
   assert.equal(publishedArchive.ctx.headers['content-type'], 'application/octet-stream');
   assert.equal(archiveReads, 1);
+});
+
+test('archive download of a soft-deleted publication is limited to its publisher', async () => {
+  const rows = [
+    joinedCommunityRow('deleted-plugin', 'published', new Date('2026-01-01T00:00:00Z'), 'alice'),
+    joinedCommunityRow('unlisted-plugin', 'unlisted', new Date('2026-01-01T00:00:00Z'), 'alice'),
+    joinedCommunityRow('yanked-plugin', 'published', new Date('2026-01-01T00:00:00Z'), 'alice'),
+  ];
+  rows[2]!['cpv.yanked'] = true;
+  const db = makeCommunityDb(rows);
+  const archiveFor = (name: string) => controllerFor(db, { params: { name, version: '1.0.0' } });
+
+  try {
+    archiveReads = 0;
+    // Without a session the withdrawn archive stays private, as before.
+    oaSessionCookie = null;
+    oaVerifiedUsername = null;
+    const anonymous = archiveFor('deleted-plugin');
+    await anonymous.downloadArchive();
+    assert.equal(anonymous.ctx.status, 404);
+    assert.equal(anonymous.ctx.body.error, 'not_found');
+
+    // Another signed-in user is still refused.
+    oaSessionCookie = 'oa=session';
+    oaVerifiedUsername = 'bob';
+    const otherUser = archiveFor('deleted-plugin');
+    await otherUser.downloadArchive();
+    assert.equal(otherUser.ctx.status, 404);
+    assert.equal(otherUser.ctx.body.error, 'not_found');
+    assert.equal(archiveReads, 0);
+
+    // The publisher can keep previewing the withdrawn version.
+    oaVerifiedUsername = 'alice';
+    const owner = archiveFor('deleted-plugin');
+    await owner.downloadArchive();
+    assert.equal(owner.ctx.status, undefined);
+    assert.equal(owner.ctx.headers['content-type'], 'application/octet-stream');
+    assert.equal(archiveReads, 1);
+
+    // Owner access does not widen unlisted or yanked versions.
+    for (const name of ['unlisted-plugin', 'yanked-plugin']) {
+      const refused = archiveFor(name);
+      await refused.downloadArchive();
+      assert.equal(refused.ctx.status, 404);
+      assert.equal(refused.ctx.body.error, 'not_found');
+    }
+    assert.equal(archiveReads, 1);
+  } finally {
+    oaSessionCookie = null;
+    oaVerifiedUsername = null;
+  }
 });
 
 test('soft-deleted MCP registry claims no longer reserve the name', async () => {

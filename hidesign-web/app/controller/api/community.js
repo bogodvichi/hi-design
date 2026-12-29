@@ -443,19 +443,36 @@ class CommunityController extends Controller {
     const version = ctx.params.version;
     try {
       const k = this.getKnex();
-      const row = await k('community_plugin_versions as cpv')
+      // Soft-deleted plugins stay out of the public catalog, but their
+      // publisher's client still needs the archive to keep the withdrawn
+      // version previewable. Prefer an active row; a deleted row is only
+      // served after the OA session is verified to belong to its publisher.
+      const rows = await k('community_plugin_versions as cpv')
         .join('community_plugins as cp', 'cp.id', 'cpv.plugin_id')
-        .whereNull('cp.deleted_at')
         .where('cp.status', 'published')
         .where('cp.name', name)
         .where('cpv.version', version)
         .where('cpv.yanked', false)
-        .select('cpv.archive_digest')
-        .first();
+        .select('cpv.archive_digest', 'cp.deleted_at', 'cp.publisher_username');
+      const row = rows.find((candidate) => candidate.deleted_at == null) ?? rows[0];
       if (!row) {
         ctx.status = 404;
         ctx.body = { error: 'not_found', message: 'Plugin version not found' };
         return;
+      }
+      if (row.deleted_at != null) {
+        let publisher = null;
+        try {
+          publisher = await validateOASession(
+            oaSessionCookieFromRequest(ctx),
+            normalizeUsername(row.publisher_username),
+          );
+        } catch { /* Not the publisher: keep the withdrawn archive private. */ }
+        if (!publisher) {
+          ctx.status = 404;
+          ctx.body = { error: 'not_found', message: 'Plugin version not found' };
+          return;
+        }
       }
       if (!(await blobStore.exists(row.archive_digest))) {
         ctx.status = 404;
