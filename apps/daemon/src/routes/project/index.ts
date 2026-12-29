@@ -10356,6 +10356,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           await inspectResources();
           const result = await prepareApplicationBuild({
             taskRoot: cwd, appRoot, entry,
+            sparseGit: usesProjectGitWorktree(project.metadata),
             allowCompile: req.get('x-od-preview-readonly') !== '1' && await enforceLocalProjectDataPlaneRequest({ req, projectId: project.id,
               options: { mode: 'write', capability: 'writeFiles' }, db,
               getWorkspaceProject, getWorkspaceProjectByProjectId }),

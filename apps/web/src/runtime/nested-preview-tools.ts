@@ -117,11 +117,34 @@ function watchProjectFrames(
   return { sources, resolveChild, resourceBase };
 }
 
-export function buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase = '') {
+// Serialized only in the srcDoc carrier for built applications. Keep the portal's
+// native document, query, history and JS state when switching tool modes.
+function watchApplicationFrames(
+  attach: (frame: HTMLIFrameElement, child: Window & typeof globalThis) => void,
+) {
+  const installed = new WeakMap<HTMLIFrameElement, Document>();
+  function check(frame: HTMLIFrameElement) {
+    const doc = frame.contentDocument;
+    if (!frame.isConnected || !doc?.body || frame.hasAttribute('srcdoc') || frame.hasAttribute('sandbox')
+      || doc.location.origin !== location.origin || !['/', location.pathname].includes(doc.location.pathname)
+      || installed.get(frame) === doc) return;
+    if (!frame.id) frame.id = 'od_frame_' + Array.from(document.querySelectorAll('iframe')).indexOf(frame);
+    installed.set(frame, doc);
+    attach(frame, doc.defaultView!);
+  }
+  document.addEventListener('load', event => {
+    if (event.target instanceof HTMLIFrameElement) check(event.target);
+  }, true);
+  document.querySelectorAll('iframe').forEach(check);
+  return (frame: HTMLIFrameElement) => Boolean(frame.contentDocument && installed.get(frame) === frame.contentDocument);
+}
+
+export function buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase = '', nativeApplier?: string) {
   const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { nestedPreview: true }) : null;
   const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
   const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
-  return `<script data-od-nested-preview-tools style="display:none !important">(function(){
+  const native = nativeApplier !== undefined;
+  const code = `(function(){
     const __name = fn => fn;
     ${nestedSrcdocInstallerSource()}
     // Reuse this installer at each level without recursively embedding copies
@@ -132,6 +155,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     let childHead;
     const childStyle = ${nestedScriptArgument(childHead)};
     const childTools = ${nestedScriptArgument(childTools)};
+    let nativeFrame = () => false;
     const frames = new Set();
     const readyFrames = new WeakSet();
     const modes = new Map();
@@ -164,7 +188,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
     const selectionObserver = new MutationObserver(() => {
       if (!editSelection) return;
       const { frame, frameId } = editSelection;
-      if (frameFor(frameId) !== frame || !visible(frame) || !frame.hasAttribute('srcdoc')) {
+      if (frameFor(frameId) !== frame || !visible(frame) || !(frame.hasAttribute('srcdoc') || nativeFrame(frame))) {
         stopSelection(true);
       }
     });
@@ -181,9 +205,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       modes.forEach(message => post(frame, message));
       sendWatchedAnchors(frame);
     }
-    install(function(frame, html, points) {
-      if (!frameId(frame) || !html.trim()) return html;
-      if (frames.has(frame) && html.includes('data-od-nested-preview-ready')) return html;
+    function register(frame) {
       if (editSelection?.frame === frame) stopSelection(true);
       frame.setAttribute('data-od-nested-preview-frame', '');
       frames.add(frame);
@@ -192,6 +214,11 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       childHiddenCommentIds.delete(frame);
       childPinSessions.delete(frame);
       childPinPoints.delete(frame);
+    }
+    if (!${native}) install(function(frame, html, points) {
+      if (!frameId(frame) || !html.trim()) return html;
+      if (frames.has(frame) && html.includes('data-od-nested-preview-ready')) return html;
+      register(frame);
       if (!frame.dataset.odNestedPreviewWatching) {
         frame.dataset.odNestedPreviewWatching = 'true';
         frame.addEventListener('load', () => {
@@ -211,7 +238,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         ? html.slice(0, points.doctypeEnd) + childHead + html.slice(points.doctypeEnd)
         : childHead + html;
     });
-    const project = (${watchProjectFrames.toString()})(findHtmlInjectionPoints, frames, frameIdPattern,
+    const project = ${native} ? {sources:new WeakMap(),resolveChild:()=>null} : (${watchProjectFrames.toString()})(findHtmlInjectionPoints, frames, frameIdPattern,
       ${nestedScriptArgument(projectBase)}, ${previewCommentRevisionDigest.toString()});
     function translate(frame, rect) {
       if (!rect) return rect;
@@ -573,7 +600,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
         return;
       }
       const frame = [...frames].find(candidate => candidate.contentWindow === event.source);
-      if (!frame || !frame.hasAttribute('srcdoc') || frameFor(frame.id) !== frame) return;
+      if (!frame || !(frame.hasAttribute('srcdoc') || nativeFrame(frame)) || frameFor(frame.id) !== frame) return;
       if (data.type === 'od:nested-preview-ready') {
         readyFrames.add(frame);
         if (visible(frame)) window.__odFramePresented?.(frame);
@@ -647,5 +674,34 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean, project
       }
       if (message) window.parent.postMessage(message, '*', data.type === 'od:comment-target' ? event.ports : []);
     });
-  })();</script>`;
+    ${native ? `
+    const tools = new DOMParser().parseFromString(childStyle + childTools, 'text/html');
+    const scripts = Array.from(tools.querySelectorAll('script'), node => node.textContent).join('\\n;\\n');
+    nativeFrame = (${watchApplicationFrames.toString()})((frame, child) => {
+      if (!frameId(frame)) return;
+      const doc = child.document;
+      register(frame);
+      for (const style of tools.querySelectorAll('style')) doc.head.appendChild(doc.importNode(style, true));
+      const prefix = 'runtime:iframe#' + frame.id + ' > ';
+      const nested = {};
+      for (const kind of ['text', 'links', 'images', 'attrs', 'html', 'states']) {
+        const values = Object.entries(overrides?.[kind] || {}).filter(([id]) => id.startsWith(prefix));
+        if (values.length) nested[kind] = Object.fromEntries(values.map(([id,v]) => ['runtime:' + id.slice(prefix.length),v]));
+      }
+      if (Object.keys(nested).length) {
+        const data = doc.createElement('script');
+        data.type = 'application/json';
+        data.id = 'od-manual-edit-runtime-overrides';
+        data.textContent = JSON.stringify(nested);
+        doc.head.appendChild(data);
+        child.Function(${nestedScriptArgument(nativeApplier)})();
+      }
+      // Run only platform-generated tools in the frame's realm so postMessage
+      // source checks keep identifying the actual parent and child windows.
+      child.Function(scripts)();
+      readyFrames.add(frame);
+      syncFrame(frame);
+    });` : ''}
+  })();`;
+  return native ? code : `<script data-od-nested-preview-tools style="display:none !important">${code}</script>`;
 }

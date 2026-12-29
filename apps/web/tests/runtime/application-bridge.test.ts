@@ -156,3 +156,30 @@ it('captures an application comment and restores it across a new preview lease a
     apps.forEach(dom => dom.window.close());
   }
 });
+
+it('keeps nested application URLs and activates the existing picker and editor for same-origin frames', async () => {
+  const dom = new JSDOM('<body><iframe id="details" src="/?view=devices"></iframe></body>', {
+    url: 'https://app.localhost/index.html?odPreviewScope=scope', runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  try {
+    const app = dom.window;
+    const frame = app.document.querySelector('iframe')!;
+    const child = frame.contentWindow!;
+    child.document.open();
+    child.document.write('<body><h2>Devices</h2></body>');
+    child.document.close();
+    const bridge = buildApplicationBridgeSrcdoc('<div id="root"></div>', { selectionBridge: true, editBridge: true });
+    const parsed = new DOMParser().parseFromString(bridge, 'text/html');
+    new Function('parent', parsed.querySelector('script')!.textContent!)({
+      document: { querySelector: () => ({ contentWindow: app }) },
+    });
+    expect(frame.hasAttribute('srcdoc')).toBe(false);
+    expect(frame.getAttribute('src')).toBe('/?view=devices');
+    expect(frame.hasAttribute('data-od-nested-preview-frame')).toBe(true);
+    const send = vi.spyOn(child, 'postMessage');
+    for (const type of ['od:comment-mode', 'od-edit-mode']) {
+      app.dispatchEvent(new app.MessageEvent('message', { source: app as unknown as Window, data: { type, enabled: true } }));
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ type, enabled: true }), '*');
+    }
+  } finally { dom.window.close(); }
+});

@@ -7,6 +7,7 @@ import type { ProjectPreviewScopeDeps } from '../server-context.js';
 
 const HOST_PATTERN = /^od-preview-.*\.localhost\.?$/u;
 const COOKIE = '__Host-od-preview';
+const ENTRY_SCOPE = 'odPreviewScope';
 
 interface ApplicationLease {
   taskId: string;
@@ -76,12 +77,19 @@ export function createApplicationPreviews(options: {
     const referrer = req.get('referer');
     let referrerScope: string | undefined;
     if (referrer) {
-      try { const url = new URL(referrer); if (url.host === req.get('host')) referrerScope = /^\/_od\/([^/]+)\//.exec(url.pathname)?.[1]; }
+      try {
+        const url = new URL(referrer);
+        if (url.host === req.get('host')) {
+          referrerScope = /^\/_od\/([^/]+)\//.exec(url.pathname)?.[1] ?? url.searchParams.get(ENTRY_SCOPE) ?? undefined;
+        }
+      }
       catch { /* no scope from an invalid referrer */ }
     }
+    const entryScope = req.query[ENTRY_SCOPE];
     const scope = bootstrap && typeof req.query.scope === 'string'
       ? req.query.scope
-      : scopedPath?.[1] ?? referrerScope ?? req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+      : scopedPath?.[1] ?? (typeof entryScope === 'string' ? entryScope : undefined)
+        ?? referrerScope ?? req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
     const lease = scope ? leases.get(scope) : undefined;
     if (!lease || lease.hostname !== req.hostname.toLowerCase() || !valid(lease)) {
       res.sendStatus(403);
@@ -118,7 +126,7 @@ export function createApplicationPreviews(options: {
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       if (/^text\/html\b/i.test(upstream.headers.get('content-type') ?? '')) {
         res.setHeader('Document-Isolation-Policy', 'isolate-and-credentialless');
-        if (scopedPath && req.headers['sec-fetch-mode'] === 'navigate') {
+        if ((scopedPath || entryScope === lease.scope) && req.headers['sec-fetch-mode'] === 'navigate') {
           res.setHeader('Set-Cookie', `${COOKIE}=${lease.scope}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/`);
         }
       }
@@ -126,7 +134,12 @@ export function createApplicationPreviews(options: {
         res.setHeader('Document-Isolation-Policy', 'isolate-and-credentialless');
         res.setHeader('Set-Cookie', `${COOKIE}=${lease.scope}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/`);
         const entry = lease.entry.slice(lease.root === '.' ? 0 : lease.root.length + 1);
-        const entryUrl = `/_od/${lease.scope}/${entry.split('/').map(encodeURIComponent).join('/')}`;
+        // Vite applications resolve relative API routes against document.baseURI.
+        // Keep the lease out of the pathname while retaining per-document authority.
+        const encoded = entry.split('/').map(encodeURIComponent).join('/');
+        const entryUrl = lease.nativeDocument && /(?:^|\/)\.od-preview\/[a-f0-9]{64}$/.test(lease.root)
+          ? `/${encoded}?${ENTRY_SCOPE}=${encodeURIComponent(lease.scope)}`
+          : `/_od/${lease.scope}/${encoded}`;
         res.type('html').send(lease.nativeDocument ? nativeApplicationShell(entryUrl) : applicationShell(entryUrl));
         return;
       }

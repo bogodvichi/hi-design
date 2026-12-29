@@ -54,6 +54,7 @@ import {
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildNestedPreviewTools } from './nested-preview-tools';
+import { RUNTIME_OVERRIDE_APPLIER_SOURCE } from '../edit-mode/source-patches';
 import { offlineFetchUrlShim } from './offline-fetch';
 import { findHtmlInjectionPoints } from './html-injection-points';
 import { bindVue2PreviewComments } from './vue2-comment-projection';
@@ -536,6 +537,10 @@ export function buildApplicationBridgeSrcdoc(html: string, options: SrcdocOption
   const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   const styles = Array.from(bundle.querySelectorAll('style')).map((el) => el.outerHTML);
   const scripts = Array.from(bundle.querySelectorAll('script')).map((el) => el.textContent).join('\n;\n');
+  const nested = options.editBridge || options.selectionBridge
+    ? buildNestedPreviewTools(Boolean(options.selectionBridge), Boolean(options.editBridge), '', RUNTIME_OVERRIDE_APPLIER_SOURCE)
+    : '';
+  const overrides = parsed.getElementById('od-manual-edit-runtime-overrides')?.textContent ?? '{}';
   return `<!doctype html><html><head><meta charset="utf-8"></head><body><script>(function(){
     var window=parent.document.querySelector('[data-od-application]').contentWindow;
     var document=window.document,location=window.location,CSS=window.CSS,HTMLElement=window.HTMLElement;
@@ -554,6 +559,11 @@ export function buildApplicationBridgeSrcdoc(html: string, options: SrcdocOption
     });
     ${encode(styles)}.forEach(function(html){document.head.insertAdjacentHTML('beforeend',html);});
     ${scripts}
+    ${nested ? `if (new URL(location.href).searchParams.has('odPreviewScope')) {
+      var saved = {};
+      try { saved = JSON.parse(${encode(overrides)}); } catch (_) {}
+      window.Function('overrides', ${encode(nested)})(saved);
+    }` : ''}
     var generation=${encode(options.transportActivationGeneration ?? '')};
     function ready(probeId){
       var message={type:'od:srcdoc-transport-activated',generation:generation,bodyComplete:true,documentReadyState:document.readyState,bodyPresent:!!document.body,bodyChildCount:document.body?document.body.children.length:0,documentElementChildCount:document.documentElement.children.length};

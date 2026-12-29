@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { collectProcessTreePids, createCommandInvocation, createPackageManagerInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
 import type { TaskDependencyBinding } from '@open-design/contracts';
@@ -9,6 +9,7 @@ import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 import { resolveNodeCommand, withNodeRuntimeEnv } from '../node-bin.js';
 import { TaskDependencyError } from './task-dependencies.js';
 import { ensureApplicationPackageManager } from './application-toolchain.js';
+import { sparseApplicationInputs } from './application-sparse-inputs.js';
 
 export const APPLICATION_BUILD_RECEIPT = 'od-build.json';
 interface BuildFile { path: string; size: number; sha256: string }
@@ -21,6 +22,8 @@ interface BuildInput {
   dependencies: readonly TaskDependencyBinding[];
   signal?: AbortSignal;
   allowCompile?: boolean;
+  /** Only the preview route for a managed Git worktree opts into sparse input recovery. */
+  sparseGit?: boolean;
   /** Compiler seam; production uses the task's own Vite and platform toolchain. */
   build?: (input: { cwd: string; outDir: string; signal: AbortSignal }) => Promise<void>;
 }
@@ -108,9 +111,30 @@ export async function captureApplicationBuildSources(input: Pick<BuildInput, 'ta
   return captured;
 }
 
-async function inputVersion(input: BuildInput, app: string): Promise<string> {
+async function buildInputs(input: BuildInput, task: string, app: string, signal?: AbortSignal) {
   const files = await inventory(app, true);
-  return digest(JSON.stringify([files, input.dependencies.map(binding => [binding.root, binding.digest])]));
+  const extra = input.sparseGit
+    ? await sparseApplicationInputs(task, app, input.entry, files, signal)
+    : new Map<string, Buffer>();
+  const sources = [...files];
+  for (const [name, bytes] of extra) sources.push({ path: name, size: bytes.length, sha256: digest(bytes) });
+  const version = digest(JSON.stringify([sources, input.dependencies.map(binding => [binding.root, binding.digest])]));
+  return { version, files, extra };
+}
+
+async function copyBuildInputs(app: string, cwd: string, inputs: Awaited<ReturnType<typeof buildInputs>>, signal: AbortSignal) {
+  for (const file of inputs.files) {
+    signal.throwIfAborted();
+    const source = path.join(app, file.path), target = path.join(cwd, file.path);
+    if (await realpath(source) !== source) throw changed();
+    await mkdir(path.dirname(target), { recursive: true });
+    await copyFile(source, target);
+  }
+  for (const [name, bytes] of inputs.extra) {
+    const target = path.join(cwd, name);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, bytes, { flag: 'wx' });
+  }
 }
 
 async function validOutput(dir: string, input: string, entry: string): Promise<boolean> {
@@ -184,7 +208,7 @@ export async function runApplicationBuildStep(command: string, args: string[], c
   });
 }
 
-async function compile({ cwd, outDir, signal, toolchainRoot }: { cwd: string; outDir: string; signal: AbortSignal; toolchainRoot: string }): Promise<void> {
+async function compile({ cwd, outDir, signal, toolchainRoot, sourceRoot }: { cwd: string; outDir: string; signal: AbortSignal; toolchainRoot: string; sourceRoot: string }): Promise<void> {
   const installing = path.join(cwd, '.od-preview', 'install-pending');
   const resolveVite = async () => {
     const manifest = path.join(cwd, 'node_modules/vite/package.json');
@@ -215,7 +239,7 @@ async function compile({ cwd, outDir, signal, toolchainRoot }: { cwd: string; ou
     await rm(installing, { force: true });
     vite = await resolveVite();
   }
-  await runApplicationBuildStep(process.execPath, [vite, 'build', '--outDir', outDir, '--emptyOutDir', '--base', './'], cwd, signal);
+  await runApplicationBuildStep(process.execPath, [vite, 'build', '--outDir', outDir, '--emptyOutDir', '--base', './'], sourceRoot, signal);
 }
 
 function waitFor(work: Work, signal?: AbortSignal): Promise<string> {
@@ -246,7 +270,8 @@ export async function prepareApplicationBuild(input: BuildInput): Promise<BuildR
   if ((await lstat(cache)).isSymbolicLink()) throw new Error('Application cache must be a real task directory');
   for (let attempt = 0; attempt < 3; attempt++) {
     input.signal?.throwIfAborted();
-    const version = await inputVersion(input, app), target = path.join(cache, version);
+    const inputs = await buildInputs(input, task, app, input.signal);
+    const { version } = inputs, target = path.join(cache, version);
     const key = `${app}\0${version}\0${input.allowCompile === false ? 'reader' : 'writer'}`;
     let work = pending.get(key);
     if (!work || work.controller.signal.aborted) {
@@ -267,10 +292,20 @@ export async function prepareApplicationBuild(input: BuildInput): Promise<BuildR
             await cp(portable, staging, { recursive: true, dereference: false });
           } else {
             if (input.allowCompile === false) throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'This application needs a new build from its author');
-            await (input.build ?? (options => compile({ ...options, toolchainRoot: path.join(task, '.od-preview', 'toolchains') })))({ cwd: app, outDir: staging, signal: controller.signal });
+            // A nested source tree inherits the app's installed packages without linking
+            // node_modules or exposing the Git files in the task or published output.
+            const cwd = inputs.extra.size ? await mkdtemp(path.join(cache, 'source-')) : app;
+            try {
+              const options = { cwd, outDir: staging, signal: controller.signal };
+              if (cwd !== app) await copyBuildInputs(app, cwd, inputs, controller.signal);
+              if (input.build) await input.build(options);
+              else await compile({ ...options, cwd: app, sourceRoot: cwd, toolchainRoot: path.join(task, '.od-preview', 'toolchains') });
+            } finally {
+              if (cwd !== app) await rm(cwd, { recursive: true, force: true });
+            }
           }
           controller.signal.throwIfAborted();
-          if (await inputVersion(input, app) !== version) throw changed();
+          if ((await buildInputs(input, task, app, controller.signal)).version !== version) throw changed();
           const files = await inventory(staging, false);
           if (!files.some(file => file.path === input.entry)) throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'The build did not produce this application page');
           await writeFile(path.join(staging, APPLICATION_BUILD_RECEIPT), JSON.stringify({ schema: 'open-design.application-build.v1', input: version, files } satisfies Receipt));
@@ -290,7 +325,7 @@ export async function prepareApplicationBuild(input: BuildInput): Promise<BuildR
     try { output = await waitFor(work, input.signal); }
     catch (error) { if ((error as TaskDependencyError).code === 'PREVIEW_SOURCE_CHANGED') continue; throw error; }
     input.signal?.throwIfAborted();
-    if (await inputVersion(input, app) !== version) continue;
+    if ((await buildInputs(input, task, app, input.signal)).version !== version) continue;
     const root = path.relative(task, output).split(path.sep).join('/');
     return { root, entry: path.posix.join(root, input.entry), html: await readFile(path.join(output, input.entry), 'utf8'), requiresDocumentUrl: true };
   }
