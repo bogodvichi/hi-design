@@ -497,7 +497,7 @@ it('publishes preview and compile failures immediately when no agent Run is obse
   }
 });
 
-it('does not abandon a build whose daemon-owned command has started', async () => {
+it.each(['stop', 'fail'])('protects a live build until its daemon-owned command ends (%s)', async outcome => {
   const root = await mkdtemp(path.join(tmpdir(), 'started-build-task-'));
   const service = createDeveloperToolsService();
   try {
@@ -508,21 +508,72 @@ it('does not abandon a build whose daemon-owned command has started', async () =
     const logDirectory = '.od-process/run/command-000001';
     await mkdir(path.join(root, logDirectory), { recursive: true });
     const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const launch = `
+      const fs = require('node:fs');
+      fs.writeFileSync('${logDirectory}/started', 'yes');
+      setInterval(() => { if (fs.existsSync('${logDirectory}/fail')) process.exit(9); }, 25);
+    `;
     const commandPromise = service.runLogged('build', root, {
-      command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], cwd: root, scope, buildId,
+      command: 'node', args: ['-e', launch], cwd: root, scope, buildId,
     });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await vi.waitFor(() => readFile(path.join(root, logDirectory, 'started')), { timeout: 10000 });
 
     const duringRun = await service.abandonBuildIfNotStarted(
       'build', root, 'Run ended before the build completed', { runId: 'build-run', allowUnowned: true },
     );
     expect(duringRun.build).toMatchObject({ id: buildId, status: 'building' });
-    await service.stopBuildProcess('build');
-    const result = await commandPromise;
-    expect(result.status.build).toMatchObject({ id: buildId, status: 'building' });
+    if (outcome === 'stop') {
+      await service.stopBuildProcess('build');
+      expect((await commandPromise).status.build).toMatchObject({ id: buildId, status: 'building' });
+    } else {
+      await writeFile(path.join(root, logDirectory, 'fail'), '');
+      expect((await commandPromise).status.build).toMatchObject({
+        id: buildId, status: 'failed', error: expect.stringContaining('code 9'),
+      });
+    }
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it.each([false, true])('settles an unreported command failure unless a retry succeeded (retry=%s)', async retry => {
+  const root = await mkdtemp(path.join(tmpdir(), 'failed-build-lifecycle-'));
+  let activeRuns = ['build-run'];
+  const service = createDeveloperToolsService(undefined, undefined, undefined, () => activeRuns);
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html', runId: 'build-run',
+    })).build!.id;
+    service.noteAgentAttempt('build', root, 'build-run');
+    const execute = async (exitCode: number) => {
+      const logDirectory = '.od-process/run/command-00000' + (exitCode ? '1' : '2');
+      await mkdir(path.join(root, logDirectory), { recursive: true });
+      return service.runLogged('build', root, {
+        command: 'node', args: ['-e', `process.exit(${exitCode})`], cwd: root,
+        scope: { taskRoot: root, logDirectory }, buildId,
+      });
+    };
+    expect((await execute(7)).run.exitCode).toBe(7);
+    expect((await service.status('build', root)).build?.status).toBe('building');
+    const other = await service.abandonBuildIfNotStarted('build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'other' });
+    expect(other.build?.status).toBe('building');
+    if (retry) {
+      expect((await execute(0)).run.exitCode).toBe(0);
+      await mkdir(path.join(root, 'preview-dist'));
+      await writeFile(path.join(root, 'preview-dist/index.html'), '<h1>compiled</h1>');
+      await service.completeBuild('build', root, 'preview-dist/index.html', buildId, 'source.html');
+    }
+    activeRuns = [];
+    const ended = await service.abandonBuildIfNotStarted('build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run' });
+    expect(ended.build).toMatchObject(retry
+      ? { id: buildId, status: 'ready', error: null }
+      : { id: buildId, status: 'failed', error: expect.stringContaining('code 7') });
+    expect(service.heldBuildFailure('build', root)).toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -585,7 +636,7 @@ it('retires an unstarted build only when its owning Run finalizes', async () => 
       'build', root, RUN_STOPPED_BUILD_ERROR, { runId: 'build-run', allowUnowned: false },
     );
     expect(fromBuildRun.build).toMatchObject({
-      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+      id: buildId, status: 'failed', error: 'compiler failed',
     });
     expect(service.heldBuildFailure('build', root)).toBeUndefined();
   } finally {
