@@ -2223,7 +2223,6 @@ export function EntryNavRail({
         onClose={() => setInviteOpen(false)}
         workspaceContext={context}
         teamId={activeTeamId}
-        teamName={identityWorkspaceItems.find((item) => item.workspaceId === activeTeamId)?.workspaceName}
         canAssignRoles={canInviteMembers}
      />
       <NewTeamModal
