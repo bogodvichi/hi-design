@@ -375,7 +375,41 @@ export interface ProjectFrontendCapabilities {
   detectedAt: number;
 }
 
+export interface CommunityTemplateRemixRequest {
+  version: string;
+}
+
+export interface CommunityTemplateRemixResponse {
+  ok: true;
+  project: Project;
+  conversationId: string;
+  pluginId: string | null;
+  message: string;
+}
+
+export interface CommunityTemplateContextRequest {
+  version: string;
+  mode: 'reference' | 'reuse';
+}
+
+/** Only this reference travels with the task. Source material stays on the daemon. */
+export interface CommunityTemplateRef extends CommunityTemplateContextRequest {
+  name: string;
+  snapshotId: string;
+  /** When omitted during task creation, use only its initial conversation. */
+  conversationId?: string;
+}
+
+export interface CommunityTemplateContextResponse {
+  template: CommunityTemplateRef;
+  title: string;
+  hasScreenshot: boolean;
+  hasDesignNotes: boolean;
+  sourceFiles: string[];
+}
+
 export interface ProjectMetadata {
+  communityTemplate?: CommunityTemplateRef;
   /** Daemon-owned project framework classification, refreshed by project inspection. */
   framework?: 'vue' | 'other';
   /** Daemon-owned completion state for the first-turn Vue artifact inspection. */
@@ -1433,7 +1467,31 @@ export interface DeployPreflightResponse {
   warnings: DeployPreflightWarning[];
 }
 
-export interface ProjectPublishCommunityRequest {
+export interface CommunityDesignRequest {
+  analysisId: string;
+  entryFile?: string;
+  locale?: string;
+}
+
+/** Local files are staged until publish. Never import a task just to analyze it. */
+export interface StagedCommunityDesignRequest extends CommunityDesignRequest {
+  sources: { name: string; text: string }[];
+  image?: string;
+}
+
+export interface CommunityDesignResponse {
+  designNotes: string;
+}
+
+export interface CommunityDesignSelection {
+  /** An explicitly edited value (including "") always wins over late analysis. */
+  designNotes?: string;
+  designAnalysisId?: string;
+  /** Last visible notes when a confirmed regeneration is still in progress. */
+  designNotesFallback?: string;
+}
+
+export interface ProjectPublishCommunityRequest extends CommunityDesignSelection {
   title: string;
   description: string;
   entryFile?: string;

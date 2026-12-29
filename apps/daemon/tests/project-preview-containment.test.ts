@@ -276,7 +276,13 @@ describe('project preview containment routes', () => {
     const nativeHost = nativeUrl.host;
     const nativeBootstrap = await previewFetch(`${nativeUrl.pathname}${nativeUrl.search}`, nativeHost);
     const nativeCookie = nativeBootstrap.headers.get('set-cookie')!.split(';')[0]!;
-    expect(await nativeBootstrap.text()).toContain('bridge.srcdoc=html');
+    const shell = await nativeBootstrap.text();
+    expect(shell).toContain('bridge.srcdoc=html');
+    const entryUrl = new URL(JSON.parse(/var entry=("[^"]*")/.exec(shell)![1]!), nativeUrl);
+    expect(new URL('api/meta', entryUrl).pathname).toBe('/api/meta');
+    expect((await previewFetch(entryUrl.pathname + entryUrl.search, nativeHost)).status).toBe(200);
+    expect((await previewFetch(entryUrl.pathname + entryUrl.search, new URL(second.application!.url).host)).status).toBe(403);
+    expect((await previewFetch('/assets/main.js', nativeHost, undefined, 'GET', { referer: entryUrl.href })).status).toBe(200);
     const navigation = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe', accept: 'text/html' };
     const route = await previewFetch('/rooms/42', nativeHost, nativeCookie, 'GET', navigation);
     expect(route.status).toBe(200);

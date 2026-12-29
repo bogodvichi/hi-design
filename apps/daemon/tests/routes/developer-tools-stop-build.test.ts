@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeDatabase, insertConversation, insertProject, openDatabase, upsertMessage } from '../../src/db.js';
+import { recordDevelopmentResult } from '../../src/storage/development-results.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { registerDeveloperToolsRoutes, type RegisterDeveloperToolsRoutesDeps } from '../../src/routes/developer-tools.js';
 import { RUN_STOPPED_BUILD_ERROR } from '@open-design/contracts';
@@ -49,6 +50,63 @@ async function createScenario() {
   await writeFile(path.join(root, 'review.html'), '<html><body>ready</body></html>');
   return { db, root };
 }
+
+it.each([
+  { started: true, pollFirst: false },
+  { started: false, pollFirst: false },
+  { started: false, pollFirst: true },
+])('settles the Run card separately from later builds ($started, poll first=$pollFirst)', async ({ started, pollFirst }) => {
+  const { db, root } = await createScenario();
+  const runId = 'run-build';
+  let activeRuns = [runId];
+  const service = createDeveloperToolsService(db, undefined, undefined, () => activeRuns);
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post, url } = await startServer(app);
+  const readCard = async (id = runId) => {
+    const response = await fetch(`${url}?runId=${id}`);
+    expect(response.ok).toBe(true);
+    return (await response.json() as DeveloperToolsResponse).status.build;
+  };
+  try {
+    upsertMessage(db, 'conversation', { id: 'answer', role: 'assistant', content: '', runId });
+    const buildId = (await post({ action: 'prompt-build' })).status.build!.id;
+    service.noteAgentAttempt('conversation', root, runId);
+    if (started) await post({ action: 'begin-build', runId, buildId, file: 'preview-dist/index.html', sourceFile: 'source.html' });
+    const error = started ? 'compiler failed' : 'checkout failed';
+    const pending = await post({ action: 'build-failed', runId, buildId, error });
+    expect(await readCard()).toMatchObject({ id: buildId, status: 'building', error: null });
+    // Simulate a legacy message that never received the final state.
+    upsertMessage(db, 'conversation', { id: 'old', role: 'assistant', content: '', runId: 'legacy', runStatus: 'failed' });
+    recordDevelopmentResult(db, 'conversation', 'legacy', { kind: 'build', build: pending.status.build! });
+    activeRuns = [];
+    if (pollFirst) await service.status('conversation', root);
+    await service.abandonBuildIfNotStarted('conversation', root, RUN_STOPPED_BUILD_ERROR, { runId, allowUnowned: true });
+    const panel = (await service.status('conversation', root)).build;
+    if (started) expect(panel).toMatchObject({ id: buildId, status: 'failed', error });
+    else expect(panel).toBeNull();
+    expect(await readCard()).toMatchObject({ id: buildId, status: 'failed', error });
+    expect(await readCard('legacy')).toMatchObject({ id: buildId, status: 'failed', error: started ? error : RUN_STOPPED_BUILD_ERROR });
+    const next = await post({ action: 'prompt-build' });
+    expect(next.status.build!.id).not.toBe(buildId);
+    expect(await readCard()).toMatchObject({ id: buildId, status: 'failed', error });
+    expect(await readCard('legacy')).toMatchObject({ id: buildId, status: 'failed' });
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('stops the compile Run only when the latest user action is a build prompt', async () => {
   const { db, root } = await createScenario();

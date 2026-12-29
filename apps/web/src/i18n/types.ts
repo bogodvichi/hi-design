@@ -1795,6 +1795,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.loading': string;
 'squareScope.loadFailed': string;
 'squareScope.reference': string;
+  'squareScope.referenceDescription': string;
+  'squareScope.referenceFailed': string;
+  'squareScope.referenceChanged': string;
 'squareScope.remix': string;
 'squareScope.remixDescription': string;
 'squareScope.publicationFilter': string;
@@ -1810,6 +1813,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.publisher': string;
 'squareScope.remixing': string;
  'squareScope.remixFailed': string;
+  'squareScope.remixChanged': string;
  'squareScope.myPublishes': string;
  'squareScope.newPublish': string;
  'squareScope.backToCommunity': string;
@@ -1825,6 +1829,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.unpublishResourceConfirmDesc': string;
   'squareScope.deleteConfirmTitle': string;
   'squareScope.deleteConfirmDesc': string;
+  'publishDialog.designNotes': string;
+  'publishDialog.designPlaceholder': string;
+  'publishDialog.designBusy': string;
+  'publishDialog.designDone': string;
+  'publishDialog.designFailed': string;
+  'publishDialog.designRetry': string;
+  'publishDialog.designConfirm': string;
+  'publishDialog.designWarning': string;
   'publishDialog.title': string;
   'publishDialog.subtitle': string;
   'publishDialog.categoryLabel': string;
@@ -4778,6 +4790,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.spreadsheetPreviousColumns': string;
   'fileViewer.spreadsheetNextColumns': string;
   'fileViewer.previewUnavailable': string;
+  'fileViewer.previewInvalidUrl': string;
   'fileViewer.download': string;
   'fileViewer.open': string;
   'fileViewer.imageMeta': string;

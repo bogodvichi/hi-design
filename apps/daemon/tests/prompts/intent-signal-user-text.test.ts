@@ -26,6 +26,8 @@ describe('detectProjectGitWorkspaceIntent', () => {
     expect(detectProjectGitWorkspaceIntent('查看 Git 状态')).toBe(true);
     expect(detectProjectGitWorkspaceIntent('write the README')).toBe(true);
     expect(detectProjectGitWorkspaceIntent('生成一张海报')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('@hui-design-demo 帮我生成一个设备管理工作台')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('搭建数据分析看板')).toBe(true);
   });
 
   it('does not fire for conversation-only requests', () => {
@@ -38,6 +40,7 @@ describe('detectProjectGitWorkspaceIntent', () => {
     expect(detectProjectGitWorkspaceIntent('给这个页面写文案')).toBe(false);
     expect(detectProjectGitWorkspaceIntent('only explain it, do not edit anything')).toBe(false);
     expect(detectProjectGitWorkspaceIntent('你好')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('@build-tools 你好')).toBe(false);
     expect(detectProjectGitWorkspaceIntent('今天天气不错')).toBe(false);
   });
 
@@ -51,6 +54,84 @@ describe('detectProjectGitWorkspaceIntent', () => {
 });
 
 describe('shouldPrepareProjectGitWorkspace', () => {
+  it.each([
+    '生成一个数据分析看板，包含设备概览和趋势',
+    '帮我设计一个工作台，包含运行概览、离线分析',
+  ])('distinguishes page section names from a request for analysis: %s', currentPrompt => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(true);
+    expect(renderPageDeliveryHint({ kind: 'prototype' }, currentPrompt)).toContain('runnable HTML');
+  });
+
+  it.each(['生成一份工作台设计方案', '帮我生成设备管理工作台的设计思路', '生成工作台的说明文档'])(
+    'keeps a request for text about a business UI conversational: %s', currentPrompt => {
+      expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(false);
+      expect(renderPageDeliveryHint({ kind: 'prototype' }, currentPrompt)).toBe('');
+    },
+  );
+
+  it.each(['先讨论', '取消', '为什么是仅对话？', '@hui-design-demo 先别改', '分析一下这个工作台'])(
+    'does not resume a previous page after %s or a later unrelated form', currentPrompt => {
+      const turns = [
+        { role: 'user', body: '@hui-design-demo 帮我生成一个设备管理工作台页面' },
+        { role: 'assistant', body: '请确认布局。' },
+        { role: 'user', body: currentPrompt },
+      ] as const;
+      const message = packTranscript([...turns]);
+      expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt })).toBe(false);
+      const form = '[form answers — survey]\n- 生成页面时喜欢什么颜色？: 蓝色';
+      const followUp = packTranscript([...turns, { role: 'user', body: form }]);
+      expect(shouldPrepareProjectGitWorkspace({ message: followUp, currentPrompt: form })).toBe(false);
+    },
+  );
+
+  it.each(['@build-tools 你好', '@design-page 分析一下这个工作台', '先讨论，不要生成', '工作台', '写一份工作台设计方案'])(
+    'does not infer a request to create files from %s', currentPrompt => {
+      expect(shouldPrepareProjectGitWorkspace({ currentPrompt, message: currentPrompt })).toBe(false);
+      expect(renderPageDeliveryHint({ kind: 'prototype' }, currentPrompt)).toBe('');
+    },
+  );
+
+  it('keeps the requested workbench through consecutive business, layout and navigation answers until cancellation', () => {
+    const brief = '@hui-design-demo 帮我生成一个设备管理工作台，使用纯侧边导航，包含工作台总览、设备台账、异常设备三个入口。';
+    const turns = [{ role: 'user' as const, body: brief }];
+    for (const currentPrompt of [
+      '[form answers — device-workbench-scope]\n- 主要管理哪类设备？: 安防设备（摄像机、录像机、门禁设备等）',
+      '[form answers — layout]\n- 布局: 概览与分析',
+      '[form answers — navigation]\n- 导航: 纯侧边导航',
+    ]) {
+      turns.push({ role: 'user', body: currentPrompt });
+      const message = packTranscript(turns);
+      expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt })).toBe(true);
+      expect(shouldPrepareProjectGitWorkspace({ message })).toBe(true);
+      expect(renderPageDeliveryHint({ kind: 'prototype' }, message, currentPrompt)).toContain('runnable HTML');
+      expect(shouldPrepareProjectGitRuntimeRunner({ message, currentPrompt })).toBe(false);
+    }
+    const currentPrompt = '[form answers — confirmation]\n- 是否继续？: 取消生成';
+    const message = packTranscript([...turns, { role: 'user', body: currentPrompt }]);
+    expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt })).toBe(false);
+    expect(renderPageDeliveryHint({ kind: 'prototype' }, message, currentPrompt)).toBe('');
+  });
+
+  it.each([
+    '@hui-design-demo 帮我生成一个设备管理工作台，使用纯侧边导航，包含工作台总览、设备台账、异常设备三个入口。',
+    '@hui-design-demo 生成首页',
+    '@design-kit @theme_2.0\n请设计一个仪表盘',
+    '@界面设计 帮我创建列表页',
+  ])('recognizes a page brief after leading skill mentions: %s', currentPrompt => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(true);
+    expect(renderPageDeliveryHint({ kind: 'prototype' }, currentPrompt)).toContain('runnable HTML');
+    expect(extractUserAuthoredSignalText(currentPrompt)).toBe(currentPrompt);
+  });
+
+  it.each([
+    '帮我生成一个设备管理工作台，使用纯侧边导航，包含工作台总览、设备台账、异常设备三个入口。',
+    '帮我设计一个数据驾驶舱', '创建运营仪表盘', '制作管理后台', '搭建工单看板', '做一个监控大屏',
+  ])('treats a requested business UI as a page deliverable: %s', currentPrompt => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(true);
+    expect(renderPageDeliveryHint({ kind: 'prototype' }, currentPrompt)).toContain('runnable HTML');
+    expect(shouldPrepareProjectGitRuntimeRunner({ currentPrompt })).toBe(false);
+  });
+
   it.each(['生成一个详情页', '创建列表页', '设计首页', '生成表单页', '做一个弹窗'])(
     'recognizes a requested UI deliverable: %s', (currentPrompt) => {
       expect(shouldPrepareProjectGitWorkspace({ currentPrompt })).toBe(true);

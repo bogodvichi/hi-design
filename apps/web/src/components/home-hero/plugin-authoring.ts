@@ -1,6 +1,12 @@
 import type { ProjectKind, SkillSummary } from '@open-design/contracts';
 import type { PluginUseAction } from '../plugins-home/useActions';
 
+export interface CommunityReference {
+  name: string;
+  version: string;
+  title: string;
+}
+
 export type HomePromptHandoff =
   | {
     id: number;
@@ -28,13 +34,12 @@ export type HomePromptHandoff =
     focus: boolean;
     source: 'skill-use';
   }
-| {
+  | {
     id: number;
-    prompt: string;
-    title: string;
+    reference: CommunityReference;
     focus: boolean;
     source: 'community-reference';
-  }
+  };
 
 export const PLUGIN_AUTHORING_GOAL_INPUT = 'pluginGoal';
 export const PLUGIN_AUTHORING_DEFAULT_GOAL = "a reusable workflow described by the user's prompt";
@@ -122,18 +127,12 @@ export function createSkillUseHandoff(
 ): HomePromptHandoff {
   return { id, skill, focus: true, source: 'skill-use' };
 }
-/**
- * Hands a community plugin's prompt (from the HDW marketplace manifest) to the
- * home composer. The prompt text is pre-filled without activating the plugin
- * authoring flow or binding an installed plugin — the user can edit it freely
- * and start a conversation to explore the shared project's approach.
- */
+
 export function createCommunityReferenceHandoff(
   id: number,
-  prompt: string,
-  title: string,
+  reference: CommunityReference,
 ): HomePromptHandoff {
-  return { id, prompt, title, focus: true, source: 'community-reference' };
+  return { id, reference, focus: true, source: 'community-reference' };
 }
 
 export function createPluginUseHandoff(

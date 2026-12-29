@@ -699,6 +699,7 @@ export async function isCompiledArtifactBuilding(root: string, conversationId: s
 type CompiledArtifactBuildOwner = {
   runId?: string;
   allowUnowned?: boolean;
+  failure?: { buildId: string; error: string } | undefined;
 };
 
 function ownsCompiledArtifactBuild(build: CompiledArtifactBuild, owner: CompiledArtifactBuildOwner) {
@@ -753,7 +754,8 @@ export async function abandonCompiledArtifact(
       return current ?? build;
     }
     if (owner && currentWithdrawable) return restorePreparedBuild(receipt, conversationId, currentPrepared!);
-    Object.assign(current, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() });
+    const reason = owner?.failure?.buildId === current.id ? owner.failure.error : error;
+    Object.assign(current, { status: 'failed', error: reason.slice(0, 4096), completedAt: Date.now() });
     if (!owner) discardPreparedBuild(receipt, conversationId, current.id);
     return current;
   });
@@ -1010,10 +1012,16 @@ export async function completeCompiledArtifact(
     return build;
   });
 }
-export async function failCompiledArtifact(root: string, conversationId: string, buildId: string, error: string) {
+export async function failCompiledArtifact(
+  root: string, conversationId: string, buildId: string, error: string, options?: { restorePreparation?: boolean },
+) {
   return mutate(root, receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    const prepared = receipt.preparedBuilds?.[conversationId];
+    if (options?.restorePreparation && prepared?.buildId === buildId && !build.runId) {
+      return restorePreparedBuild(receipt, conversationId, prepared);
+    }
     discardPreparedBuild(receipt, conversationId, buildId);
     Object.assign(build, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() }); return build;
   });

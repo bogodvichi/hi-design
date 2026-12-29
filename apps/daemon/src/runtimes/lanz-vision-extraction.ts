@@ -156,7 +156,7 @@ function classifyError(status: number, error: string): VisionIssue {
   return 'upstream';
 }
 
-async function readCompletion(response: Response) {
+export async function readLanzCompletion(response: Response) {
   const result: { text: string; finishReason: string | null; issue: VisionIssue | null } = {
     text: '', finishReason: null, issue: null,
   };
@@ -231,7 +231,7 @@ async function requestVision(options: Options, step: Step, image: Buffer, mimeTy
     });
     trace.status = response.status;
     if (response.ok) {
-      const result = await readCompletion(response);
+      const result = await readLanzCompletion(response);
       value = parseObject(result.text);
       trace.finishReason = result.finishReason;
       trace.issue = result.issue ?? (result.finishReason === 'length' ? 'output_limit'

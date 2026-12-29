@@ -6,6 +6,7 @@ import {
   LANZ_OPENAI_BASE_URL,
   RUN_STOPPED_BUILD_ERROR,
 } from '@open-design/contracts';
+import { loadTemplateTurn } from './services/community-template-context.js';
 import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
@@ -10929,6 +10930,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     resources: { FIRST_PARTY_ATOMS },
   });
   registerPluginMarketplaceRoutes(app, {
+    taskDependencyAccess,
     awaitCommunityCatalog: () => communityCatalogReady,
     db,
     get bundledMarketplaceEntries() { return bundledMarketplaceEntries; },
@@ -12374,8 +12376,33 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         'OD Next request Run is missing its immutable task input snapshot.',
       );
     }
+    let projectRecord =
+      typeof projectId === 'string' && projectId
+        ? getProject(db, projectId)
+        : null;
+    const template = projectRecord?.metadata?.communityTemplate;
+    const activeConversation = run.conversationId ?? conversationId;
+    let communityTemplate = null;
+    if (!sourceSyncScope && !strategyTaskAtStart && !odNextTaskInputSnapshot
+      && activeConversation && template?.conversationId === activeConversation) {
+      communityTemplate = await loadTemplateTurn({
+        dataDir: RUNTIME_DATA_DIR, uploadDir: UPLOAD_DIR, template, conversationId: activeConversation,
+      });
+      if (!communityTemplate) return failRun('BAD_REQUEST', 'Template snapshot unavailable. Select the template again.');
+      const stagedCover = communityTemplate.imagePath;
+      if (stagedCover) {
+        const previous = run.onFinalize;
+        run.onFinalize = async () => {
+          await fs.promises.rm(stagedCover, { force: true }).catch(() => {});
+          await previous?.();
+        };
+      }
+    }
+    const inputImages = communityTemplate?.imagePath
+      ? [...(Array.isArray(imagePaths) ? imagePaths : []), communityTemplate.imagePath]
+      : imagePaths;
     const { safeImages, oversizedImages, failedImages } =
-      resolveSafePromptImagePaths(odNextTaskInputSnapshot ? [] : imagePaths);
+      resolveSafePromptImagePaths(odNextTaskInputSnapshot ? [] : inputImages);
     if (oversizedImages.length > 0) {
       return failRun(
         'BAD_REQUEST',
@@ -12412,10 +12439,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // systemPrompt. We also stitch in the cwd hint so the agent knows
     // where its file tools should write, and the attachment list so it
     // doesn't have to guess what the user just dropped in.
-    let projectRecord =
-      typeof projectId === 'string' && projectId
-        ? getProject(db, projectId)
-        : null;
     let projectGitContextRoot: string | null = null;
     let projectGitRuntimeRoot: string | null = null;
     if (
@@ -12882,11 +12905,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // throw included — revokes the capability token instead of leaking it for
     // the token TTL. Idempotent with the explicit pre-spawn/child-close cleanup.
     if (toolTokenGrant) {
+      const previous = run.onFinalize;
       run.onFinalize = () => {
         revokeToolToken('run_finalized');
         const sinkRunId = toolTokenGrant.runId ?? runId;
         activeChatAgentEventSinks.delete(sinkRunId);
         activeChatRunHandles.delete(sinkRunId);
+        return previous?.();
       };
     }
     // A stopped build run may withdraw its unclaimed prompt-build preparation
@@ -14057,7 +14082,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ...resolveByokImageAttachments(odNextTaskInputSnapshot?.projectionDir ?? UPLOAD_DIR, promptImagePaths),
         ])]
       : [];
-    const visionCheckpoint = !strategyTaskAtStart && byokImagePaths.length > 0
+    const visionCheckpoint = !strategyTaskAtStart && !communityTemplate && byokImagePaths.length > 0
       ? `.hidesign-vision-${run.id}.md`
       : undefined;
     const visionOriginalRequest = visionCheckpoint && typeof currentPrompt === 'string'
@@ -14135,6 +14160,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? [attachmentHint, formatOpenCodeVisionBatchingHint(visionCheckpoint, openCodeVisionResultDraftName(run.id))].filter(Boolean).join('\n\n')
         : attachmentHint,
       commentAttachmentReferences: commentHint,
+      communityTemplate,
       imageReferences: promptImagePaths.map((p) => `@${p}`).join(' '),
       strategyInputStage: strategyTaskAtStart?.inputStage ?? null,
         });
@@ -14422,7 +14448,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && byokProvider.apiKey && model === LANZ_DEFAULT_MODEL
       && !strategyTaskAtStart && !pendingNativeSessionContinue
       && runSessionMode !== 'plan' && !effectiveRunSkillId && activeSkillDirs.length === 0
-      && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
+      && !communityTemplate && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
       && run.projectId && run.statePath && typeof currentPrompt === 'string' && isPlainImageExtraction(currentPrompt)) {
       const abort = new AbortController();
       const finalize = run.onFinalize;

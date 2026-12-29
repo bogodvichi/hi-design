@@ -1,3 +1,4 @@
+import { bindTemplateConversation } from '../../services/community-template-context.js';
 import {
   PROJECT_COVER_CHECK_MAX_TASK_IDS,
   validOverviewPath,
@@ -5537,6 +5538,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           return sendApiError(res, 404, 'PLUGIN_NOT_FOUND', 'plugin not found');
         }
       }
+      const cid = randomId();
+      const template = (metadata as ProjectMetadata | null)?.communityTemplate;
+      const boundTemplate = template ? await bindTemplateConversation(RUNTIME_DATA_DIR, template, cid) : null;
+      if (template != null && !boundTemplate) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid or unavailable template snapshot');
+      }
       const selectedLocationId = await resolveCreateProjectLocationId(projectLocationId);
       let externalProjectDir: string | null = null;
       if (selectedLocationId !== BUILT_IN_PROJECT_LOCATION_ID) {
@@ -5589,6 +5596,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               && key !== 'scenarioBinding'
               && key !== 'strategyBinding'
               && key !== 'exampleBinding'
+              && key !== 'communityTemplate'
             )),
           ))
         : null;
@@ -5596,6 +5604,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         clientMetadata
           ? {
               ...clientMetadata,
+              ...(boundTemplate ? { communityTemplate: boundTemplate } : {}),
               ...(hasLocalCatalogScopes ? { localCatalogScopes } : {}),
               ...(skipDiscoveryBrief === true || webCloneUrlSkipsDiscovery
                 ? { skipDiscoveryBrief: true }
@@ -5639,7 +5648,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
                   }
                 : null;
       const now = Date.now();
-      const cid = randomId();
       const initialSessionMode = normalizeChatSessionMode(
         req.body?.conversationMode ?? req.body?.sessionMode,
       );
@@ -10348,6 +10356,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           await inspectResources();
           const result = await prepareApplicationBuild({
             taskRoot: cwd, appRoot, entry,
+            sparseGit: usesProjectGitWorktree(project.metadata),
             allowCompile: req.get('x-od-preview-readonly') !== '1' && await enforceLocalProjectDataPlaneRequest({ req, projectId: project.id,
               options: { mode: 'write', capability: 'writeFiles' }, db,
               getWorkspaceProject, getWorkspaceProjectByProjectId }),

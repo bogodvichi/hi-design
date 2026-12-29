@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../../src/i18n';
+import { takeHomePromptHandoff } from '../../src/components/home-hero/plugin-authoring';
+import { navigate } from '../../src/router';
 import { SquareView } from '../../src/components/SquareView';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import {
@@ -35,12 +37,6 @@ vi.mock('../../src/state/projects', async () => {
       ...REMIXED_PROJECT,
       coverDigest: 'cover-digest',
     })),
-    remixHdwPlugin: vi.fn(async () => ({
-      ok: true,
-      projectId: REMIXED_PROJECT.id,
-      conversationId: 'square-remixed-conversation',
-      project: REMIXED_PROJECT,
-    })),
   };
 });
 
@@ -64,6 +60,13 @@ function jsonResponse(body: unknown): Response {
 function installDaemonStub(): void {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const pathname = new URL(String(input), 'http://daemon.local').pathname;
+    if (pathname === '/api/marketplaces/hdw-community/plugins/square-deck/remix') {
+      return jsonResponse({
+        ok: true, conversationId: 'square-remixed-conversation',
+        project: { ...REMIXED_PROJECT, metadata: { kind: 'prototype', entryFile: 'dist/board.html' } },
+        pluginId: null, message: 'Created a project from Square deck.',
+      });
+    }
     if (pathname === '/api/workspace/directory') {
       return jsonResponse({
         items: [{
@@ -80,6 +83,7 @@ function installDaemonStub(): void {
         plugins: [{
           name: 'square-deck',
           title: 'Square deck',
+          prompt: 'Legacy SKILL.md body',
           version: '1.0.0',
           publisher: {
             id: 'alice',
@@ -110,6 +114,24 @@ describe('SquareView remix recents', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['card', 'preview'])('hands the selected template to Home from the %s without its legacy prompt', async origin => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const title = await screen.findByText('Square deck');
+    if (origin === 'preview') {
+      fireEvent.click(title.closest('button')!);
+      fireEvent.click(await screen.findByLabelText('More ways to Remix'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Reference/ }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Reference'));
+    }
+    expect(navigate).toHaveBeenCalledWith({ kind: 'home', view: 'home' });
+    const handoff = takeHomePromptHandoff();
+    expect(handoff).toMatchObject({
+      source: 'community-reference', reference: { name: 'square-deck', version: '1.0.0', title: 'Square deck' },
+    });
+    expect(handoff).not.toHaveProperty('prompt');
   });
 
   it('shows the publisher initial after an avatar fails, even with the shared image display rule', async () => {
@@ -152,7 +174,8 @@ describe('SquareView remix recents', () => {
 
     await act(async () => {
       resolveDirectory(jsonResponse({
-        items: [{ workspaceId: 'shared-space', workspaceMemberId: 'member', workspaceType: 'team' }],
+        items: [{ workspaceId: 'shared-space', workspaceMemberId: 'member', workspaceType: 'team',
+          isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' }],
         activeWorkspaceId: 'shared-space',
       }));
     });
@@ -457,6 +480,48 @@ describe('SquareView remix recents', () => {
     }
   });
 
+  it.each(['card', 'preview'])('opens the editable copy at its entry from the %s with the selected version', async origin => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const title = await screen.findByText('Square deck');
+    if (origin === 'preview') {
+      fireEvent.click(title.closest('button')!);
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remix' }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Remix'));
+    }
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({
+      kind: 'project', projectId: REMIXED_PROJECT.id, conversationId: 'square-remixed-conversation',
+      fileName: 'dist/board.html',
+    }));
+    expect(fetch).toHaveBeenCalledWith('/api/marketplaces/hdw-community/plugins/square-deck/remix',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ version: '1.0.0' }) }));
+  });
+
+  it('keeps a slow remix locked until it settles and shows a stale selection without opening a task', async () => {
+    render(<I18nProvider initial="en"><SquareView /></I18nProvider>);
+    const button = await screen.findByLabelText('Remix');
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const original = fetch;
+    const remix = vi.fn(() => pending);
+    vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+      String(url).endsWith('/remix') ? remix() : original(url, init));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(button);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      fireEvent.click(button);
+      expect(remix).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      finish(new Response(null, { status: 409 }));
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent(/template.*refresh/i);
+    expect(button).not.toBeDisabled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('records a remixed project in recently opened projects and polls its cover', async () => {
     const selfSharedSpaceMemberId = await getSharedSpaceMemberId('square-tester');
 
@@ -491,6 +556,9 @@ describe('SquareView remix recents', () => {
       version: string;
       publisher: { displayName: string };
     }> = [];
+    let resolveAnalysis!: (response: Response) => void;
+    const analysis = new Promise<Response>(resolve => { resolveAnalysis = resolve; });
+    const analysisIds: string[] = [];
     const publishBodies: Array<Record<string, unknown>> = [];
     let pendingPublicationName: string | null = null;
     let pendingPublicationListCalls = 0;
@@ -532,6 +600,10 @@ describe('SquareView remix recents', () => {
         return jsonResponse({
           files: [{ name: 'index.html', path: 'index.html', kind: 'html', mtime: 1, size: 1 }],
         });
+      }
+      if (url.pathname === '/api/projects/webgl2-project/community-design') {
+        analysisIds.push(JSON.parse(String(init?.body)).analysisId);
+        return analysisIds.length === 1 ? analysis : new Promise<Response>(() => {});
       }
       if (url.pathname === '/api/projects/webgl2-project/publish-community' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -579,44 +651,48 @@ describe('SquareView remix recents', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'New Publish' }));
-    fireEvent.click(await screen.findByRole('option', { name: /自包含WebGL2主视觉/ }));
-    const publishButton = screen.getByRole('button', { name: 'Publish' });
-    await waitFor(() => expect(publishButton).not.toBeDisabled());
-    fireEvent.click(publishButton);
-
-    await waitFor(() => expect(screen.queryByTestId('publish-dialog')).toBeNull());
-    await waitFor(() => {
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
-    }, { timeout: 2500 });
-    await waitFor(() => {
-      const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
-      expect(toasts).toHaveLength(1);
-      expect(toasts[0]).toHaveTextContent('Published');
-    });
+    async function selectTemplate() {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'New Publish' })); });
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: /自包含WebGL2主视觉/ })); });
+    }
+    async function publishAndCheckCard(index: number) {
+      const button = screen.getByRole('button', { name: 'Publish' });
+      expect(button).not.toBeDisabled();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(button); });
+        expect(screen.queryByTestId('publish-dialog')).toBeNull();
+        // The first marketplace refresh omits the new entry. Drive the retry.
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+        expect(document.querySelector(`[data-plugin-name="webgl2-community-entry-${index}"]`)).toBeTruthy();
+        const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
+        expect(toasts).toHaveLength(1);
+        expect(toasts[0]).toHaveTextContent('Published');
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    await selectTemplate();
+    expect(analysisIds).toHaveLength(1);
+    const field = screen.getByLabelText('Design notes');
+    fireEvent.change(field, { target: { value: 'Keep the original grid' } });
+    await act(async () => resolveAnalysis(jsonResponse({ designNotes: 'Generated grid' })));
+    expect(field).toHaveValue('Keep the original grid');
+    await publishAndCheckCard(1);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'New Publish' }));
-    fireEvent.click(await screen.findByRole('option', { name: /自包含WebGL2主视觉/ }));
-    const secondPublishButton = screen.getByRole('button', { name: 'Publish' });
-    await waitFor(() => expect(secondPublishButton).not.toBeDisabled());
-    fireEvent.click(secondPublishButton);
-
-    await waitFor(() => expect(screen.queryByTestId('publish-dialog')).toBeNull());
-    await waitFor(() => {
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-2"]')).toBeTruthy();
-    }, { timeout: 2500 });
-
+    await selectTemplate();
+    expect(analysisIds).toHaveLength(2);
+    await publishAndCheckCard(2);
+    expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
     expect(publishBodies).toHaveLength(2);
+    expect(publishBodies[0]?.designNotes).toBe('Keep the original grid');
+    expect(publishBodies[0]?.designAnalysisId).toBeUndefined();
+    expect(publishBodies[1]?.designAnalysisId).toBe(analysisIds[1]);
+    expect(publishBodies[1]?.designNotes).toBeUndefined();
     expect(publishBodies[0]?.publishAttemptId).toEqual(expect.any(String));
     expect(publishBodies[1]?.publishAttemptId).toEqual(expect.any(String));
     expect(publishBodies[1]?.publishAttemptId).not.toBe(publishBodies[0]?.publishAttemptId);
     expect(publishBodies[0]?.publishedAt).toEqual(expect.any(String));
-    await waitFor(() => {
-      const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
-      expect(toasts).toHaveLength(1);
-      expect(toasts[0]).toHaveTextContent('Published');
-    });
   });
 });

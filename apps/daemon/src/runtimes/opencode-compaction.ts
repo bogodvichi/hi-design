@@ -147,7 +147,7 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
       'tool.execute.after': (input: { tool: string }, output: { output: string }) => {
         if (facts.projectsDirectory && input.tool === 'bash' && typeof output.output === 'string' &&
           /CERTIFICATE_VERIFY_FAILED|Missing Authority Key Identifier/i.test(output.output)) {
-          output.output += '\nHiDesign: If this was a Skill knowledge download, switch to the platform files context command. Acquire the repository/ref declared by the Skill, read its channel index, stage its manifest with release-pack, then run the offline installer on the returned manifest. Do not search local checkouts or request external_directory. If the platform request fails, report that specific error.';
+          output.output += '\nHiDesign: If this was a Skill knowledge download, switch to the platform files context command. Acquire the repository/ref declared by the Skill and read the manifest. Only use release-pack for top-level file and sha256, then run the offline installer on the returned manifest. For modes, use files acquire-dependency with the pinned source and selected ZIP path relative to the index, and verify its sha256. Do not search local checkouts or request external_directory. If the platform request fails, report that specific error.';
         }
       },
     } : {}),

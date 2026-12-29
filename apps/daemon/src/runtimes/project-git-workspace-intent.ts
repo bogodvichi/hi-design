@@ -3,9 +3,9 @@ import { isLoopbackHostname } from '../http/local-daemon-request.js';
 import { validateProjectPath } from '../projects.js';
 import {
   detectProjectGitWorkspaceIntent,
-  extractUserAuthoredSignalText,
   isPageCreationTurn,
   isProjectGitConversationOnly,
+  projectGitRequestSignals,
   userTurnBodies,
 } from '../prompts/system.js';
 import { normalizeRunContextSelection } from './chat-run-context.js';
@@ -55,12 +55,13 @@ export function shouldPrepareProjectGitWorkspace(input: ProjectGitTurn): boolean
   const message = typeof input.message === 'string' ? input.message : undefined;
   const currentPrompt = typeof input.currentPrompt === 'string' ? input.currentPrompt : message;
   if (isPageCreationTurn(message, currentPrompt)) return true;
-  const latest = extractUserAuthoredSignalText(currentPrompt, { latestOnly: true }).trim();
+  const signals = projectGitRequestSignals(message, currentPrompt);
+  const latest = signals[0] ?? '';
   // An explicitly conversational follow-up takes precedence over an earlier edit request.
   if (isProjectGitConversationOnly(latest) || EDIT_QUESTION_ZH.test(latest)
     || EDIT_QUESTION_EN.test(latest) || DEFER_EDIT.test(latest)) return false;
 
-  return detectProjectGitWorkspaceIntent(latest, extractUserAuthoredSignalText(message))
+  return detectProjectGitWorkspaceIntent(latest, signals.join('\n\n'))
     || ((CONTEXTUAL_EDIT_ZH.test(latest) || CONTEXTUAL_EDIT_EN.test(latest)) && hasProjectEditTarget(input.context));
 }
 

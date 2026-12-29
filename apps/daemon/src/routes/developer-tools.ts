@@ -628,9 +628,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const results = developmentResultMessage(ctx.db, key, statusRunId).results;
           const build = results.find(item => item.kind === 'build');
           const currentBuild = status.build;
-          status.build = build?.kind === 'build'
-            ? await verifyCompiledArtifact(root, build.build)
-            : null;
+          const recorded = build?.build;
+          // Older messages captured the in-progress receipt before finalization.
+          // Only the very same build can supply a newer state or a verified output.
+          if (recorded?.status === 'building') {
+            status.build = currentBuild?.id === recorded.id ? currentBuild
+              : { ...recorded, status: 'failed', error: recorded.error || RUN_STOPPED_BUILD_ERROR };
+          } else {
+            status.build = recorded ? await verifyCompiledArtifact(root, recorded) : null;
+          }
           if (status.build) {
             const output = await readRunBuildOutput(root, status.build, currentBuild);
             if (output) status.buildOutput = output;

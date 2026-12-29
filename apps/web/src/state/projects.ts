@@ -17,6 +17,10 @@ import type {
   ChatSessionMode,
   CollabProjectBootstrapResponse,
   CollabSyncIntentResponse,
+  CommunityTemplateContextRequest,
+  CommunityTemplateContextResponse,
+  CommunityTemplateRemixRequest,
+  CommunityTemplateRemixResponse,
   CreateConversationRequest,
   CreateDesignSystemProjectFromProjectResponse,
   CreateProjectExampleReference,
@@ -3148,47 +3152,40 @@ function isStringMap(value: unknown): value is Record<string, string> {
 
 // --- HDW community marketplace remix ---
 
-export interface RemixHdwPluginResult {
-  ok: boolean;
-  projectId?: string;
-  conversationId?: string;
-  project?: Project;
-  message?: string;
+export async function prepareCommunityTemplate(
+  name: string,
+  request: CommunityTemplateContextRequest,
+  signal: AbortSignal,
+): Promise<CommunityTemplateContextResponse | null> {
+  const response = await fetch(
+    `/api/marketplaces/hdw-community/plugins/${encodeURIComponent(name)}/design-context`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal },
+  );
+  if (response.status === 404 || response.status === 409) return null;
+  if (!response.ok) throw new Error(`Template context unavailable (HTTP ${response.status})`);
+  const result = await response.json() as CommunityTemplateContextResponse;
+  const ref = result?.template;
+  if (!ref?.snapshotId || ref.name !== name || ref.version !== request.version || ref.mode !== request.mode) return null;
+  return result;
 }
 
-/**
- * Remix a community plugin from the HDW marketplace.
- *
- * Calls POST /api/marketplaces/hdw-community/plugins/:name/remix, which
- * downloads the archive, installs the plugin locally, and creates a new
- * project. Returns the project id + conversation id for navigation.
- */
-export async function remixHdwPlugin(name: string): Promise<RemixHdwPluginResult> {
+export async function remixHdwPlugin(
+  name: string,
+  request: CommunityTemplateRemixRequest,
+): Promise<CommunityTemplateRemixResponse | { ok: false; status: number }> {
   try {
-    const resp = await fetch(
+    const response = await fetch(
       `/api/marketplaces/hdw-community/plugins/${encodeURIComponent(name)}/remix`,
-      { method: 'POST' },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) },
     );
-    const body = (await resp.json().catch(() => null)) as {
-      ok?: boolean;
-      project?: Project;
-      conversationId?: string;
-      message?: string;
-      error?: string;
-    } | null;
-    return {
-      ok: Boolean(resp.ok && body?.ok),
-      ...(body?.project?.id ? { projectId: body.project.id } : {}),
-      ...(body?.project ? { project: body.project } : {}),
-      ...(body?.conversationId ? { conversationId: body.conversationId } : {}),
-      ...(body?.message ? { message: body.message } : {}),
-      ...(!resp.ok && body?.error ? { message: body.error } : {}),
-    };
-  } catch (err) {
-    return { ok: false, message: (err as Error).message };
+    if (!response.ok) return { ok: false, status: response.status };
+    const result = await response.json() as CommunityTemplateRemixResponse;
+    if (!result?.ok || !result.project?.id || !result.conversationId) return { ok: false, status: 502 };
+    return result;
+  } catch {
+    return { ok: false, status: 0 };
   }
 }
-
 
 export async function compactConversation(
   projectId: string,

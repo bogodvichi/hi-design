@@ -6,6 +6,7 @@ import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runCommunityDesignCli } from './services/community-design-cli.js';
 import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { runSourceSyncCli } from './services/source-sync-cli.js';
 import { runSvgCli } from './services/svg-cli.js';
@@ -380,6 +381,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 
 const SUBCOMMAND_MAP = {
   svg: args => runSvgCli(args, libraryDaemonUrl),
+  'community-design': args => runCommunityDesignCli(args, libraryDaemonUrl),
   'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   'source-sync': args => runSourceSyncCli(args, libraryDaemonUrl),
   auth: runAuth,
@@ -1155,6 +1157,11 @@ function printRootHelp() {
 
   od memory tree <list|view|edit|move> [args]
       Inspect and edit the memory tree that is injected into agent prompts.
+
+  od community-design <analyze|publish> --task <id> [options]
+  od community-design context --template <name> --version <version> --mode <reference|reuse> [--json]
+  od community-design reuse --template <name> --version <version> [--json]
+      Analyze, publish, reference or copy a community template. Use --help for details.
 
   od share <open-design|url|revoke> [options]
       Build localized social-share targets or revoke a public task link.
@@ -8810,7 +8817,8 @@ async function runFiles(args) {
   od files context <taskId> --prompt-file <path|-> [--json]
                                                Acquire, browse or read external Skill knowledge without local paths.
       Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
-      Release ZIP and manifest: {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
+      Single ZIP (top-level file and sha256): {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
+      For a modes index, resolve modes[mode].path relative to the index, use files acquire-dependency with the pinned source, then verify modes[mode].sha256.
       Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
       Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
       Batch JSON: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","lineCount":20}]}

@@ -7880,6 +7880,34 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.queryByPlaceholderText('Add a note for this mark')).toBeNull();
   });
 
+  it('explains a failed srcdoc URL without displaying the authored URL or replacing the frame', () => {
+    const teardownObserver = installPreviewIframeMessageObserver();
+    try {
+      render(
+        <I18nProvider initial="zh-CN">
+          <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
+            liveHtml="<html><body><script>localStorage.getItem('theme')</script></body></html>" />
+        </I18nProvider>,
+      );
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(frame.srcdoc).toContain('data-od-sandbox-shim');
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            type: 'od:preview-observability', version: 1, event: 'console_error',
+            message: "Failed to construct 'URL': Invalid URL (private-path)",
+          },
+        }));
+      });
+      expect(screen.getByText('预览无法解析资源地址，请检查页面中的相对路径。')).toBeVisible();
+      expect(screen.queryByText(/private-path/)).toBeNull();
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+    } finally {
+      teardownObserver();
+    }
+  });
+
   it('reports diagnostics only from the active viewer and preview iframe', async () => {
     const teardownObserver = installPreviewIframeMessageObserver();
     try {

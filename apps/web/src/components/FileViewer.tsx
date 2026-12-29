@@ -11035,15 +11035,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         ? urlPreviewIframeRef.current
         : srcDocPreviewIframeRef.current;
       if (!activeFrame || messageSource !== activeFrame.contentWindow) return;
-      reportPreviewIframeMessage(data, {
+      const reported = reportPreviewIframeMessage(data, {
         surface: 'artifact_preview',
         renderMode: useUrlLoadPreview ? 'url_load' : 'srcdoc',
         artifactId: anonymizeArtifactId({ projectId, fileName: file.name }),
         artifactKind: handoffArtifactKind ?? artifactKindToTracking({ fileKind: file.kind ?? null }),
         projectId,
       }, previewObservabilitySeenRef.current);
+      // Use only the host's localized copy. The exception may contain a
+      // private resource URL, and a failed script can leave a painted shell.
+      if (reported && !useUrlLoadPreview
+        && (data.event === 'runtime_error' || data.event === 'unhandled_rejection' || data.event === 'console_error')
+        && /Failed to construct ['"]URL['"]:\s*Invalid URL/i.test(data.message ?? '')) {
+        setExportToast(current => current ?? { message: t('fileViewer.previewInvalidUrl'), tone: 'error' });
+      }
     });
-  }, [file.kind, file.name, handoffArtifactKind, mode, projectId, useUrlLoadPreview]);
+  }, [file.kind, file.name, handoffArtifactKind, mode, projectId, t, useUrlLoadPreview]);
   useEffect(() => {
     const activeFrame = useUrlLoadPreview
       ? urlPreviewIframeRef.current

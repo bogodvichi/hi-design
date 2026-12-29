@@ -84,6 +84,28 @@ async function getEnabledGenerateButton(): Promise<HTMLButtonElement> {
 }
 
 describe('UnifiedShareDialog capabilities', () => {
+  it('keeps edited notes until the user confirms regeneration and a replacement is available', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ designNotes: '左右分栏' }))
+      .mockResolvedValueOnce(Response.json({}, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ designNotes: '两列布局' }));
+    vi.stubGlobal('fetch', fetchMock);
+    renderDialog();
+    const field = await screen.findByDisplayValue('左右分栏');
+    fireEvent.change(field, { target: { value: '保留左侧导航' } });
+    const regenerate = () => fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    regenerate();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    regenerate();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));
+    await screen.findByText(/解析失败/);
+    expect(field).toHaveValue('保留左侧导航');
+    regenerate();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));
+    await screen.findByDisplayValue('两列布局');
+  });
+
   it('shows community, file and link sharing for a project creator', () => {
     renderDialog({ canPublishToCommunity: true, canShareFile: true });
 

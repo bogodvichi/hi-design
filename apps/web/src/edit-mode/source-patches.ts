@@ -11,7 +11,7 @@ import { nestedScriptArgument, nestedSrcdocInstallerSource } from '../runtime/ne
 const MANUAL_EDIT_RUNTIME_OVERRIDES_ID = 'od-manual-edit-runtime-overrides';
 const MANUAL_EDIT_RUNTIME_APPLY_ID = 'od-manual-edit-runtime-apply';
 const NESTED_MANUAL_EDIT_APPLY_ID = 'od-manual-edit-nested-apply';
-const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
+export const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
 (function () {
   function readOverrides() {
     var node = document.getElementById('od-manual-edit-runtime-overrides');

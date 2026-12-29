@@ -2092,9 +2092,12 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
             db, rolloutProject.id, snapshotConversationId, String(requestBody.userMessageId ?? ''),
           ).length > 0);
       }
+      // Frozen strategy inputs cannot carry a conversation's template evidence.
+      const template = (rolloutProject?.metadata as ContractProjectMetadata | undefined)?.communityTemplate;
+      const usesTemplate = snapshotConversationId && template?.conversationId === snapshotConversationId;
       const routeApplicability = explicitUserPlugin
         ? 'explicit_user' as const
-        : rolloutTaskType && !needsInteractiveDirectoryAccess
+        : rolloutTaskType && !needsInteractiveDirectoryAccess && !usesTemplate
           ? 'eligible' as const
           : 'not_applicable' as const;
       const rolloutMayObserve = routeApplicability === 'eligible'

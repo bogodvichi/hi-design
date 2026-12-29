@@ -92,6 +92,8 @@ CREATE TABLE public.community_plugin_versions (
     archive_integrity text,
     manifest_digest text,
     changelog text,
+    design_notes text,
+    design_write_hash text,
     deprecated boolean NOT NULL DEFAULT false,
     yanked boolean NOT NULL DEFAULT false,
     yank_reason text,

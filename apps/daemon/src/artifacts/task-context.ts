@@ -13,6 +13,7 @@ const MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_CHARS = 64_000;
 const MAX_BATCH_ITEMS = 8;
 const MAX_BATCH_RESULT_BYTES = 128 * 1024;
+const modeIndexGuidance = 'For a modes index, resolve the selected modes[mode].path relative to the index directory. Use files acquire-dependency using the same pinned context.source and files containing only that repository-relative ZIP path. Verify the ZIP against modes[mode].sha256 and the Skill version before use. If release-pack was used by mistake, retry automatically this way. Never guess another mode or ask for an upload on this format mismatch.';
 const acquireRuntimeCommand = process.platform === 'win32'
   ? '& $env:OD_NODE_BIN $env:OD_BIN files acquire-dependency $env:OD_PROJECT_ID --prompt-file -'
   : '"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file -';
@@ -89,7 +90,10 @@ export async function useTaskContext(input: TaskContextInput): Promise<TaskConte
     const stage = input.releasePack;
     if (!stage || !request.runId) throw new TaskDependencyError('INVALID_CONTEXT_REQUEST', 'Release packs require an active managed task run');
     const manifest = await input.git.readContextFile(context.source, file, signal);
-    const { file: archive, sha256 } = JSON.parse(manifest.toString('utf8')) ?? {};
+    const { file: archive, sha256, modes } = JSON.parse(manifest.toString('utf8')) ?? {};
+    if (archive === undefined && modes && typeof modes === 'object' && !Array.isArray(modes)) {
+      throw new TaskDependencyError('INVALID_CONTEXT_FILE', 'This is a multi-mode index. ' + modeIndexGuidance);
+    }
     if (typeof archive !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,180}\.zip$/iu.test(archive)
       || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(archive) || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
       throw new TaskDependencyError('INVALID_CONTEXT_FILE', 'The release manifest must declare a ZIP filename and SHA-256');
@@ -232,7 +236,8 @@ Send UTF-8 JSON to \`"$OD_NODE_BIN" "$OD_BIN" files context "$OD_PROJECT_ID" --p
 - Acquire: {"operation":"acquire","source":{"provider":"enterprise-git","origin":"<repository origin>","repository":"<group/repo without .git>","ref":"HEAD"}}. Use the source actually required by the selected Skill, not every linked URL. A full commit can be supplied as "revision" instead of "ref". The response pins the version and returns context.id.
 - Browse: {"operation":"list","id":"<context.id>","path":"<directory or empty string>","page":1}. Follow nextPage only as needed.
 - Group known independent reads and listings in one stdin request: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","startLine":1,"lineCount":20}]}. Use paths from the selected source and keep request JSON in the pipeline. Supply up to 8 items per source; follow nextLine/nextPage or retry individual failed items only as needed.
-- For a Skill distributed through a release manifest and ZIP, acquire the declared repository/ref, read its channel index, then request {"operation":"release-pack","path":"<published manifest path>"}. The files context CLI supplies the active run ID. Use the returned task-relative manifestPath with the Skill's offline installer (--latest-file when supported), with its extraction cache inside the task process directory. Preserve its version, hash and receipt checks. On failure ask for an official offline pack via a file question. Never substitute another task's files, visual theme or gate expectations.
+- Read the manifest first. ${modeIndexGuidance} For example, navigation/index.json plus objects/example.zip resolves to navigation/objects/example.zip.
+- Only a single release manifest with top-level file (ZIP filename) and sha256 uses {"operation":"release-pack","path":"<published manifest path>"}. The files context CLI supplies the active run ID. Use the returned task-relative manifestPath with the Skill's offline installer (--latest-file when supported), with its extraction cache inside the task process directory. Preserve version, hash and receipt checks. Request an official offline pack only if the correct acquisition route cannot supply a verified pack. Never substitute another task's files, visual theme or gate expectations.
 - Read: {"operation":"read","id":"<context.id>","path":"<repository-relative file>","startLine":1,"lineCount":80}. Read another small range for more; lineCount must be between 1 and 400. Read referenced files through this same tool, not native filesystem paths.
 When the task has one context source, omit id in list/read requests. Never abbreviate an id with ellipses. Acquiring or reusing the selected Skill's declared reference source is part of the already-authorized generation; do not ask the user to approve it again.
 For files the running application needs (e.g. a minified library, font, or image), send UTF-8 JSON to \`${acquireRuntimeCommand}\`. Set source to the acquired context.source object including its pinned revision, and files to the list of repository-relative runtime paths. Group the needed files from that revision in one request and reference the returned root plus their paths. Generation-only reference text stays in the platform cache; use list/read and their cursors. If context access fails, report the exact error; do not switch to local Git credentials or broad directory permissions.`;

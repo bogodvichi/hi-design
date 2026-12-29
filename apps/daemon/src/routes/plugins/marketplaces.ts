@@ -1,4 +1,8 @@
 import type { Express, Request } from 'express';
+import type { CommunityTemplateRemixRequest } from '@open-design/contracts';
+import type { TaskDependencyAccess } from '../../artifacts/task-dependencies.js';
+import { createCommunityRemix } from '../../services/community-template-remix.js';
+import { prepareTemplateContext } from '../../services/community-template-context.js';
 import { extractCommunityArchive } from '../../community-archive.js';
 import { buildDocumentPreview } from '../../document-preview.js';
 import { kindFor, mimeFor } from '../../projects.js';
@@ -37,6 +41,7 @@ interface MarketplaceMutationResult {
 type MarketplaceFetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
 
 export interface RegisterPluginMarketplaceRoutesDeps {
+  taskDependencyAccess?: TaskDependencyAccess;
   awaitCommunityCatalog?: () => Promise<void>;
   db: SqliteDbLike;
   bundledMarketplaceEntries: unknown;
@@ -241,8 +246,8 @@ async function missingDeclaredEntries(root: string, files: string[]): Promise<st
 }
 
 type CommunityPreviewLoad =
-  | { status: 'ready'; rel: string; buffer: Buffer }
-  | { status: 'empty' }
+  | { status: 'ready'; rel: string; files: string[] }
+  | { status: 'empty'; files: string[] }
   | { status: 'unavailable' };
 
 async function loadCommunityPreview(
@@ -279,8 +284,8 @@ async function loadCommunityPreview(
   }
 
   const rel = await resolveCommunityPreviewFile(cacheDir, files);
-  if (!rel) return { status: 'empty' };
-  return { status: 'ready', rel, buffer: await fs.promises.readFile(path.join(cacheDir, ...rel.split('/'))) };
+  if (!rel) return { status: 'empty', files };
+  return { status: 'ready', rel, files };
 }
 
 export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPluginMarketplaceRoutesDeps): void {
@@ -642,6 +647,42 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
      res.json({ ok: true });
    } catch (err) { res.status(500).json({ error: String(err) }); }
  });
+  app.post('/api/marketplaces/hdw-community/plugins/:name/design-context', async (req, res) => {
+    const { mode, version } = req.body ?? {};
+    const name = req.params.name;
+    const validPart = (value: unknown): value is string =>
+      typeof value === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9._+-]{0,191}$/.test(value);
+    if (!validPart(name) || !validPart(version) || (mode !== 'reference' && mode !== 'reuse')) {
+      return res.status(400).json({ error: 'Invalid template selection' });
+    }
+    try {
+      const { row, entry } = await resolveMarketplacePlugin('hdw-community', name);
+      if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
+      if (entry.version !== version) return res.status(409).json({ error: 'Template version changed' });
+      const root = path.join(dataDir, 'hdw-preview', name, version);
+      const prepared = await withCommunityPreviewLock(root, async () => {
+        // Reuse already has the editable files. Do not download a second archive.
+        const preview = mode === 'reference'
+          ? await loadCommunityPreview(root, () => downloadCommunityArchive(name, version, dataDir, row.url))
+              .catch(() => null)
+          : null;
+        const files = preview && preview.status !== 'unavailable'
+          ? preview.files
+          : mode === 'reuse' && await readCommunityPreviewMarker(path.join(root, '.extracted'))
+            ? await listCommunityPreviewFiles(root)
+            : [];
+        return prepareTemplateContext({
+          dataDir, entry, request: { mode, version },
+          archive: files.length ? { root, files, primary: preview?.status === 'ready' ? preview.rel : null } : null,
+        });
+      });
+      if (!prepared) return res.status(502).json({ error: 'No template evidence available' });
+      return res.json(prepared);
+    } catch {
+      return res.status(500).json({ error: 'Could not prepare template context' });
+    }
+  });
+
  app.get('/api/marketplaces/:id/plugins/:name/preview', async (req, res) => {
    try {
      const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
@@ -657,10 +698,15 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       const pluginTitle = String(entry.title ?? pluginName);
       const cacheDir = path.join(dataDir, 'hdw-preview', pluginName, pluginVersion);
 
-      const preview = await withCommunityPreviewLock(cacheDir, () => loadCommunityPreview(
-        cacheDir,
-        () => downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url),
-      ));
+      const preview = await withCommunityPreviewLock(cacheDir, async () => {
+        const selection = await loadCommunityPreview(
+          cacheDir,
+          () => downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url),
+        );
+        if (selection.status !== 'ready') return selection;
+        const buffer = await fs.promises.readFile(path.join(cacheDir, ...selection.rel.split('/')));
+        return { ...selection, buffer };
+      });
       if (preview.status === 'unavailable') {
         return res.status(502).json({ error: 'Failed to download archive from HDW' });
       }
@@ -694,248 +740,40 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
      return res.send(fallbackHtml);
    } catch (err) { res.status(500).json({ error: String(err) }); }
  });
-app.post('/api/marketplaces/:id/plugins/:name/remix', async (req, res) => {
-  try {
-    const { row, entry } = await resolveMarketplacePlugin(req.params.id, req.params.name);
-    if (!row) return res.status(404).json({ error: 'marketplace not found' });
-    if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
+  app.post('/api/marketplaces/:id/plugins/:name/remix', async (req, res) => {
+    try {
+      const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
+      if (req.params.id !== HDW_MARKETPLACE_ID) {
+        return res.status(400).json({ error: 'Remix is only supported for the HDW community marketplace' });
+      }
+      const requested = (req.body as Partial<CommunityTemplateRemixRequest> | undefined)?.version;
+      if (requested !== undefined && (typeof requested !== 'string' || !requested.trim())) {
+        return res.status(400).json({ error: 'Invalid template version' });
+      }
+      const { row, entry } = await resolveMarketplacePlugin(HDW_MARKETPLACE_ID, req.params.name);
+      if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
+      if (requested !== undefined && requested !== entry.version) {
+        return res.status(409).json({ error: 'Template version changed' });
+      }
 
-    // Only the HDW community marketplace supports remix (archive download).
-    const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
-    if (req.params.id !== HDW_MARKETPLACE_ID) {
-      return res.status(400).json({ error: 'remix is only supported for the HDW community marketplace' });
+      // Only older clients without a version can reuse a matching installed copy.
+      // Versioned selections always use the published archive, never a local fork.
+      const { getInstalledPlugin } = await import('../../plugins/registry.js');
+      const local = requested === undefined ? getInstalledPlugin(db, entry.name) : null;
+      const installed = local?.version === entry.version ? local : null;
+      const archive = installed ? null : await downloadCommunityArchive(entry.name, entry.version, dataDir, row.url);
+      if (!archive && !installed) return res.status(502).json({ error: 'Could not download template' });
+      const result = await createCommunityRemix({
+        db, dataDir, projectsDir, entry, version: entry.version, resolveEntry: resolveCommunityPreviewFile,
+        source: installed ? { installedPath: installed.fsPath, pluginId: installed.id } : { archive: archive! },
+        ...(deps.taskDependencyAccess ? { access: deps.taskDependencyAccess } : {}),
+      });
+      deps.triggerCoverForProjectEntry?.(result.project.id, {
+        name: result.project.name, metadata: { ...result.project.metadata },
+      });
+      return res.json(result);
+    } catch {
+      return res.status(500).json({ error: 'Could not create an editable template copy' });
     }
-
-    const { getInstalledPlugin } = await import('../../plugins/registry.js');
-    const { installFromLocalFolder } = await import('../../plugins/installer.js');
-    const { randomUUID } = await import('node:crypto');
-    const nodePath = await import('node:path');
-
-    const pluginName = String(entry.name ?? '');
-    const pluginVersion = String(entry.version ?? '');
-    const pluginTitle = String(entry.title ?? pluginName);
-
-    // Check if the plugin is already installed locally.
-    const existing = getInstalledPlugin(db, pluginName);
-    let installedPlugin = existing;
-    let contentSource: string | null = null;
-    if (!installedPlugin) {
-      // Download the archive from HDW.
-      const archiveBuffer = await downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url);
-      if (!archiveBuffer) {
-        return res.status(502).json({ error: 'Failed to download archive from HDW' });
-      }
-
-      // Extract to a temp directory.
-      const { promises: fsp } = await import('node:fs');
-      const os = await import('node:os');
-      const tmpRoot = await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'od-remix-'));
-      try {
-        await extractCommunityArchive(archiveBuffer, tmpRoot);
-      } catch (err) {
-        return res.status(500).json({ error: `Archive extraction failed: ${(err as Error).message}` });
-      }
-
-
-      // Detect archive type: plugin archives contain open-design.json
-      // or SKILL.md; project archives contain DESIGN-MANIFEST.json.
-      // Since publish-community now injects open-design.json + SKILL.md
-      // into project archives too, most archives will have both. But
-      // handle the legacy case where only DESIGN-MANIFEST.json exists.
-      const hasPluginManifest = await fsp.stat(nodePath.join(tmpRoot, 'open-design.json'))
-        .then(() => true).catch(() => false)
-        || await fsp.stat(nodePath.join(tmpRoot, 'SKILL.md'))
-          .then(() => true).catch(() => false);
-      const hasProjectManifest = await fsp.stat(nodePath.join(tmpRoot, 'DESIGN-MANIFEST.json'))
-        .then(() => true).catch(() => false);
-
-      contentSource = tmpRoot;
-      let isPluginArchive = hasPluginManifest;
-
-      // If no plugin manifest at root, search one level deep.
-      if (!isPluginArchive) {
-        const entries = await fsp.readdir(tmpRoot, { withFileTypes: true });
-        for (const e of entries) {
-          if (!e.isDirectory() || e.name.startsWith('.')) continue;
-          const hasManifest = await fsp.stat(nodePath.join(tmpRoot, e.name, 'open-design.json'))
-            .then(() => true).catch(() => false)
-            || await fsp.stat(nodePath.join(tmpRoot, e.name, 'SKILL.md'))
-              .then(() => true).catch(() => false);
-          if (hasManifest) {
-            contentSource = nodePath.join(tmpRoot, e.name);
-            isPluginArchive = true;
-            break;
-          }
-        }
-      }
-
-      // For plugin archives, install via the plugin installer so the
-      // registry tracks it. For project archives (DESIGN-MANIFEST.json
-      // only), skip installation and use the extracted folder directly.
-      if (isPluginArchive) {
-        const events: unknown[] = [];
-        let installError: string | null = null;
-        for await (const ev of installFromLocalFolder(db, {
-          source: contentSource,
-          _stagedFolder: contentSource,
-          _stagedSourceKind: 'local',
-        } as any)) {
-          const event = ev as { kind: string; message?: string };
-          if (event.kind === 'error') {
-            installError = event.message ?? 'install failed';
-          }
-          events.push(ev);
-        }
-        if (installError) {
-          return res.status(500).json({ error: installError });
-        }
-        installedPlugin = getInstalledPlugin(db, pluginName);
-        if (!installedPlugin) {
-          return res.status(500).json({ error: 'Plugin installed but not found in registry' });
-        }
-      } else if (hasProjectManifest) {
-        // Project archive: use the extracted directory directly.
-        // No plugin install needed — just copy content files later.
-      } else {
-        return res.status(500).json({ error: 'Archive contains no plugin manifest (open-design.json/SKILL.md) or project manifest (DESIGN-MANIFEST.json)' });
-      }
-    }
-
-    // Create a project from the installed plugin or extracted folder.
-    const { ensureProject } = await import('../../projects.js');
-    const { insertProject, insertConversation, getProject } = await import('../../db.js');
-    const PROJECTS_DIR = projectsDir;
-
-    const now = Date.now();
-    const projectId = randomUUID();
-    const conversationId = randomUUID();
-    const metadata: { kind: 'prototype'; entryFile?: string } = { kind: 'prototype' };
-    const projectRoot = await ensureProject(PROJECTS_DIR, projectId, metadata);
-
-    // Use installed plugin folder or the extracted archive directory.
-    const contentDir = installedPlugin
-      ? (installedPlugin as { fsPath: string }).fsPath
-      : contentSource!;
-    const pluginEntries = await fs.promises.readdir(contentDir, { withFileTypes: true });
-    // Skip plugin/project metadata and non-content build artifacts.
-    // NOTE: dist is NOT skipped — for design projects it contains the
-    // actual user-facing HTML/CSS/JS that the file viewer needs to show.
-    const REMIX_SKIP_NAMES = new Set(['open-design.json', 'SKILL.md', '.claude-plugin',
-      'node_modules', 'build', '.git', 'archive.tgz',
-      'DESIGN-MANIFEST.json', 'DESIGN-HANDOFF.md']);
-    for (const ent of pluginEntries) {
-      if (REMIX_SKIP_NAMES.has(ent.name)) continue;
-      const src = nodePath.join(contentDir, ent.name);
-      const dst = nodePath.join(projectRoot, ent.name);
-      try {
-        if (ent.isDirectory()) {
-          await fs.promises.cp(src, dst, { recursive: true, force: true });
-        } else if (ent.isFile()) {
-          await fs.promises.copyFile(src, dst);
-        }
-      } catch {
-        // Non-fatal: a missing content file should not block project creation.
-      }
-    }
-
-    // Derive the project entryFile so the file viewer knows which HTML
-    // to show on first open. Prefer open-design.json od.preview.entry,
-    // then DESIGN-MANIFEST.json entryFile, then auto-detect.
-    {
-      let entryFile: string | undefined;
-      try {
-        const manifestPath = nodePath.join(contentDir, 'open-design.json');
-        const manifestRaw = await fs.promises.readFile(manifestPath, 'utf8');
-        const manifest = JSON.parse(manifestRaw) as { od?: { preview?: { entry?: string } } };
-        const manifestEntry = manifest?.od?.preview?.entry;
-        if (typeof manifestEntry === 'string' && manifestEntry.trim()) {
-          entryFile = manifestEntry.trim().replace(/^\.\//, '');
-        }
-      } catch { /* best-effort: manifest may be absent */ }
-      if (!entryFile) {
-        try {
-          const designManifestPath = nodePath.join(contentDir, 'DESIGN-MANIFEST.json');
-          const designRaw = await fs.promises.readFile(designManifestPath, 'utf8');
-          const designManifest = JSON.parse(designRaw) as { entryFile?: string };
-          if (typeof designManifest.entryFile === 'string' && designManifest.entryFile.trim()) {
-            entryFile = designManifest.entryFile.trim().replace(/^\.\//, '');
-          }
-        } catch { /* best-effort */ }
-      }
-      if (!entryFile) {
-        const candidates = ['index.html', 'dist/index.html'];
-        for (const c of candidates) {
-          try {
-            const st = await fs.promises.stat(nodePath.join(projectRoot, c));
-            if (st.isFile()) { entryFile = c; break; }
-          } catch {}
-        }
-      }
-      if (!entryFile) {
-        for (const dir of ['', 'dist']) {
-          try {
-            const entries = await fs.promises.readdir(dir ? nodePath.join(projectRoot, dir) : projectRoot, { withFileTypes: true });
-            for (const e of entries) {
-              if (e.isFile() && /\.html?$/i.test(e.name)) {
-                entryFile = dir ? `${dir}/${e.name}` : e.name;
-                break;
-              }
-            }
-          } catch {}
-          if (entryFile) break;
-        }
-      }
-      if (entryFile) metadata.entryFile = entryFile;
-    }
-    const prompt = entry.prompt
-      ? `Reference project from community: ${pluginTitle}\n\n${String(entry.prompt)}`
-      : `Remix of community project: ${pluginTitle}`;
-    insertProject(db, {
-      id: projectId,
-      name: `${pluginTitle}`,
-      skillId: null,
-      designSystemId: null,
-      pendingPrompt: prompt,
-      metadata,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const { ensureWorkspaceProject } = await import('../../db.js');
-    const { getSharedSpaceTeamId, getSharedSpaceMemberId } = await import('../../ids.js');
-    const sharedSpaceId = getSharedSpaceTeamId();
-    const sharedSpaceMemberId = getSharedSpaceMemberId();
-    ensureWorkspaceProject(db, {
-      projectId,
-      workspaceId: sharedSpaceId,
-      visibility: 'personal',
-      resourceState: 'active',
-      createdByWorkspaceMemberId: sharedSpaceMemberId,
-      updatedByWorkspaceMemberId: sharedSpaceMemberId,
-      syncState: 'local_only',
-      resourceHubResourceId: null,
-      cloudTombstonedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    insertConversation(db, {
-      id: conversationId,
-      projectId,
-      title: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const project = getProject(db, projectId);
-    deps.triggerCoverForProjectEntry?.(projectId, {
-      name: pluginTitle,
-      metadata: metadata as unknown as Record<string, unknown>,
-    });
-    res.json({
-      ok: true,
-      project,
-      conversationId,
-      pluginId: installedPlugin ? installedPlugin.id : null,
-      message: `Created a project from ${pluginTitle}.`,
-    });
-    } catch (err) { res.status(500).json({ error: String(err) }); }
   });
 }

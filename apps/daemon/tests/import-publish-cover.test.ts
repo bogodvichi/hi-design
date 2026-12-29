@@ -11,10 +11,12 @@ import { registerProjectExportRoutes } from '../src/import-export-routes.js';
 import * as projectFiles from '../src/projects.js';
 
 const hdwMocks = vi.hoisted(() => ({
+  complete: vi.fn(async () => ({ updated: true })),
   publishedInputs: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../src/http/hdw.js', () => ({
+  hdwPost: hdwMocks.complete,
   uploadHdwCommunityBlob: vi.fn(async (filePath: string) => {
     const { readFile } = await import('node:fs/promises');
     const data = await readFile(filePath);
@@ -54,7 +56,17 @@ vi.mock('../src/community-used-ids.js', async (importOriginal) => {
 });
 
 describe('community project publishing cover selection', () => {
-  it('uploads the existing task cover instead of re-rendering an entry', async () => {
+  it.each(['cover', 'pending', 'manual', 'failed', 'regenerate-failed'])('publishes a template with its task cover (%s)', async (mode) => {
+    let resolveNotes!: (value: string) => void;
+    let rejectNotes!: (error: Error) => void;
+    let started!: () => void;
+    const generation = new Promise<string>((resolve, reject) => { resolveNotes = resolve; rejectNotes = reject; });
+    const analysisStarted = new Promise<void>(resolve => { started = resolve; });
+    const analyze = vi.fn(async () => {
+      started();
+      return generation;
+    });
+    hdwMocks.complete.mockClear();
     const root = await mkdtemp(path.join(tmpdir(), 'od-publish-cover-'));
     const projectsDir = path.join(root, 'projects');
     const projectId = 'publish-cover-project';
@@ -79,6 +91,7 @@ describe('community project publishing cover selection', () => {
     app.use(express.json());
     registerProjectExportRoutes(app, {
       db: {},
+      analyzeCommunityDesign: analyze,
       http: {
         sendApiError: (res: Response, status: number, code: string, message: string) => res.status(status).json({ code, message }),
       },
@@ -144,15 +157,47 @@ describe('community project publishing cover selection', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const analysisId = randomUUID();
+      const analysis = mode !== 'cover' ? fetch(
+        `http://127.0.0.1:${address.port}/api/projects/${projectId}/community-design`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ analysisId }) },
+      ) : null;
+      if (analysis) {
+        await Promise.race([analysisStarted, analysis.then(r => expect(r.status).toBe(200))]);
+        expect(analyze).toHaveBeenCalledWith(expect.objectContaining({
+          sources: [expect.objectContaining({ text: '<h1>Entry</h1>' })], screenshot: taskCover,
+        }));
+      }
       const response = await fetch(
         `http://127.0.0.1:${address.port}/api/projects/${projectId}/publish-community`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'Task cover publish' }),
+          body: JSON.stringify({ title: 'Task cover publish',
+            ...(analysis ? { designAnalysisId: analysisId } : {}),
+            ...(mode === 'regenerate-failed' ? { designNotesFallback: 'Prior notes' } : {}),
+            ...(mode === 'manual' ? { designNotes: 'Keep my edits' } : {}),
+          }),
         },
       );
       expect(response.status, await response.clone().text()).toBe(200);
+      if (analysis) {
+        if (mode.endsWith('failed')) rejectNotes(new Error('provider unavailable'));
+        else resolveNotes('Two-column grid');
+        const result = await analysis;
+        if (mode.endsWith('failed')) expect(result.status).toBe(502);
+        else expect(await result.json()).toEqual({ designNotes: 'Two-column grid' });
+        if (mode === 'pending' || mode === 'regenerate-failed') {
+          expect(hdwMocks.complete).toHaveBeenCalledWith(
+            expect.stringContaining('/design-notes'),
+            expect.objectContaining({ versionId: 'version-id', designNotes: mode === 'pending' ? 'Two-column grid' : 'Prior notes' }),
+            expect.anything(),
+          );
+        } else {
+          expect(hdwMocks.complete).not.toHaveBeenCalled();
+          if (mode === 'manual') expect(hdwMocks.publishedInputs[0]?.designNotes).toBe('Keep my edits');
+        }
+      }
       expect(desktopArtifactExporter).not.toHaveBeenCalled();
       expect(hdwMocks.publishedInputs[0]).toMatchObject({
         coverDigest: createHash('sha256').update(taskCover).digest('hex'),

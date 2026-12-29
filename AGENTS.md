@@ -195,6 +195,21 @@ The notification scripts build the GitHub URL from `repo` and the Pixso URL from
 - Desktop validation uses `pnpm tools-dev` plus `pnpm tools-dev inspect desktop status`. Stamp/namespace changes validate two concurrent namespaces and desktop inspect/screenshot output.
 - If `pnpm-lock.yaml` affects Nix packaging, refresh `nix/pnpm-deps.nix` with `pnpm nix:update-hash` and run `nix flake check --print-build-logs --keep-going` when maintaining the flake.
 
+### Production compatibility (mandatory)
+
+Before every code change, assess how it affects the packaged client on macOS and Windows, including architecture-specific behavior. Keep features and user experience consistent between development and packaged builds except for explicitly designed differences. Packaged code must run without development-only paths, dependencies, environment variables, or services.
+
+Run the baseline checks above and apply every matching row. For packaged checks, follow [the packaging guide](tools/pack/AGENTS.md) and test an actual build of the change on each affected platform and architecture.
+
+| Change | Required validation |
+| --- | --- |
+| Copy, colors, or spacing only | Baseline checks. |
+| UI interactions or business logic | Run focused functional tests for the changed flows. |
+| Runtime paths, static assets, resource loading, or runtime dependencies | Check the packaging configuration and final artifact for missing or stale files. Smoke-test the affected feature in the packaged client. |
+| Startup, native modules, or packaging configuration and scripts | Verify the packaging configuration and final artifact, cold-start the packaged client, and smoke-test the affected flows. |
+
+Add a regression test for every packaged-only bug fix. Report which packaged targets and flows passed or failed. If a required check is blocked, identify the unverified targets and flows, the blocker, and the remaining risk. Never claim packaged acceptance from development tests, type checks, or build success alone.
+
 ## PR expectations
 
 - Use `.github/pull_request_template.md`. Explain both the use case and pain, then describe user-visible behavior rather than implementation detail.

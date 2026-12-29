@@ -640,6 +640,8 @@ export async function hdwDelete<T>(
 }
 
 export interface HdwCommunityPublishInput {
+  designNotes?: string | undefined;
+  designWriteHash?: string;
   name: string;
   version: string;
   archiveDigest: string;

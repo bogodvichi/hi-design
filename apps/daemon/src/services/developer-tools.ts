@@ -12,6 +12,7 @@ import type {
   TaskCommandLogScope, TaskCommandRunResult,
 } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
+import { failPendingBuildResult } from '../storage/development-results.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer, type PreviewResourceReader } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
@@ -285,11 +286,17 @@ export function createDeveloperToolsService(
         Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error: held.error });
       }
     }
-    if (entry.heldBuildFailure) {
+    if (entry.heldBuildFailure && !buildProcesses.has(entry.key)) {
       const held = entry.heldBuildFailure;
       delete entry.heldBuildFailure;
-      try { entry.status.build = await failCompiledArtifact(entry.root, entry.key, held.buildId, held.error); }
-      catch { /* the receipt moved on; the newer attempt already owns it */ }
+      const runId = entry.status.build?.runId ?? entry.attempt?.runId;
+      try {
+        entry.status.build = await failCompiledArtifact(entry.root, entry.key, held.buildId, held.error, { restorePreparation: true });
+      } catch {
+        // The receipt moved on and is owned by a newer attempt.
+        return;
+      }
+      if (db && runId) failPendingBuildResult(db, entry.key, runId, held.buildId, held.error);
     }
   };
   // A new lease continues the old one only while it is still live; otherwise
@@ -700,9 +707,9 @@ export function createDeveloperToolsService(
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
+      entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       startedBuilds.delete(key);
       delete entry.heldBuildFailure;
-      entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       return snapshot(entry);
     },
     async setBuildOutput(key: string, root: string, buildId: string, file: string, sourceRoot?: string) {
@@ -736,7 +743,8 @@ export function createDeveloperToolsService(
         }
       }
       let tracked: TrackedBuildProcess | undefined;
-      let result: TaskCommandRunResult;
+      let result: TaskCommandRunResult | undefined;
+      const entry = entryFor(key, root, runtimeRoot);
       const executionRoot = runtimeRoot ?? input.scope.runtimeRoot ?? root;
       const processFilesBefore = await snapshotTaskProcessFiles(executionRoot).catch(() => null);
       try {
@@ -763,13 +771,26 @@ export function createDeveloperToolsService(
             if (!buildId) return;
             buildProcesses.set(key, tracked!);
             startedBuilds.set(key, buildId);
+            if (entry.heldBuildFailure?.buildId === buildId) delete entry.heldBuildFailure;
           },
         });
       } finally {
-        if (tracked && buildProcesses.get(key) === tracked) buildProcesses.delete(key);
+        if (tracked && buildProcesses.get(key) === tracked) {
+          buildProcesses.delete(key);
+          // A failed command may be retried in this Run. Keep it as a fallback
+          // until a retry starts or the agent reports a more specific error.
+          if (!tracked.stopRequested && startedBuilds.get(key) === tracked.buildId && result?.exitCode !== 0) {
+            startedBuilds.delete(key);
+            const error = !result || result.launchError ? 'Build command could not run. Check the command logs.'
+              : result.signal ? `Build command terminated by ${result.signal}.`
+              : `Build command exited with code ${result.exitCode}. Check the command logs.`;
+            entry.heldBuildFailure = { buildId: tracked.buildId, error };
+            await settle(entry);
+          }
+        }
         await registerProcessFiles(root, executionRoot, processFilesBefore);
       }
-      return { status: snapshot(entryFor(key, root, runtimeRoot)), run: result };
+      return { status: snapshot(entry), run: result };
     },
     attach(key: string, root: string, rawUrl: string) {
       const entry = entryFor(key, root);
@@ -828,9 +849,9 @@ export function createDeveloperToolsService(
       runId?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
-      if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
-      delete entry.heldBuildFailure;
       entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot, { runId });
+      if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
+      if (entry.heldBuildFailure?.buildId === buildId) delete entry.heldBuildFailure;
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {
@@ -875,7 +896,8 @@ export function createDeveloperToolsService(
     },
     /**
      * A stopped conversation run may withdraw its unclaimed preparation or
-     * retire an unstarted build, but never a daemon-owned command that started.
+     * retire an unstarted or failed build. Live commands and successful exits
+     * awaiting registration remain protected.
      */
     async abandonBuildIfNotStarted(
       key: string,
@@ -885,8 +907,13 @@ export function createDeveloperToolsService(
     ) {
       if (buildProcesses.has(key) || startedBuilds.has(key)) return snapshot(entryFor(key, root));
       const entry = entryFor(key, root);
-      entry.status.build = await abandonCompiledArtifact(root, key, reason, owner);
-      if (entry.status.build?.status === 'failed') delete entry.heldBuildFailure;
+      const failure = entry.heldBuildFailure;
+      entry.status.build = await abandonCompiledArtifact(root, key, reason, { ...owner, failure });
+      if (failure && entry.heldBuildFailure === failure
+        && (entry.status.build?.id !== failure.buildId || entry.status.build.status !== 'building')) {
+        delete entry.heldBuildFailure;
+        if (db && owner.runId) failPendingBuildResult(db, key, owner.runId, failure.buildId, failure.error);
+      }
       return snapshot(entry);
     },
     stopBuildProcess(key: string) {

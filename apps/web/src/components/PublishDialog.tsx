@@ -1,3 +1,5 @@
+import { CommunityDesignNotes, useCommunityDesignNotes } from './CommunityDesignNotes';
+import type { CommunityDesignSelection } from '@open-design/contracts';
 import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { SkillUploadSummary } from './SkillUploadSummary';
 import { skillUploadErrorMessage } from '../utils/skill-upload-error';
@@ -377,7 +379,7 @@ async function validateProjectSource(
 }
 
 /** What the caller receives when the user confirms a project publish. */
-export interface PublishProjectSelection {
+export interface PublishProjectSelection extends CommunityDesignSelection {
   projectId: string;
   /** Display name for the community card. */
   name: string;
@@ -813,6 +815,10 @@ function ProjectsTab({
   const selectedProject = selectedProjectId
     ? projects.find((project) => project.id === selectedProjectId) ?? null
     : null;
+  const design = useCommunityDesignNotes(
+    !hasSelection ? null : source === 'internal' ? selectedProjectId : stagedProjectSource,
+    source === 'internal' ? selectedProject?.metadata?.entryFile : undefined,
+  );
   const canConfirm = hasSelection
     && name.trim().length > 0
     && !importing
@@ -829,6 +835,7 @@ function ProjectsTab({
       if (!canConfirm) return;
       if (source === 'internal') {
         onPublish({
+          ...design.selection,
           projectId: selectedProjectId!,
           name: name.trim(),
           description: description.trim(),
@@ -849,6 +856,7 @@ function ProjectsTab({
             ? await importProjectZip(stagedProjectSource.file, targetContext)
             : await importProjectFiles(stagedProjectSource.files, name.trim(), targetContext);
           onPublish({
+            ...design.selection,
             projectId: imported.project.id,
             name: name.trim(),
             description: description.trim(),
@@ -864,6 +872,7 @@ function ProjectsTab({
   };
 
   function handleSelectProject(project: Project) {
+    if (selectedProjectId === project.id && selectedProjectValid) return;
     const validationSeq = ++selectedProjectValidationSeqRef.current;
     setSelectedProjectId(project.id);
     setName(project.name);
@@ -1122,6 +1131,7 @@ function ProjectsTab({
             rows={4}
           />
         </div>
+        <CommunityDesignNotes notes={design} disabled={importing} />
       </section>
     </div>
   );
