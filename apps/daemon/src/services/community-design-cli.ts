@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import type {
+  CommunityTemplateContextRequest, CommunityTemplateContextResponse,
   CommunityDesignRequest, CommunityDesignResponse, ProjectPublishCommunityRequest, ProjectPublishCommunityResponse,
 } from '@open-design/contracts';
 
 export async function runCommunityDesignCli(args: string[], resolveBase: (flags: Record<string, unknown>) => Promise<string>) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    template: { type: 'string' }, version: { type: 'string' }, mode: { type: 'string' },
     task: { type: 'string' }, entry: { type: 'string' }, title: { type: 'string' },
     description: { type: 'string' }, notes: { type: 'string' }, 'prompt-file': { type: 'string' },
     'daemon-url': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean' },
@@ -14,8 +16,22 @@ export async function runCommunityDesignCli(args: string[], resolveBase: (flags:
   const [action] = positionals;
   const usage = 'od community-design analyze --task <id> [--entry <file>] [--json]\n'
     + 'od community-design publish --task <id> --title <title> [--description <text>] [--entry <file>] '
-    + '[--notes <text> | --prompt-file <path|->] [--json]\nWithout notes, publishing starts background analysis.';
+    + '[--notes <text> | --prompt-file <path|->] [--json]\nWithout notes, publishing starts background analysis.\n'
+    + 'od community-design context --template <name> --version <version> --mode reference|reuse [--json]';
   if (values.help) return console.log(usage);
+  if (action === 'context') {
+    const { template, version, mode } = values;
+    if (positionals.length !== 1 || !template?.trim() || !version?.trim()
+      || (mode !== 'reference' && mode !== 'reuse')) throw new Error(usage);
+    const body: CommunityTemplateContextRequest = { version, mode };
+    const url = new URL(`/api/marketplaces/hdw-community/plugins/${encodeURIComponent(template)}/design-context`, await resolveBase(values));
+    const response = await fetch(url.href, {
+      method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`Community context failed (HTTP ${response.status})`);
+    const result = await response.json() as CommunityTemplateContextResponse;
+    return console.log(values.json ? JSON.stringify(result) : result.template.snapshotId);
+  }
   if (!values.task || !['analyze', 'publish'].includes(action ?? '') || positionals.length !== 1
     || (action === 'publish' && !values.title?.trim())
     || (values.notes !== undefined && values['prompt-file'] !== undefined)) throw new Error(usage);

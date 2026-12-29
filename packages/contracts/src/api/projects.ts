@@ -375,7 +375,29 @@ export interface ProjectFrontendCapabilities {
   detectedAt: number;
 }
 
+export interface CommunityTemplateContextRequest {
+  version: string;
+  mode: 'reference' | 'reuse';
+}
+
+/** Only this reference travels with the task. Source material stays on the daemon. */
+export interface CommunityTemplateRef extends CommunityTemplateContextRequest {
+  name: string;
+  snapshotId: string;
+  /** When omitted during task creation, use only its initial conversation. */
+  conversationId?: string;
+}
+
+export interface CommunityTemplateContextResponse {
+  template: CommunityTemplateRef;
+  title: string;
+  hasScreenshot: boolean;
+  hasDesignNotes: boolean;
+  sourceFiles: string[];
+}
+
 export interface ProjectMetadata {
+  communityTemplate?: CommunityTemplateRef;
   /** Daemon-owned project framework classification, refreshed by project inspection. */
   framework?: 'vue' | 'other';
   /** Daemon-owned completion state for the first-turn Vue artifact inspection. */

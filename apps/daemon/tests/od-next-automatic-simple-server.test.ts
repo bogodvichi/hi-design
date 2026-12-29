@@ -1061,6 +1061,39 @@ describe('OD Next automatic production through the real server', () => {
     expect(canceled.status).toBe(200);
   });
 
+  it('carries community template evidence through project creation and two real daemon runs', async () => {
+    const fixture = await createPublicRolloutFixture('community-template', 'design');
+    started = fixture.started;
+    binDir = fixture.binDir;
+    clearOdNextRolloutStop(database());
+    process.env.OD_NEXT_STRATEGY_ROLLOUT = 'active';
+    process.env.OD_NEXT_STRATEGY_LOCAL_SYNTHETIC_CANARY = '1';
+    const { prepareTemplateContext } = await import('../src/services/community-template-context.js');
+    const prepared = await prepareTemplateContext({
+      dataDir: process.env.OD_DATA_DIR!,
+      request: { mode: 'reference', version: '1' },
+      entry: { name: 'grid', designNotes: 'Keep the 12-column template grid' },
+      archive: null,
+    });
+    const task = await createProjectForScenario(started.url, 'template-project', {
+      kind: 'prototype', communityTemplate: { ...prepared!.template, conversationId: 'untrusted' },
+    }, undefined, 'prototype');
+    expect(task.metadata).toMatchObject({
+      communityTemplate: { ...prepared!.template, conversationId: task.conversationId },
+    });
+    for (const [id, text] of ['Build the dashboard', 'Make the title shorter'].entries()) {
+      const run = await postRun(started.url, publicRunRequest(task, text, 'template-turn-' + id));
+      expect(run.strategyTask).toBeUndefined();
+      await waitForRunTerminal(started.url, run.runId as string);
+      const invocations = await readProjectInvocations(fixture.logPath, task.projectId);
+      const prompt = invocations.at(-1)?.stdin;
+      expect(invocations).toHaveLength(id + 1);
+      expect(prompt).toContain('Keep the 12-column template grid');
+      expect(prompt).toContain('Reference mode');
+      expect(prompt).toContain(text);
+    }
+  }, 60_000);
+
   it('routes project context plugins through the ordinary default', async () => {
     const fixture = await createPublicRolloutFixture('context-plugin-authority', 'design');
     started = fixture.started;

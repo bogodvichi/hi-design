@@ -7,6 +7,7 @@ import {
   type OdNextPromptBundleRecipeIdentityV2,
   serializeOdNextPromptBundleV2,
 } from '@open-design/contracts';
+import type { CommunityTemplateTurn } from '../prompts/community-template.js';
 import { renderResearchCommandContract } from '../prompts/research-contract.js';
 import {
   detectSkillInstallIntent,
@@ -134,6 +135,7 @@ export function composeChatAgentTextPayload({
   projectAttachmentReferences,
   commentAttachmentReferences,
   imageReferences,
+  communityTemplate,
   odNextRequestBundle,
   strategyInputStage = null,
 }: {
@@ -154,6 +156,7 @@ export function composeChatAgentTextPayload({
   projectAttachmentReferences: string;
   commentAttachmentReferences: string;
   imageReferences: string;
+  communityTemplate?: CommunityTemplateTurn | null;
   odNextRequestBundle?: {
     head: OdNextPromptBundleHeadV2;
     recipeIdentity: OdNextPromptBundleRecipeIdentityV2;
@@ -281,6 +284,7 @@ export function composeChatAgentTextPayload({
     researchCommandContract,
     skillInstallContract,
     runContextPrompt,
+    communityTemplate?.instructions,
     connectedExternalMcpReference,
     browserUnavailableGuard,
     titleGenerationDirective,
@@ -306,6 +310,7 @@ export function composeChatAgentTextPayload({
             ? `# Instructions\n\n${formOverride}${echoGuard}\n\n---\n`
             : '',
     `# User request\n\n${requestOrStageText}${projectAttachmentReferences}${commentAttachmentReferences}`,
+    communityTemplate ? `\n\n${communityTemplate.material}` : '',
     imageReferences ? `\n\n${imageReferences}` : '',
   ].join('');
 

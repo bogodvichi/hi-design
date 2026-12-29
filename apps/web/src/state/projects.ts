@@ -17,6 +17,8 @@ import type {
   ChatSessionMode,
   CollabProjectBootstrapResponse,
   CollabSyncIntentResponse,
+  CommunityTemplateContextRequest,
+  CommunityTemplateContextResponse,
   CreateConversationRequest,
   CreateDesignSystemProjectFromProjectResponse,
   CreateProjectExampleReference,
@@ -3154,6 +3156,18 @@ export interface RemixHdwPluginResult {
   conversationId?: string;
   project?: Project;
   message?: string;
+}
+
+export async function prepareCommunityTemplate(
+  name: string,
+  request: CommunityTemplateContextRequest,
+): Promise<CommunityTemplateContextResponse> {
+  const response = await fetch(
+    `/api/marketplaces/hdw-community/plugins/${encodeURIComponent(name)}/design-context`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) },
+  );
+  if (!response.ok) throw new Error(`Template context unavailable (HTTP ${response.status})`);
+  return response.json();
 }
 
 /**

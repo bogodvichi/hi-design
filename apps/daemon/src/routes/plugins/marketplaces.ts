@@ -1,4 +1,5 @@
 import type { Express, Request } from 'express';
+import { prepareTemplateContext } from '../../services/community-template-context.js';
 import { extractCommunityArchive } from '../../community-archive.js';
 import { buildDocumentPreview } from '../../document-preview.js';
 import { kindFor, mimeFor } from '../../projects.js';
@@ -241,8 +242,8 @@ async function missingDeclaredEntries(root: string, files: string[]): Promise<st
 }
 
 type CommunityPreviewLoad =
-  | { status: 'ready'; rel: string; buffer: Buffer }
-  | { status: 'empty' }
+  | { status: 'ready'; rel: string; files: string[] }
+  | { status: 'empty'; files: string[] }
   | { status: 'unavailable' };
 
 async function loadCommunityPreview(
@@ -279,8 +280,8 @@ async function loadCommunityPreview(
   }
 
   const rel = await resolveCommunityPreviewFile(cacheDir, files);
-  if (!rel) return { status: 'empty' };
-  return { status: 'ready', rel, buffer: await fs.promises.readFile(path.join(cacheDir, ...rel.split('/'))) };
+  if (!rel) return { status: 'empty', files };
+  return { status: 'ready', rel, files };
 }
 
 export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPluginMarketplaceRoutesDeps): void {
@@ -639,6 +640,44 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
      res.json({ ok: true });
    } catch (err) { res.status(500).json({ error: String(err) }); }
  });
+  app.post('/api/marketplaces/hdw-community/plugins/:name/design-context', async (req, res) => {
+    const { mode, version } = req.body ?? {};
+    const name = req.params.name;
+    const validPart = (value: unknown): value is string =>
+      typeof value === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9._+-]{0,191}$/.test(value);
+    if (!validPart(name) || !validPart(version) || (mode !== 'reference' && mode !== 'reuse')) {
+      return res.status(400).json({ error: 'Invalid template selection' });
+    }
+    try {
+      const { getMarketplace } = await import('../../plugins/marketplaces.js');
+      const row = getMarketplace(db, 'hdw-community');
+      const entry = row?.manifest.plugins?.find(item => item.name === name);
+      if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
+      if (entry.version !== version) return res.status(409).json({ error: 'Template version changed' });
+      const root = path.join(dataDir, 'hdw-preview', name, version);
+      const prepared = await withCommunityPreviewLock(root, async () => {
+        // Reuse already has the editable files. Do not download a second archive.
+        const preview = mode === 'reference'
+          ? await loadCommunityPreview(root, () => downloadCommunityArchive(name, version, dataDir, row.url))
+              .catch(() => null)
+          : null;
+        const files = preview && preview.status !== 'unavailable'
+          ? preview.files
+          : mode === 'reuse' && await readCommunityPreviewMarker(path.join(root, '.extracted'))
+            ? await listCommunityPreviewFiles(root)
+            : [];
+        return prepareTemplateContext({
+          dataDir, entry, request: { mode, version },
+          archive: files.length ? { root, files, primary: preview?.status === 'ready' ? preview.rel : null } : null,
+        });
+      });
+      if (!prepared) return res.status(502).json({ error: 'No template evidence available' });
+      return res.json(prepared);
+    } catch {
+      return res.status(500).json({ error: 'Could not prepare template context' });
+    }
+  });
+
  app.get('/api/marketplaces/:id/plugins/:name/preview', async (req, res) => {
    try {
      const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
@@ -657,10 +696,15 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       const pluginTitle = String(entry.title ?? pluginName);
       const cacheDir = path.join(dataDir, 'hdw-preview', pluginName, pluginVersion);
 
-      const preview = await withCommunityPreviewLock(cacheDir, () => loadCommunityPreview(
-        cacheDir,
-        () => downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url),
-      ));
+      const preview = await withCommunityPreviewLock(cacheDir, async () => {
+        const selection = await loadCommunityPreview(
+          cacheDir,
+          () => downloadCommunityArchive(pluginName, pluginVersion, dataDir, row.url),
+        );
+        if (selection.status !== 'ready') return selection;
+        const buffer = await fs.promises.readFile(path.join(cacheDir, ...selection.rel.split('/')));
+        return { ...selection, buffer };
+      });
       if (preview.status === 'unavailable') {
         return res.status(502).json({ error: 'Failed to download archive from HDW' });
       }
