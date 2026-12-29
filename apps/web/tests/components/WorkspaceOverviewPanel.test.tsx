@@ -304,7 +304,7 @@ describe('project overview frontend', () => {
     expect((dialog.getByRole('searchbox') as HTMLInputElement).value).toBe('');
     fireEvent.click(dialog.getByRole('button', { name: /Adapt project details for mobile/ }));
     expect(document.activeElement).toBe(dialog.getByRole('searchbox'));
-    expect(dialog.getByRole('combobox', { name: 'Reference location' })).toBeTruthy();
+    expect(dialog.getByRole('combobox', { name: 'Reference location: Module 1 · Product design / Desktop' })).toBeTruthy();
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(3);
     expect(dialog.getByRole('button', { name: 'All types 3' }).getAttribute('aria-pressed')).toBe('true');
     expect(dialog.queryByRole('checkbox', { name: /index.html|workspace.ts|README/ })).toBeNull();
@@ -455,14 +455,15 @@ describe('project overview frontend', () => {
 
   it('adds multiple files to a folder without replacing its existing references', () => {
     render(view());
-    select('Module 2 · Design delivery');
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Reference location/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Module 2 · Design delivery' }));
     chooseDesktopTask();
     fireEvent.click(screen.getByRole('checkbox', { name: /index.html HTML page/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /project-list.html HTML page/ }));
     save();
     expect(screen.getByTitle('index.html')).toBeTruthy();
-    expect(screen.getByRole('treeitem', { name: 'project-list.html' }).getAttribute('aria-level')).toBe('2');
+    expectTreePath('Module 2 · Design delivery / project-list.html');
     expect(screen.getByRole('treeitem', { name: 'Project workspace' })).toBeTruthy();
     expect(screen.getByText('6 deliverable references')).toBeTruthy();
   });
@@ -1110,7 +1111,7 @@ describe('connected project overview', () => {
     await expectOverview('other account', url);
   });
 
-  it('shows the stored task thumbnail in the replace deliverable dialog', async () => {
+  it('shows the stored task thumbnail and uses a default cover for missing or broken thumbnails', async () => {
     const coverDigest = 'a'.repeat(64);
     vi.mocked(fetch).mockImplementation(async input => {
       if (input === url) return Response.json({ items: [item], revision: 1, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] });
@@ -1131,9 +1132,42 @@ describe('connected project overview', () => {
     const task = tree.getByRole('treeitem', { name: 'Homepage task' });
     const cover = task.querySelector('img');
     expect(cover?.getAttribute('src')).toBe(`/api/hdw/api/community/cover/${coverDigest}?variant=thumbnail`);
-    expect(tree.getByRole('treeitem', { name: 'Notes task' }).querySelector('img')).toBeNull();
+    const notes = tree.getByRole('treeitem', { name: 'Notes task' });
+    expect(notes.querySelector('img')).toBeNull();
+    expect(within(notes).getByText('N')).toHaveAttribute('aria-hidden', 'true');
     fireEvent.error(cover!);
     expect(task.querySelector('img')).toBeNull();
+    expect(within(task).getByText('H')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('matches page covers by task and full path in All types and Pages', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member', role: 'admin' });
+    const thumbnails = { 'pages/index.html': 'data:image/png;base64,AA==', 'person-detail/index.html': 'data:image/png;base64,AQ==' };
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({ items: [], sources: [], revision: 1, role: 'admin', canEdit: true, folderSequence: 0 });
+      if (input === `${url}/sources`) return Response.json({ nodes: [
+        { id: 'task', name: 'Homepage task', kind: 'conversation', parentId: null },
+      ] });
+      if (input === `${url}/sources/task`) return Response.json({ sources: [
+        source, { ...source, id: 'detail', path: 'person-detail/index.html' },
+        { ...source, id: 'notes', name: 'notes.md', path: 'notes.md', fileKind: 'text', preview: 'text' },
+      ] });
+      if (String(input).startsWith('/api/projects/task/files/html-thumbnails?')) return Response.json({ thumbnails });
+      throw new Error(String(input));
+    });
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" workspaceContext={context} /></I18nProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New reference' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Homepage task/ }));
+    const cover = (path: string) => screen.getByText(`HTML page · ${path}`).closest('label')!.querySelector('img');
+    await waitFor(() => expect(cover(source.path)).toHaveAttribute('src', thumbnails['pages/index.html']));
+    expect(fetch).toHaveBeenCalledWith('/api/projects/task/files/html-thumbnails?files=pages%2Findex.html&files=person-detail%2Findex.html',
+      expect.objectContaining({ headers: expect.objectContaining({ 'x-od-workspace-id': 'overview-live' }) }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pages 2' }));
+    const detail = cover('person-detail/index.html');
+    expect(detail).toHaveAttribute('src', thumbnails['person-detail/index.html']);
+    fireEvent.error(detail!);
+    expect(cover('person-detail/index.html')).toBeNull();
+    expect(cover(source.path)).toHaveAttribute('src', thumbnails['pages/index.html']);
   });
 
   it('previews a newly linked HTML file after the reference is saved', async () => {
@@ -1364,6 +1398,7 @@ it('opens on the project, keeps its task order, and saves references from two ta
   expect(await dialog.findByRole('treeitem', { name: 'Product workspace', selected: true })).toBeTruthy();
   const tasks = within(dialog.getByRole('list', { name: 'Choose a task' }));
   expect(tasks.getAllByRole('listitem').map(item => item.querySelector('strong')?.textContent)).toEqual(['Desktop', 'Mobile']);
+  expect(within(tasks.getByRole('button', { name: /Desktop/ })).getByText('D')).toHaveAttribute('aria-hidden', 'true');
   fireEvent.click(tasks.getByRole('button', { name: /Desktop/ }));
   const desktop = await screen.findByRole('checkbox', { name: /desktop.css/ });
   fireEvent.click(desktop);
