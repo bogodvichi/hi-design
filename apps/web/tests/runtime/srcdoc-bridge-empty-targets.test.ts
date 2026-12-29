@@ -2361,7 +2361,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
   });
 
   it('distinguishes a nested card from its equal-text child on capture and legacy replay', async () => {
-    const html = '<section id="stats"><div class="cards"><div class="card"><i></i><div>Load 26%</div></div><div>Other</div></div></section>';
+    const html = '<section id="stats"><div class="cards"><div class="card" style="padding:16px"><i></i><div>Load 26%</div></div><div>Other</div></div></section>';
     const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['.cards', '.card', '.card div'], html);
     try {
       const card = win.document.querySelector('.card')!;
@@ -4864,14 +4864,31 @@ describe('selection bridge — empty annotation surface (#890)', () => {
 
   it('picks a multi-child wrapper at its own padding and a child when hit directly', () => {
     const { win, parentPostMessage } = setupBridgeDom(
-      '<section data-od-id="path-0"><div class="card"><span>Title</span><span>Subtitle</span></div></section>',
+      '<section data-od-id="path-0"><div class="card" style="padding:8px"><span>Title</span><span>Subtitle</span></div></section>',
       'comment', ['section', '.card', 'span'],
     );
     try {
-      for (const selector of ['.card', 'span']) {
-        win.document.querySelector(selector)!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      for (const [selector, clientX] of [['.card', 14], ['span', 36]] as const) {
+        win.document.querySelector(selector)!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX, clientY: 36 }));
       }
       expect(postedMessages(parentPostMessage, 'od:comment-target').map(item => item.label)).toEqual(['div.card', 'span']);
+    } finally { win.close(); }
+  });
+
+  it.each([
+    ['unpadded layout', '0', '<span>Title</span><span>Subtitle</span>'],
+    ['chart panel', '8px', '<canvas></canvas><span>Legend</span>'],
+    ['filter group', '8px', '<button>Day</button><button>Week</button>'],
+    ['separate panels', '8px', '<article>A</article><article>B</article>'],
+  ])('keeps the empty edge of a %s as a coordinate pin', (_, padding, contents) => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      `<div style="padding:${padding}">${contents}</div>`, 'comment', ['div'],
+    );
+    try {
+      win.document.querySelector('div')!.dispatchEvent(new win.MouseEvent('click', {
+        bubbles: true, clientX: 14, clientY: 36,
+      }));
+      expect(postedMessages(parentPostMessage, 'od:comment-target')).toMatchObject([{ label: 'pin', freePin: true }]);
     } finally { win.close(); }
   });
 

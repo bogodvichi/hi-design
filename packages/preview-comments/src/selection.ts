@@ -5738,6 +5738,25 @@ function meaningfulDomFallbackTarget(el) {
   function passiveLayout(hit){
     return hit.matches('div, span, p') && passiveHit(hit);
   }
+  // A text wrapper owns its padding, not the gaps between its children.
+  // Keep independent panels, charts and control groups on the point path.
+  function hitsWrapperPadding(el, ev){
+    var style = getComputedStyle(el);
+    var rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    var width = el.offsetWidth || rect.width, height = el.offsetHeight || rect.height;
+    var x = (ev.clientX - rect.left) * width / rect.width;
+    var y = (ev.clientY - rect.top) * height / rect.height;
+    var left = x - (parseFloat(style.borderLeftWidth) || 0);
+    var right = width - x - (parseFloat(style.borderRightWidth) || 0);
+    var top = y - (parseFloat(style.borderTopWidth) || 0);
+    var bottom = height - y - (parseFloat(style.borderBottomWidth) || 0);
+    if (left < 0 || right <= 0 || top < 0 || bottom <= 0) return false;
+    if (!(left < parseFloat(style.paddingLeft) || right <= parseFloat(style.paddingRight)
+      || top < parseFloat(style.paddingTop) || bottom <= parseFloat(style.paddingBottom))) return false;
+    return !!el.textContent.trim() && !el.querySelector(chartSelector + ', section, article, form, '
+      + ${JSON.stringify(COMMENT_ACTION_SELECTOR)});
+  }
   function animatedDecoration(hit){
     if (!hit.matches(':empty') || !hit.closest('[aria-hidden="true"]')
       || !hit.getAnimations?.().some(animation => animation.effect?.target === hit)
@@ -8119,7 +8138,8 @@ function meaningfulDomFallbackTarget(el) {
       && passiveLayout(ev.target)) {
       if (ev.target.matches(':empty') && result?.target.matches('main,section,article') && !meaningfulDomFallbackTarget(ev.target)
         || ev.target.childElementCount > 1
-          && !Array.from(ev.target.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())) blankArea = true;
+          && !Array.from(ev.target.childNodes).some(node => node.nodeType === 3 && node.nodeValue.trim())
+          && !(result?.target === ev.target && hitsWrapperPadding(ev.target, ev))) blankArea = true;
     }
     var chart = commentPickerClick && (!declared || artifactAnchors.has(declared.getAttribute('data-comment-anchor')))
       && !ev.target.closest('a,button,[role="button"],[role="link"]') && ev.target.closest(chartSelector);

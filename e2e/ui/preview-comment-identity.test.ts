@@ -442,6 +442,26 @@ test('[P1] keeps layout gaps as points even when a parent inherits its only chil
   await ui.verify(saved, true);
 });
 
+test('[P1] card padding follows the card while its child and the gap stay distinct', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<div class="probe" style="display:grid;padding:16px;grid-template-rows:16px 16px;gap:16px">'
+    + '<i></i><div>Load 26%</div></div>',
+  );
+  await render();
+  const gap = await ui.capture('.probe', { x: 60, y: 40 });
+  expect(gap.position.replay?.kind).toBe('point');
+  const child = await ui.capture('.probe > div');
+  expect(child.position.replay?.kind).toBe('element');
+  const card = await ui.capture('.probe', { x: 8, y: 40 });
+  expect(card.position.replay?.kind).toBe('element');
+  expect(card.position.anchorId).toBeTruthy();
+  expect(card.position.anchorId).not.toBe(child.position.anchorId);
+  await render();
+  await ui.verify(card);
+  await expect(ui.frame.locator('.probe')).toHaveAttribute('data-comment-anchor', card.position.anchorId!);
+});
+
 test('[P1] a static target and a live reading stay visible together across reload, focus changes and ticks', async ({ page }) => {
   const ui = await preview(page);
   async function render(value: string) {
