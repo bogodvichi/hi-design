@@ -7,6 +7,7 @@ import { extractCommunityArchive } from '../../community-archive.js';
 import { buildDocumentPreview } from '../../document-preview.js';
 import { kindFor, mimeFor } from '../../projects.js';
 import { normalizeHdwCommunityCoverUrls } from '../../http/hdw-community-cover.js';
+import type { HdwCommunityDeletionState, HdwCommunityPublishInput } from '../../http/hdw.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as BetterSqlite3 from 'better-sqlite3';
@@ -39,6 +40,268 @@ interface MarketplaceMutationResult {
 }
 
 type MarketplaceFetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+
+const HDW_COMMUNITY_MARKETPLACE_ID = 'hdw-community';
+
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.every((item): item is string => typeof item === 'string')
+    ? value
+    : undefined;
+}
+
+function stringRecord(value: unknown): Record<string, string> | undefined {
+  const record = recordValue(value);
+  if (!record) return undefined;
+  const entries = Object.entries(record).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function communityPublisherId(entry: Record<string, unknown>): string | undefined {
+  return stringValue(recordValue(entry.publisher)?.id);
+}
+
+function communityEntryDeletedAt(entry: Record<string, unknown>): string | undefined {
+  return stringValue(entry.deletedAt) ?? stringValue(entry.deleted_at);
+}
+
+function communityEntryIsPublished(entry: Record<string, unknown>): boolean {
+  const status = stringValue(entry.status);
+  return !status || status === 'published';
+}
+
+function communityEntryIsUsable(
+  entry: Record<string, unknown>,
+  deletedAt?: string,
+): boolean {
+  return !deletedAt
+    && !communityEntryDeletedAt(entry)
+    && communityEntryIsPublished(entry);
+}
+
+function communityDeletionMatchesOwner(
+  state: HdwCommunityDeletionState[string] | undefined,
+  ownerUsername: string,
+): boolean {
+  const snapshot = recordValue(state?.entry);
+  const publisher = snapshot ? communityPublisherId(snapshot) : undefined;
+  return !publisher || publisher === ownerUsername;
+}
+
+function communitySha256Digest(value: unknown): string | undefined {
+  const candidate = stringValue(value);
+  if (!candidate) return undefined;
+  const prefixed = candidate.match(/sha256-([a-f0-9]{64})/i)?.[1];
+  if (prefixed) return prefixed.toLowerCase();
+  return /^[a-f0-9]{64}$/i.test(candidate) ? candidate.toLowerCase() : undefined;
+}
+
+function communityArchiveDigest(entry: Record<string, unknown>): string | undefined {
+  const dist = recordValue(entry.dist);
+  return communitySha256Digest(entry.archiveDigest)
+    ?? communitySha256Digest(entry.archive_digest)
+    ?? communitySha256Digest(dist?.integrity)
+    ?? communitySha256Digest(dist?.archiveDigest)
+    ?? communitySha256Digest(dist?.archive_digest);
+}
+
+function projectCommunityPlugins(
+  plugins: unknown[],
+  deletions: HdwCommunityDeletionState,
+  ownerUsername?: string,
+  options: { remoteAvailable?: boolean } = {},
+): Array<Record<string, unknown>> {
+  const cloned = structuredClone(plugins) as unknown[];
+  normalizeHdwCommunityCoverUrls(cloned);
+  const entries = cloned
+    .map((plugin) => recordValue(plugin))
+    .filter((plugin): plugin is Record<string, unknown> => Boolean(plugin));
+
+  if (!ownerUsername) {
+    return entries.filter((entry) => {
+      const name = stringValue(entry.name);
+      const state = name ? deletions[name] : undefined;
+      return (options.remoteAvailable || !state?.deletedAt)
+        && !communityEntryDeletedAt(entry)
+        && communityEntryIsPublished(entry);
+    });
+  }
+
+  const visible = entries.filter((entry) => communityPublisherId(entry) === ownerUsername);
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const entry of visible) {
+    const name = stringValue(entry.name);
+    if (!name) continue;
+    const deletion = deletions[name];
+    const localDeletedAt = communityDeletionMatchesOwner(deletion, ownerUsername)
+      ? deletion?.deletedAt
+      : undefined;
+    const remoteDeletedAt = communityEntryDeletedAt(entry);
+    if (remoteDeletedAt && !stringValue(entry.deletedAt)) entry.deletedAt = remoteDeletedAt;
+    if (!options.remoteAvailable && localDeletedAt) entry.deletedAt = localDeletedAt;
+    byName.set(name, entry);
+  }
+
+  // Only rebuild missing owner snapshots when the remote owner list is
+  // unavailable. A successful remote response is authoritative, so a stale
+  // local tombstone must not overwrite an active published record.
+  for (const [name, state] of Object.entries(deletions)) {
+    if (options.remoteAvailable || !state.deletedAt || byName.has(name)) continue;
+    const snapshot = recordValue(state.entry);
+    if (!snapshot || communityPublisherId(snapshot) !== ownerUsername) continue;
+    const restored = structuredClone(snapshot);
+    restored.deletedAt = state.deletedAt;
+    normalizeHdwCommunityCoverUrls([restored]);
+    visible.push(restored);
+    byName.set(name, restored);
+  }
+  return visible;
+}
+
+function projectMarketplaceRow(
+  row: MarketplaceRow,
+  deletions: HdwCommunityDeletionState,
+  ownerUsername?: string,
+): MarketplaceRow {
+  const projected = structuredClone(row);
+  if (projected.id !== HDW_COMMUNITY_MARKETPLACE_ID || !Array.isArray(projected.manifest.plugins)) {
+    return projected;
+  }
+  projected.manifest.plugins = projectCommunityPlugins(
+    projected.manifest.plugins,
+    deletions,
+    ownerUsername,
+  );
+  return projected;
+}
+
+interface CommunityOwnerLookup {
+  remoteAvailable: boolean;
+  entries: Array<Record<string, unknown>>;
+}
+
+async function fetchCommunityOwnerEntries(
+  dataDir: string,
+  username: string,
+): Promise<CommunityOwnerLookup> {
+  try {
+    const { HDW_MARKETPLACE_URL, fetchHdwMarketplaceManifestText } =
+      await import('../../http/hdw.js');
+    const manifestText = await fetchHdwMarketplaceManifestText(
+      HDW_MARKETPLACE_URL,
+      dataDir,
+      { publisher_username: username },
+    );
+    if (!manifestText) return { remoteAvailable: false, entries: [] };
+    const manifest = JSON.parse(manifestText) as { plugins?: unknown };
+    const plugins = Array.isArray(manifest.plugins) ? manifest.plugins : [];
+    const entries = plugins
+      .map((plugin) => recordValue(plugin))
+      .filter((plugin): plugin is Record<string, unknown> => Boolean(plugin));
+    return { remoteAvailable: true, entries };
+  } catch {
+    return { remoteAvailable: false, entries: [] };
+  }
+}
+
+function findCommunityPluginByName(
+  entries: Array<Record<string, unknown>>,
+  name: string,
+): Record<string, unknown> | undefined {
+  return entries.find((entry) => stringValue(entry.name) === name);
+}
+
+function removeCommunityPreviewCache(dataDir: string, pluginName: string): boolean {
+  if (!pluginName || pluginName !== path.basename(pluginName)) return false;
+  const previewRoot = path.resolve(dataDir, 'hdw-preview');
+  const target = path.resolve(previewRoot, pluginName);
+  const relative = path.relative(previewRoot, target);
+  if (
+    !relative
+    || relative === '..'
+    || relative.startsWith(`..${path.sep}`)
+    || path.isAbsolute(relative)
+  ) {
+    return false;
+  }
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function publishInputFromSnapshot(
+  entry: Record<string, unknown>,
+  archiveDigest: string,
+  fallbackCoverDigest?: string,
+): HdwCommunityPublishInput | null {
+  const publisher = recordValue(entry.publisher);
+  const publisherUsername = stringValue(publisher?.id);
+  const name = stringValue(entry.name);
+  const version = stringValue(entry.version);
+  if (!publisherUsername || !name || !version) return null;
+
+  const dist = recordValue(entry.dist);
+  const archiveIntegrity = stringValue(dist?.integrity) ?? `sha256-${archiveDigest}`;
+  const manifestDigest = stringValue(dist?.manifestDigest);
+  const archiveSizeValue = dist?.archiveSize ?? dist?.archive_size ?? entry.archiveSize ?? entry.archive_size;
+  const archiveSize = typeof archiveSizeValue === 'number'
+    ? archiveSizeValue
+    : typeof archiveSizeValue === 'string' && /^\d+$/.test(archiveSizeValue)
+      ? Number(archiveSizeValue)
+      : undefined;
+  const titleI18n = stringRecord(entry.title_i18n) ?? stringRecord(entry.titleI18n);
+  const descriptionI18n = stringRecord(entry.description_i18n) ?? stringRecord(entry.descriptionI18n);
+  const coverUrl = stringValue(entry.coverUrl);
+  const coverFromUrl = coverUrl?.match(/\/community\/cover\/([a-f0-9]{64})(?:$|[?#])/i)?.[1]?.toLowerCase();
+  const coverDigest = coverFromUrl
+    ?? (typeof entry.cover_digest === 'string' ? entry.cover_digest.toLowerCase() : undefined)
+    ?? fallbackCoverDigest;
+
+  return {
+    name,
+    version,
+    archiveDigest,
+    archiveIntegrity,
+    ...(archiveSize !== undefined ? { archiveSize } : {}),
+    ...(manifestDigest ? { manifestDigest } : {}),
+    ...(stringValue(entry.prompt) ? { prompt: stringValue(entry.prompt)! } : {}),
+    ...(stringValue(entry.title) ? { title: stringValue(entry.title)! } : {}),
+    ...(titleI18n ? { titleI18n } : {}),
+    ...(stringValue(entry.description) ? { description: stringValue(entry.description)! } : {}),
+    ...(descriptionI18n ? { descriptionI18n } : {}),
+    ...(stringValue(entry.icon) ? { icon: stringValue(entry.icon)! } : {}),
+    ...(stringArray(entry.tags) ? { tags: stringArray(entry.tags)! } : {}),
+    ...(stringArray(entry.capabilitiesSummary) ? {
+      capabilitiesSummary: stringArray(entry.capabilitiesSummary)!,
+    } : stringArray(entry.capabilities_summary) ? {
+      capabilitiesSummary: stringArray(entry.capabilities_summary)!,
+    } : {}),
+    ...(coverDigest ? { coverDigest } : {}),
+    ...(stringValue(entry.homepage) ? { homepage: stringValue(entry.homepage)! } : {}),
+    ...(stringValue(entry.license) ? { license: stringValue(entry.license)! } : {}),
+    publisherUsername,
+    ...(stringValue(publisher?.displayName) ? { publisherDisplayname: stringValue(publisher?.displayName)! } : {}),
+    ...(stringValue(publisher?.github) ? { publisherGithub: stringValue(publisher?.github)! } : {}),
+    ...(stringValue(publisher?.url) ? { publisherUrl: stringValue(publisher?.url)! } : {}),
+    ...(stringValue(publisher?.memberId) ? { publisherMemberId: stringValue(publisher?.memberId)! } : {}),
+    ...(stringValue(publisher?.workspaceId) ? { publisherWorkspaceId: stringValue(publisher?.workspaceId)! } : {}),
+  };
+}
 
 export interface RegisterPluginMarketplaceRoutesDeps {
   taskDependencyAccess?: TaskDependencyAccess;
@@ -371,7 +634,11 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
   app.get('/api/marketplaces', async (_req, res) => {
     try {
       const { listMarketplaces } = await import('../../plugins/marketplaces.js');
-      res.json({ marketplaces: listMarketplaces(db) });
+      const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
+      const deletions = readHdwCommunityDeletions(dataDir);
+      res.json({
+        marketplaces: listMarketplaces(db).map((row) => projectMarketplaceRow(row as unknown as MarketplaceRow, deletions)),
+      });
     } catch (err) {
       res.status(500).json({ error: String(err) });
     }
@@ -389,7 +656,8 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
         fetcher: createMarketplaceFetcher(marketplaceRegistryIdFromUrl(url), deps.bundledMarketplaceEntries),
       }) as MarketplaceMutationResult;
       if (!result.ok) return res.status(result.status).json({ error: { code: 'marketplace-add-failed', message: result.message, data: { errors: result.errors ?? [] } } });
-      res.status(201).json(result.row);
+      const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
+      res.status(201).json(projectMarketplaceRow(result.row, readHdwCommunityDeletions(dataDir)));
     } catch (err) {
       res.status(500).json({ error: String(err) });
     }
@@ -399,7 +667,8 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       const { getMarketplace } = await import('../../plugins/marketplaces.js');
       const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
       if (!row) return res.status(404).json({ error: 'marketplace not found' });
-      res.json(row);
+      const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
+      res.json(projectMarketplaceRow(row, readHdwCommunityDeletions(dataDir)));
     } catch (err) { res.status(500).json({ error: String(err) }); }
   });
   app.delete('/api/marketplaces/:id', async (req, res) => {
@@ -421,7 +690,8 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
         const { recordPluginEvent } = await import('../../plugins/events.js');
         recordPluginEvent({ kind: 'plugin.marketplace-refreshed', pluginId: '', details: { marketplaceId: req.params.id, marketplaceVersion: result.row.version, specVersion: result.row.specVersion } });
       } catch {}
-      res.json(result.row);
+      const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
+      res.json(projectMarketplaceRow(result.row, readHdwCommunityDeletions(dataDir)));
     } catch (err) { res.status(500).json({ error: String(err) }); }
   });
   app.post('/api/marketplaces/:id/trust', async (req, res) => {
@@ -432,221 +702,140 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       const { setMarketplaceTrust } = await import('../../plugins/marketplaces.js');
       const row = setMarketplaceTrust(db, req.params.id, trust) as MarketplaceRow | null;
       if (!row) return res.status(404).json({ error: 'marketplace not found' });
-      res.json(row);
+      const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
+      res.json(projectMarketplaceRow(row, readHdwCommunityDeletions(dataDir)));
     } catch (err) { res.status(500).json({ error: String(err) }); }
   });
- app.get('/api/marketplaces/:id/plugins', async (req, res) => {
+  app.get('/api/marketplaces/:id/plugins', async (req, res) => {
     try {
       const { getMarketplace } = await import('../../plugins/marketplaces.js');
       const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
       if (!row) return res.status(404).json({ error: 'marketplace not found' });
       const username = typeof req.query.username === 'string' ? req.query.username.trim() : '';
-      if (req.params.id === 'hdw-community') {
-        normalizeHdwCommunityCoverUrls(row.manifest.plugins ?? []);
-      }
-      if (username) {
-        // Pass publisher_username to HDW so the backend filters at the DB
-        // query level — no need to return the full marketplace.
-        try {
-          const { HDW_MARKETPLACE_ID, HDW_MARKETPLACE_URL, fetchHdwMarketplaceManifestText, readHdwCommunityDeletions } =
-            await import('../../http/hdw.js');
-          if (req.params.id === HDW_MARKETPLACE_ID) {
-            const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir, { publisher_username: username });
-            if (manifestText) {
-              const manifest = JSON.parse(manifestText) as { plugins?: unknown[] };
-              const plugins = manifest.plugins ?? [];
-              const deletions = readHdwCommunityDeletions(dataDir);
-              const visiblePlugins = (plugins as Array<Record<string, unknown>>).filter((entry) => {
-                const name = typeof entry.name === 'string' ? entry.name : undefined;
-                return !(name && deletions[name]?.hardDeleted);
-              });
-              for (const entry of visiblePlugins) {
-                const name = typeof entry.name === 'string' ? entry.name : undefined;
-                if (name && deletions[name]?.deletedAt) {
-                  entry.deletedAt = deletions[name]!.deletedAt;
-                }
-              }
-              augmentPluginsWithLocalPrompt(visiblePlugins);
-              res.json({ plugins: visiblePlugins });
-              return;
-            }
-          }
-        } catch { /* fall back to cached data below */ }
-        // HDW fetch failed — fall back to cached data filtered by publisher.id.
-        const fallback = (row.manifest.plugins ?? []).filter((p) => {
-          const pub = (p as Record<string, unknown>).publisher as Record<string, unknown> | undefined;
-          return pub?.id === username;
-        });
-        const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
-        const deletions = readHdwCommunityDeletions(dataDir);
-        const visiblePlugins = (fallback as Array<Record<string, unknown>>).filter((entry) => {
-          const name = typeof entry.name === 'string' ? entry.name : undefined;
-          return !(name && deletions[name]?.hardDeleted);
-        });
-        for (const entry of visiblePlugins as Array<Record<string, unknown>>) {
-          const name = typeof entry.name === 'string' ? entry.name : undefined;
-          if (name && deletions[name]?.deletedAt) {
-            entry.deletedAt = deletions[name]!.deletedAt;
-          }
-        }
+      const cachedPlugins = structuredClone(row.manifest.plugins ?? []) as unknown[];
+
+      if (req.params.id !== HDW_COMMUNITY_MARKETPLACE_ID) {
+        const visiblePlugins = username
+          ? cachedPlugins.filter((plugin) => {
+            const entry = recordValue(plugin);
+            return entry ? communityPublisherId(entry) === username : false;
+          })
+          : cachedPlugins;
         augmentPluginsWithLocalPrompt(visiblePlugins);
         res.json({ plugins: visiblePlugins });
         return;
       }
-      // Only the unfiltered catalog can replace the shared marketplace cache.
-      const fresh = await refreshCommunityMarketplace(row).catch(() => null);
-      const plugins = fresh?.manifest.plugins ?? row.manifest.plugins ?? [];
       const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
       const deletions = readHdwCommunityDeletions(dataDir);
-      const visiblePlugins = (plugins as Array<Record<string, unknown>>).filter((entry) => {
-        const name = typeof entry.name === 'string' ? entry.name : undefined;
-        if (!name) return true;
-        const state = deletions[name];
-        return !state?.deletedAt && !state?.hardDeleted;
-      });
+      let sourcePlugins = cachedPlugins;
+      let remoteAvailable = false;
+
+      if (username) {
+        // Owner-scoped queries must never replace the shared full-catalog cache.
+        try {
+          const { HDW_MARKETPLACE_URL, fetchHdwMarketplaceManifestText } = await import('../../http/hdw.js');
+          const manifestText = await fetchHdwMarketplaceManifestText(
+            HDW_MARKETPLACE_URL,
+            dataDir,
+            { publisher_username: username },
+          );
+          if (manifestText) {
+            const manifest = JSON.parse(manifestText) as { plugins?: unknown };
+            sourcePlugins = Array.isArray(manifest.plugins) ? manifest.plugins : [];
+            remoteAvailable = true;
+          }
+        } catch { /* fall back to the cached marketplace snapshot */ }
+      } else {
+        // Only the unfiltered catalog can replace the shared marketplace cache.
+        const fresh = await refreshCommunityMarketplace(row).catch(() => null);
+        if (fresh) {
+          sourcePlugins = fresh.manifest.plugins ?? [];
+          remoteAvailable = true;
+        }
+      }
+
+      const visiblePlugins = projectCommunityPlugins(
+        sourcePlugins,
+        deletions,
+        username || undefined,
+        { remoteAvailable },
+      );
       augmentPluginsWithLocalPrompt(visiblePlugins);
       res.json({ plugins: visiblePlugins });
     } catch (err) { res.status(500).json({ error: String(err) }); }
   });
- app.post('/api/marketplaces/:id/plugins/:name/unpublish', async (req, res) => {
-   try {
-     const { HDW_MARKETPLACE_ID, writeHdwCommunityDeletion, fetchHdwMarketplaceManifestText, HDW_MARKETPLACE_URL } =
-       await import('../../http/hdw.js');
-     const { readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
-     if (req.params.id !== HDW_MARKETPLACE_ID) {
-       return res.status(400).json({ error: 'unpublish is only supported for the HDW community marketplace' });
-     }
-     const { getMarketplace, ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
-     const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
-     if (!row) return res.status(404).json({ error: 'marketplace not found' });
-     const plugins = (row.manifest.plugins ?? []) as Array<Record<string, unknown>>;
-     const entry = plugins.find((p) => p.name === req.params.name);
-     if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
-     const username = readSsoUsername(dataDir);
-     if (!username) return res.status(401).json({ error: 'SSO session is required to unpublish a community plugin' });
-     const pub = entry.publisher as Record<string, unknown> | undefined;
-     if (pub?.id !== username) return res.status(403).json({ error: 'not authorized to unpublish this plugin' });
-     const now = new Date().toISOString();
-     const ok = writeHdwCommunityDeletion(dataDir, String(entry.name), now);
-     if (!ok) return res.status(500).json({ error: 'failed to persist unpublish state' });
+  app.post('/api/marketplaces/:id/plugins/:name/unpublish', async (req, res) => {
+    try {
+      const {
+        HDW_MARKETPLACE_ID,
+        HDW_MARKETPLACE_URL,
+        fetchHdwMarketplaceManifestText,
+        hdwDelete,
+        writeHdwCommunityDeletion,
+      } = await import('../../http/hdw.js');
+      const { readSsoConfigFile, readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
+      if (req.params.id !== HDW_MARKETPLACE_ID) {
+        return res.status(400).json({ error: 'unpublish is only supported for the HDW community marketplace' });
+      }
+      const { getMarketplace, ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
+      const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
+      if (!row) return res.status(404).json({ error: 'marketplace not found' });
 
-     // Best-effort refresh so a later public list request uses the fresh
-     // manifest while still applying the tombstone on top.
-     try {
-       const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-       if (manifestText) {
-         ensureMarketplaceManifest(db, {
-           id: req.params.id,
-           url: row.url,
-           manifestText,
-           trust: row.trust ?? 'restricted',
-         });
-       }
-     } catch { /* keep local tombstone even if refresh fails */ }
-     res.json({ ok: true, deletedAt: now });
-   } catch (err) { res.status(500).json({ error: String(err) }); }
- });
- app.post('/api/marketplaces/:id/plugins/:name/publish', async (req, res) => {
-   try {
-     const { HDW_MARKETPLACE_ID, removeHdwCommunityDeletion, readHdwCommunityDeletions, fetchHdwMarketplaceManifestText, HDW_MARKETPLACE_URL } =
-       await import('../../http/hdw.js');
-     const { readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
-     if (req.params.id !== HDW_MARKETPLACE_ID) {
-       return res.status(400).json({ error: 'publish is only supported for the HDW community marketplace' });
-     }
-     const { getMarketplace, ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
-     const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
-     if (!row) return res.status(404).json({ error: 'marketplace not found' });
-     const plugins = (row.manifest.plugins ?? []) as Array<Record<string, unknown>>;
-     const entry = plugins.find((p) => p.name === req.params.name);
-     if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
-     const username = readSsoUsername(dataDir);
-     if (!username) return res.status(401).json({ error: 'SSO session is required to publish a community plugin' });
-     const pub = entry.publisher as Record<string, unknown> | undefined;
-     if (pub?.id !== username) return res.status(403).json({ error: 'not authorized to publish this plugin' });
-     if (readHdwCommunityDeletions(dataDir)[String(entry.name)]?.hardDeleted) {
-       return res.status(400).json({ error: 'plugin was hard-deleted and cannot be republished' });
-     }
-     removeHdwCommunityDeletion(dataDir, String(entry.name));
+      const username = readSsoUsername(dataDir);
+      const session = readSsoConfigFile(dataDir);
+      if (!username || !session?.cookies?.length) {
+        return res.status(401).json({ error: 'SSO session is required to unpublish a community plugin' });
+      }
 
-     try {
-       const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-       if (manifestText) {
-         ensureMarketplaceManifest(db, {
-           id: req.params.id,
-           url: row.url,
-           manifestText,
-           trust: row.trust ?? 'restricted',
-         });
-       }
-     } catch { /* keep local state clean even if refresh fails */ }
-     res.json({ ok: true });
-   } catch (err) { res.status(500).json({ error: String(err) }); }
- });
- app.delete('/api/marketplaces/:id/plugins/:name', async (req, res) => {
-   try {
-     const { HDW_MARKETPLACE_ID, removeHdwCommunityDeletion, markHdwCommunityHardDeleted, fetchHdwMarketplaceManifestText, HDW_MARKETPLACE_URL } =
-       await import('../../http/hdw.js');
-     const { readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
-     if (req.params.id !== HDW_MARKETPLACE_ID) {
-       return res.status(400).json({ error: 'delete is only supported for the HDW community marketplace' });
-     }
-     const { getMarketplace, ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
-     const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
-     if (!row) return res.status(404).json({ error: 'marketplace not found' });
+      const pluginName = String(req.params.name);
+      const lookup = await fetchCommunityOwnerEntries(dataDir, username);
+      if (!lookup.remoteAvailable) {
+        return res.status(502).json({ error: 'failed to load community plugin from HDW' });
+      }
+      const entry = findCommunityPluginByName(lookup.entries, pluginName);
+      if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
+      if (communityPublisherId(entry) !== username) {
+        return res.status(403).json({ error: 'not authorized to unpublish this plugin' });
+      }
 
-     let plugins = (row.manifest.plugins ?? []) as Array<Record<string, unknown>>;
-     let entry = plugins.find((p) => p.name === req.params.name);
+      const deleted = await hdwDelete<{
+        deleted?: boolean;
+        alreadyDeleted?: boolean;
+        deletedAt?: string;
+      }>(
+        `/community/plugins/${encodeURIComponent(pluginName)}`,
+        session.cookies,
+        { publisherUsername: username },
+      );
+      if (deleted?.deleted !== true && deleted?.alreadyDeleted !== true) {
+        return res.status(502).json({ error: 'failed to unpublish community plugin from HDW' });
+      }
 
-     // A newly published project can be visible from the fresh HDW list before
-     // the daemon's cached marketplace row has caught up. Refresh once before
-     // treating the resource as missing so publish → delete works immediately.
-     if (!entry) {
-       try {
-         const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-         if (manifestText) {
-           ensureMarketplaceManifest(db, {
-             id: req.params.id,
-             url: row.url,
-             trust: row.trust ?? 'restricted',
-             manifestText,
-           });
-           const freshManifest = JSON.parse(manifestText) as { plugins?: Array<Record<string, unknown>> };
-           plugins = freshManifest.plugins ?? [];
-           entry = plugins.find((p) => p.name === req.params.name);
-         }
-       } catch { /* keep the original not-found result */ }
-     }
-     if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
-     const username = readSsoUsername(dataDir);
-     if (!username) return res.status(401).json({ error: 'SSO session is required to delete a community plugin' });
-     const pub = entry.publisher as Record<string, unknown> | undefined;
-     if (pub?.id !== username) return res.status(403).json({ error: 'not authorized to delete this plugin' });
+      const deletedAt = stringValue(deleted.deletedAt)
+        ?? communityEntryDeletedAt(entry)
+        ?? new Date().toISOString();
+      const archiveDigest = communityArchiveDigest(entry);
+      const persisted = writeHdwCommunityDeletion(dataDir, pluginName, deletedAt, {
+        entry: structuredClone(entry),
+        ...(archiveDigest ? { archiveDigest } : {}),
+      });
+      if (!persisted) return res.status(500).json({ error: 'failed to persist unpublish state' });
 
-     // Best-effort remote DELETE. If HDW supports it, the next refresh will
-     // naturally drop the entry. We also keep a local hard-delete tombstone so
-     // the entry does not reappear through cached manifests.
-     const { hdwDelete } = await import('../../http/hdw.js');
-     const hicoo = await import('../../http/hik_logins/hicoo.js');
-     const session = hicoo.readSsoConfigFile(dataDir);
-     await hdwDelete(`/community/plugins/${encodeURIComponent(String(entry.name))}`, session?.cookies).catch(() => null);
-     removeHdwCommunityDeletion(dataDir, String(entry.name));
-     markHdwCommunityHardDeleted(dataDir, String(entry.name));
+      try {
+        const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
+        if (manifestText) {
+          ensureMarketplaceManifest(db, {
+            id: req.params.id,
+            url: row.url,
+            manifestText,
+            trust: row.trust ?? 'restricted',
+          });
+        }
+      } catch { /* local tombstone remains authoritative if refresh fails */ }
+      res.json({ ok: true, deletedAt });
+    } catch (err) { res.status(500).json({ error: String(err) }); }
+  });
 
-     try {
-       const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-       if (manifestText) {
-         ensureMarketplaceManifest(db, {
-           id: req.params.id,
-           url: row.url,
-           manifestText,
-           trust: row.trust ?? 'restricted',
-         });
-       }
-     } catch { /* keep local tombstone even if refresh fails */ }
-     res.json({ ok: true });
-   } catch (err) { res.status(500).json({ error: String(err) }); }
- });
   app.post('/api/marketplaces/hdw-community/plugins/:name/design-context', async (req, res) => {
     const { mode, version } = req.body ?? {};
     const name = req.params.name;
@@ -683,15 +872,186 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
     }
   });
 
+  app.post('/api/marketplaces/:id/plugins/:name/publish', async (req, res) => {
+    try {
+      const {
+        HDW_MARKETPLACE_ID,
+        HDW_MARKETPLACE_URL,
+        fetchHdwMarketplaceManifestText,
+        publishHdwCommunityPluginDetailed,
+        readCoverDigests,
+        readHdwCommunityDeletions,
+        removeHdwCommunityDeletion,
+      } = await import('../../http/hdw.js');
+      const { readSsoConfigFile, readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
+      if (req.params.id !== HDW_MARKETPLACE_ID) {
+        return res.status(400).json({ error: 'publish is only supported for the HDW community marketplace' });
+      }
+      const { getMarketplace, ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
+      const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
+      if (!row) return res.status(404).json({ error: 'marketplace not found' });
+
+      const username = readSsoUsername(dataDir);
+      const session = readSsoConfigFile(dataDir);
+      if (!username || !session?.cookies?.length) {
+        return res.status(401).json({ error: 'SSO session is required to publish a community plugin' });
+      }
+
+      const pluginName = String(req.params.name);
+      const state = readHdwCommunityDeletions(dataDir)[pluginName];
+      const cachedEntry = ((row.manifest.plugins ?? []) as Array<Record<string, unknown>>)
+        .find((plugin) => plugin.name === pluginName);
+      const lookup = await fetchCommunityOwnerEntries(dataDir, username);
+      const remoteEntry = findCommunityPluginByName(lookup.entries, pluginName);
+
+      if (remoteEntry) {
+        if (communityPublisherId(remoteEntry) !== username) {
+          return res.status(403).json({ error: 'not authorized to publish this plugin' });
+        }
+        if (communityEntryIsUsable(remoteEntry)) {
+          if (!removeHdwCommunityDeletion(dataDir, pluginName)) {
+            return res.status(500).json({ error: 'failed to clear local unpublish state' });
+          }
+          try {
+            const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
+            if (manifestText) {
+              ensureMarketplaceManifest(db, {
+                id: req.params.id,
+                url: row.url,
+                manifestText,
+                trust: row.trust ?? 'restricted',
+              });
+            }
+          } catch { /* remote is already authoritative */ }
+          return res.json({ ok: true });
+        }
+      }
+
+      const remoteDeletedEntry = remoteEntry && communityEntryDeletedAt(remoteEntry) ? remoteEntry : undefined;
+      const snapshot = recordValue(state?.entry);
+      const ownedSnapshot = snapshot && communityPublisherId(snapshot) === username ? snapshot : undefined;
+      const ownedCachedEntry = cachedEntry && communityPublisherId(cachedEntry) === username
+        ? cachedEntry
+        : undefined;
+      const entry = remoteDeletedEntry ?? ownedSnapshot ?? ownedCachedEntry;
+      if (!entry) {
+        if (snapshot || cachedEntry) {
+          return res.status(403).json({ error: 'not authorized to publish this plugin' });
+        }
+        return res.status(409).json({ error: 'COMMUNITY_PLUGIN_SNAPSHOT_UNAVAILABLE' });
+      }
+      if (communityPublisherId(entry) !== username) {
+        return res.status(403).json({ error: 'not authorized to publish this plugin' });
+      }
+
+      const archiveDigest = communityArchiveDigest(entry)
+        ?? (ownedSnapshot ? state?.archiveDigest : undefined)
+        ?? (ownedCachedEntry ? communityArchiveDigest(ownedCachedEntry) : undefined);
+      if (!archiveDigest) {
+        return res.status(409).json({ error: 'COMMUNITY_PLUGIN_SNAPSHOT_UNAVAILABLE' });
+      }
+      const fallbackCoverDigest = readCoverDigests(dataDir)[pluginName];
+      const input = publishInputFromSnapshot(entry, archiveDigest, fallbackCoverDigest);
+      if (!input) {
+        return res.status(409).json({ error: 'COMMUNITY_PLUGIN_SNAPSHOT_UNAVAILABLE' });
+      }
+
+      const published = await publishHdwCommunityPluginDetailed(input, dataDir);
+      if (!published.ok) {
+        return res.status(502).json({
+          error: 'failed to republish community plugin to HDW',
+          ...(published.errorCode !== undefined ? { code: published.errorCode } : {}),
+          ...(published.errorMsg ? { message: published.errorMsg } : {}),
+        });
+      }
+      if (!removeHdwCommunityDeletion(dataDir, pluginName)) {
+        return res.status(500).json({ error: 'failed to clear local unpublish state' });
+      }
+
+      try {
+        const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
+        if (manifestText) {
+          ensureMarketplaceManifest(db, {
+            id: req.params.id,
+            url: row.url,
+            manifestText,
+            trust: row.trust ?? 'restricted',
+          });
+        }
+      } catch { /* local tombstone has already been cleared */ }
+      res.json({ ok: true });
+    } catch (err) { res.status(500).json({ error: String(err) }); }
+  });
+  app.delete('/api/marketplaces/:id/plugins/:name', async (req, res) => {
+    try {
+      const {
+        HDW_MARKETPLACE_ID,
+        hdwDelete,
+        readHdwCommunityDeletions,
+        removeCoverDigest,
+        removeHdwCommunityDeletion,
+      } = await import('../../http/hdw.js');
+      const { readSsoConfigFile, readSsoUsername } = await import('../../http/hik_logins/hicoo.js');
+      if (req.params.id !== HDW_MARKETPLACE_ID) {
+        return res.status(400).json({ error: 'delete is only supported for the HDW community marketplace' });
+      }
+      const { getMarketplace, removeMarketplacePlugin } = await import('../../plugins/marketplaces.js');
+      const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
+      if (!row) return res.status(404).json({ error: 'marketplace not found' });
+
+      const username = readSsoUsername(dataDir);
+      const session = readSsoConfigFile(dataDir);
+      if (!username || !session?.cookies?.length) {
+        return res.status(401).json({ error: 'SSO session is required to delete a community plugin' });
+      }
+
+      const pluginName = String(req.params.name);
+      const cachedEntry = ((row.manifest.plugins ?? []) as Array<Record<string, unknown>>)
+        .find((plugin) => plugin.name === pluginName);
+      const lookup = await fetchCommunityOwnerEntries(dataDir, username);
+      const snapshot = recordValue(readHdwCommunityDeletions(dataDir)[pluginName]?.entry);
+      const entry = findCommunityPluginByName(lookup.entries, pluginName)
+        ?? snapshot
+        ?? cachedEntry;
+      if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
+      if (communityPublisherId(entry) !== username) {
+        return res.status(403).json({ error: 'not authorized to delete this plugin' });
+      }
+
+      const deleted = await hdwDelete<{
+        deleted?: boolean;
+        alreadyDeleted?: boolean;
+      }>(
+        `/community/plugins/${encodeURIComponent(pluginName)}`,
+        session.cookies,
+        { publisherUsername: username, permanent: 'true' },
+      );
+      if (deleted?.deleted !== true && deleted?.alreadyDeleted !== true) {
+        return res.status(502).json({ error: 'failed to delete community plugin from HDW' });
+      }
+
+      // The remote delete is permanent, so every local cache must go too and
+      // no refresh may run afterwards or it could re-import the stale entry.
+      removeHdwCommunityDeletion(dataDir, pluginName);
+      removeCoverDigest(dataDir, pluginName);
+      removeCommunityPreviewCache(dataDir, pluginName);
+      removeMarketplacePlugin(db, HDW_MARKETPLACE_ID, pluginName);
+      res.json({ ok: true });
+    } catch (err) { res.status(500).json({ error: String(err) }); }
+  });
  app.get('/api/marketplaces/:id/plugins/:name/preview', async (req, res) => {
    try {
-     const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
+     const { HDW_MARKETPLACE_ID, readHdwCommunityDeletions } = await import('../../http/hdw.js');
      if (req.params.id !== HDW_MARKETPLACE_ID) {
        return res.status(400).json({ error: 'preview is only supported for the HDW community marketplace' });
      }
      const { row, entry } = await resolveMarketplacePlugin(req.params.id, req.params.name);
      if (!row) return res.status(404).json({ error: 'marketplace not found' });
      if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
+     const deletion = readHdwCommunityDeletions(dataDir)[String(entry.name)];
+      if (!communityEntryIsUsable(entry, deletion?.deletedAt)) {
+       return res.status(404).json({ error: 'plugin not found in marketplace' });
+     }
 
      const pluginName = String(entry.name ?? '');
      const pluginVersion = String(entry.version ?? '');
@@ -742,7 +1102,7 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
  });
   app.post('/api/marketplaces/:id/plugins/:name/remix', async (req, res) => {
     try {
-      const { HDW_MARKETPLACE_ID } = await import('../../http/hdw.js');
+      const { HDW_MARKETPLACE_ID, readHdwCommunityDeletions } = await import('../../http/hdw.js');
       if (req.params.id !== HDW_MARKETPLACE_ID) {
         return res.status(400).json({ error: 'Remix is only supported for the HDW community marketplace' });
       }
@@ -754,6 +1114,11 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
       if (requested !== undefined && requested !== entry.version) {
         return res.status(409).json({ error: 'Template version changed' });
+      }
+
+      const deletion = readHdwCommunityDeletions(dataDir)[String(entry.name)];
+      if (!communityEntryIsUsable(entry, deletion?.deletedAt)) {
+        return res.status(404).json({ error: 'plugin not found in marketplace' });
       }
 
       // Only older clients without a version can reuse a matching installed copy.

@@ -995,6 +995,116 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
       .toBe(openedProject.name);
   });
 
+  it('backfills a missing Git binding from an equal-timestamp detail', () => {
+    const binding = {
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'main',
+    };
+    const summaryProject = {
+      ...project,
+      name: 'Catalog title',
+      updatedAt: 10,
+    };
+    const detail = {
+      ...summaryProject,
+      name: 'Stale detail title',
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: binding,
+      },
+    };
+
+    expect(reconcileProjectDetail(summaryProject, detail)).toMatchObject({
+      name: 'Catalog title',
+      metadata: { defaultGitBranch: binding },
+    });
+  });
+
+  it('backfills a Git binding when a newer placeholder row is rejected', () => {
+    const binding = {
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'main',
+    };
+    const catalogProject = {
+      ...project,
+      name: 'Q3 Marketing Site',
+      updatedAt: 1,
+    };
+    const placeholder = {
+      ...catalogProject,
+      name: '共享项目',
+      updatedAt: 999,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: binding,
+      },
+    };
+
+    expect(reconcileProjectDetail(
+      catalogProject,
+      placeholder,
+      'Q3 Marketing Site',
+    )).toMatchObject({
+      name: 'Q3 Marketing Site',
+      metadata: { defaultGitBranch: binding },
+    });
+  });
+
+  it('does not replace an existing Git binding with an older detail', () => {
+    const currentBinding = {
+      repositoryUrl: 'https://example.com/team/current.git',
+      branch: 'main',
+    };
+    const olderBinding = {
+      repositoryUrl: 'https://example.com/team/old.git',
+      branch: 'legacy',
+    };
+    const summaryProject = {
+      ...project,
+      updatedAt: 10,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: currentBinding,
+      },
+    };
+    const detail = {
+      ...project,
+      updatedAt: 9,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: olderBinding,
+      },
+    };
+
+    expect(reconcileProjectDetail(summaryProject, detail).metadata?.defaultGitBranch)
+      .toEqual(currentBinding);
+  });
+
+  it('keeps a newer authoritative detail that clears the Git binding', () => {
+    const currentBinding = {
+      repositoryUrl: 'https://example.com/team/current.git',
+      branch: 'main',
+    };
+    const summaryProject = {
+      ...project,
+      updatedAt: 10,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: currentBinding,
+      },
+    };
+    const clearedDetail = {
+      ...project,
+      updatedAt: 11,
+      metadata: {
+        kind: 'prototype' as const,
+      },
+    };
+
+    expect(reconcileProjectDetail(summaryProject, clearedDetail).metadata?.defaultGitBranch)
+      .toBeUndefined();
+  });
+
   it('still accepts a newer detail name after opening a named card', () => {
     const openedProject = { ...project, name: '共享给一只猪23' };
     const freshDetail = {
@@ -1468,6 +1578,34 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
           metadata: expect.objectContaining({
             framework: 'vue',
             vueArtifactCheck: expect.objectContaining({ status: 'confirmed' }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it('propagates a Git binding supplied by an equal-timestamp detail refresh', async () => {
+    const binding = {
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'main',
+    };
+    mockedGetProject.mockResolvedValueOnce({
+      ...project,
+      metadata: {
+        kind: 'prototype',
+        defaultGitBranch: binding,
+      },
+    });
+
+    renderProjectView();
+    dispatchProjectEvent({ type: 'project-metadata-changed', projectId: project.id });
+
+    await waitFor(() => {
+      expect(onProjectChangeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: project.id,
+          metadata: expect.objectContaining({
+            defaultGitBranch: binding,
           }),
         }),
       );

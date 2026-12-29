@@ -406,6 +406,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     composerVisible,
     composerFooterAccessory,
+    composerWorkingDirRowAccessory,
     projectHeader,
     activeConversationId,
     conversations,
@@ -426,6 +427,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   }: {
     composerVisible?: boolean;
     composerFooterAccessory?: ReactNode;
+    composerWorkingDirRowAccessory?: ReactNode;
     projectHeader?: ReactNode;
     activeConversationId: string | null;
     conversations: Conversation[];
@@ -470,6 +472,7 @@ vi.mock('../../src/components/ChatPane', () => ({
       <section data-composer-visible={composerVisible !== false}>
         {projectHeader}
         {composerFooterAccessory}
+        {composerWorkingDirRowAccessory}
         <output data-testid="active-conversation">{activeConversationId}</output>
         <output data-testid="streaming-state">{streaming ? 'streaming' : 'idle'}</output>
         <output data-testid="chat-error">{error}</output>
@@ -658,6 +661,34 @@ vi.mock('../../src/components/ChatPane', () => ({
       </section>
     );
   },
+}));
+
+const developerToolsMocks = vi.hoisted(() => ({
+  previewSignal: null as AbortSignal | null,
+}));
+
+vi.mock('../../src/components/DeveloperToolsMenu', () => ({
+  DeveloperToolsMenu: ({
+    onPrompt,
+  }: {
+    onPrompt: (
+      prompt: string,
+      action: 'preview' | 'build',
+      signal?: AbortSignal,
+    ) => Promise<unknown> | unknown;
+  }) => (
+    <button
+      type="button"
+      data-testid="developer-preview-action"
+      onClick={() => {
+        const controller = new AbortController();
+        developerToolsMocks.previewSignal = controller.signal;
+        void onPrompt('developer preview prompt', 'preview', controller.signal);
+      }}
+    >
+      developer preview
+    </button>
+  ),
 }));
 
 const config: AppConfig = {
@@ -875,6 +906,7 @@ describe('ProjectView conversation run isolation', () => {
     projectCollabMocks.writerAuthority = 'allowed';
     resolveConversationBMessages = null;
     conversationAMessages = [runningAssistant];
+    developerToolsMocks.previewSignal = null;
     patchConversation.mockReset();
     listConversations.mockResolvedValue(conversations);
     listMessages.mockImplementation(async (_projectId: string, conversationId: string) => {
@@ -3006,6 +3038,119 @@ describe('ProjectView conversation run isolation', () => {
       }),
     );
     expect(screen.queryByTestId('send-queued-0')).toBeNull();
+  });
+
+  it('lets a developer-tools action preempt a running conversation instead of queueing', async () => {
+    let finishReattach: (() => void) | null = null;
+    let reattachHandlers: { onDone: () => void } | null = null;
+    reattachDaemonRun.mockImplementation(async (input: unknown) => {
+      reattachHandlers = (input as { handlers: { onDone: () => void } }).handlers;
+      return new Promise<void>((resolve) => {
+        finishReattach = resolve;
+      });
+    });
+    streamViaDaemon.mockImplementation(async (input: unknown) => {
+      const options = input as {
+        onRunCreated?: (runId: string) => void;
+        onRunStatus?: (status: NonNullable<ChatMessage['runStatus']>) => void;
+      };
+      options.onRunCreated?.('run-preview');
+      options.onRunStatus?.('running');
+    });
+
+    renderProjectView();
+
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
+
+    fireEvent.click(screen.getByTestId('developer-preview-action'));
+
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('send-queued-0')).toBeNull();
+    const payload = streamViaDaemon.mock.calls[0]?.[0] as {
+      developmentAction?: string;
+      history?: Array<{ role: string; content: string }>;
+    };
+    expect(payload.developmentAction).toBe('preview');
+    expect(payload.history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'user', content: 'developer preview prompt' }),
+    ]));
+    await waitFor(() =>
+      expect(screen.getByTestId('assistant-summary').textContent).toContain('assistant-a|canceled'),
+    );
+    expect(screen.getByTestId('assistant-summary').textContent).toContain('|running|');
+    expect(developerToolsMocks.previewSignal?.aborted).toBe(false);
+    expect(finishReattach).toBeTypeOf('function');
+    expect(reattachHandlers).not.toBeNull();
+  });
+
+  it('keeps ordinary queued sends waiting until a developer-tools action finishes its handoff', async () => {
+    let finishReattach: (() => void) | null = null;
+    let reattachHandlers: { onDone: () => void } | null = null;
+    const daemonRuns: Array<{
+      handlers: { onDone: (fullText?: string) => void };
+      onRunCreated?: (runId: string) => void;
+      onRunStatus?: (status: NonNullable<ChatMessage['runStatus']>) => void;
+    }> = [];
+
+    reattachDaemonRun.mockImplementation(async (input: unknown) => {
+      reattachHandlers = (input as { handlers: { onDone: () => void } }).handlers;
+      return new Promise<void>((resolve) => {
+        finishReattach = resolve;
+      });
+    });
+    streamViaDaemon.mockImplementation(async (input: unknown) => {
+      const options = input as {
+        handlers: { onDone: (fullText?: string) => void };
+        onRunCreated?: (runId: string) => void;
+        onRunStatus?: (status: NonNullable<ChatMessage['runStatus']>) => void;
+      };
+      daemonRuns.push(options);
+      options.onRunCreated?.(`run-${daemonRuns.length}`);
+      options.onRunStatus?.('running');
+    });
+
+    renderProjectView();
+
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
+
+    // An ordinary send lands in the queue while the reattached run is busy.
+    fireEvent.click(screen.getByTestId('send-message'));
+    await waitFor(() => expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from b'));
+    expect(streamViaDaemon).not.toHaveBeenCalled();
+
+    // A developer-tools action must take over ahead of that queued turn.
+    fireEvent.click(screen.getByTestId('developer-preview-action'));
+
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    expect(streamViaDaemon.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        developmentAction: 'preview',
+        history: expect.arrayContaining([
+          expect.objectContaining({ role: 'user', content: 'developer preview prompt' }),
+        ]),
+      }),
+    );
+    expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from b');
+
+    // Let the developer-tools run complete; only then does the queue drain.
+    await act(async () => {
+      daemonRuns[0]?.onRunStatus?.('succeeded');
+      daemonRuns[0]?.handlers.onDone('preview done');
+    });
+
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(2));
+    expect(streamViaDaemon.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        history: expect.arrayContaining([
+          expect.objectContaining({ role: 'user', content: 'hello from b' }),
+        ]),
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('send-queued-0')).toBeNull());
+    expect(finishReattach).toBeTypeOf('function');
+    expect(reattachHandlers).not.toBeNull();
   });
 
   it('restores queued sends after the project view remounts', async () => {

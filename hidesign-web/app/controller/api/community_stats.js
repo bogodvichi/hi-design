@@ -7,6 +7,17 @@ const Controller = require('egg').Controller;
 const RESOURCE_TYPES = new Set([ 'project', 'skill', 'mcp', 'tool' ]);
 const METRICS = new Set([ 'preview', 'action' ]);
 const DEDUP_WINDOW_MS = 5000;
+const MAAS_SKILLHUB_PREFIX = 'maas-skillhub:';
+
+function isMaasSkillhubSkill(resourceType, resourceId) {
+  return resourceType === 'skill'
+    && resourceId.startsWith(MAAS_SKILLHUB_PREFIX)
+    && resourceId.slice(MAAS_SKILLHUB_PREFIX.length).trim().length > 0;
+}
+
+function resourceKey(resourceType, resourceId) {
+  return `${resourceType}\u0000${resourceId}`;
+}
 
 function zeroStats(resourceType, resourceId) {
   return {
@@ -37,6 +48,49 @@ class CommunityStatsController extends Controller {
     return this._knex;
   }
 
+  async visibleResourceKeys(k, resources) {
+    const visible = new Set();
+    const projectIds = new Set();
+    const resourceIds = new Map();
+
+    for (const item of resources) {
+      const key = resourceKey(item.resourceType, item.resourceId);
+      if (isMaasSkillhubSkill(item.resourceType, item.resourceId)) {
+        visible.add(key);
+        continue;
+      }
+      if (item.resourceType === 'project') {
+        projectIds.add(item.resourceId);
+        continue;
+      }
+      const ids = resourceIds.get(item.resourceType) || new Set();
+      ids.add(item.resourceId);
+      resourceIds.set(item.resourceType, ids);
+    }
+
+    if (projectIds.size > 0) {
+      const rows = await k('community_plugins')
+        .whereIn('name', [ ...projectIds ])
+        .where('status', 'published')
+        .whereNull('deleted_at')
+        .select('name');
+      for (const row of rows) visible.add(resourceKey('project', row.name));
+    }
+
+    for (const [ resourceType, ids ] of resourceIds) {
+      if (ids.size === 0) continue;
+      const rows = await k('resources')
+        .where('kind', resourceType)
+        .whereIn('id', [ ...ids ])
+        .whereNull('deleted_at')
+        .whereRaw("(scope = ? OR scope LIKE ?)", [ 'public', 'department:_%' ])
+        .select('id', 'kind');
+      for (const row of rows) visible.add(resourceKey(resourceType, row.id));
+    }
+
+    return visible;
+  }
+
   async record() {
     const { ctx } = this;
     const body = ctx.request.body || {};
@@ -58,6 +112,12 @@ class CommunityStatsController extends Controller {
 
     try {
       const k = this.getKnex();
+      const visible = await this.visibleResourceKeys(k, [{ resourceType, resourceId }]);
+      if (!visible.has(resourceKey(resourceType, resourceId))) {
+        ctx.status = 404;
+        ctx.body = { error: 'community_resource_not_found' };
+        return;
+      }
       const now = new Date();
       let counted = false;
 
@@ -139,12 +199,18 @@ class CommunityStatsController extends Controller {
 
     try {
       const k = this.getKnex();
-      const rows = await k('community_resource_stats')
-        .whereIn([ 'resource_type', 'resource_id' ], resources.map(item => [ item.resourceType, item.resourceId ]));
-      const byKey = new Map(rows.map(row => [ `${row.resource_type}\u0000${row.resource_id}`, row ]));
+      const visible = await this.visibleResourceKeys(k, resources);
+      const visibleResources = resources.filter(item => visible.has(resourceKey(item.resourceType, item.resourceId)));
+      const rows = visibleResources.length > 0
+        ? await k('community_resource_stats')
+          .whereIn([ 'resource_type', 'resource_id' ], visibleResources.map(item => [ item.resourceType, item.resourceId ]))
+        : [];
+      const byKey = new Map(rows.map(row => [ resourceKey(row.resource_type, row.resource_id), row ]));
       ctx.body = {
         stats: resources.map(item => normalizeStats(
-          byKey.get(`${item.resourceType}\u0000${item.resourceId}`),
+          visible.has(resourceKey(item.resourceType, item.resourceId))
+            ? byKey.get(resourceKey(item.resourceType, item.resourceId))
+            : null,
           item.resourceType,
           item.resourceId,
         )),

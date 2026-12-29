@@ -164,10 +164,18 @@ export async function updateCommunityPublication(
   publicationId: string,
   scope: TeamResourceRequestScope,
   sanitizeMcp: (metadata: Record<string, unknown>) => Record<string, unknown> = (metadata) => metadata,
+  expectedKind?: CommunityResourceKind,
 ): Promise<{ resourceId: string; version: number | null }> {
   if (!scope.canShare) throw new TeamResourceShareForbiddenError();
   const { teamId, memberId } = scope.principal;
   const published = await client.getResource(teamId, publicationId);
+  if (expectedKind && published && published.kind !== expectedKind) {
+    throw new HdwCloudError(
+      404,
+      expectedKind === 'mcp' ? 'CLOUD_MCP_NOT_FOUND' : 'CLOUD_SKILL_NOT_FOUND',
+      `cloud ${expectedKind} not found`,
+    );
+  }
   if (!published || published.ownerMemberId !== memberId || !isCommunityPublicationScope(published.scope)
       || !isCommunityPublicationCopy(published.metadata)) {
     throw new TeamResourceShareForbiddenError();
@@ -219,6 +227,13 @@ export async function setCommunityPublication(
     { kind, publicationStatus },
     { 'x-hdw-workspace-id': workspaceId },
   );
+  if (payload?.ok !== true || payload.publicationStatus !== publicationStatus) {
+    throw new HdwCloudError(
+      502,
+      'HDW_INVALID_RESPONSE',
+      'HDW returned an invalid community publication state',
+    );
+  }
   return payload;
 }
 

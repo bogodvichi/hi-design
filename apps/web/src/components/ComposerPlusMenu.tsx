@@ -17,6 +17,7 @@ import type {
 import { useI18n, useT } from '../i18n';
 import { localizeSkillName } from '../i18n/content';
 import { resolveFlyoutSide } from './composer-flyout-placement';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import { skillMatchesQuery } from '../runtime/skill-search';
 import { Icon, type IconName } from './Icon';
 
@@ -365,6 +366,8 @@ export function ComposerPlusMenu({
     setOpen(false);
     setSubmenu(null);
   }
+
+  useDismissOnIframeFocus(open, close);
 
   function updateFlyoutGeometry(row: HTMLDivElement | null) {
     if (!row) {

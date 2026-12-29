@@ -10,6 +10,52 @@ import { flushMounts } from '../helpers/lexical-composer';
 afterEach(cleanup);
 
 describe('ChatComposer standalone plugins panel', () => {
+  it('closes the panel when focus moves into the preview iframe without stealing focus back', async () => {
+    const ref = createRef<ChatComposerHandle>();
+    render(
+      <ChatComposer
+        ref={ref}
+        projectId="project-1"
+        projectFiles={[]}
+        streaming={false}
+        onEnsureProject={async () => 'project-1'}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+    await flushMounts();
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+
+    try {
+      opener.focus();
+      act(() => {
+        ref.current?.openPluginsPanel();
+      });
+      await waitFor(() => {
+        expect(document.querySelector('.composer-plugins-standalone-popup')).toBeTruthy();
+      });
+      const focusSpy = vi.spyOn(opener, 'focus');
+      Object.defineProperty(document, 'activeElement', {
+        configurable: true,
+        get: () => iframe,
+      });
+
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+      });
+
+      expect(document.querySelector('.composer-plugins-standalone-popup')).toBeNull();
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      delete (document as unknown as { activeElement?: Element }).activeElement;
+      opener.remove();
+      iframe.remove();
+    }
+  });
+
   it('returns focus to the active opener when an imperative caller omits it', async () => {
     const ref = createRef<ChatComposerHandle>();
     render(

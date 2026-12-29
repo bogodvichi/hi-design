@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HdwCloudClient, HdwResourceRecord } from '../../src/integrations/hdw-cloud.js';
+import { HdwCloudError, type HdwCloudClient, type HdwResourceRecord } from '../../src/integrations/hdw-cloud.js';
 import type { TeamResourceRequestScope } from '../../src/collab/team-resource-share.js';
 import {
   canInstallCloudResource, communityPublicationSourceType,
@@ -28,9 +28,50 @@ describe('community publication lifecycle semantics', () => {
       { kind: 'mcp', publicationStatus }, { 'x-hdw-workspace-id': 'team-1' });
   });
 
+  it.each([
+    { ok: false, publicationStatus: 'published' },
+    { ok: true, publicationStatus: 'unpublished' },
+  ])('rejects an invalid publication response: %j', async (payload) => {
+    const client = {
+      request: vi.fn(async () => ({ payload })),
+    } as unknown as HdwCloudClient;
+
+    const error = await setCommunityPublication(client, 'team-1', 'pub-1', 'mcp', 'published')
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(HdwCloudError);
+    expect(error).toMatchObject({
+      status: 502,
+      code: 'HDW_INVALID_RESPONSE',
+    });
+  });
+
   it('recognizes a public record without provenance as a legacy publication', () => {
     const published = resource('legacy', 'mcp');
     expect(communityPublicationSourceType(published.metadata, published.scope)).toBe('legacy');
+  });
+
+  it.each([
+    ['mcp', 'skill', 'CLOUD_MCP_NOT_FOUND'],
+    ['skill', 'mcp', 'CLOUD_SKILL_NOT_FOUND'],
+  ] as const)('rejects updating a %s publication from a %s resource', async (expectedKind, actualKind, code) => {
+    const published = resource('different-kind', actualKind, {
+      metadata: {
+        publicationSourceType: 'reference',
+        communitySourceResourceId: 'source',
+        communitySourceWorkspaceId: 'team-1',
+      },
+    });
+    const client = {
+      getResource: vi.fn(async () => published),
+    } as unknown as HdwCloudClient;
+
+    await expect(updateCommunityPublication(
+      client,
+      'different-kind',
+      scope,
+      undefined,
+      expectedKind,
+    )).rejects.toMatchObject({ status: 404, code });
   });
 
   it('blocks new community installs after cancellation while preserving an existing owner source', () => {

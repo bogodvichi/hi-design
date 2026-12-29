@@ -15,6 +15,36 @@ const Controller = require('egg').Controller;
 function ok(data) { return { code: 0, msg: 'ok', data }; }
 function fail(error) { return { code: -1, msg: 'FAIL', error }; }
 
+function toIsoDate(value) {
+  if (!value) return undefined;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+async function blobIsReferenced(db, digest) {
+  const checks = [
+    () => db('community_plugin_versions')
+      .where('archive_digest', digest)
+      .orWhere('manifest_digest', digest)
+      .first(),
+    () => db('community_plugins').where({ cover_digest: digest }).first(),
+    () => db('community_publisher_profiles').where({ avatar_digest: digest }).first(),
+    () => db('pending_version_uploads')
+      .where('manifest_digest', digest)
+      .orWhereRaw('? = ANY(missing_digests)', [digest])
+      .first(),
+    () => db('resource_versions').where({ manifest_digest: digest }).first(),
+    () => db('resource_version_blobs').where({ digest }).first(),
+    () => db('share_links').where({ html_digest: digest }).first(),
+    () => db('workspace_blob_refs').where({ digest }).first(),
+    () => db('team_projects').where({ cover_digest: digest }).first(),
+  ];
+  for (const check of checks) {
+    if (await check()) return true;
+  }
+  return false;
+}
+
 class CommunityController extends Controller {
   getKnex() {
     if (!this._knex) {
@@ -55,8 +85,6 @@ class CommunityController extends Controller {
       let query = k('community_plugins as cp')
         .leftJoin('community_plugin_versions as cpv', 'cpv.id', 'cp.current_version_id')
         .leftJoin('community_publisher_profiles as cpp', 'cpp.username', 'cp.publisher_username')
-        .whereNull('cp.deleted_at')
-        .where('cp.status', 'published')
         .select(
           'cp.id', 'cp.name', 'cp.source',
           'cp.publisher_username', 'cp.publisher_displayname', 'cp.publisher_github', 'cp.publisher_url',
@@ -64,7 +92,7 @@ class CommunityController extends Controller {
           'cp.homepage', 'cp.license',
           'cp.title', 'cp.title_i18n', 'cp.description', 'cp.description_i18n',
           'cp.icon', 'cp.tags', 'cp.capabilities_summary', 'cp.prompt', 'cp.cover_digest',
-          'cp.current_version_id', 'cp.created_at', 'cp.updated_at',
+          'cp.status', 'cp.deleted_at', 'cp.current_version_id', 'cp.created_at', 'cp.updated_at',
           'cpv.design_notes', 'cpv.version as cv_version', 'cpv.archive_digest as cv_archive_digest',
           'cpv.archive_size as cv_archive_size', 'cpv.archive_integrity as cv_archive_integrity',
           'cpv.manifest_digest as cv_manifest_digest', 'cpv.created_at as cv_created_at',
@@ -75,6 +103,8 @@ class CommunityController extends Controller {
       }
       if (publisherUsername) {
         query = query.where('cp.publisher_username', publisherUsername);
+      } else {
+        query = query.whereNull('cp.deleted_at').where('cp.status', 'published');
       }
       const rows = await query;
       const statRows = rows.length > 0
@@ -110,6 +140,7 @@ class CommunityController extends Controller {
         .leftJoin('community_plugin_versions as cpv', 'cpv.id', 'cp.current_version_id')
         .leftJoin('community_publisher_profiles as cpp', 'cpp.username', 'cp.publisher_username')
         .whereNull('cp.deleted_at')
+        .where('cp.status', 'published')
         .where('cp.name', name)
         .select(
           'cp.id', 'cp.name', 'cp.source',
@@ -182,21 +213,56 @@ class CommunityController extends Controller {
       const existing = await k('community_plugins')
         .whereRaw('name = ? AND deleted_at IS NULL', [body.name])
         .first();
-      if (existing) {
+      let recoverable = existing;
+      if (!recoverable) {
+        recoverable = await k('community_plugins')
+          .where({ name: body.name, publisher_username: effectivePublisherUsername })
+          .whereNotNull('deleted_at')
+          .orderBy('updated_at', 'desc')
+          .first();
+      }
+      if (!recoverable) {
+        const otherDeleted = await k('community_plugins')
+          .where({ name: body.name })
+          .whereNotNull('deleted_at')
+          .orderBy('updated_at', 'desc')
+          .first();
+        if (otherDeleted) {
+          if (otherDeleted.publisher_username !== 'unknown') {
+            ctx.body = fail('Only the original publisher can publish new versions');
+            return;
+          }
+          recoverable = otherDeleted;
+        }
+      }
+      if (recoverable) {
         // Allow a real publisher to claim a plugin whose original publisher
         // was 'unknown' (from a task-based publish that didn't pass publisher
         // params). Once claimed, the normal ownership check applies.
-        if (existing.publisher_username !== effectivePublisherUsername && existing.publisher_username !== 'unknown') {
+        if (recoverable.publisher_username !== effectivePublisherUsername
+          && recoverable.publisher_username !== 'unknown') {
           ctx.body = fail('Only the original publisher can publish new versions');
           return;
         }
         const dupVersion = await k('community_plugin_versions')
-          .where({ plugin_id: existing.id, version: body.version })
+          .where({ plugin_id: recoverable.id, version: body.version })
           .first();
         if (dupVersion) {
           if (dupVersion.archive_digest === body.archiveDigest) {
+            const update = {
+              status: 'published',
+              deleted_at: null,
+              updated_at: new Date(),
+            };
+            if (recoverable.publisher_username === 'unknown'
+              && effectivePublisherUsername !== 'unknown') {
+              update.publisher_username = effectivePublisherUsername;
+            }
+            await k('community_plugins')
+              .where({ id: recoverable.id })
+              .update(update);
             ctx.body = ok({
-              pluginId: existing.id,
+              pluginId: recoverable.id,
               versionId: dupVersion.id,
               name: body.name,
               version: body.version,
@@ -207,12 +273,16 @@ class CommunityController extends Controller {
           return;
         }
       }
-      const pluginId = existing ? existing.id : generateShortId();
+      const pluginId = recoverable ? recoverable.id : generateShortId();
       const versionId = crypto.randomUUID();
       await k.transaction(async trx => {
-        if (existing) {
-          const update = { updated_at: new Date() };
-          if (existing.publisher_username === 'unknown' && effectivePublisherUsername !== 'unknown') {
+        if (recoverable) {
+          const update = {
+            status: 'published',
+            deleted_at: null,
+            updated_at: new Date(),
+          };
+          if (recoverable.publisher_username === 'unknown' && effectivePublisherUsername !== 'unknown') {
             update.publisher_username = effectivePublisherUsername;
           }
           if (body.title !== undefined) update.title = body.title;
@@ -376,6 +446,7 @@ class CommunityController extends Controller {
       const row = await k('community_plugin_versions as cpv')
         .join('community_plugins as cp', 'cp.id', 'cpv.plugin_id')
         .whereNull('cp.deleted_at')
+        .where('cp.status', 'published')
         .where('cp.name', name)
         .where('cpv.version', version)
         .where('cpv.yanked', false)
@@ -472,26 +543,103 @@ class CommunityController extends Controller {
     const { ctx } = this;
     const name = ctx.params.name;
     const publisherUsername = ctx.query.publisherUsername || ctx.query.username;
+    const permanent = ctx.query.permanent === 'true' || ctx.query.permanent === '1';
     if (!publisherUsername) {
       ctx.body = fail('Missing required query: publisherUsername');
       return;
     }
     try {
       const k = this.getKnex();
-      const plugin = await k('community_plugins')
-        .whereRaw('name = ? AND deleted_at IS NULL', [name])
-        .first();
-      if (!plugin) {
+      const owned = await k('community_plugins')
+        .where({ name, publisher_username: publisherUsername })
+        .orderBy('updated_at', 'desc')
+        .select('id', 'cover_digest', 'deleted_at', 'status');
+
+      if (!permanent) {
+        const active = owned.find(row => row.deleted_at == null);
+        if (active) {
+          const deletedAt = new Date();
+          await k('community_plugins')
+            .where({ id: active.id })
+            .update({ deleted_at: deletedAt, updated_at: deletedAt });
+          ctx.body = ok({ deleted: true, deletedAt: deletedAt.toISOString() });
+          return;
+        }
+        const deleted = owned.find(row => row.deleted_at != null);
+        if (deleted) {
+          ctx.body = ok({
+            deleted: true,
+            alreadyDeleted: true,
+            deletedAt: toIsoDate(deleted.deleted_at),
+          });
+          return;
+        }
         ctx.body = fail('Plugin not found');
         return;
       }
-      if (plugin.publisher_username !== publisherUsername) {
-        ctx.body = fail('Only the original publisher can delete');
+
+      if (owned.length === 0) {
+        const sameName = await k('community_plugins')
+          .where({ name })
+          .first();
+        if (sameName) {
+          ctx.body = fail('Plugin not found');
+          return;
+        }
+        ctx.body = ok({ deleted: true, alreadyDeleted: true });
         return;
       }
-      await k('community_plugins')
-        .where({ id: plugin.id })
-        .update({ deleted_at: new Date(), updated_at: new Date() });
+
+      const removedDigests = await k.transaction(async trx => {
+        const pluginIds = owned.map(row => row.id);
+        const versions = await trx('community_plugin_versions')
+          .whereIn('plugin_id', pluginIds)
+          .select('archive_digest', 'manifest_digest');
+        const digests = new Set();
+        for (const row of owned) {
+          if (row.cover_digest) digests.add(row.cover_digest);
+        }
+        for (const row of versions) {
+          if (row.archive_digest) digests.add(row.archive_digest);
+          if (row.manifest_digest) digests.add(row.manifest_digest);
+        }
+
+        await trx('community_plugins')
+          .whereIn('id', pluginIds)
+          .update({ current_version_id: null });
+        await trx('community_plugin_versions').whereIn('plugin_id', pluginIds).del();
+        await trx('community_plugins').whereIn('id', pluginIds).del();
+        const remaining = await trx('community_plugins').where({ name }).first();
+        if (!remaining) {
+          await trx('community_resource_stats')
+            .where({ resource_type: 'project', resource_id: name })
+            .del();
+          await trx('community_resource_actor_stats')
+            .where({ resource_type: 'project', resource_id: name })
+            .del();
+        }
+
+        const unreferenced = [];
+        for (const digest of digests) {
+          if (await blobIsReferenced(trx, digest)) continue;
+          await trx('blobs').where({ digest }).del();
+          unreferenced.push(digest);
+        }
+        return unreferenced;
+      });
+
+      const cleanupResults = await Promise.allSettled(
+        removedDigests.map(digest => blobStore.removeBlob(digest)),
+      );
+      cleanupResults.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          ctx.logger.error(
+            '[hdw] community plugin blob cleanup failed:',
+            removedDigests[index],
+            result.reason,
+          );
+        }
+      });
       ctx.body = ok({ deleted: true });
     } catch (err) {
       ctx.logger.error('[hdw] community plugin delete error:', err);
@@ -533,6 +681,8 @@ class CommunityController extends Controller {
       communityId: row.id,
       publicationId: row.id,
       versionId: row.current_version_id || undefined,
+      status: row.status,
+      deletedAt: toIsoDate(row.deleted_at) || null,
       publishedAt: row.cv_created_at || row.updated_at || row.created_at || undefined,
       updatedAt: row.updated_at || undefined,
       previewCount: Number(row.community_stats?.preview_count || 0),

@@ -80,6 +80,50 @@ describe('useProjectDetail', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps a list-summary seed visible while fetching authoritative detail', async () => {
+    const binding = {
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'main',
+    };
+    const summaryProject = {
+      id: 'p-summary',
+      name: 'Summary',
+      skillId: null,
+      designSystemId: null,
+      createdAt: 1,
+      updatedAt: 1,
+      workspaceId: 'workspace-a',
+    };
+    const authoritativeProject = {
+      ...summaryProject,
+      metadata: {
+        kind: 'prototype' as const,
+        defaultGitBranch: binding,
+      },
+    };
+    const fetchMock = mockFetchOnce({
+      project: authoritativeProject,
+      resolvedDir: '/tmp/od/projects/p-summary',
+    });
+
+    const { result } = renderHook(() => useProjectDetail(
+      summaryProject.id,
+      teamContext(),
+      'workspace-a',
+      {
+        project: summaryProject,
+        resolvedDir: '/tmp/od/projects/p-summary',
+        authoritative: false,
+      },
+    ));
+
+    expect(result.current.project).toEqual(summaryProject);
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.current.project?.metadata?.defaultGitBranch).toEqual(binding);
+  });
+
   it('surfaces resolvedDir when the daemon includes it in the response', async () => {
     mockFetchOnce({
       project: { id: 'p1', name: 'Acme', skillId: null, designSystemId: null, createdAt: 1, updatedAt: 1 },

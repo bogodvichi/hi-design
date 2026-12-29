@@ -131,6 +131,12 @@ it('stops the compile Run only when the latest user action is a build prompt', a
   } as unknown as RegisterDeveloperToolsRoutesDeps);
   const { server, post } = await startServer(app);
   try {
+    const previous = await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    });
+    const previousId = previous.build!.id;
+    await service.failBuild('conversation', root, previousId, 'previous compiler failed');
+
     const prompt = await post({ action: 'prompt-build' });
     expect(prompt.status.build?.status).toBe('building');
     upsertMessage(db, 'conversation', {
@@ -139,7 +145,9 @@ it('stops the compile Run only when the latest user action is a build prompt', a
     });
     const result = await post({ action: 'stop-build' });
     expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run' }, 'user_stop');
-    expect(result.status.build).toMatchObject({ status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+    expect(result.status.build).toMatchObject({
+      id: previousId, status: 'failed', error: 'previous compiler failed',
+    });
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -173,7 +181,7 @@ it('does not stop the current Run for an unrelated active conversation', async (
     });
     const result = await post({ action: 'stop-build' });
     expect(cancel).not.toHaveBeenCalled();
-    expect(result.status.build?.status).toBe('building');
+    expect(result.status.build).toBeNull();
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -220,7 +228,7 @@ it('stops a daemon-owned build command without stopping the preview or Run', asy
     const result = await post({ action: 'stop-build' });
     await commandPromise;
     expect(cancel).not.toHaveBeenCalled();
-    expect(result.status.build).toMatchObject({ status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+    expect(result.status.build).toBeNull();
     expect((await service.status('conversation', root)).preview.state).toBe('running');
   } finally {
     await service.shutdown();
@@ -264,9 +272,7 @@ it('does not stop an unrelated Run when stopping an exited build command', async
 
     const result = await post({ action: 'stop-build' });
     expect(cancel).not.toHaveBeenCalled();
-    expect(result.status.build).toMatchObject({
-      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
-    });
+    expect(result.status.build).toBeNull();
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -312,7 +318,7 @@ it('cancels the active compile Run when stopping a daemon-owned build command', 
     const result = await post({ action: 'stop-build' });
     await commandPromise;
     expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run' }, 'user_stop');
-    expect(result.status.build).toMatchObject({ status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+    expect(result.status.build).toBeNull();
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -352,7 +358,7 @@ it('cancels only the Run bound to the build receipt, even after the user has mov
     });
     const result = await post({ action: 'stop-build' });
     expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-build' }, 'user_stop');
-    expect(result.status.build).toMatchObject({ id: prompt.status.build!.id, status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+    expect(result.status.build).toBeNull();
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -391,7 +397,88 @@ it('treats a build whose Run already ended as stale and leaves other active Runs
     });
     const result = await post({ action: 'stop-build' });
     expect(cancel).not.toHaveBeenCalled();
-    expect(result.status.build).toMatchObject({ status: 'failed', error: RUN_STOPPED_BUILD_ERROR });
+    expect(result.status.build).toBeNull();
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('restores an unstarted build when a conversation stop cancels the handoff', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-build' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    await post({ action: 'prompt-build' });
+    const result = await post({ action: 'stop-build', conversationStop: true });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(result.status.build).toBeNull();
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('leaves a started build for explicit Stop when the conversation stops', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-build' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const previous = await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    });
+    const previousId = previous.build!.id;
+    await service.failBuild('conversation', root, previousId, 'previous compiler failed');
+
+    const prompt = await post({ action: 'prompt-build' });
+    const buildId = prompt.status.build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const commandPromise = service.runLogged('conversation', root, {
+      command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], cwd: root, scope, buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const conversationStop = await post({ action: 'stop-build', conversationStop: true });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(conversationStop.status.build).toMatchObject({ id: buildId, status: 'building' });
+
+    const explicitStop = await post({ action: 'stop-build' });
+    await commandPromise;
+    expect(explicitStop.status.build).toMatchObject({
+      id: previousId, status: 'failed', error: 'previous compiler failed',
+    });
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));

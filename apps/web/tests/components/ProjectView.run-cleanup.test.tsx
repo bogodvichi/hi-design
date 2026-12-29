@@ -11,6 +11,7 @@ import {
   findExistingNonHtmlArtifactProjectFile,
   findSameTurnNonHtmlWriteForRecoveredArtifact,
   hasRecoverableArtifactMessage,
+  isActiveDevelopmentConversationAction,
   resolveRetryTarget,
   resolveSucceededRunStatus,
   selectPrimaryProjectFile,
@@ -521,6 +522,105 @@ describe('retry target resolution', () => {
     expect(resolveRetryTarget([userMessage, failedAssistant, { ...userMessage, id: 'user-2' }], failedAssistant.id))
       .toBeNull();
     expect(resolveRetryTarget([failedAssistant], failedAssistant.id)).toBeNull();
+  });
+});
+
+describe('isActiveDevelopmentConversationAction', () => {
+  function userMessage(developmentAction?: ChatMessage['developmentAction']): ChatMessage {
+    return {
+      id: 'user-1',
+      role: 'user',
+      content: 'Start development',
+      createdAt: 1,
+      developmentAction,
+    };
+  }
+
+  function assistantMessage(
+    overrides: Partial<ChatMessage> = {},
+  ): ChatMessage {
+    return {
+      id: 'assistant-1',
+      role: 'assistant',
+      content: '',
+      createdAt: 2,
+      ...overrides,
+    };
+  }
+
+  it('treats a queued or running preview turn as active', () => {
+    for (const runStatus of ['queued', 'running'] as const) {
+      expect(
+        isActiveDevelopmentConversationAction(
+          [userMessage('preview'), assistantMessage({ runStatus })],
+          'preview',
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('treats terminal and mismatched actions as inactive', () => {
+    for (const runStatus of ['succeeded', 'failed', 'canceled'] as const) {
+      expect(
+        isActiveDevelopmentConversationAction(
+          [userMessage('preview'), assistantMessage({ runStatus })],
+          'preview',
+        ),
+      ).toBe(false);
+    }
+    expect(
+      isActiveDevelopmentConversationAction(
+        [userMessage('build'), assistantMessage({ runStatus: 'running' })],
+        'preview',
+      ),
+    ).toBe(false);
+    expect(
+      isActiveDevelopmentConversationAction(
+        [userMessage('build'), assistantMessage({ runStatus: 'queued' })],
+        'build',
+      ),
+    ).toBe(true);
+  });
+
+  it('ignores an earlier preview once a later user turn owns the conversation', () => {
+    expect(
+      isActiveDevelopmentConversationAction(
+        [
+          userMessage('preview'),
+          assistantMessage({ runStatus: 'running' }),
+          { id: 'user-2', role: 'user', content: 'Follow-up', createdAt: 3 },
+          assistantMessage({ id: 'assistant-2', runStatus: 'running' }),
+        ],
+        'preview',
+      ),
+    ).toBe(false);
+  });
+
+  it('requires streaming, a missing endedAt, and an assistant message for an untyped active run', () => {
+    expect(
+      isActiveDevelopmentConversationAction(
+        [userMessage('preview'), assistantMessage()],
+        'preview',
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isActiveDevelopmentConversationAction(
+        [userMessage('preview'), assistantMessage()],
+        'preview',
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isActiveDevelopmentConversationAction(
+        [userMessage('preview'), assistantMessage({ endedAt: 10 })],
+        'preview',
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isActiveDevelopmentConversationAction([userMessage('preview')], 'preview', true),
+    ).toBe(false);
   });
 });
 
@@ -3769,6 +3869,7 @@ describe('ProjectView daemon cleanup', () => {
   });
 
   it('keeps reload artifact recovery retryable after a transient persistence miss', async () => {
+    vi.useFakeTimers();
     const runCreatedAt = Date.now();
     const recoveredArtifact = artifactProjectFile('real-daemon-smoke.html', runCreatedAt + 2);
     const artifactContent =
@@ -3786,6 +3887,7 @@ describe('ProjectView daemon cleanup', () => {
         runId: 'run-recover-failed',
         runStatus: 'succeeded',
         producedFiles: [],
+        traceObjectFiles: [],
       },
     ]);
     fetchPreviewComments.mockResolvedValue([]);
@@ -3836,19 +3938,22 @@ describe('ProjectView daemon cleanup', () => {
       />,
     );
 
-    await waitFor(() => expect(writeProjectTextFile).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(writeProjectTextFile).toHaveBeenCalledTimes(2), { timeout: 2_500 });
-    await waitFor(() => {
-      expect(saveMessage).toHaveBeenCalledWith(
-        'project-recover-failed',
-        'conv-1',
-        expect.objectContaining({
-          id: 'msg-recover-failed',
-          producedFiles: [recoveredArtifact],
-        }),
-        expect.objectContaining({ telemetryFinalized: true }),
-      );
-    });
+    await settleTestClock();
+    expect(writeProjectTextFile).toHaveBeenCalledTimes(1);
+
+    await advanceTestClock(1_000);
+    await settleTestClock();
+    expect(writeProjectTextFile).toHaveBeenCalledTimes(2);
+    expect(reattachDaemonRun).not.toHaveBeenCalled();
+    expect(saveMessage).toHaveBeenCalledWith(
+      'project-recover-failed',
+      'conv-1',
+      expect.objectContaining({
+        id: 'msg-recover-failed',
+        producedFiles: [recoveredArtifact],
+      }),
+      expect.objectContaining({ telemetryFinalized: true }),
+    );
   });
 
   it.each(['daemon', 'api'] as const)('persists %s reload-recovered non-html artifacts when same-turn suffix matches have different contents', async (mode) => {

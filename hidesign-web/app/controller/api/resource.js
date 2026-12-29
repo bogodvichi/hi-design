@@ -60,6 +60,9 @@ function resourceNameClaims(k, kind, name, username) {
       .whereNull('r.deleted_at')
       .whereNull('r.scope')
       .where({ 'wm.username': username });
+  } else if (kind === 'mcp') {
+    claims.join('resources as r', 'r.id', 'resource_name_registry.resource_id')
+      .whereNull('r.deleted_at');
   }
   return claims;
 }
@@ -443,7 +446,9 @@ class ResourceController extends Controller {
       const k = this.getKnex();
       const refRow = await k('resource_refs as rr')
         .join('resource_versions as rv', 'rv.id', 'rr.version_id')
+        .join('resources as r', 'r.id', 'rr.resource_id')
         .where({ 'rr.resource_id': resourceId, 'rr.ref': ref })
+        .whereNull('r.deleted_at')
         .select('rv.version', 'rv.id as version_id')
         .first();
 
@@ -472,7 +477,9 @@ class ResourceController extends Controller {
       const k = this.getKnex();
       const versionRow = await k('resource_refs as rr')
         .join('resource_versions as rv', 'rv.id', 'rr.version_id')
+        .join('resources as r', 'r.id', 'rr.resource_id')
         .where({ 'rr.resource_id': resourceId, 'rr.ref': ref })
+        .whereNull('r.deleted_at')
         .select('rv.version', 'rv.id as version_id', 'rv.manifest_digest')
         .first();
 

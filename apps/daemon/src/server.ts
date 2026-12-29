@@ -7344,6 +7344,7 @@ export async function startServer({
       });
       res.json(result);
     } catch (err: any) {
+      if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
       res.status(502).json({ error: err instanceof Error ? err.message : 'community stat record failed' });
     }
   });
@@ -7863,7 +7864,13 @@ export async function startServer({
    if (!resolution.ok) return res.status(resolution.status).json({ error: resolution.code, message: resolution.message });
    if (!hdwCloudClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
    try {
-     const result = await updateCommunityPublication(hdwCloudClient, String(req.params.resourceId), resolution.scope);
+     const result = await updateCommunityPublication(
+       hdwCloudClient,
+       String(req.params.resourceId),
+       resolution.scope,
+       undefined,
+       'skill',
+     );
      skillsTeamList.invalidate(resolution.scope);
      res.json({ ok: true, ...result });
    } catch (err: any) {
@@ -7888,7 +7895,7 @@ export async function startServer({
    }
    try {
      const cloudResource = await hdwCloudClient.getResource(workspaceId, resourceId);
-     if (!cloudResource) {
+     if (!cloudResource || cloudResource.kind !== 'skill') {
        return res.status(404).json({ error: 'CLOUD_SKILL_NOT_FOUND' });
      }
      if (cloudResource.ownerMemberId !== scope.principal.memberId) {

@@ -610,9 +610,15 @@ export async function hdwPut<T>(
 export async function hdwDelete<T>(
   path: string,
   cookies?: Cookie[],
+  params?: Record<string, string>,
 ): Promise<T | null> {
   try {
     const url = new URL(`${HDW_BASE}${path}`);
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        url.searchParams.set(key, value);
+      }
+    }
     const headers: Record<string, string> = {
       ...hdwSessionHeaders(),
       Accept: 'application/json',
@@ -1236,20 +1242,43 @@ export function writeCoverDigest(dataDir: string, pluginName: string, coverDiges
   } catch { /* best-effort: cover will just be missing */ }
 }
 
+export function removeCoverDigest(dataDir: string, pluginName: string): boolean {
+  try {
+    const digests = readCoverDigests(dataDir);
+    delete digests[pluginName];
+    if (Object.keys(digests).length === 0) {
+      try {
+        fs.unlinkSync(coverDigestsPath(dataDir));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+    } else {
+      fs.writeFileSync(coverDigestsPath(dataDir), JSON.stringify(digests, null, 2));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Locally stored deletion state for HDW community plugins.
+ * Locally cached unpublish state for HDW community plugins.
  *
- * The HDW community marketplace backend has no durable unpublish/delete API
- * that this daemon can rely on today, so we keep a small mirror under the
- * daemon data root. Public `/square` lists filter these entries out; the
- * owner's "my publishes" list includes soft-deleted entries and marks them
- * with `deletedAt` so the UI can show the unpublished state.
+ * HDW is authoritative for soft deletion and republishing. This mirror keeps
+ * the last republish snapshot available for offline cache fallback and older
+ * HDW deployments whose owner list omits deleted records.
  */
 export interface HdwCommunityDeletionState {
   [pluginName: string]: {
     deletedAt?: string;
-    hardDeleted?: boolean;
+    entry?: Record<string, unknown>;
+    archiveDigest?: string;
   };
+}
+
+export interface HdwCommunityDeletionSnapshot {
+  entry?: Record<string, unknown>;
+  archiveDigest?: string;
 }
 
 function hdwCommunityDeletionsPath(dataDir: string): string {
@@ -1261,17 +1290,44 @@ export function readHdwCommunityDeletions(dataDir: string): HdwCommunityDeletion
     const text = fs.readFileSync(hdwCommunityDeletionsPath(dataDir), 'utf8');
     const parsed = JSON.parse(text) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as HdwCommunityDeletionState;
+      const state: HdwCommunityDeletionState = {};
+      for (const [pluginName, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const record = value as Record<string, unknown>;
+        const normalized: HdwCommunityDeletionState[string] = {};
+        if (typeof record.deletedAt === 'string' && record.deletedAt.trim()) {
+          normalized.deletedAt = record.deletedAt;
+        }
+        if (record.entry && typeof record.entry === 'object' && !Array.isArray(record.entry)) {
+          normalized.entry = record.entry as Record<string, unknown>;
+        }
+        if (typeof record.archiveDigest === 'string' && record.archiveDigest.trim()) {
+          normalized.archiveDigest = record.archiveDigest;
+        }
+        if (Object.keys(normalized).length > 0) {
+          state[pluginName] = normalized;
+        }
+      }
+      return state;
     }
   } catch { /* file missing or invalid — treat as empty */ }
   return {};
 }
 
-export function writeHdwCommunityDeletion(dataDir: string, pluginName: string, deletedAt: string): boolean {
+export function writeHdwCommunityDeletion(
+  dataDir: string,
+  pluginName: string,
+  deletedAt: string,
+  snapshot?: HdwCommunityDeletionSnapshot,
+): boolean {
   try {
     const state = readHdwCommunityDeletions(dataDir);
-    state[pluginName] = { ...(state[pluginName] ?? {}), deletedAt };
-    delete state[pluginName]!.hardDeleted;
+    state[pluginName] = {
+      ...(state[pluginName] ?? {}),
+      deletedAt,
+      ...(snapshot?.entry ? { entry: snapshot.entry } : {}),
+      ...(snapshot?.archiveDigest ? { archiveDigest: snapshot.archiveDigest } : {}),
+    };
     fs.writeFileSync(hdwCommunityDeletionsPath(dataDir), JSON.stringify(state, null, 2));
     return true;
   } catch {
@@ -1283,18 +1339,15 @@ export function removeHdwCommunityDeletion(dataDir: string, pluginName: string):
   try {
     const state = readHdwCommunityDeletions(dataDir);
     delete state[pluginName];
-    fs.writeFileSync(hdwCommunityDeletionsPath(dataDir), JSON.stringify(state, null, 2));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function markHdwCommunityHardDeleted(dataDir: string, pluginName: string): boolean {
-  try {
-    const state = readHdwCommunityDeletions(dataDir);
-    state[pluginName] = { hardDeleted: true };
-    fs.writeFileSync(hdwCommunityDeletionsPath(dataDir), JSON.stringify(state, null, 2));
+    if (Object.keys(state).length === 0) {
+      try {
+        fs.unlinkSync(hdwCommunityDeletionsPath(dataDir));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+    } else {
+      fs.writeFileSync(hdwCommunityDeletionsPath(dataDir), JSON.stringify(state, null, 2));
+    }
     return true;
   } catch {
     return false;

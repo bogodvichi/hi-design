@@ -1,0 +1,43 @@
+{
+  "channel": "stable",
+  "stableVersion": "0.21.1",
+  "releaseDate": "2026-10-10T08:53:48Z",
+  "platforms": {
+    "mac": {
+      "enabled": true,
+      "arch": "arm64",
+      "artifacts": {
+        "dmg": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64.dmg"
+        },
+        "payload": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64-payload.zip"
+        }
+      }
+    },
+    "macIntel": {
+      "enabled": true,
+      "arch": "x64",
+      "artifacts": {
+        "dmg": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64.dmg"
+        },
+        "payload": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64-payload.zip"
+        }
+      }
+    },
+    "win": {
+      "enabled": true,
+      "arch": "x64",
+      "artifacts": {
+        "installer": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-setup.exe"
+        },
+        "payload": {
+          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-payload.7z"
+        }
+      }
+    }
+  }
+}

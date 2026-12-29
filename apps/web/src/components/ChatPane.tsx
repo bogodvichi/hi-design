@@ -53,6 +53,7 @@ import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { MessageCopyButton } from './MessageCopyButton';
 import { ChatFileLink } from './ChatFileLink';
 import { useLiquidGlass } from '../hooks/useLiquidGlass';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import { projectRawUrl } from '../providers/registry';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
@@ -480,6 +481,7 @@ interface Props {
   // "Import repo" CTA). The nonce lets the same text fire more than once.
   composerDraftSignal?: ComposerDraftSignal;
   projectMetadata?: ProjectMetadata;
+  projectMetadataLoading?: boolean;
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
@@ -794,6 +796,7 @@ export function ChatPane({
   onConnectRepo,
   composerDraftSignal,
   projectMetadata,
+  projectMetadataLoading = false,
   onProjectMetadataChange,
   onLinkedDirAccessResolved,
   activeWorkspaceContext,
@@ -1932,6 +1935,8 @@ export function ChatPane({
     };
   }, [showConvList]);
 
+  useDismissOnIframeFocus(showConvList, () => setShowConvList(false));
+
   useEffect(() => {
     if (!showConvList) {
       setConversationSearch('');
@@ -2201,6 +2206,7 @@ export function ChatPane({
       onOpenConnectors={onOpenConnectors}
       researchAvailable={researchAvailable}
       projectMetadata={projectMetadata}
+      projectMetadataLoading={projectMetadataLoading}
       conversationStarted={offlineExample || gitBranchLocked}
       onProjectMetadataChange={onProjectMetadataChange}
       activeWorkspaceContext={activeWorkspaceContext}

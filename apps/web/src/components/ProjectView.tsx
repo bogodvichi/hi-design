@@ -1890,6 +1890,31 @@ function artifactWithHtml(
 
 const SHARED_PROJECT_PLACEHOLDER_NAMES = ['共享任务', '共享项目'];
 
+function hasUsableGitBinding(project: Project): boolean {
+  const binding = project.metadata?.defaultGitBranch;
+  return Boolean(
+    binding?.repositoryUrl?.trim()
+    && binding.branch?.trim(),
+  );
+}
+
+function withGitBinding(
+  project: Project,
+  bindingProject: Project,
+): Project {
+  if (hasUsableGitBinding(project) || !hasUsableGitBinding(bindingProject)) {
+    return project;
+  }
+  return {
+    ...project,
+    metadata: {
+      ...project.metadata,
+      kind: project.metadata?.kind ?? 'prototype',
+      defaultGitBranch: bindingProject.metadata?.defaultGitBranch,
+    },
+  };
+}
+
 export type ProjectNameAuthorityResolution =
   | { kind: 'resolved'; name: string | null }
   | { kind: 'stale' };
@@ -1915,8 +1940,10 @@ export function reconcileProjectDetail(
   const routedProject = authoritativeName
     ? { ...project, name: authoritativeName }
     : project;
-  if (!detail || detail.id !== project.id || detail.updatedAt <= project.updatedAt) {
-    return routedProject;
+  if (!detail || detail.id !== project.id) return routedProject;
+  const routedWithDetailGitBinding = withGitBinding(routedProject, detail);
+  if (detail.updatedAt <= project.updatedAt) {
+    return routedWithDetailGitBinding;
   }
   const projectName = routedProject.name.trim();
   const detailName = detail.name.trim();
@@ -1928,9 +1955,10 @@ export function reconcileProjectDetail(
     // The placeholder is an unmaterialized transport row, not a newer project
     // authority. Reject the whole row so its null skill/design metadata cannot
     // regress the catalog/local record along with its synthetic title.
-    return routedProject;
+    return routedWithDetailGitBinding;
   }
-  return authoritativeName ? { ...detail, name: authoritativeName } : detail;
+  const adopted = authoritativeName ? { ...detail, name: authoritativeName } : detail;
+  return adopted;
 }
 
 function isConfirmedVueProject(project: Project): boolean {
@@ -2952,10 +2980,11 @@ export function ProjectView({
   const autoOpenedBrandDesignSystemRef = useRef<string | null>(null);
   const brandEmptyTranscriptRetriesRef = useRef<Map<string, number>>(new Map());
   const [chatSeed, setChatSeed] = useState<{ id: string; value: string } | null>(null);
-  // Conversations with a balance-gate check currently in flight. Sends that
-  // arrive during the check queue instead of racing a duplicate run through
-  // the not-yet-busy window the gate's await opens.
-  const amrGateInFlightConversationsRef = useRef<Set<string>>(new Set());
+  // Conversations with a balance-gate check currently in flight. Ordinary
+  // sends that arrive during the check queue; a developer-tools action takes
+  // over the gate token so the older request cannot start a stale run later.
+  const amrGateInFlightConversationsRef = useRef<Map<string, number>>(new Map());
+  const amrGateGenerationRef = useRef(0);
   // Conversations whose queue auto-drain is paused because the balance gate
   // blocked a send. Without the pause, every unrelated re-run of the drain
   // effect would re-hit the wallet endpoint and re-pop the dialog. Lifted by
@@ -3098,6 +3127,9 @@ export function ProjectView({
   const streamingConversationIdRef = useRef<string | null>(null);
   const [queuedChatSends, setQueuedChatSends] = useState<QueuedChatSend[]>([]);
   const queuedChatSendsRef = useRef<QueuedChatSend[]>([]);
+  // Keeps the auto-drain effect from starting an older queued turn while a
+  // developer-tools request is between Stop and its own run handoff.
+  const developmentSendInFlightRef = useRef(0);
   // A BYOK preflight can reject a send before any Run exists. Keep that
   // submission's task identity in memory so fixing Settings and resubmitting
   // the same draft completes the original task funnel instead of fabricating a
@@ -4833,6 +4865,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             && reconciled.skillId === current.skillId
             && reconciled.designSystemId === current.designSystemId
             && isConfirmedVueProject(reconciled) === isConfirmedVueProject(current)
+            && JSON.stringify(reconciled.metadata?.defaultGitBranch ?? null) === JSON.stringify(current.metadata?.defaultGitBranch ?? null)
             && JSON.stringify(reconciled.metadata?.linkedDirs ?? []) === JSON.stringify(current.metadata?.linkedDirs ?? [])
             && JSON.stringify(reconciled.metadata?.linkedWritableDirs ?? []) === JSON.stringify(current.metadata?.linkedWritableDirs ?? [])
           ) {
@@ -7346,6 +7379,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     meta?: ProjectChatSendMeta;
     prompt: string;
   }) => {
+    if (input.meta?.developmentAction) return false;
     const clientRequestId = input.meta?.clientRequestId ?? randomUUID();
     const queuedMeta = stripQueueOnlyFromMeta({
       ...(input.meta ?? {}),
@@ -7360,7 +7394,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       ...(queuedMeta === undefined ? {} : { meta: queuedMeta }),
       createdAt: Date.now(),
     });
-    if (!enqueued) return;
+    if (!enqueued) return false;
     if (input.commentAttachments.length > 0) {
       const reservedCommentIds = new Set(
         input.commentAttachments
@@ -7391,7 +7425,79 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ).catch(() => {});
       }
     }
+    return true;
   }, [commitPreviewComments, enqueueChatSend, project.id, projectRunWorkspaceContext]);
+
+  // Tag the active run before aborting it so late terminal callbacks cannot
+  // overwrite the replacement run, then release preview comments that belonged
+  // only to the interrupted turn.
+  const supersedeActiveConversationRun = useCallback(() => {
+    if (abortRef.current) supersededRunsRef.current.add(abortRef.current);
+    for (const controller of reattachControllersRef.current.values()) {
+      supersededRunsRef.current.add(controller);
+    }
+    const queuedCommentIds = new Set(
+      queuedChatSendsRef.current.flatMap((send) =>
+        send.commentAttachments.map((attachment) => attachment.id),
+      ),
+    );
+    const stuckApplying = previewCommentsRef.current.filter(
+      (comment) => comment.status === 'applying' && !queuedCommentIds.has(comment.id),
+    );
+    if (stuckApplying.length === 0) return;
+    const resetIds = new Set(stuckApplying.map((comment) => comment.id));
+    commitPreviewComments((current) =>
+      current.map((comment) =>
+        resetIds.has(comment.id) ? { ...comment, status: 'open' } : comment,
+      ),
+    );
+    void Promise.all(
+      stuckApplying.map((comment) =>
+        patchPreviewCommentStatus(
+          project.id,
+          comment.conversationId,
+          comment.id,
+          'open',
+          projectRunWorkspaceContext,
+        ),
+      ),
+    ).catch(() => {});
+  }, [commitPreviewComments, project.id, projectRunWorkspaceContext]);
+
+  // Stop only the conversation run. Developer-tools preparation owns a
+  // separate abort signal and must not be canceled by its own preemption.
+  const stopActiveConversationRun = useCallback((
+    baseMessages: ChatMessage[],
+    stoppedAt = Date.now(),
+  ): ChatMessage[] => {
+    cancelSendTextBuffer(true);
+    cancelReattachTextBuffers(true);
+    cancelRef.current?.abort();
+    cancelRef.current = null;
+    for (const controller of reattachCancelControllersRef.current.values()) {
+      controller.abort();
+    }
+    reattachCancelControllersRef.current.clear();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    for (const controller of reattachControllersRef.current.values()) {
+      controller.abort();
+    }
+    reattachControllersRef.current.clear();
+    setStreaming(false);
+    streamingConversationIdRef.current = null;
+    setStreamingConversationId(null);
+    const { messages: next, finalized } = finalizeActiveAssistantMessagesOnStop(
+      baseMessages,
+      stoppedAt,
+    );
+    for (const message of finalized) {
+      persistMessage(message, { telemetryFinalized: true });
+    }
+    messagesRef.current = next;
+    setMessages(next);
+    return next;
+  }, [cancelReattachTextBuffers, cancelSendTextBuffer, persistMessage]);
 
   const handleSend = useCallback(
     async (
@@ -7402,6 +7508,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       baseMessages?: ChatMessage[],
     ) => {
       if (projectMutationReadOnly) return false;
+      if (meta?.cancellationSignal?.aborted) return false;
       if (!activeConversationId) return false;
       if (messagesConversationIdRef.current !== activeConversationId) return false;
       if (executionDetecting && !meta?.queueOnly) return false;
@@ -7445,7 +7552,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             ? pendingBlockedTask.taskAnalytics
           : buildInitialTaskAnalytics(randomUUID()));
       const runContext = meta?.context ?? retryTarget?.userMsg.runContext;
-      const historyBase = retryTarget ? retryTarget.priorMessages : baseMessages ?? messages;
+      let historyBase = retryTarget ? retryTarget.priorMessages : baseMessages ?? messages;
       if (
         !retryTarget &&
         !linkedDirAccessRequestId &&
@@ -7518,14 +7625,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
         return true;
       }
       if (currentConversationBusy) {
-        queueChatSendForCurrentConversation({
-          conversationId: activeConversationId,
-          prompt,
-          attachments: effectiveAttachments,
-          commentAttachments,
-          meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
-        });
-        return meta?.acceptQueuedSend === true;
+        if (meta?.developmentAction) {
+          supersedeActiveConversationRun();
+          historyBase = stopActiveConversationRun(historyBase);
+        } else {
+          queueChatSendForCurrentConversation({
+            conversationId: activeConversationId,
+            prompt,
+            attachments: effectiveAttachments,
+            commentAttachments,
+            meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
+          });
+          return meta?.acceptQueuedSend === true;
+        }
       }
       // HiDesign Cloud pre-run balance gate: a definitively insufficient
       // wallet blocks the run BEFORE any message is persisted or a daemon run
@@ -7534,21 +7646,34 @@ const coalescedCoverRefresh = useCoalescedCallback(
       // (amrGatePrechecked) pass straight through — the user answered there.
       if (config.mode === 'daemon' && config.agentId === 'amr' && !meta?.amrGatePrechecked) {
         const gateConversationId = activeConversationId;
+        const queueGateSend = (): boolean => {
+          if (meta?.developmentAction) return false;
+          if (!retryTarget && !meta?.queueDrain) {
+            return queueChatSendForCurrentConversation({
+              conversationId: gateConversationId,
+              prompt,
+              attachments: effectiveAttachments,
+              commentAttachments,
+              meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
+            });
+          }
+          return false;
+        };
+        const acceptedQueuedSend = (queued: boolean): boolean => {
+          return queued && meta?.acceptQueuedSend === true;
+        };
         // The gate's await opens a window where the conversation is not yet
-        // marked busy. A second send arriving during that window behaves like
-        // a busy conversation: it queues instead of racing a duplicate run.
-        if (amrGateInFlightConversationsRef.current.has(gateConversationId)) {
+        // marked busy. Ordinary sends queue instead of racing a duplicate run;
+        // developer-tools actions take over so they always run next.
+        if (
+          amrGateInFlightConversationsRef.current.has(gateConversationId)
+          && !meta?.developmentAction
+        ) {
           if (retryTarget) return false;
-          queueChatSendForCurrentConversation({
-            conversationId: gateConversationId,
-            prompt,
-            attachments: effectiveAttachments,
-            commentAttachments,
-            meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
-          });
-          return meta?.acceptQueuedSend === true;
+          return acceptedQueuedSend(queueGateSend());
         }
-        amrGateInFlightConversationsRef.current.add(gateConversationId);
+        const gateToken = ++amrGateGenerationRef.current;
+        amrGateInFlightConversationsRef.current.set(gateConversationId, gateToken);
         try {
           // A persisted project Workspace is the spawn billing address even
           // when the local membership/scope read is temporarily unavailable.
@@ -7597,27 +7722,18 @@ const coalescedCoverRefresh = useCoalescedCallback(
           // (and re-popping a dialog) on every unrelated state change; any
           // later send that passes the gate lifts it, and a manual "run now"
           // on a queued item bypasses it deliberately.
-          const queueGateSend = (): boolean => {
-            if (!retryTarget && !meta?.queueDrain) {
-              queueChatSendForCurrentConversation({
-                conversationId: gateConversationId,
-                prompt,
-                attachments: effectiveAttachments,
-                commentAttachments,
-                meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
-              });
-              return true;
-            }
-            return false;
-          };
           const parkBlockedSend = (): boolean => {
             const queued = queueGateSend();
             amrGatePausedQueueConversationsRef.current.add(gateConversationId);
             return queued;
           };
-          const acceptedQueuedSend = (queued: boolean): boolean => {
-            return queued && meta?.acceptQueuedSend === true;
-          };
+          // A newer developer-tools request may have replaced this token while
+          // the balance check was in flight. Never let the stale request start
+          // a run; an ordinary send keeps its payload in the queue instead.
+          if (amrGateInFlightConversationsRef.current.get(gateConversationId) !== gateToken) {
+            if (meta?.developmentAction) return false;
+            return acceptedQueuedSend(queueGateSend());
+          }
           // The await may have raced a conversation switch; re-run the entry
           // guard before touching any state so this stale closure can't write
           // the old conversation's messages into the now-visible view. The
@@ -7654,7 +7770,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           amrGatePausedQueueConversationsRef.current.delete(gateConversationId);
         } finally {
-          amrGateInFlightConversationsRef.current.delete(gateConversationId);
+          if (amrGateInFlightConversationsRef.current.get(gateConversationId) === gateToken) {
+            amrGateInFlightConversationsRef.current.delete(gateConversationId);
+          }
         }
       }
       if (resumesBlockedTask) blockedRunTaskRef.current = null;
@@ -8724,6 +8842,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         },
       };
 
+      if (meta?.cancellationSignal?.aborted) return false;
       if (usesByokOpenCode && !byokOpenCodeAgent?.available) {
         handlers.onError(new Error(t(byokOpenCodeAgent
           ? 'chat.runError.byokRuntimeUnavailableMessage'
@@ -9163,6 +9282,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
       activeSessionMode,
       currentConversationBusy,
       queueChatSendForCurrentConversation,
+      stopActiveConversationRun,
+      supersedeActiveConversationRun,
       messages,
       config,
       locale,
@@ -9224,44 +9345,75 @@ const coalescedCoverRefresh = useCoalescedCallback(
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
       if (byokOpenCodeDetecting && !meta?.queueOnly) return 'restore-draft';
-      // Only standalone submissions can be consumed by Developer tools. Keep
-      // queued turns, explicit context and the menu's own AI handoff intact.
-      if (!currentConversationActionDisabled && !meta?.queueOnly && !meta?.developmentAction
-        && !meta?.actionCard && !meta?.research && !meta?.skillIds?.length
-        && !meta?.appliedPluginSnapshot && !meta?.appliedPluginSnapshotId
-        && !attachments.length && !commentAttachments.length
-        && !meta?.context?.workspaceItems?.some(item => !workspaceContextItemEqual(item, activeWorkspaceContext))
-        && !Object.keys(meta?.context ?? {}).some(key => key !== 'currentFile' && key !== 'workspaceItems')) {
-        const preview = previewCommandRef.current?.(prompt);
-        if (preview) return preview;
-      }
-      if (config.mode === 'daemon' && restoredAgents && waitForModelCheck && !meta?.queueOnly) {
-        const checked = await waitForModelCheck();
-        if (activeAuthorizationLifetimeRef.current !== projectAuthorizationKey
-          || activeConversationIdRef.current !== activeConversationId) return 'restore-draft';
-        const current = latestComposerSendRef.current;
-        if (!checked || !isSameVerifiedCliModel(
-          { config, agents: restoredAgents },
-          { config: current.config, agents: checked.agents },
-        )) {
-          setError(t('chat.runError.modelUnavailableMessage'));
-          return 'restore-draft';
+      if (meta?.cancellationSignal?.aborted) return 'restore-draft';
+      const isDevelopmentSend = Boolean(meta?.developmentAction);
+      if (isDevelopmentSend) developmentSendInFlightRef.current += 1;
+      try {
+        // Only standalone submissions can be consumed by Developer tools. Keep
+        // queued turns, explicit context and the menu's own AI handoff intact.
+        if (!currentConversationActionDisabled && !meta?.queueOnly && !meta?.developmentAction
+          && !meta?.actionCard && !meta?.research && !meta?.skillIds?.length
+          && !meta?.appliedPluginSnapshot && !meta?.appliedPluginSnapshotId
+          && !attachments.length && !commentAttachments.length
+          && !meta?.context?.workspaceItems?.some(item => !workspaceContextItemEqual(item, activeWorkspaceContext))
+          && !Object.keys(meta?.context ?? {}).some(key => key !== 'currentFile' && key !== 'workspaceItems')) {
+          const preview = previewCommandRef.current?.(prompt);
+          if (preview) return preview;
         }
-        const accepted = await current.handleSend(prompt, attachments, commentAttachments, {
-          ...meta,
-          acceptQueuedSend: true,
-        });
-        return accepted ? undefined : 'restore-draft';
+        if (config.mode === 'daemon' && restoredAgents && waitForModelCheck && !meta?.queueOnly) {
+          const checked = await waitForModelCheck();
+          if (meta?.cancellationSignal?.aborted) return 'restore-draft';
+          if (activeAuthorizationLifetimeRef.current !== projectAuthorizationKey
+            || activeConversationIdRef.current !== activeConversationId) return 'restore-draft';
+          const current = latestComposerSendRef.current;
+          if (!checked || !isSameVerifiedCliModel(
+            { config, agents: restoredAgents },
+            { config: current.config, agents: checked.agents },
+          )) {
+            setError(t('chat.runError.modelUnavailableMessage'));
+            return 'restore-draft';
+          }
+          const accepted = await current.handleSend(prompt, attachments, commentAttachments, {
+            ...meta,
+            acceptQueuedSend: true,
+          });
+          return accepted ? undefined : 'restore-draft';
+        }
+        if (isDevelopmentSend) {
+          // Developer-tools actions take over the conversation: report the
+          // real handoff outcome so the menu can restore its draft on
+          // rejection, and keep auto-drain paused until the handoff settles.
+          const current = latestComposerSendRef.current;
+          const accepted = await current.handleSend(prompt, attachments, commentAttachments, meta);
+          return accepted ? undefined : 'restore-draft';
+        }
+        void handleSend(prompt, attachments, commentAttachments, meta);
+      } finally {
+        if (isDevelopmentSend) {
+          developmentSendInFlightRef.current = Math.max(
+            0,
+            developmentSendInFlightRef.current - 1,
+          );
+          if (developmentSendInFlightRef.current === 0) {
+            scheduleProjectTimeout(
+              () => setQueuedAutoStartTick((tick) => tick + 1),
+              0,
+            );
+          }
+        }
       }
-      void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [activeConversationId, activeWorkspaceContext, byokOpenCodeDetecting, config, currentConversationActionDisabled, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
+    [activeConversationId, activeWorkspaceContext, byokOpenCodeDetecting, config, currentConversationActionDisabled, handleSend, projectAuthorizationKey, restoredAgents, scheduleProjectTimeout, t, waitForModelCheck],
   );
 
   const handleDevelopmentPrompt = useCallback(
-    (prompt: string, developmentAction: DevelopmentAction) => {
+    (
+      prompt: string,
+      developmentAction: DevelopmentAction,
+      cancellationSignal?: AbortSignal,
+    ) => {
       setWorkspaceFocused(false);
-      return handleComposerSend(prompt, [], [], { developmentAction });
+      return handleComposerSend(prompt, [], [], { developmentAction, cancellationSignal });
     },
     [handleComposerSend],
   );
@@ -9272,13 +9424,21 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // ownership the daemon derives from the latest user turn.
   const [developmentPreparation, setDevelopmentPreparation] = useState<DevelopmentAction | null>(null);
   const developmentPreparationToken = useRef(0);
-  const beginDevelopmentPreparation = useCallback((action: DevelopmentAction) => {
+  const developmentPreparationCancelRef = useRef<(() => void) | null>(null);
+  const beginDevelopmentPreparation = useCallback((action: DevelopmentAction, cancel: () => void) => {
     const token = ++developmentPreparationToken.current;
+    developmentPreparationCancelRef.current = cancel;
     setDevelopmentPreparation(action);
     return () => {
       if (developmentPreparationToken.current !== token) return;
+      // Composer unlocking is not preparation completion: after the prompt is
+      // handed off, Stop must still be able to cancel the observed startup.
       setDevelopmentPreparation(null);
     };
+  }, []);
+  const cancelDevelopmentPreparation = useCallback(() => {
+    developmentPreparationCancelRef.current?.();
+    developmentPreparationCancelRef.current = null;
   }, []);
 
   // Cancel every in-flight run for the current conversation (the user's own
@@ -9288,6 +9448,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // make room for the prioritized send.
   const handleStop = useCallback(() => {
     const stoppedAt = Date.now();
+    cancelDevelopmentPreparation();
     const programmaticBrandId = isProgrammaticBrandExtractionProject(currentProject.metadata)
       ? currentProject.metadata?.brandId?.trim() || ''
       : '';
@@ -9314,39 +9475,24 @@ const coalescedCoverRefresh = useCoalescedCallback(
           })();
         });
     }
-    cancelSendTextBuffer(true);
-    cancelReattachTextBuffers(true);
-    cancelRef.current?.abort();
-    cancelRef.current = null;
-    for (const controller of reattachCancelControllersRef.current.values()) {
-      controller.abort();
-    }
-    reattachCancelControllersRef.current.clear();
-    abortRef.current?.abort();
-    abortRef.current = null;
-    for (const controller of reattachControllersRef.current.values()) {
-      controller.abort();
-    }
-    reattachControllersRef.current.clear();
-    setStreaming(false);
-    streamingConversationIdRef.current = null;
-    setStreamingConversationId(null);
-    setMessages((curr) => {
-      const { messages: next, finalized } = finalizeActiveAssistantMessagesOnStop(curr, stoppedAt);
-      for (const message of finalized) persistMessage(message, { telemetryFinalized: true });
-      return next;
-    });
+    stopActiveConversationRun(messagesRef.current, stoppedAt);
   }, [
-    cancelSendTextBuffer,
-    cancelReattachTextBuffers,
+    cancelDevelopmentPreparation,
     currentProject.metadata,
     onDesignSystemsRefresh,
     onProjectsRefresh,
-    persistMessage,
     projectDetail.refresh,
     requestOpenFile,
     refreshWorkspaceItems,
+    stopActiveConversationRun,
   ]);
+
+  const stopDevelopmentConversation = useCallback((action: DevelopmentAction) => {
+    if (messagesConversationIdRef.current !== activeConversationIdRef.current) return;
+    const streamingHere = streamingConversationIdRef.current === activeConversationIdRef.current;
+    if (!isActiveDevelopmentConversationAction(messagesRef.current, action, streamingHere)) return;
+    handleStop();
+  }, [handleStop]);
 
   // Flip the deck preview to the slide a queued send's marked element lives on
   // the moment that send starts processing. No-op for plain prompts or marks
@@ -9431,6 +9577,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [armSlideNavForQueuedSend, executionDetecting, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
 
   useEffect(() => {
+    if (developmentSendInFlightRef.current > 0) return;
     if (currentConversationBusy) {
       startingQueuedChatSendIdRef.current = null;
       return;
@@ -11610,6 +11757,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               }
               projectId={project.id}
               projectKindForTracking={projectKindFromMetadataToTracking(currentProject.metadata)}
+              projectMetadataLoading={projectDetail.loading}
               projectFiles={projectFiles}
               onProjectFilesChange={() => refreshProjectFiles({ fresh: true }).then(() => undefined)}
               activeProjectFileName={activeProjectFileName}
@@ -11810,6 +11958,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     streaming={currentConversationControlStreaming}
                     onPrompt={handleDevelopmentPrompt}
                     onPrepare={beginDevelopmentPreparation}
+                    onStopDevelopmentConversation={stopDevelopmentConversation}
                     onOpenPreview={requestOpenDevelopmentPreview}
                     onOpenBuild={requestOpenCompiledFile}
                     onError={message => setProjectActionsToast({
@@ -12261,6 +12410,34 @@ function isTerminalRunStatus(status: ChatMessage['runStatus']): boolean {
 
 function isActiveRunStatus(status: ChatMessage['runStatus']): boolean {
   return status === 'queued' || status === 'running';
+}
+
+/**
+ * Whether the conversation's latest user turn is still an active run of the
+ * given development action. A later user turn owns the conversation and must
+ * not be interrupted by a developer-tools Stop that started an earlier turn.
+ */
+export function isActiveDevelopmentConversationAction(
+  messages: readonly ChatMessage[],
+  action: DevelopmentAction,
+  streaming = false,
+): boolean {
+  let lastUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex < 0 || messages[lastUserIndex]?.developmentAction !== action) return false;
+  let lastAssistant: ChatMessage | undefined;
+  for (let index = lastUserIndex + 1; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message?.role === 'assistant') lastAssistant = message;
+  }
+  if (!lastAssistant) return false;
+  return isActiveRunStatus(lastAssistant.runStatus)
+    || (streaming && lastAssistant.runStatus === undefined && lastAssistant.endedAt === undefined);
 }
 
 /** A daemon run-status snapshot, as returned by `fetchChatRunStatus`/`listActiveChatRuns`. */

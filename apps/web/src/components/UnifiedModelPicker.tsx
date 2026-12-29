@@ -6,6 +6,7 @@ import type {
 import type { AgentInfo, AppConfig } from '../types';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import {
   isSelectableCliConnection,
   selectionForConfig,
@@ -124,6 +125,10 @@ export function ModelPickerView({
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
+  useDismissOnIframeFocus(open, () => {
+    setOpen(false);
+    setPending(null);
+  });
   const agent =
     selection?.kind === 'cli'
       ? agents.find((a) => a.id === selection.agentId)

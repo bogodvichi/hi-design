@@ -6,6 +6,7 @@ import type {
 } from '@open-design/contracts';
 import { projectGitRepositoryKey, projectGitTeamId, repositoryDisplay } from '../lib/git-repository';
 import { useT } from '../i18n';
+import { useDismissOnIframeFocus } from '../hooks/useDismissOnIframeFocus';
 import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { useComposerPickerPanel } from './useComposerPickerPanel';
 import { CreateGitRepositoryDialog, GIT_REPOSITORY_OPTIONS_CHANGED } from './CreateGitRepositoryDialog';
@@ -238,6 +239,11 @@ export function GitBranchPicker({
       document.removeEventListener('keydown', onKey);
     };
   }, [actionsOpen, createOpen, open]);
+
+  useDismissOnIframeFocus(open || actionsOpen, () => {
+    setOpen(false);
+    setActionsOpen(false);
+  });
 
   useEffect(() => {
     if (offline) return;

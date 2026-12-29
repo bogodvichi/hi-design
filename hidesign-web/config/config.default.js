@@ -85,11 +85,24 @@ module.exports = appInfo => {
     formLimit: '50mb'
   }
 
+  const hiDesignSiteDir = path.join(appInfo.baseDir, 'app/public/hidesign-site');
+
   // 静态资源服务：关闭内存缓存与浏览器强缓存
   // 这样 public 目录下的文件更新后无需重启进程即可立即生效
   config.static = {
-    prefix: '/public/',
-    dir: path.join(appInfo.baseDir, 'app/public'),
+    prefix: '/',
+    dir: hiDesignSiteDir,
+    // egg-static 会先挂载 dirs，再挂载根目录映射。
+    // 保留原有 /public/ 优先级。
+    dirs: [
+      {
+        prefix: '/public/',
+        dir: path.join(appInfo.baseDir, 'app/public'),
+      },
+    ],
+    alias: {
+      [path.sep]: '/index.html',
+    },
     dynamic: true,     // 动态加载新增文件
     preload: false,    // 启动时不预加载
     buffer: false,     // 不把文件内容缓存进内存（否则需重启才刷新）
