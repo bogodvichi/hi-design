@@ -17,6 +17,7 @@ const tempRoots: string[] = [];
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   closeDatabase();
   await Promise.all(tempRoots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
@@ -425,6 +426,78 @@ describe('HDW marketplace project preview', () => {
       expect(await readdir(path.join(dataDir, 'projects'))).toEqual([]);
       expect((await readdir(dataDir)).filter(name => name.startsWith('community-remix-'))).toEqual([]);
     } finally { await close(server.server); }
+  });
+
+  const published = { name: 'new-project', title: 'New project', version: '1.0.0', source: 'hdw-community' };
+
+  function serveCatalog(plugins: typeof published[]) {
+    const nativeFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith('/community/marketplace')) return nativeFetch(input, init);
+      return Promise.resolve(Response.json({
+        code: 0,
+        data: {
+          name: 'hdw-community', version: '1.0.0',
+          plugins: url.searchParams.has('publisher_username') ? [] : plugins,
+        },
+      }));
+    });
+  }
+
+  it('keeps the full community catalog after loading a filtered publisher list', async () => {
+    const root = await makeTempRoot('od-marketplace-catalog-');
+    const { server } = await createPreviewHarness(root, { ...published, name: 'old-project' });
+    serveCatalog([published]);
+    try {
+      const url = `${server.url}/api/marketplaces/hdw-community`;
+      expect(await (await fetch(`${url}/plugins`)).json()).toMatchObject({ plugins: [published] });
+      expect(await (await fetch(`${url}/plugins?username=alice`)).json()).toEqual({ plugins: [] });
+      expect(await (await fetch(url)).json()).toMatchObject({ manifest: { plugins: [published] } });
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it.each(['preview', 'remix', 'versioned remix', 'design-context'])('refreshes a stale catalog on direct %s of a new project', async (action) => {
+    const root = await makeTempRoot('od-marketplace-new-project-');
+    vi.stubEnv('TMPDIR', root);
+    const { server } = await createPreviewHarness(root, { ...published, name: 'old-project' }, {
+      downloadCommunityArchive: async () => communityArchive({
+        'index.html': '<h1>New project</h1>',
+        'DESIGN-MANIFEST.json': JSON.stringify({ entryFile: 'index.html' }),
+      }),
+    });
+    serveCatalog([published]);
+    try {
+      const route = action === 'versioned remix' ? 'remix' : action;
+      const url = `${server.url}/api/marketplaces/hdw-community/plugins/${published.name}/${route}`;
+      const request: RequestInit = { method: action === 'preview' ? 'GET' : 'POST' };
+      if (action === 'versioned remix' || action === 'design-context') {
+        request.headers = { 'Content-Type': 'application/json' };
+        request.body = JSON.stringify({
+          version: published.version, ...(action === 'design-context' ? { mode: 'reference' } : {}),
+        });
+      }
+      const response = await fetch(url, request);
+      expect(response.status).toBe(200);
+      if (action === 'preview') {
+        expect(await response.text()).toContain('<h1>New project</h1>');
+      } else if (action === 'design-context') {
+        expect(await response.json()).toMatchObject({
+          template: { name: published.name, version: published.version, mode: 'reference' },
+          sourceFiles: ['index.html'],
+        });
+      } else {
+        expect(await response.json()).toMatchObject({
+          ok: true, project: { name: published.title, metadata: {
+            entryFile: 'index.html', communityTemplate: { mode: 'reuse', version: published.version },
+          } },
+        });
+      }
+    } finally {
+      await close(server.server);
+    }
   });
 
   it('re-extracts a truncated cache whose declared entry is missing', async () => {

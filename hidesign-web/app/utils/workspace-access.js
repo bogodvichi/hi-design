@@ -359,6 +359,11 @@ function createWorkspaceAccess(app, dependencies = {}) {
     if (domain === 'team') {
       if (action === 'add') { body.owner_username = username; return; }
       if (action === 'myTeams') { query.username = username; return; }
+      if (action === 'memberAvatars') {
+        const actor = await member(username, ws);
+        if (!['owner', 'admin'].includes(actor.role)) throw denied(403, 'WORKSPACE_ACCESS_DENIED');
+        return;
+      }
       if (ws) await member(username, ws, write);
       if (action === 'quit') {
         const row = await k('workspace_members').where({ workspace_member_id: body.workspace_member_id }).first();

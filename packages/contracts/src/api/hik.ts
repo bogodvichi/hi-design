@@ -7,6 +7,17 @@ export interface UedroUserListRequest {
   expectedUsername?: string;
 }
 
+/** A single search page of account names missing a directory image. */
+export interface HdwMemberAvatarsRequest {
+  usernames: string[];
+}
+
+export interface HdwMemberAvatarsResponse {
+  code: 0;
+  /** Lowercase account name to cached community avatar digest. */
+  data: { avatars: Record<string, string> };
+}
+
 export const UEDRO_CREATE_REVIEW_API_PATH = '/api/hik/uedro/reviewAddition';
 export const UEDRO_REPLACE_MANUSCRIPT_API_PATH = '/api/hik/uedro/reUploadConfirm';
 

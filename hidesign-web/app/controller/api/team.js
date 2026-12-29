@@ -1121,6 +1121,24 @@ class TeamController extends Controller {
     }
   }
 
+  // 添加项目成员时只读已缓存的头像，不触发 OA 资料同步。
+  async memberAvatars() {
+    const { ctx } = this;
+    const usernames = ctx.request.body?.usernames;
+    if (!Array.isArray(usernames) || !usernames.length || usernames.length > 30) {
+      ctx.status = 400;
+      ctx.body = { code: -1, error: 'INVALID_USERNAMES' };
+      return;
+    }
+    const accounts = usernames.map(normalizeUsername).filter(name => /^[a-z0-9._-]{2,100}$/.test(name));
+    const k = this.getKnex();
+    const profiles = await k('community_publisher_profiles')
+      .whereIn('username', accounts)
+      .select('username', 'avatar_digest');
+    const avatars = Object.fromEntries(profiles.map(row => [ row.username, row.avatar_digest ]));
+    ctx.body = { code: 0, data: { avatars } };
+  }
+
   // 检查用户是否已是团队成员
   async checkMember() {
     const { ctx } = this;

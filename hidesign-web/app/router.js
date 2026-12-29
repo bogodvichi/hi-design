@@ -36,6 +36,7 @@ module.exports = app => {
   router.del('/hdw/api/team/:workspace_id/git-refs', access('team', 'deleteGitRef'), controller.api.team.deleteGitRef);
   router.get('/hdw/api/team/:workspace_id/git-branches', access('team', 'listGitBranches'), controller.api.team.listGitBranches);
   router.get('/hdw/api/team/:workspace_id/members', access('team', 'members'), controller.api.team.members);
+  router.post('/hdw/api/team/:workspace_id/member-avatars', access('team', 'memberAvatars'), controller.api.team.memberAvatars);
   router.get('/hdw/api/team/:workspace_id/member/check', access('team', 'checkMember'), controller.api.team.checkMember);
   router.get('/hdw/api/team/:workspace_id/member/:workspace_member_id', access('team', 'memberDetail'), controller.api.team.memberDetail);
   // api:team/member // 成员管理

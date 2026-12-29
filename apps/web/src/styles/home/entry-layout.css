@@ -7148,22 +7148,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   -webkit-backdrop-filter: var(--scrim-backdrop);
   backdrop-filter: var(--scrim-backdrop);
 }
-.entry-invite__panel {
-  position: relative;
-  width: 100%;
-  max-width: 460px;
-  max-height: calc(100vh - 48px);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-16);
-  padding: var(--spacing-24);
-  border-radius: var(--radius-xlarge);
-  background: var(--bg-panel);
-  border: var(--stroke-thin) solid var(--border);
-  box-shadow: var(--shadow-lg);
-  animation: entry-invite-in var(--duration-normal) var(--curve-decelerate-mid);
-}
 @keyframes entry-invite-in {
   from { opacity: 0; transform: translateY(8px) scale(0.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -7186,23 +7170,11 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   font-size: 16px;
 }
 .entry-invite__head-text { min-width: 0; }
-.entry-invite__title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
 .entry-invite__subtitle {
   margin: 2px 0 0;
   font-size: 13px;
   color: var(--text-muted);
   line-height: 1.4;
-}
-.entry-invite__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-bottom: -6px;
 }
 .entry-invite__input {
   flex: 1;
@@ -7379,15 +7351,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   filter: brightness(1.05);
 }
 
-/* ── Split invite dialog ── */
-.entry-invite__panel--split {
-  max-width: 880px;
-  flex-direction: row;
-  align-items: stretch;
-  gap: 0;
-  padding: 0;
-  overflow: hidden;
-}
 .entry-invite__close {
   position: absolute;
   top: var(--spacing-16);
@@ -7412,22 +7375,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   background: var(--bg-subtle);
   border-color: var(--border-strong);
   color: var(--text-strong);
-}
-.entry-invite__form {
-  flex: 1 1 0;
-  min-width: 0;
-  /* min-height:0 lets the form shrink inside the height-capped panel so its
-     inner scroll regions take over instead of the dialog growing unbounded. */
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-18);
-  padding: var(--spacing-36) var(--spacing-42);
-}
-.entry-invite__teamsize {
-  margin: -8px 0 0;
-  font-size: 14px;
-  color: var(--text);
 }
 .entry-invite__teamsize-link {
   color: var(--accent);
@@ -7544,105 +7491,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
     transform: translateY(0) scale(1);
   }
 }
-.entry-invite__add-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 8px 14px;
-  /* Ghost button: dashed accent border makes "add member" stand out as the
-     clear next action instead of reading as plain link text. */
-  border: 1px dashed color-mix(in srgb, var(--accent) 50%, var(--border));
-  background: transparent;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  border-radius: var(--radius-sm, 8px);
-  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
-}
-.entry-invite__add-row:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-color: var(--accent);
-}
-
-.entry-invite__rows {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: min(42vh, 320px);
-  overflow-y: auto;
-  margin: 0 -4px;
-  padding: 2px 16px 2px 4px;
-  margin-bottom: 12px;
-}
-
-.entry-invite__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.entry-invite__row-picker {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.entry-invite__row-role {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 8px 3px 10px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  border: 1px solid var(--border-subtle, #e2e2e2);
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
-  width: auto;
-  min-width: 72px;
-  max-width: 120px;
-  background: var(--bg);
-  color: var(--text);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 6px center;
-}
-
-.entry-invite__row-role:focus {
-  outline: none;
-  border-color: var(--border-focus, #6366f1);
-}
-
-.entry-invite__row-remove {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  margin-top: 4px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 8px);
-  background: var(--bg);
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color 120ms, border-color 120ms;
-}
-
-.entry-invite__row-remove:hover:not(:disabled) {
-  color: var(--text);
-  border-color: var(--text-muted);
-}
-
-.entry-invite__row-remove:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
 .entry-invite__row-status {
   flex-basis: 100%;
   margin: 2px 0 0;
@@ -7657,111 +7505,11 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
 .entry-invite__row-status--checking {
   color: var(--text-muted);
 }
-.entry-invite__panel--split .entry-invite__label { margin-bottom: 0; }
-.entry-invite__panel--split .entry-invite__input {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 11px 13px;
-}
-/* Same-row email + role layout (our merged dialog): the role select keeps a
-   fixed column so the email input owns the remaining width. #5517's variant
-   stacked the role full-width on its own row — its 100%-width rule squashed
-   the email input to min-content when both landed in one flex row. */
-.entry-invite__panel--split .entry-invite__role {
-  flex: 0 0 150px;
-  width: auto;
-  padding: 11px 34px 11px 13px;
-}
-.entry-invite__perm-summary {
-  margin: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 8px);
-  overflow: hidden;
-}
-.entry-invite__perm-tabs {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-.entry-invite__perm-tab {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 6px 14px;
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  transition: color 120ms, border-color 120ms, background 120ms;
-}
-.entry-invite__perm-tab:hover {
-  color: var(--text);
-}
-.entry-invite__perm-tab.is-active {
-  color: var(--text-strong);
-  background: var(--bg-elevated, #fff);
-  border-bottom-color: var(--text-strong);
-}
-.entry-invite__perm-desc {
-  margin: 0;
-  padding: 8px 14px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-muted);
-  min-height: 54px;
-}
 .entry-invite__error {
   margin: 8px 0 0;
   font-size: 13px;
   line-height: 1.5;
   color: var(--danger, #e53935);
-}
-.entry-invite__submit {
-  width: 100%;
-  padding: 13px;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: filter 120ms, background 120ms, color 120ms;
-}
-.entry-invite__submit:hover:not(:disabled) {
-  /* Hold the dark fill — the global button:hover rule would repaint it to
-     --bg-subtle and hide the white label. */
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-  color: var(--accent-contrast, #fff);
-}
-.entry-invite__submit:disabled {
-  background: var(--bg-subtle);
-  color: var(--text-faint);
-  cursor: default;
-}
-/* Right column: a cluster of overlapping teammate avatars ending in a
-   dashed "+" — reads as "bring people together" instead of the previous
-   abstract blobs. */
-.entry-invite__art {
-  position: relative;
-  flex: 0 0 360px;
-  overflow: hidden;
-  /* grid + place-items keeps the avatar cluster centered in the art column
-     (it drifted top-left as display:block). */
-  display: grid;
-  place-items: center;
-  background: var(--bg-subtle);
-  border-left: var(--stroke-thin) solid var(--border);
-}
-.entry-invite__art-glow {
-  position: absolute;
-  width: 300px;
-  height: 300px;
-  border-radius: 50%;
 }
 .entry-invite__art-blob--a {
   width: 220px;
@@ -7805,10 +7553,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   right: var(--spacing-52);
   bottom: calc(var(--spacing-52) + var(--spacing-38));
   background: var(--bg-panel);
-}
-@media (max-width: 720px) {
-  .entry-invite__panel--split { flex-direction: column; max-width: 460px; }
-  .entry-invite__art { display: none; }
 }
 
 /* ── Create-team dialog ── */
@@ -8659,45 +8403,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   gap: 9px;
   height: 34px;
   padding: 0 9px;
-}
-
-
-.entry-invite__art-cluster {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.entry-invite__art-avatar {
-  width: 72px;
-  height: 72px;
-  margin-left: -20px;
-  border-radius: 50%;
-  border: 3px solid #fff;
-  background: #fff;
-  overflow: hidden;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 10px 24px rgba(76, 29, 149, 0.16);
-}
-
-.entry-invite__art-avatar:first-child { margin-left: 0; }
-
-.entry-invite__art-avatar:nth-child(odd) { transform: translateY(-12px); }
-
-.entry-invite__art-avatar:nth-child(even) { transform: translateY(12px); }
-
-.entry-invite__art-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.entry-invite__art-avatar--invite {
-  border: 2px dashed color-mix(in srgb, var(--accent) 60%, #fff);
-  background: color-mix(in srgb, var(--accent) 12%, #fff);
-  color: var(--accent);
-  box-shadow: none;
 }
 
 /* ── Project search palette ─────────────────────────────────────────────────

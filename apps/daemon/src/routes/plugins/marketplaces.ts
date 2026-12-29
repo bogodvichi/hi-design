@@ -298,6 +298,28 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
     return downloadHdwCommunityArchive(name, version, dir, manifestUrl);
   });
 
+  async function refreshCommunityMarketplace(row: Pick<MarketplaceRow, 'id' | 'trust'>) {
+    const { HDW_MARKETPLACE_ID, HDW_MARKETPLACE_URL, fetchHdwMarketplaceManifestText } = await import('../../http/hdw.js');
+    if (row.id !== HDW_MARKETPLACE_ID) return null;
+    const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
+    if (!manifestText) return null;
+    const { ensureMarketplaceManifest } = await import('../../plugins/marketplaces.js');
+    const result = ensureMarketplaceManifest(db, {
+      id: row.id, url: HDW_MARKETPLACE_URL, trust: row.trust ?? 'restricted', manifestText,
+    });
+    return result.ok ? result.row : null;
+  }
+
+  async function resolveMarketplacePlugin(id: string, name: string) {
+    const { getMarketplace } = await import('../../plugins/marketplaces.js');
+    const row = getMarketplace(db, id);
+    const entry = row?.manifest.plugins.find((plugin) => plugin.name === name);
+    if (!row || entry) return { row, entry };
+
+    const fresh = await refreshCommunityMarketplace(row).catch(() => null);
+    return { row: fresh ?? row, entry: fresh?.manifest.plugins.find((plugin) => plugin.name === name) };
+  }
+
   /** Serializes "ensure extracted, then read" per cache directory. */
   function withCommunityPreviewLock<T>(key: string, run: () => Promise<T>): Promise<T> {
     const previous = previewLocks.get(key) ?? Promise.resolve();
@@ -471,31 +493,12 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
         res.json({ plugins: visiblePlugins });
         return;
       }
-      try {
-        const { HDW_MARKETPLACE_ID, HDW_MARKETPLACE_URL, fetchHdwMarketplaceManifestText, readHdwCommunityDeletions } =
-          await import('../../http/hdw.js');
-        if (req.params.id === HDW_MARKETPLACE_ID) {
-          const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-          if (manifestText) {
-            const manifest = JSON.parse(manifestText) as { plugins?: unknown[] };
-            const plugins = (manifest.plugins ?? []) as Array<Record<string, unknown>>;
-            const deletions = readHdwCommunityDeletions(dataDir);
-            const visiblePlugins = plugins.filter((entry) => {
-              const name = typeof entry.name === 'string' ? entry.name : undefined;
-              if (!name) return true;
-              const state = deletions[name];
-              return !state?.deletedAt && !state?.hardDeleted;
-            });
-            augmentPluginsWithLocalPrompt(visiblePlugins);
-            res.json({ plugins: visiblePlugins });
-            return;
-          }
-        }
-      } catch { /* fall back to cached marketplace below */ }
-      const cachedPlugins = row.manifest.plugins ?? [];
+      // Only the unfiltered catalog can replace the shared marketplace cache.
+      const fresh = await refreshCommunityMarketplace(row).catch(() => null);
+      const plugins = fresh?.manifest.plugins ?? row.manifest.plugins ?? [];
       const { readHdwCommunityDeletions } = await import('../../http/hdw.js');
       const deletions = readHdwCommunityDeletions(dataDir);
-      const visiblePlugins = (cachedPlugins as Array<Record<string, unknown>>).filter((entry) => {
+      const visiblePlugins = (plugins as Array<Record<string, unknown>>).filter((entry) => {
         const name = typeof entry.name === 'string' ? entry.name : undefined;
         if (!name) return true;
         const state = deletions[name];
@@ -653,9 +656,7 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       return res.status(400).json({ error: 'Invalid template selection' });
     }
     try {
-      const { getMarketplace } = await import('../../plugins/marketplaces.js');
-      const row = getMarketplace(db, 'hdw-community');
-      const entry = row?.manifest.plugins?.find(item => item.name === name);
+      const { row, entry } = await resolveMarketplacePlugin('hdw-community', name);
       if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
       if (entry.version !== version) return res.status(409).json({ error: 'Template version changed' });
       const root = path.join(dataDir, 'hdw-preview', name, version);
@@ -688,11 +689,8 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
      if (req.params.id !== HDW_MARKETPLACE_ID) {
        return res.status(400).json({ error: 'preview is only supported for the HDW community marketplace' });
      }
-     const { getMarketplace } = await import('../../plugins/marketplaces.js');
-     const row = getMarketplace(db, req.params.id) as MarketplaceRow | null;
+     const { row, entry } = await resolveMarketplacePlugin(req.params.id, req.params.name);
      if (!row) return res.status(404).json({ error: 'marketplace not found' });
-     const plugins = (row.manifest.plugins ?? []) as Array<Record<string, unknown>>;
-     const entry = plugins.find((p) => p.name === req.params.name);
      if (!entry) return res.status(404).json({ error: 'plugin not found in marketplace' });
 
      const pluginName = String(entry.name ?? '');
@@ -748,14 +746,12 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
       if (req.params.id !== HDW_MARKETPLACE_ID) {
         return res.status(400).json({ error: 'Remix is only supported for the HDW community marketplace' });
       }
-      const { getMarketplace } = await import('../../plugins/marketplaces.js');
-      const row = getMarketplace(db, HDW_MARKETPLACE_ID);
-      const entry = row?.manifest.plugins.find(item => item.name === req.params.name);
-      if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
       const requested = (req.body as Partial<CommunityTemplateRemixRequest> | undefined)?.version;
       if (requested !== undefined && (typeof requested !== 'string' || !requested.trim())) {
         return res.status(400).json({ error: 'Invalid template version' });
       }
+      const { row, entry } = await resolveMarketplacePlugin(HDW_MARKETPLACE_ID, req.params.name);
+      if (!row || !entry) return res.status(404).json({ error: 'Template not found' });
       if (requested !== undefined && requested !== entry.version) {
         return res.status(409).json({ error: 'Template version changed' });
       }
