@@ -8817,7 +8817,8 @@ async function runFiles(args) {
   od files context <taskId> --prompt-file <path|-> [--json]
                                                Acquire, browse or read external Skill knowledge without local paths.
       Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
-      Release ZIP and manifest: {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
+      Single ZIP (top-level file and sha256): {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
+      For a modes index, resolve modes[mode].path relative to the index, use files acquire-dependency with the pinned source, then verify modes[mode].sha256.
       Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
       Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
       Batch JSON: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","lineCount":20}]}

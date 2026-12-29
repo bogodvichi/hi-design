@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TaskContextBinding, TaskContextRequest, EnterpriseGitTaskDependencySource } from '@open-design/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useTaskContext } from '../../src/artifacts/task-context.js';
+import { taskContextPrompt, useTaskContext } from '../../src/artifacts/task-context.js';
 import { formatTaskContextOutput } from '../../src/artifacts/task-context-output.js';
 import { TaskDependencyError } from '../../src/artifacts/task-dependencies.js';
 
@@ -33,6 +33,24 @@ async function fixture() {
   const read = () => run({ operation: 'read', id, path: '知识/说明.md', startLine: 2, lineCount: 1 });
   return { dataDir, state, access, git, run, prepare, read, id };
 }
+
+it('redirects a navigation mode index to pinned file acquisition without staging a guessed ZIP', async () => {
+  const f = await fixture();
+  const modes = { sidebar: { path: 'objects/sidebar.zip', sha256: 'b'.repeat(64) } };
+  f.git.readContextFile.mockResolvedValue(Buffer.from(JSON.stringify({ format: 2, modes })));
+  const readArchive = vi.fn(async () => Buffer.alloc(0));
+  await expect(useTaskContext({
+    dataDir: f.dataDir, access: f.access, git: f.git, readBindings: () => f.state.bindings,
+    request: { operation: 'release-pack', path: 'navigation/2.61.json', runId: 'r' },
+    authorizeTask: async () => true, retain: async () => {},
+    releasePack: { cwd: f.dataDir, readArchive, prepareDirectory: async () => f.dataDir },
+  })).rejects.toMatchObject({
+    code: 'INVALID_CONTEXT_FILE',
+    message: expect.stringMatching(/modes.*acquire-dependency.*sha256/i),
+  });
+  expect(readArchive).not.toHaveBeenCalled();
+  expect(taskContextPrompt()).toContain('modes[mode].path');
+});
 
 it('stages only the archive declared by a pinned release and checks its digest before publication', async () => {
   const f = await fixture();
