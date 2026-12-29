@@ -4755,6 +4755,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.spreadsheetPreviousColumns': string;
   'fileViewer.spreadsheetNextColumns': string;
   'fileViewer.previewUnavailable': string;
+  'fileViewer.previewInvalidUrl': string;
   'fileViewer.download': string;
   'fileViewer.open': string;
   'fileViewer.imageMeta': string;

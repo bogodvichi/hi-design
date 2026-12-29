@@ -3920,6 +3920,7 @@ export const en: Dict = {
   'fileViewer.spreadsheetPreviousColumns': 'Previous columns',
   'fileViewer.spreadsheetNextColumns': 'Next columns',
   'fileViewer.previewUnavailable': 'Preview unavailable. Download or open the file to inspect.',
+  'fileViewer.previewInvalidUrl': 'Preview could not resolve a resource URL. Check relative paths in the page.',
   'fileViewer.download': 'Download',
   'fileViewer.open': 'Open',
   'fileViewer.imageMeta': 'Image · {size}',

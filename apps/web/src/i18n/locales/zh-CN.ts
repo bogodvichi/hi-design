@@ -4087,6 +4087,7 @@ export const zhCN: Dict = {
   "fileViewer.spreadsheetPreviousColumns": "上一组列",
   "fileViewer.spreadsheetNextColumns": "下一组列",
   "fileViewer.previewUnavailable": "无法生成预览，请下载或打开文件查看。",
+  "fileViewer.previewInvalidUrl": "预览无法解析资源地址，请检查页面中的相对路径。",
   "fileViewer.download": "下载",
   "fileViewer.open": "打开",
   "fileViewer.imageMeta": "图片 · {size}",

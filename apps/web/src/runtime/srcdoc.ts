@@ -54,6 +54,7 @@ import {
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildNestedPreviewTools } from './nested-preview-tools';
+import { offlineFetchUrlShim } from './offline-fetch';
 import { findHtmlInjectionPoints } from './html-injection-points';
 import { bindVue2PreviewComments } from './vue2-comment-projection';
 
@@ -431,7 +432,7 @@ export function buildSrcdoc(
   const withDeferredFonts = options.deferFontStylesheets
     ? deferTrustedFontStylesheets(withPreviewBaseBridge)
     : withPreviewBaseBridge;
-  const withShim = injectSandboxShim(withDeferredFonts);
+  const withShim = injectSandboxShim(withDeferredFonts, originalHtml);
   const blockLoadTimeScriptRedirect = htmlHasLoadTimeLocationNavigation(withPreviewBaseBridge);
   // Always on: a redirect loop can freeze ANY previewed artifact, and the guard
   // is inert on documents that never self-redirect. Injected right after the
@@ -1560,8 +1561,9 @@ function escapeAttr(value: string): string {
 // links with target="_blank" to work in the sandboxed preview.
 // Empty hrefs and hash only hrefs will be intercepted and ignored.
 // hrefs leading to an id on the page will be scrolled into view.
-function injectSandboxShim(doc: string): string {
+function injectSandboxShim(doc: string, source: string): string {
   const shim = `<script data-od-sandbox-shim>(function(){
+  ${offlineFetchUrlShim(source)}
   function makeStore(){
     var data = {};
     var api = {
