@@ -57,6 +57,27 @@ it('does not launch for a prompt-preview whose attempt a fenced Stop already ret
   }
 });
 
+it('offers Restart only once a launch configuration the daemon can replay exists', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-restart-gate-'));
+  const service = createDeveloperToolsService();
+  try {
+    // The first prompt-preview has no start command yet: the attempt waits for
+    // the agent, and nothing can be replayed, so Restart must stay hidden.
+    const waiting = await service.preparePreview('c', root, undefined, 'attempt-1');
+    expect(waiting.status.preview).toMatchObject({ state: 'stopped', canRestart: false, generation: 0 });
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({ static: true, cwd: '.', path: '/' }));
+    await writeFile(path.join(root, 'index.html'), '<p>restart me</p>');
+    // The agent's start call records the launch; from here Restart is real.
+    const started = await service.start('c', root, { static: true, cwd: '.', path: '/' });
+    expect(started.preview).toMatchObject({ state: 'running', canRestart: true, generation: 1 });
+    await service.stop('c', root);
+    expect((await service.status('c', root)).preview).toMatchObject({ state: 'stopped', canRestart: true, generation: 1 });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it.each(['.od-resources', 'od-resources'])('serves only authorized task resources at /%s in a Git runner static preview', async namespace => {
   const projects = await mkdtemp(path.join(tmpdir(), 'git-preview-assets-'));
   const runner = path.join(projects, 'runner');
@@ -503,7 +524,9 @@ it('withholds a preview start failure while an agent is expected and retries the
 
     const withheld = await service.preparePreview('build', root);
     expect(withheld.status.preview).toMatchObject({
-      state: 'starting', url: null, error: expect.stringMatching(/ENOENT/), canRestart: true,
+      // The broken config never became a replayable launch, so Restart stays
+      // hidden; the repaired config is picked up by the next start instead.
+      state: 'starting', url: null, error: expect.stringMatching(/ENOENT/), canRestart: false,
     });
     expect((await service.status('build', root)).preview.state).toBe('starting');
 

@@ -492,6 +492,49 @@ it('opens, stops and restarts existing services directly without sending AI mess
   expect(onPrompt).not.toHaveBeenCalled();
 });
 
+it('offers Stop but not Restart while the first start command is still being prepared', async () => {
+  // The daemon reports an attempt without a replayable launch yet.
+  view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
+  menu();
+  expect(screen.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+});
+
+it('locks every entry except Stop while an interrupting compile prompt is still awaiting the daemon', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  const reopen = () => {
+    if (screen.getByRole('button', { name: 'Developer tools' }).getAttribute('aria-expanded') !== 'true') menu();
+  };
+  view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  reopen();
+  let answer!: (value: DeveloperToolsResponse) => void;
+  const respond = vi.mocked(requestDeveloperTools).getMockImplementation()!;
+  vi.mocked(requestDeveloperTools).mockImplementation(async (...args) => {
+    // Only the compile prompt waits; the interrupted preview's stop, status
+    // reads and everything else keep answering normally.
+    if (args[3]?.action !== 'prompt-build') return respond(...args);
+    return await new Promise<DeveloperToolsResponse>(resolve => { answer = resolve; });
+  });
+  const compile = screen.getByRole('menuitem', { name: /^Start compilation/ }) as HTMLButtonElement;
+  fireEvent.click(compile); await settle();
+  expect(compile.disabled).toBe(false);
+  expect(answer).toBeTypeOf('function');
+  reopen();
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
+  expect(preview.queryByRole('menuitem', { name: 'Stop' })).toBeNull();
+  expect(preview.getByRole('menuitem', { name: 'Start' })).toBeDisabled();
+  expect(preview.queryByRole('menuitem', { name: 'Restart' })).toBeNull();
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  expect(build.queryByRole('menuitem', { name: /^Start compilation/ })).toBeNull();
+  expect(build.getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+  await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-build' }); });
+  await settle();
+  expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+});
+
 it('sends the build prompt and opens the registered HTML after completion', async () => {
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();

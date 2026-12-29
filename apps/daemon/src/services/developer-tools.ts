@@ -301,7 +301,7 @@ export function createDeveloperToolsService(
       entry.heldPreviewFailure = { error, output: entry.status.preview.output };
       Object.assign(entry.status.preview, {
         state: 'starting', launchStarted: expected?.launchStarted ?? false,
-        url: null, pid: null, error, canRestart: true,
+        url: null, pid: null, error, canRestart: Boolean(entry.config),
       });
       applyAttempt();
       return;
@@ -372,7 +372,9 @@ export function createDeveloperToolsService(
       pid: null,
       error: null,
       output: '',
-      canRestart: true,
+      // Restart replays the recorded launch; before the agent has produced a
+      // start command there is nothing to replay, so the panel must not offer it.
+      canRestart: Boolean(entry.config),
     });
     return attempt;
   };

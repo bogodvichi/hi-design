@@ -491,6 +491,11 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     if (releasePreparation.current || busy.preview || busy.build) return 'restore-draft';
     agentPreview.current = null;
     setBusy(value => kind === 'build' ? { ...value, build: true } : { ...value, preview: action.action });
+    // Taking over the other slot is a local decision the click already made:
+    // retire it now instead of after this request answers, so the panel never
+    // shows the interrupted action as still running while the daemon prepares
+    // the new prompt.
+    if (action.action === 'prompt-preview' || action.action === 'prompt-build') cancelOtherPreparation(kind);
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
       action = { ...action, instanceId: status.preview.instanceId };
     }
@@ -634,9 +639,6 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           if (kind === 'preview') lockChat();
           if (kind === 'preview') setPreparingPreview(true);
           else setPreparingBuild(true);
-          // This prompt is about to own a new chat turn, so the other action's
-          // still-pending preparation must not survive it.
-          cancelOtherPreparation(kind);
           try {
             const outcome = await props.onPrompt(result.prompt, kind, request.signal);
             request.signal.throwIfAborted();
