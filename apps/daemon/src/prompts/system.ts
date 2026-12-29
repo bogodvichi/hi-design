@@ -332,8 +332,22 @@ const PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL =
 const PROJECT_GIT_CONVERSATION_ONLY_SIGNAL =
   /\b(?:only|just)\s+(?:answer|explain|summarize|describe|review|critique|write copy|give advice)|do not\s+(?:edit|create|generate|build|run|commit|push)|without\s+(?:editing|creating|generating|building|running)|只(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|仅(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|不要(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)|不用(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)/i;
 
+// Only explicit instructions override a page brief in a form. Words like
+// “分析” and “概览” can be names of sections the user is choosing.
+const DEFER_PAGE_CREATION = /(?:^|[\s，,。！!；;])(?:先讨论|只讨论|仅讨论|取消生成|停止生成|暂不生成|先不生成|先别生成|取消(?=$|[\s，,。！!；;]))/;
+
+function explicitlyConversationOnly(text: string): boolean {
+  return PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(text) || DEFER_PAGE_CREATION.test(text);
+}
+
 export function isProjectGitConversationOnly(text: string): boolean {
-  return PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(text) || PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text);
+  if (explicitlyConversationOnly(text)) return true;
+  const page = PAGE_CREATION.exec(text);
+  if (!page) return PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text);
+  // “生成数据分析看板” names a UI. “生成看板分析” asks for text about it.
+  const suffix = text.slice(page[0].length);
+  if (/^\s*的?\s*(?:设计方案|设计思路|说明文档|分析|概览)/.test(suffix)) return true;
+  return PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text.replace(/分析|概览/g, ''));
 }
 
 /**
@@ -344,9 +358,10 @@ export function isProjectGitConversationOnly(text: string): boolean {
 export function detectProjectGitWorkspaceIntent(
   ...texts: Array<string | null | undefined>
 ): boolean {
-  return texts.some((text) => {
-    if (typeof text !== 'string' || text.trim().length === 0) return false;
-    if (isProjectGitConversationOnly(text)) return false;
+  return texts.some((input) => {
+    const text = projectGitIntentText(input ?? '');
+    if (!text || isProjectGitConversationOnly(text)) return false;
+    if (PAGE_CREATION.test(text) && !PAGE_ASSET.test(text)) return true;
     if (PROJECT_GIT_WORKSPACE_ACTION_ONLY_SIGNAL.test(text)) return true;
     if (PROJECT_GIT_FILE_OUTPUT_ACTION_SIGNAL.test(text)) {
       return PROJECT_GIT_FILE_OUTPUT_TARGET_SIGNAL.test(text);
@@ -495,7 +510,7 @@ export function userTurnBodies(message: string | null | undefined): string[] {
   return userSections.map(section => section.join('\n'));
 }
 
-const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面|(?<!\.)\bhtml5?\b\s*(?:文件)?(?=[，,。！!]|$))/i;
+const PAGE_CREATION = /^(?:(?:请|帮我|给我|我想要?|我要|麻烦你?)\s*)*(?:生成|创建|新建|设计|制作|做|实现|开发|搭建|新增)[^，,。！？\n]*(?:详情页|列表页|首页|表单页|登录页|落地页|弹窗|页面|网页|界面|工作台|驾驶舱|仪表盘|管理后台|看板|大屏|(?<!\.)\bhtml5?\b\s*(?:文件)?(?=[，,。！!]|$))/i;
 const PAGE_ASSET = /^[^，,。！？\n]*(?:效果图|背景图|配图|截图|静态图|设计图|图片|海报|PNG|JPEG|JPG)(?=[，,。！!\s]|$)/im;
 const PAGE_DELIVERY_ANSWERS = /^\[form answers\s*[—:-]\s*page-delivery\](?:\r?\n|$)/i;
 
@@ -503,28 +518,52 @@ function isFormTurn(body: string): boolean {
   return FORM_ANSWERS_HEADER.test(body.split('\n', 1)[0] ?? '');
 }
 
-// A layout such as "概览详情" answers a question about the page. Only walk
-// back through consecutive forms, never through an intervening user request.
-function pageCreationInputs(message?: string, currentPrompt?: string): string[] | undefined {
+// The composer keeps leading @skill pills in the transcript. Ignore them
+// only for intent and delivery decisions, never in the actual agent input.
+function projectGitIntentText(text: string): string {
+  return text.trim().replace(/^(?:@[\p{L}\p{N}_.-]+(?:\s+|[，,:：]\s*|$))+/u, '');
+}
+
+// Only walk back through consecutive forms. An intervening user message
+// starts a new request, even if an older turn explicitly requested files.
+function currentRequestTurns(message?: string, currentPrompt?: string): string[] {
   let turns = userTurnBodies(currentPrompt ?? message);
   let turn = turns.pop()?.trim();
-  const answers: string[] = [];
-  if (currentPrompt && currentPrompt !== message && turn && isFormTurn(turn)) {
+  if (!turn) return [];
+  if (currentPrompt && currentPrompt !== message && isFormTurn(turn)) {
     turns = userTurnBodies(message);
     if (turns.at(-1)?.trim() === turn) turns.pop();
   }
-  while (turn && isFormTurn(turn)) {
+  const request: string[] = [];
+  while (turn) {
+    request.push(turn);
+    if (!isFormTurn(turn)) break;
+    turn = turns.pop()?.trim();
+  }
+  return request;
+}
+
+export function projectGitRequestSignals(message?: string, currentPrompt?: string): string[] {
+  return currentRequestTurns(message, currentPrompt)
+    .map(turn => projectGitIntentText(narrowFormAnswerSignalText(turn)));
+}
+
+function pageCreationInputs(message?: string, currentPrompt?: string): string[] | undefined {
+  const answers: string[] = [];
+  for (const turn of currentRequestTurns(message, currentPrompt)) {
+    if (!isFormTurn(turn)) {
+      const brief = projectGitIntentText(turn);
+      if (!PAGE_CREATION.test(brief) || PAGE_ASSET.test(brief) || isProjectGitConversationOnly(brief)) return;
+      return [...answers, brief];
+    }
     const choices = narrowFormAnswerSignalText(turn).trim();
-    if (!choices || PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(choices)
+    if (!choices || explicitlyConversationOnly(choices)
       || /(?:别|不要|不用|不必)(?:改|编辑|动)/.test(choices) || PAGE_ASSET.test(choices)) return;
     // The dedicated choice is authoritative even if a resumed client omits
     // the original brief or a later answer mentions a topic like "Vue 教程".
     if (PAGE_DELIVERY_ANSWERS.test(turn)) return [turn];
     answers.push(choices);
-    turn = turns.pop()?.trim();
   }
-  if (!turn || !PAGE_CREATION.test(turn) || PAGE_ASSET.test(turn) || isProjectGitConversationOnly(turn)) return;
-  return [...answers, turn];
 }
 
 export function isPageCreationTurn(message?: string, currentPrompt?: string): boolean {
