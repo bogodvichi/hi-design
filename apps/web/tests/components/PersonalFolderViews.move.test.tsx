@@ -79,17 +79,30 @@ describe.each([false, true])('personal folder view (nested=%s)', (nested) => {
     expect(within(screen.getByTitle('B')).getByText('0')).toBeTruthy();
   });
 
-  it('only requests preview images with a saved or newly generated cover', async () => {
+  it('shows the default task cover in folder previews until an image is available', async () => {
     const fetchMock = await openView(nested);
-    expect(screen.getByTitle('No cover').style.backgroundImage).toBe('');
-    expect(screen.getByTitle('With cover').style.backgroundImage).toContain('/api/projects/covered/cover?digest=saved');
+    const preview = screen.getByTitle('No cover');
+    expect(preview.textContent).toBe('N');
+    expect(preview.style.backgroundImage).toContain('gradient(');
+    expect(within(preview).queryByAltText('')).toBeNull();
+    const saved = within(screen.getByTitle('With cover'));
+    expect(saved.getByAltText('').getAttribute('src')).toContain('/api/projects/covered/cover?digest=saved');
 
     fetchMock.mockClear();
     act(() => publishProjectCoverDigest('empty', 'generated'));
 
-    expect(screen.getByTitle('No cover').style.backgroundImage).toContain('/api/projects/empty/cover?digest=generated');
-    expect(screen.getByTitle('With cover').style.backgroundImage).toContain('/api/projects/covered/cover?digest=saved');
+    expect(within(preview).getByAltText('').getAttribute('src')).toContain('/api/projects/empty/cover?digest=generated');
+    expect(preview.textContent).toBe('');
+    expect(saved.getByAltText('').getAttribute('src')).toContain('/api/projects/covered/cover?digest=saved');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the default task cover when the saved preview image fails to load', async () => {
+    await openView(nested);
+    const preview = screen.getByTitle('With cover');
+    fireEvent.error(within(preview).getByAltText(''));
+    expect(preview.textContent).toBe('W');
+    expect(preview.style.backgroundImage).toContain('gradient(');
   });
 
   it('removes only successful folders and retains failed selections even if refresh fails', async () => {

@@ -22,6 +22,7 @@ import type { Dict } from '../i18n/types';
 import { ProjectMembersTable } from './ProjectMembersTable';
 import { FolderCardMenu } from './FolderCardMenu';
 import { FolderCardTitle } from './FolderCardTitle';
+import { FolderProjectCover } from './FolderProjectCover';
 import { ShareFolderDialog } from './ShareFolderDialog';
 import { ProjectConfigDialog } from './ProjectConfigDialog';
 import { openIrdmsProject } from './irdmsLaunch';
@@ -1551,19 +1552,7 @@ function ProjectsPanel({
                     catalogProject?.coverDigest === undefined ? item.coverDigest : catalogProject.coverDigest,
                     false,
                   );
-                  if (coverSrc) {
-                    return (
-                      <div
-                        key={i}
-                        className={`${styles.gridCell} ${styles.gridCellCover}`}
-                        style={{ backgroundImage: `url(${coverSrc})` }}
-                        title={item.name}
-                      />
-                    );
-                  }
-                  return (
-                    <div key={i} className={`${styles.gridCell} ${styles.gridCellProject}`} title={item.name} />
-                  );
+                  return <FolderProjectCover key={i} projectId={item.projectId} name={item.name} coverSrc={coverSrc} />;
                 }
                 return (
                   <div key={i} className={styles.gridCell} title={item.name}>
@@ -2459,19 +2448,7 @@ function FoldersPanel({
                    catalogProject?.coverDigest === undefined ? item.coverDigest : catalogProject.coverDigest,
                    false,
                  );
-                 if (coverSrc) {
-                   return (
-                     <div
-                       key={i}
-                       className={`${styles.gridCell} ${styles.gridCellCover}`}
-                       style={{ backgroundImage: `url(${coverSrc})` }}
-                       title={item.name}
-                     />
-                   );
-                 }
-                 return (
-                   <div key={i} className={`${styles.gridCell} ${styles.gridCellProject}`} title={item.name} />
-                 );
+                 return <FolderProjectCover key={i} projectId={item.projectId} name={item.name} coverSrc={coverSrc} />;
                }
                return (
                  <div key={i} className={styles.gridCell} title={item.name}>
