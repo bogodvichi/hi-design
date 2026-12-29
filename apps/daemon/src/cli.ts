@@ -6,6 +6,7 @@ import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runCommunityDesignCli } from './services/community-design-cli.js';
 import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { runSourceSyncCli } from './services/source-sync-cli.js';
 import { runSvgCli } from './services/svg-cli.js';
@@ -380,6 +381,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 
 const SUBCOMMAND_MAP = {
   svg: args => runSvgCli(args, libraryDaemonUrl),
+  'community-design': args => runCommunityDesignCli(args, libraryDaemonUrl),
   'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   'source-sync': args => runSourceSyncCli(args, libraryDaemonUrl),
   auth: runAuth,
@@ -1155,6 +1157,9 @@ function printRootHelp() {
 
   od memory tree <list|view|edit|move> [args]
       Inspect and edit the memory tree that is injected into agent prompts.
+
+  od community-design <analyze|publish> --task <id> [options]
+      Analyze a template or publish it with optional design notes. Use --help for details.
 
   od share <open-design|url|revoke> [options]
       Build localized social-share targets or revoke a public task link.

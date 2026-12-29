@@ -1,0 +1,37 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import type {
+  CommunityDesignRequest, CommunityDesignResponse, ProjectPublishCommunityRequest, ProjectPublishCommunityResponse,
+} from '@open-design/contracts';
+
+export async function runCommunityDesignCli(args: string[], resolveBase: (flags: Record<string, unknown>) => Promise<string>) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    task: { type: 'string' }, entry: { type: 'string' }, title: { type: 'string' },
+    description: { type: 'string' }, notes: { type: 'string' }, 'prompt-file': { type: 'string' },
+    'daemon-url': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean' },
+  } });
+  const [action] = positionals;
+  const usage = 'od community-design analyze --task <id> [--entry <file>] [--json]\n'
+    + 'od community-design publish --task <id> --title <title> [--description <text>] [--entry <file>] '
+    + '[--notes <text> | --prompt-file <path|->] [--json]\nWithout notes, publishing starts background analysis.';
+  if (values.help) return console.log(usage);
+  if (!values.task || !['analyze', 'publish'].includes(action ?? '') || positionals.length !== 1
+    || (action === 'publish' && !values.title?.trim())
+    || (values.notes !== undefined && values['prompt-file'] !== undefined)) throw new Error(usage);
+  const file = values['prompt-file'];
+  const notes = file === undefined ? values.notes : readFileSync(file === '-' ? 0 : file, 'utf8');
+  const entry = values.entry ? { entryFile: values.entry } : {};
+  const body: CommunityDesignRequest | ProjectPublishCommunityRequest = action === 'analyze'
+    ? { analysisId: randomUUID(), ...entry }
+    : { title: values.title!, description: values.description ?? '', ...entry,
+        ...(notes === undefined ? { designAnalysisId: randomUUID() } : { designNotes: notes }) };
+  const url = new URL('/api/projects/' + encodeURIComponent(values.task) + '/'
+    + (action === 'analyze' ? 'community-design' : 'publish-community'), await resolveBase(values));
+  const response = await fetch(url.href, {
+    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`Community ${action} failed (HTTP ${response.status})`);
+  const result = await response.json() as CommunityDesignResponse | ProjectPublishCommunityResponse;
+  console.log(values.json ? JSON.stringify(result) : 'designNotes' in result ? result.designNotes : result.name);
+}

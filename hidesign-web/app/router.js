@@ -104,6 +104,7 @@ module.exports = app => {
   router.get('/hdw/api/community/marketplace', controller.api.community.marketplace);
   router.get('/hdw/api/community/plugins/:name', controller.api.community.detail);
   router.post('/hdw/api/community/plugins', controller.api.community.publish);
+  router.post('/hdw/api/community/design-notes', controller.api.community.completeDesignNotes);
   router.del('/hdw/api/community/plugins/:name', controller.api.community.remove);
   router.put('/hdw/api/community/blobs/:digest', controller.api.community.uploadBlob);
   router.post('/hdw/api/community/publishers/:username/avatar', controller.api.community.syncPublisherAvatar);

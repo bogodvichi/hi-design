@@ -1,3 +1,4 @@
+import { CommunityDesignNotes, useCommunityDesignNotes } from './CommunityDesignNotes';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -165,6 +166,8 @@ export function UnifiedShareDialog({
     && vueCompileState !== 'ready'
     ? (vueCompileTriggered ? 'building' : vueCompileState)
     : null;
+  const design = useCommunityDesignNotes(projectId, entryFile,
+    !example && !vueGateState && canPublishToCommunity && activeTab === 'community' && !publishResult);
   const vueGateCompiling = vueGateState === 'building';
   const vueGateStale = vueGateState === 'stale';
   const vueGateSharePending = vueStaleShareView && vueCompileState !== 'ready';
@@ -250,6 +253,7 @@ export function UnifiedShareDialog({
           body: JSON.stringify({
             title: communityTitle.trim(),
             description: communityDesc.trim(),
+            ...design.selection,
             ...(entryFile ? { entryFile } : {}),
           }),
         },
@@ -588,6 +592,7 @@ const footerActionDisabled =
                    className={styles.fieldTextarea}
                  />
                </label>
+               <CommunityDesignNotes notes={design} disabled={publishing} />
              </>
            )}
          </div>

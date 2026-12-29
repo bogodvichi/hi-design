@@ -62,6 +62,7 @@ export const MarketplacePluginEntrySchema = z.object({
   description_i18n: LocalizedTextSchema.optional(),
   icon:        z.string().optional(),
   prompt:      z.string().optional(),
+  designNotes: z.string().optional(),
 }).passthrough();
 
 export type MarketplacePluginEntry = z.infer<typeof MarketplacePluginEntrySchema>;

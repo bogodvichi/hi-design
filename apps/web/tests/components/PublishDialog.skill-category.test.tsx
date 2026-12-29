@@ -879,6 +879,12 @@ describe('PublishDialog Skill category', () => {
 
   it('packages multiple text/image files into one project', async () => {
     const onPublish = vi.fn();
+    const defaultFetch = globalThis.fetch;
+    const analyze = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      input === '/api/community/design-analysis'
+        ? jsonResponse({ designNotes: '双栏页面' })
+        : defaultFetch(input, init));
+    vi.stubGlobal('fetch', analyze);
     const pickSkillSource = vi.fn().mockResolvedValue({
       ok: true,
       kind: 'files',
@@ -900,6 +906,12 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
 
     await waitFor(() => expect(screen.getByText('landing-assets')).toBeTruthy());
+    await screen.findByDisplayValue('双栏页面');
+    const request = analyze.mock.calls.find(([url]) => url === '/api/community/design-analysis')?.[1];
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      image: 'iVBORw==',
+      sources: [{ name: 'index.html', text: '<html></html>' }],
+    });
     const publishButton = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publishButton).not.toBeDisabled());
 
@@ -914,6 +926,7 @@ describe('PublishDialog Skill category', () => {
       projectId: 'imported-project',
       name: 'landing-assets',
       description: '',
+      designNotes: '双栏页面',
     }));
   });
 

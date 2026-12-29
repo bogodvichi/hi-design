@@ -1198,6 +1198,9 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       body: JSON.stringify({
                         title: selection.name,
                         description: selection.description,
+                        designNotes: selection.designNotes,
+                        designAnalysisId: selection.designAnalysisId,
+                        designNotesFallback: selection.designNotesFallback,
                         ...(selection.entryFile ? { entryFile: selection.entryFile } : {}),
                         publishAttemptId,
                         publishedAt,

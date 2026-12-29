@@ -1,3 +1,5 @@
+import { registerCommunityDesignRoutes, validAnalysisId } from './routes/community-design.js';
+import type { DesignEvidence } from './services/community-design.js';
 import type { Express, Response } from 'express';
 import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
 import {
@@ -6,6 +8,7 @@ import {
   isExportFormat,
   type StandaloneHtmlExportRequest,
   type ProjectMetadata,
+  type ProjectPublishCommunityRequest,
 } from '@open-design/contracts';
 import nodePath from 'node:path';
 import os from 'node:os';
@@ -854,6 +857,7 @@ type ScreenshotExportRequest = {
 };
 
 export interface RegisterProjectExportRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'node' | 'ids' | 'projectStore' | 'exports' | 'projectFiles' | 'validation' | 'auth' | 'projectPreviewScopes' | 'resources'> {
+  analyzeCommunityDesign?: (input: DesignEvidence) => Promise<string>;
   authorizeProjectRequest: AuthorizeProjectRequest;
   authorizeProjectToolRequest: AuthorizeProjectToolRequest;
   isApiTokenAuthorization: (authorization: string | undefined) => boolean;
@@ -2030,6 +2034,9 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
    }
  });
 
+  const design = registerCommunityDesignRoutes(app, ctx, (req, res) =>
+    authorizeExportRead(req, res, { deriveWorkspaceFromProject: true }));
+
   // Publish a project to the HDW community marketplace. Packages the
   // project's on-disk tree as a ZIP archive, uploads it as a community
   // blob, then registers metadata (title, description, publisher) via
@@ -2040,14 +2047,12 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       if (!isSafeId(req.params.id)) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'invalid project id');
       }
-      const body = (req.body ?? {}) as {
-        title?: string;
-        description?: string;
-        entryFile?: string;
-        coverImage?: string;
-        publishAttemptId?: string;
-        publishedAt?: string;
-      };
+      const body = (req.body ?? {}) as ProjectPublishCommunityRequest;
+      if ([body.designNotes, body.designNotesFallback].some(value =>
+        value !== undefined && (typeof value !== 'string' || value.length > 8000))
+        || (body.designAnalysisId !== undefined && !validAnalysisId(body.designAnalysisId))) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid design notes');
+      }
       const title = typeof body.title === 'string' ? body.title.trim() : '';
       const description = typeof body.description === 'string' ? body.description.trim() : '';
       if (!title) {
@@ -2298,7 +2303,9 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           } catch { /* best-effort: publish without cover */ }
         }
 
+        const notes = design.jobs.publication(req.params.id, body, () => design.generate(req.params.id, entryFile));
         const publishInput = {
+          ...notes.fields,
           name: derivedName,
           version: publishVersion,
           archiveDigest: blob.digest,
@@ -2341,18 +2348,27 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         if (coverDigest) {
           try { writeCoverDigest(dataDir, result.name, coverDigest); } catch {}
         }
-        try {
-          const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
-          const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
-          if (manifestText) {
-            ensureMarketplaceManifest(db, {
-              id: HDW_MARKETPLACE_ID,
-              url: HDW_MARKETPLACE_URL,
-              trust: 'trusted',
-              manifestText,
-            });
-          }
-        } catch {}
+        const refresh = async () => {
+          try {
+            const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
+            const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dataDir);
+            if (manifestText) {
+              ensureMarketplaceManifest(db, {
+                id: HDW_MARKETPLACE_ID,
+                url: HDW_MARKETPLACE_URL,
+                trust: 'trusted',
+                manifestText,
+              });
+            }
+          } catch {}
+        };
+        await refresh();
+        if (notes.complete) {
+          void notes.complete(result.versionId).then(updated => {
+            if (updated) return refresh();
+            console.warn('[community] Design notes unavailable for published template');
+          }).catch(() => console.warn('[community] Failed to save design notes'));
+        }
         res.json({
           status: 'created',
           publicationId: result.name,

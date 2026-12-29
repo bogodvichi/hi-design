@@ -1433,7 +1433,31 @@ export interface DeployPreflightResponse {
   warnings: DeployPreflightWarning[];
 }
 
-export interface ProjectPublishCommunityRequest {
+export interface CommunityDesignRequest {
+  analysisId: string;
+  entryFile?: string;
+  locale?: string;
+}
+
+/** Local files are staged until publish. Never import a task just to analyze it. */
+export interface StagedCommunityDesignRequest extends CommunityDesignRequest {
+  sources: { name: string; text: string }[];
+  image?: string;
+}
+
+export interface CommunityDesignResponse {
+  designNotes: string;
+}
+
+export interface CommunityDesignSelection {
+  /** An explicitly edited value (including "") always wins over late analysis. */
+  designNotes?: string;
+  designAnalysisId?: string;
+  /** Last visible notes when a confirmed regeneration is still in progress. */
+  designNotesFallback?: string;
+}
+
+export interface ProjectPublishCommunityRequest extends CommunityDesignSelection {
   title: string;
   description: string;
   entryFile?: string;

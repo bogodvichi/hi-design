@@ -152,7 +152,8 @@ describe('SquareView remix recents', () => {
 
     await act(async () => {
       resolveDirectory(jsonResponse({
-        items: [{ workspaceId: 'shared-space', workspaceMemberId: 'member', workspaceType: 'team' }],
+        items: [{ workspaceId: 'shared-space', workspaceMemberId: 'member', workspaceType: 'team',
+          isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' }],
         activeWorkspaceId: 'shared-space',
       }));
     });
@@ -491,6 +492,9 @@ describe('SquareView remix recents', () => {
       version: string;
       publisher: { displayName: string };
     }> = [];
+    let resolveAnalysis!: (response: Response) => void;
+    const analysis = new Promise<Response>(resolve => { resolveAnalysis = resolve; });
+    const analysisIds: string[] = [];
     const publishBodies: Array<Record<string, unknown>> = [];
     let pendingPublicationName: string | null = null;
     let pendingPublicationListCalls = 0;
@@ -532,6 +536,10 @@ describe('SquareView remix recents', () => {
         return jsonResponse({
           files: [{ name: 'index.html', path: 'index.html', kind: 'html', mtime: 1, size: 1 }],
         });
+      }
+      if (url.pathname === '/api/projects/webgl2-project/community-design') {
+        analysisIds.push(JSON.parse(String(init?.body)).analysisId);
+        return analysisIds.length === 1 ? analysis : new Promise<Response>(() => {});
       }
       if (url.pathname === '/api/projects/webgl2-project/publish-community' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -579,44 +587,48 @@ describe('SquareView remix recents', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'New Publish' }));
-    fireEvent.click(await screen.findByRole('option', { name: /自包含WebGL2主视觉/ }));
-    const publishButton = screen.getByRole('button', { name: 'Publish' });
-    await waitFor(() => expect(publishButton).not.toBeDisabled());
-    fireEvent.click(publishButton);
-
-    await waitFor(() => expect(screen.queryByTestId('publish-dialog')).toBeNull());
-    await waitFor(() => {
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
-    }, { timeout: 2500 });
-    await waitFor(() => {
-      const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
-      expect(toasts).toHaveLength(1);
-      expect(toasts[0]).toHaveTextContent('Published');
-    });
+    async function selectTemplate() {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'New Publish' })); });
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: /自包含WebGL2主视觉/ })); });
+    }
+    async function publishAndCheckCard(index: number) {
+      const button = screen.getByRole('button', { name: 'Publish' });
+      expect(button).not.toBeDisabled();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(button); });
+        expect(screen.queryByTestId('publish-dialog')).toBeNull();
+        // The first marketplace refresh omits the new entry. Drive the retry.
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+        expect(document.querySelector(`[data-plugin-name="webgl2-community-entry-${index}"]`)).toBeTruthy();
+        const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
+        expect(toasts).toHaveLength(1);
+        expect(toasts[0]).toHaveTextContent('Published');
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    await selectTemplate();
+    expect(analysisIds).toHaveLength(1);
+    const field = screen.getByLabelText('Design notes');
+    fireEvent.change(field, { target: { value: 'Keep the original grid' } });
+    await act(async () => resolveAnalysis(jsonResponse({ designNotes: 'Generated grid' })));
+    expect(field).toHaveValue('Keep the original grid');
+    await publishAndCheckCard(1);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'New Publish' }));
-    fireEvent.click(await screen.findByRole('option', { name: /自包含WebGL2主视觉/ }));
-    const secondPublishButton = screen.getByRole('button', { name: 'Publish' });
-    await waitFor(() => expect(secondPublishButton).not.toBeDisabled());
-    fireEvent.click(secondPublishButton);
-
-    await waitFor(() => expect(screen.queryByTestId('publish-dialog')).toBeNull());
-    await waitFor(() => {
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
-      expect(document.querySelector('[data-plugin-name="webgl2-community-entry-2"]')).toBeTruthy();
-    }, { timeout: 2500 });
-
+    await selectTemplate();
+    expect(analysisIds).toHaveLength(2);
+    await publishAndCheckCard(2);
+    expect(document.querySelector('[data-plugin-name="webgl2-community-entry-1"]')).toBeTruthy();
     expect(publishBodies).toHaveLength(2);
+    expect(publishBodies[0]?.designNotes).toBe('Keep the original grid');
+    expect(publishBodies[0]?.designAnalysisId).toBeUndefined();
+    expect(publishBodies[1]?.designAnalysisId).toBe(analysisIds[1]);
+    expect(publishBodies[1]?.designNotes).toBeUndefined();
     expect(publishBodies[0]?.publishAttemptId).toEqual(expect.any(String));
     expect(publishBodies[1]?.publishAttemptId).toEqual(expect.any(String));
     expect(publishBodies[1]?.publishAttemptId).not.toBe(publishBodies[0]?.publishAttemptId);
     expect(publishBodies[0]?.publishedAt).toEqual(expect.any(String));
-    await waitFor(() => {
-      const toasts = document.querySelectorAll('[data-toast-viewport] .od-toast');
-      expect(toasts).toHaveLength(1);
-      expect(toasts[0]).toHaveTextContent('Published');
-    });
   });
 });
