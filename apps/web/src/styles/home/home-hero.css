@@ -803,14 +803,14 @@
      own max-width applied and squeezed the model name to zero width. The
      ≤900px block collapses both back to an icon. */
   width: auto;
-  max-width: 220px;
+  max-width: 420px;
 }
 .home-hero__execution-switcher .inline-switcher__chip {
   /* Now shows a connection-status dot + the selected model name, so it sizes
      to its content instead of a fixed icon square. */
   width: auto;
   min-width: 104px;
-  max-width: 220px;
+  max-width: 420px;
   height: 36px;
   justify-content: center;
   padding: 0 14px;
@@ -846,6 +846,10 @@
 .inline-switcher__chip-conn[data-availability='unavailable'] {
   background: var(--danger, #d44545);
 }
+.inline-switcher__chip-conn[data-availability='checking'] {
+  background: var(--info, #8ab4ff);
+  animation: inline-switcher-chip-check-blink 1.2s ease-in-out infinite;
+}
 .inline-switcher__chip-conn[data-availability='checking']::after,
 .inline-switcher__chip-conn[data-availability='unknown']::after {
   animation: none;
@@ -869,9 +873,22 @@
     opacity: 0;
   }
 }
+@keyframes inline-switcher-chip-check-blink {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .inline-switcher__chip-conn::after {
     animation: none;
+  }
+  .inline-switcher__chip-conn[data-availability='checking'] {
+    animation: none;
+    opacity: 1;
   }
 }
 .inline-switcher__chip-model-name {
@@ -2657,6 +2674,11 @@ button.home-hero__submit {
     width: 104px;
     min-width: 104px;
     max-width: 104px;
+  }
+  /* The collapsed icon pill has no room for the current reasoning tier. */
+  .home-hero__execution-switcher .inline-switcher__chip-divider,
+  .home-hero__execution-switcher .inline-switcher__chip-reasoning {
+    display: none;
   }
 }
 

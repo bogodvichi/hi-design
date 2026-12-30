@@ -101,6 +101,7 @@ import {
   orderModelOptionsByAvailability,
   SearchableModelSelect,
 } from './modelOptions';
+import { reasoningEffortForModelChange } from './reasoningEffort';
 import {
   mergeProviderModelOptions,
   providerModelsCacheKey,
@@ -873,10 +874,18 @@ function LegacyInlineModelSwitcher({
       if (!agentModelIsSelectable(currentAgent, modelId)) {
         return false;
       }
-      onAgentModelChange?.(agentId, { model: modelId, ...extra });
+      const nextModel = currentAgent.models?.find((model) => model.id === modelId);
+      onAgentModelChange?.(agentId, {
+        model: modelId,
+        reasoning: reasoningEffortForModelChange(
+          nextModel?.reasoningOptions ?? currentAgent.reasoningOptions,
+          currentChoice.reasoning,
+        ),
+        ...extra,
+      });
       return true;
     },
-    [currentAgent, onAgentModelChange],
+    [currentAgent, currentChoice.reasoning, onAgentModelChange],
   );
 
   /**

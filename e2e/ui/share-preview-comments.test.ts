@@ -62,7 +62,8 @@ test('share replays a collapsed frame menu and verifies a changed field at the c
   const base = 'http://localhost/bundle/';
   const child = `<!doctype html><table id="orders"><thead><tr><th>ID</th><th>Total</th></tr></thead>
     <tbody><tr data-row-key="alex"><td>Alex</td><td><span></span></td></tr></tbody></table>
-    <script>onresize = () => document.querySelector("span").textContent = window.innerWidth > 700 ? "100" : "200"; onresize()</script>`;
+    <script>document.documentElement.dataset.entry = new URL('./orders.js', location.href).pathname;
+    onresize = () => document.querySelector("span").textContent = window.innerWidth > 700 ? "100" : "200"; onresize()</script>`;
   let release: (() => void) | undefined;
   let hold: Promise<void> | undefined;
   await page.route(base + 'orders.html', async route => {
@@ -81,6 +82,7 @@ test('share replays a collapsed frame menu and verifies a changed field at the c
   await load(900);
   await portal.getByRole('button').click();
   await expect(field).toHaveText('100');
+  await expect(portal.frameLocator('#orders').locator('html')).toHaveAttribute('data-entry', '/bundle/orders.js');
   const target = receive('od:comment-target');
   await field.click({ modifiers: ['Alt'] });
   const saved = await target;
@@ -544,6 +546,7 @@ for (const overview of [false, true]) {
       ])
       : [await readFile(daemonRequire.resolve('vue/dist/vue.global.prod.js'), 'utf8')];
     const asset = `<!doctype html><head>
+      <script>document.documentElement.dataset.entry = new URL('./controls.js', location.href).pathname;</script>
       <script src="./framework.js?asset_key=framework"></script>
       <link rel="stylesheet" href="./styles.css?asset_key=style">
       <script type="module" src="./controls.js?asset_key=module"></script>
@@ -731,9 +734,12 @@ for (const overview of [false, true]) {
     await page.setViewportSize({ width: 1280, height: 760 });
     await page.goto(share);
     const open = page.getByRole('button', { name: '打开评论' });
-    await open.click();
     const surface = page.frameLocator('iframe[title="分享预览"]');
     const artifact = surface.frameLocator('iframe#preview');
+    await expect(artifact.locator('html')).toHaveAttribute('data-entry', assetPath + '/controls.js');
+    await artifact.locator('html').evaluate(node => node.setAttribute('data-instance', 'initial'));
+    await open.click();
+    await expect(artifact.locator('html')).toHaveAttribute('data-instance', 'initial');
     const popover = surface.locator('#comment-popover');
     const cardFor = (id: string) => surface.locator('[data-comment-card][data-comment-id="' + id + '"]');
     await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-scripts');

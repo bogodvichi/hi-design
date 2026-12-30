@@ -14,7 +14,16 @@ import {
 } from '../state/model-connections';
 import { SearchableModelSelect } from './modelOptions';
 import { AgentIcon } from './AgentIcon';
+import { Icon } from './Icon';
 import { ModelConnectionIcon } from './ModelConnectionIcon';
+import { ReasoningEffortControl } from './ReasoningEffortControl';
+import {
+  reasoningEffortForModelChange,
+  reasoningEffortLevels,
+  reasoningEffortOptionId,
+  selectedReasoningEffortLevel,
+  type ReasoningEffortLevel,
+} from './reasoningEffort';
 import {
   agentModelIsSelectable,
   defaultAgentModelId,
@@ -158,6 +167,25 @@ export function ModelPickerView({
           : 'unavailable'
         : (provider?.availability ?? 'unknown');
   const connected = availability === 'available';
+  // A CLI that advertises efforts gets a four-stop slider in the popover; the
+  // chip and the model row only report the active tier. Whatever subset the
+  // CLI supports is mapped onto those four stops.
+  const reasoningOptions =
+    selection?.kind === 'cli'
+      ? (agent?.models?.find((option) => option.id === model)?.reasoningOptions ??
+        agent?.reasoningOptions)
+      : undefined;
+  const reasoningLevels = reasoningEffortLevels(reasoningOptions);
+  const reasoningLevel = selectedReasoningEffortLevel(
+    reasoningOptions,
+    selection?.kind === 'cli' ? selection.reasoning : undefined,
+  );
+  const reasoningLabels: Record<ReasoningEffortLevel, string> = {
+    low: t('reasoningEffort.low'),
+    medium: t('reasoningEffort.medium'),
+    high: t('reasoningEffort.high'),
+    xhigh: t('reasoningEffort.xhigh'),
+  };
   const connectionOptions = [
     ...agents
       .filter(isSelectableCliConnection)
@@ -180,7 +208,11 @@ export function ModelPickerView({
       <button
         type="button"
         className="inline-switcher__chip inline-switcher__chip--icon"
-        aria-label={modelLabel}
+        aria-label={
+          reasoningLevel && reasoningLevels.length > 0
+            ? `${modelLabel} · ${reasoningLabels[reasoningLevel]}`
+            : modelLabel
+        }
         aria-expanded={open}
         disabled={checking}
         onClick={() => {
@@ -188,14 +220,18 @@ export function ModelPickerView({
           setOpen(!open);
         }}
       >
-        <span className="inline-switcher__chip-icon" aria-hidden="true">
-          {checking ? null : selection?.kind === 'cli' ? (
-            <AgentIcon id={selection.agentId} size={18} />
-          ) : (
-            selection ? <ModelConnectionIcon connection={provider} size={18} /> : null
-          )}
-        </span>
-        <span className="inline-switcher__chip-divider" aria-hidden="true" />
+        {!checking ? (
+          <span className="inline-switcher__chip-icon" aria-hidden="true">
+            {selection?.kind === 'cli' ? (
+              <AgentIcon id={selection.agentId} size={18} />
+            ) : (
+              selection ? <ModelConnectionIcon connection={provider} size={18} /> : null
+            )}
+          </span>
+        ) : null}
+        {!checking ? (
+          <span className="inline-switcher__chip-divider" aria-hidden="true" />
+        ) : null}
         <span
           className="inline-switcher__chip-conn"
           data-connected={connected ? 'true' : 'false'}
@@ -203,6 +239,17 @@ export function ModelPickerView({
           aria-hidden="true"
         />
         <span className="inline-switcher__chip-model-name">{modelLabel}</span>
+        {showReasoning && reasoningLevel && reasoningLevels.length > 0 ? (
+          <>
+            <span className="inline-switcher__chip-divider" aria-hidden="true" />
+            <span
+              className="inline-switcher__chip-reasoning"
+              data-testid="unified-model-picker-reasoning"
+            >
+              {reasoningLabels[reasoningLevel]}
+            </span>
+          </>
+        ) : null}
       </button>
       {open && (
         <div
@@ -260,40 +307,67 @@ export function ModelPickerView({
               }}
             />
           </label>
-          {selection && <label className={styles.field}>
-            {t('inlineSwitcher.modelLabel')}
-            <SearchableModelSelect
-              className="inline-switcher__select"
-              searchPlaceholder={t('inlineSwitcher.modelLabel')}
-              popoverWidthAnchor={pickerRef}
-              models={agent?.models ?? models}
-              emptyValueLabel={t('inlineSwitcher.modelDefault')}
-              allowCustomValue={selection?.kind === 'api' || agent?.supportsCustomModel !== false}
-              value={model}
-              aria-label={t('inlineSwitcher.modelLabel')}
-              onChange={(value) => {
-                if (agent && !agentModelIsSelectable(agent, value)) return;
-                onChange(
-                  selection?.kind === 'cli'
-                    ? { ...selection, model: value, reasoning: undefined, serviceTier: undefined }
-                    : { ...selection, model: value },
-                );
-                setPending(null);
-                setOpen(false);
+          {selection && (
+            <label className={styles.field}>
+              {t('inlineSwitcher.modelLabel')}
+              <SearchableModelSelect
+                className="inline-switcher__select"
+                searchPlaceholder={t('inlineSwitcher.modelLabel')}
+                popoverWidthAnchor={pickerRef}
+                models={agent?.models ?? models}
+                emptyValueLabel={t('inlineSwitcher.modelDefault')}
+                allowCustomValue={selection?.kind === 'api' || agent?.supportsCustomModel !== false}
+                value={model}
+                aria-label={t('inlineSwitcher.modelLabel')}
+                valueSuffix={
+                  showReasoning && reasoningLevel && reasoningLevels.length > 0 ? (
+                    <span
+                      className={styles.reasoningTier}
+                      data-testid="unified-model-picker-reasoning-tier"
+                    >
+                      {reasoningLabels[reasoningLevel]}
+                    </span>
+                  ) : undefined
+                }
+                onChange={(value) => {
+                  if (agent && !agentModelIsSelectable(agent, value)) return;
+                  const nextReasoningOptions = agent?.models?.find(
+                    (option) => option.id === value,
+                  )?.reasoningOptions ?? agent?.reasoningOptions;
+                  onChange(
+                    selection?.kind === 'cli'
+                      ? {
+                          ...selection,
+                          model: value,
+                          reasoning: reasoningEffortForModelChange(
+                            nextReasoningOptions,
+                            selection.reasoning,
+                          ),
+                          serviceTier: undefined,
+                        }
+                      : { ...selection, model: value },
+                  );
+                  setPending(null);
+                  setOpen(false);
+                }}
+              />
+            </label>
+          )}
+          {showReasoning &&
+          selection?.kind === 'cli' &&
+          reasoningLevels.length > 0 &&
+          reasoningLevel ? (
+            <ReasoningEffortControl
+              levels={reasoningLevels}
+              value={reasoningLevel}
+              labels={reasoningLabels}
+              ariaLabel={t('inlineSwitcher.reasoningEffort')}
+              onChange={(level) => {
+                const reasoning = reasoningEffortOptionId(reasoningOptions, level);
+                if (!reasoning) return;
+                onChange({ ...selection, reasoning });
               }}
             />
-          </label>}
-          {showReasoning && selection?.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
-            <label className={styles.field}>
-              {t('settings.reasoningPicker')}
-              <SearchableModelSelect className="inline-switcher__select" aria-label={t('settings.reasoningPicker')}
-                searchPlaceholder={t('settings.reasoningPicker')}
-                minSearchableOptions={Number.POSITIVE_INFINITY}
-                popoverWidthAnchor={pickerRef}
-                models={[{ id: '', label: t('inlineSwitcher.modelDefault') }, ...(agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions ?? [])]}
-                value={selection.reasoning ?? ''}
-                onChange={reasoning => onChange({ ...selection, reasoning: reasoning || undefined })} />
-            </label>
           ) : null}
           {error && <span className={styles.error}>{error}</span>}
           {showManage && <Button
@@ -303,6 +377,7 @@ export function ModelPickerView({
               onOpenSettings();
             }}
           >
+            <Icon name="sliders" size={16} />
             {t('modelConnections.manage')}
           </Button>}
         </div>

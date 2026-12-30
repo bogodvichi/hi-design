@@ -19,6 +19,7 @@ import {
   normalizeOpenDesignHostProjectImportResult,
   openHostExternalUrl,
   openHostDeveloperTools,
+  toggleHostDeveloperTools,
   forceReloadHostWindow,
   pickAndImportHostProject,
   printHostPdf,
@@ -69,6 +70,20 @@ describe("open-design host contract", () => {
     expect(open).toHaveBeenCalledOnce();
     open.mockRejectedValueOnce(new Error("Tools unavailable"));
     expect(await openHostDeveloperTools({ __od__: host })).toEqual({ ok: false, reason: "Tools unavailable" });
+  });
+  it("toggles optional developer tools and falls back to open on older hosts", async () => {
+    expect(await toggleHostDeveloperTools({})).toMatchObject({ ok: false });
+    const toggle = vi.fn(async () => ({ ok: true as const }));
+    const host = createMockOpenDesignHost({ developerTools: { open: async () => ({ ok: true as const }), toggle } });
+    expect(await toggleHostDeveloperTools({ __od__: host })).toEqual({ ok: true });
+    expect(toggle).toHaveBeenCalledOnce();
+    toggle.mockRejectedValueOnce(new Error("Tools unavailable"));
+    expect(await toggleHostDeveloperTools({ __od__: host })).toEqual({ ok: false, reason: "Tools unavailable" });
+
+    const open = vi.fn(async () => ({ ok: true as const }));
+    const legacyHost = createMockOpenDesignHost({ developerTools: { open } });
+    expect(await toggleHostDeveloperTools({ __od__: legacyHost })).toEqual({ ok: true });
+    expect(open).toHaveBeenCalledOnce();
   });
   it("stays independent from daemon/web contracts", () => {
     const pkg = JSON.parse(readFileSync(join(hostRoot, "package.json"), "utf8")) as {

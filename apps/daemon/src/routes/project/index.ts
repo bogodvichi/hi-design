@@ -28,6 +28,7 @@ import {
   buildPreviewFocusGuard,
   buildPreviewRedirectGuard,
   buildPreviewSandboxShim,
+  PREVIEW_NESTED_PRELOAD_MAX_HTML_BYTES,
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
   previewHtmlKeepsLegacyTransport,
@@ -9158,6 +9159,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     let scannedBytes = 0;
     const scanner = createPoweredPreviewScanner();
     let hasNestedSrcdoc = false;
+    let powered = false;
     let tail = '';
     const decoder = new TextDecoder();
     for await (const chunk of fs.createReadStream(meta.filePath, {
@@ -9174,18 +9176,16 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         hasNestedSrcdoc = previewHtmlWritesSrcdoc(sample);
         tail = sample.slice(-128);
       }
-      if (scanner.write(text)) {
-        return {
-          required: true,
-          scannedBytes,
-          complete: scannedBytes >= meta.size,
-        };
-      }
+      // A Worker can occur well before the portal writes its first
+      // iframe. Stop parsing scripts once found, but finish the bounded
+      // srcdoc search for documents eligible for interactive preloading.
+      powered ||= scanner.write(text);
+      if (powered && (hasNestedSrcdoc || meta.size > PREVIEW_NESTED_PRELOAD_MAX_HTML_BYTES)) break;
     }
 
     return {
       hasNestedSrcdoc,
-      required: scannedBytes >= meta.size && scanner.end(decoder.decode()),
+      required: powered || (scannedBytes >= meta.size && scanner.end(decoder.decode())),
       scannedBytes,
       complete: scannedBytes >= meta.size,
     };
@@ -10288,7 +10288,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         } satisfies ProjectPreviewUrlResponse);
         return;
       }
-      const requestedScope = req.query.runtime === 'application'
+      const requestedScope = (req.query.runtime === 'application' || req.query.runtime === 'nested')
         && req.get('x-od-preview-scope-renewal') === '1'
         && typeof req.query.scope === 'string' ? req.query.scope : null;
       const previousWorkspace = requestedScope ? projectPreviewScopes.resolve(project.id, requestedScope) : undefined;
@@ -10314,9 +10314,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         opaqueOrigin: true,
         expiresAt,
       };
-      // A card can render existing bytes on the task's read-only origin even
-      // for legacy HTML. Never build, start a service or migrate the task here.
-      if (req.query.runtime === 'thumbnail' && ctx.applicationPreviews
+      // Thumbnails and self-contained nested previews use the existing file
+      // on a read-only origin, including legacy tasks. Never start a build.
+      if ((req.query.runtime === 'thumbnail' || req.query.runtime === 'nested') && ctx.applicationPreviews
         && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
         const application = ctx.applicationPreviews.prepare(project.id, scope, '.', meta.name);
         if (application) body.application = application;

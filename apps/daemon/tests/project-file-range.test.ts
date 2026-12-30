@@ -369,15 +369,15 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
     expect(body.poweredPreview.complete).toBe(true);
   });
 
-  it('recognizes late nested documents across scan chunks without expanding the routing payload', async () => {
-    const prefix = '<!doctype html><script>';
+  it.each([false, true])('recognizes late nested documents across scan chunks (early Worker: %s)', async (powered) => {
+    const prefix = '<!doctype html><script>' + (powered ? 'new Worker("worker.js");' : '');
     const html = prefix.padEnd(2 * 1024 * 1024 - 9) + 'frame.srcdoc = "<main>Child</main>"</script>';
     await writeFile(path.join(projectsRoot, projectId, 'frames.html'), html);
     const response = await fetch(`${baseUrl}/api/projects/${projectId}/text-preview/frames.html?limit=1024`);
     const body = await response.json() as ProjectFileTextPreviewResponse;
     expect(body.hasNestedSrcdoc).toBe(true);
     expect(body.text).toHaveLength(1024);
-    expect(body.poweredPreview.required).toBe(false);
+    expect(body.poweredPreview.required).toBe(powered);
   });
 
   it('returns powered-preview hints even when the Worker/WASM signal is late in a large HTML file', async () => {

@@ -394,6 +394,8 @@ export type OpenDesignHostBridge = {
   /** Native desktop troubleshooting; absent in web and older desktop hosts. */
   developerTools?: {
     open(): Promise<OpenDesignHostActionResult>;
+    /** Toggle tools with F12; optional so older desktop hosts still satisfy the shape. */
+    toggle?(): Promise<OpenDesignHostActionResult>;
   };
   /** Native Windows tray shortcuts; absent in web and older desktop hosts. */
   tray?: {

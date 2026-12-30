@@ -755,6 +755,62 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     }), {});
   });
 
+  it('downgrades CLI reasoning when switching to a model with fewer levels', async () => {
+    const { onPersist } = renderSettingsDialog(
+      {
+        mode: 'daemon',
+        agentId: 'codex',
+        agentModels: {
+          codex: { model: 'full', reasoning: 'xhigh' },
+        },
+      },
+      {
+        agents: [{
+          ...availableAgents[0]!,
+          models: [
+            {
+              id: 'full',
+              label: 'Full',
+              reasoningOptions: [
+                { id: 'low', label: 'Low' },
+                { id: 'medium', label: 'Medium' },
+                { id: 'high', label: 'High' },
+                { id: 'xhigh', label: 'XHigh' },
+              ],
+            },
+            {
+              id: 'limited',
+              label: 'Limited',
+              reasoningOptions: [
+                { id: 'low', label: 'Low' },
+                { id: 'medium', label: 'Medium' },
+              ],
+            },
+          ],
+        }],
+      },
+    );
+
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
+    fireEvent.click(screen.getByRole('combobox', {
+      name: en['settings.modelPicker'],
+    }));
+    const modelPopover = screen.getByTestId('settings-agent-model-popover-codex');
+    fireEvent.click(within(modelPopover).getByRole('option', {
+      name: 'Limited',
+    }));
+
+    expect(screen.getByRole('combobox', {
+      name: en['settings.reasoningPicker'],
+    })).toHaveTextContent('Medium');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForPersist(onPersist, expect.objectContaining({
+      agentModels: {
+        codex: { model: 'limited', reasoning: 'medium' },
+      },
+    }), {});
+  });
+
   it('filters long Local CLI model lists in Settings without hiding the current selection', () => {
     renderSettingsDialog(
       { mode: 'daemon', agentId: 'codex', agentModels: { codex: { model: 'gpt-4.1-mini' } } },

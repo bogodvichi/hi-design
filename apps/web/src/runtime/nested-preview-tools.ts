@@ -3,6 +3,7 @@ import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentRevisionDigest } from '@
 import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeyboardGuard } from '../edit-mode/bridge';
 import type { findHtmlInjectionPoints } from './html-injection-points';
 import { nestedScriptArgument, nestedSrcdocInstallerSource } from './nested-srcdoc';
+import { srcdocUrlShim } from './srcdoc-url';
 
 // Serialized into the sandbox. Read only HTML served by this task's preview
 // route and keep the authored src for portal navigation and message routing.
@@ -37,9 +38,12 @@ function watchProjectFrames(
     const projectRoute = /^(\/api\/projects\/[^/]+\/)(raw|preview\/[\w-]{8,128}|git-context\/raw)\//;
     const scope = projectRoute.exec(root.pathname);
     const child = new URL(path, directory);
+    if (child.protocol !== root.protocol || child.host !== root.host || !/\.html?$/i.test(child.pathname)) return;
+    // Isolated application shells serve the same task under a lease prefix.
+    const lease = resourceBase.dataset.odProjectRoot;
+    if (lease) return child.href.startsWith(lease) ? child : undefined;
     const target = projectRoute.exec(child.pathname);
-    if (!scope || !target || scope[1] !== target[1] || child.protocol !== root.protocol || child.host !== root.host
-      || !/\.html?$/i.test(child.pathname)) return;
+    if (!scope || !target || scope[1] !== target[1]) return;
     // Team asset rewriting turns both src and data-src into raw URLs. Read
     // those same-task files through the parent's current preview grant.
     if (scope[2]?.startsWith('preview/') && target[2] === 'raw') {
@@ -83,6 +87,7 @@ function watchProjectFrames(
       const offset = Math.max(0, headOpen, doctypeEnd);
       const childBase = document.createElement('base');
       childBase.href = child.href;
+      if (resourceBase.dataset.odProjectRoot) childBase.dataset.odProjectRoot = resourceBase.dataset.odProjectRoot;
       childBase.setAttribute('data-od-project-preview-base', '');
       childBase.setAttribute('data-od-comment-revision', revision(html));
       installContent(frame, html.slice(0, offset) + childBase.outerHTML + html.slice(offset));
@@ -114,6 +119,8 @@ function watchProjectFrames(
   // transport base available for normalizing resolved file identities.
   const resourceBase = document.createElement('base');
   resourceBase.href = projectBase;
+  const leaseRoot = /^(https?:\/\/[^/]+\/_od\/[\w-]{8,128}\/)/.exec(resourceBase.href)?.[1];
+  if (leaseRoot) resourceBase.dataset.odProjectRoot = leaseRoot;
   return { sources, resolveChild, resourceBase };
 }
 
@@ -141,7 +148,8 @@ function watchApplicationFrames(
 
 export function buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase = '', nativeApplier?: string) {
   const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { nestedPreview: true }) : null;
-  const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
+  const childHead = (projectBase ? srcdocUrlShim : '') + (selection?.style ?? '')
+    + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
   const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
   const native = nativeApplier !== undefined;
   const code = `(function(){

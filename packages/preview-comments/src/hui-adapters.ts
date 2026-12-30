@@ -2,6 +2,8 @@
 // stay here. Only serializable identities and display steps leave the preview.
 export const HUI_ADAPTERS = String.raw`
   var hui = (function(){
+    var tooltip = '.el-tooltip__popper';
+    var popoverPanels = '.el-popover, .h-popover';
     // Compatibility hints narrow DOM searches. Vue ownership and the
     // rendered result are verified separately before replay.
     var selectors = {
@@ -29,7 +31,8 @@ export const HUI_ADAPTERS = String.raw`
       selects:'.el-select, .h-select',
       selectMenus:'.el-select-dropdown, .h-select__popper',
       menus:'.el-date-picker.el-picker-panel, .el-dropdown-menu, .el-cascader__dropdown, .el-submenu > .el-menu',
-      popovers:'.el-popover, .h-popover, .el-tooltip__popper',
+      tooltip, popoverPanels,
+      popovers:popoverPanels + ', ' + tooltip,
       hovers:'.el-submenu__title, .el-dropdown-link, .el-tooltip, .el-popover__reference',
       options:'.el-select-dropdown__item, .el-dropdown-menu__item',
       dialogs:'.el-dialog__wrapper, .el-message-box__wrapper',

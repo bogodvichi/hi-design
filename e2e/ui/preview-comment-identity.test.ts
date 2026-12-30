@@ -1374,6 +1374,83 @@ test('[P1] keeps pins captured with different sets of inline menus across a cold
   await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['left', 'right', 'new'] });
 });
 
+test('[P1] a filter pin replays the click when its tooltip appears before or during the press', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (show: string) => ui.render(
+    '<button aria-expanded="false">Filters</button>'
+    + '<div id="hint" class="el-tooltip__popper" hidden>Expand filters</div>'
+    + '<section hidden><input class="probe" placeholder="Object code"></section>',
+    `<script>
+      const button = document.querySelector('button'), hint = document.querySelector('#hint');
+      button.__vue__ = { $el: button, popperElm: hint };
+      button.addEventListener('${show}', () => hint.hidden = false);
+      button.onmouseleave = () => hint.hidden = true;
+      button.onclick = () => {
+        const panel = document.querySelector('section');
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        hint.textContent = panel.hidden ? 'Expand filters' : 'Collapse filters';
+      };
+    </script>`,
+  );
+  const button = ui.frame.getByRole('button', { name: 'Filters' });
+  for (const show of ['pointerdown', 'mouseenter']) {
+    await render(show);
+    await button.click();
+    await expect(ui.frame.locator('#hint')).toBeVisible();
+    const saved = await ui.capture();
+    expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['click']);
+    await button.click();
+    await expect(ui.frame.locator('.probe')).toBeHidden();
+    await render(show);
+    await ui.verify(saved, true);
+  }
+});
+
+test('[P1] pins inside a toggle tooltip keep their hover path across consecutive picks', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button aria-expanded="false" aria-describedby="hint">Filters</button>'
+    + '<div role="tooltip" id="hint" hidden><span class="probe">Show fields</span></div>',
+    `<script>document.querySelector('button').onmouseenter = () => document.querySelector('#hint').hidden = false;</script>`,
+  );
+  await render();
+  await ui.frame.getByRole('button').hover();
+  const first = await ui.capture();
+  const second = await ui.capture();
+  expect(second.position.replay?.view).toBe(first.position.replay?.view);
+  for (const saved of [first, second]) {
+    expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['hover']);
+    await render();
+    await ui.verify(saved, true);
+  }
+});
+
+test('[P1] a toggle with an interactive tooltip retains the hover that enables its click', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button id="filters" aria-expanded="false" aria-describedby="hint">Filters</button>'
+    + '<div role="tooltip" id="hint" hidden><button>Reset filters</button></div>'
+    + '<section hidden><input class="probe" placeholder="Object code"></section>',
+    `<script>
+      const button = document.querySelector('#filters'), hint = document.querySelector('#hint');
+      button.onmouseenter = () => hint.hidden = false;
+      button.onclick = () => {
+        if (hint.hidden) return;
+        hint.hidden = true;
+        button.setAttribute('aria-expanded', 'true');
+        document.querySelector('section').hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#filters').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['hover', 'click']);
+  await render();
+  await ui.verify(saved, true);
+});
+
 test('[P1] a sidebar pin ignores temporary panel text but still verifies the page and heading', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string) => ui.render(
@@ -2933,7 +3010,8 @@ test('[P1] a transient caption on a recorded descendant must not become the iden
   await ui.frame.locator('button').click();
   const saved = await ui.capture();
   expect(saved.position.replay?.hit).toBeTruthy();
-  expect(saved.position.artifactAnchor?.target.tag).toBe('main');
+  expect(saved.position.artifactAnchor?.target).toMatchObject({ tag: 'div', text: 'RevenueDemand' });
+  expect(saved.position.replay?.captionHash).toMatch(/^[0-9a-f]{16}$/);
   expect(saved.position.replay?.steps).toHaveLength(1);
   await page.mouse.move(1, 1);
   await render();
@@ -2948,6 +3026,79 @@ test('[P1] a transient caption on a recorded descendant must not become the iden
   expect(await ui.frame.locator('.series').getAttribute('data-entered')).toBeNull();
   await render('Team A', 'Demand 52');
   expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a chart column pin only replays its own hover, even when adjacent values match', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (reversed = false) => ui.render(
+    '<article><h2>Energy</h2><div class="series"><span>kWh</span>'
+    + '<div><i></i></div><div><i class="probe"></i></div></div></article>',
+    `<style>.series{display:flex;position:relative;width:300px;flex-direction:${reversed ? 'row-reverse' : 'row'}}
+      .series i{display:block;width:120px;height:48px}output{position:absolute;pointer-events:none}</style>
+    <script>
+      const series = document.querySelector('.series');
+      for (const bar of series.querySelectorAll('div')) bar.onmouseenter = () => {
+        series.dataset.entered = 'true';
+        series.insertAdjacentHTML('beforeend', '<output>2100</output>');
+      };
+      series.onmouseleave = () => series.querySelector('output')?.remove();
+    </script>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toEqual([]);
+  await page.mouse.move(1, 1);
+  await render();
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.series')).not.toHaveAttribute('data-entered');
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('output')).toHaveCount(0);
+  await expect(ui.watch([{ ...saved, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await render(true);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.series')).not.toHaveAttribute('data-entered');
+});
+
+test('[P1] a trend bar keeps its own date when its caption belongs to the parent chart', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (value = '158') => ui.render(
+    '<section><h3>Trend</h3><div class="chart" style="position:relative">'
+    + '<div>12th</div><div class="bar"><div><i class="probe"></i><i></i></div><span>13th</span></div>'
+    + '<div>14th</div></div></section>',
+    `<script>
+      document.getElementById('scope').removeAttribute('id');
+      const chart = document.querySelector('.chart');
+      chart.querySelector('.bar').onmouseenter = () => {
+        chart.insertAdjacentHTML('beforeend', '<div class="hint" style="position:absolute;pointer-events:none">13th Amount ${value}</div>');
+      };
+      chart.onmouseleave = () => chart.querySelector('.hint')?.remove();
+    </script>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target).toMatchObject({ tag: 'div', text: '13th' });
+  await page.mouse.move(1, 1);
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('.hint')).toHaveCount(0);
+  await render('159');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.hint')).toHaveCount(0);
+});
+
+test('[P1] a label that outlives a hover stays part of the selected region', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<div class="series" style="position:relative"><div><i class="probe"></i></div><strong>Revenue</strong></div>',
+    `<script>
+      document.querySelector('.series').addEventListener('mouseenter', event => {
+        event.target.insertAdjacentHTML('beforeend', '<output style="position:absolute;pointer-events:none">Annual</output>');
+      }, { once:true });
+    </script>`);
+  await ui.frame.locator('.probe').hover();
+  await page.mouse.move(1, 1);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.text).toBe('RevenueAnnual');
+  expect(saved.position.replay?.captionHash).toBeUndefined();
 });
 
 test('[P1] an unidentified view cannot substitute its coordinates for a missing home element', async ({ page }) => {

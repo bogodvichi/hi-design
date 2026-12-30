@@ -76,7 +76,7 @@ async function advancePastHoverClose() {
 }
 
 describe('EntryNavRail account menu interaction state', () => {
-  it('waits for edits before reloading and coalesces tray and menu clicks', async () => {
+  it('waits for edits before an F5 reload and coalesces F5 with tray requests', async () => {
     const forceReload = vi.fn(async () => ({ ok: true as const }));
     let fromTray: (() => void) | undefined;
     const restore = installMockOpenDesignHost({ host: {
@@ -95,8 +95,9 @@ describe('EntryNavRail account menu interaction state', () => {
     const unregister = registerNavigationGuard(guard);
     try {
       const view = renderRail();
-      fireEvent.click(screen.getByTestId('entry-nav-account'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '强制刷新' }));
+      await act(async () => {
+        fireEvent.keyDown(window, { code: 'F5', key: 'F5' });
+      });
       expect(fromTray).toBeDefined();
       act(() => { fromTray!(); });
       expect(guard).toHaveBeenCalledOnce();
@@ -130,76 +131,75 @@ describe('EntryNavRail account menu interaction state', () => {
     } finally { unregister(); restore(); }
   });
 
-  it('places native Force Reload directly below developer tools and closes the menu on activation', async () => {
+  it('force reloads directly through F5 and keeps both troubleshooting rows out of the avatar menu', async () => {
     const forceReload = vi.fn(async () => ({ ok: true as const }));
     const restore = installMockOpenDesignHost({ host: {
-      developerTools: { open: async () => ({ ok: true }) },
       browser: { forceReload },
     } });
     try {
       renderRail();
       const trigger = screen.getByTestId('entry-nav-account');
       fireEvent.click(trigger);
-      const tools = screen.getByRole('menuitem', { name: '开发者工具' });
-      const reload = screen.getByRole('menuitem', { name: '强制刷新' });
-      expect(tools.nextElementSibling).toBe(reload);
-      expect(reload.className).toBe(tools.className);
-      await act(async () => fireEvent.click(reload));
+      expect(screen.queryByRole('menuitem', { name: '开发者工具' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: '强制刷新' })).toBeNull();
+      await act(async () => {
+        fireEvent.keyDown(window, { code: 'F5', key: 'F5' });
+      });
       expect(forceReload).toHaveBeenCalledOnce();
-      expect(trigger).toHaveAttribute('aria-expanded', 'false');
     } finally { restore(); }
   });
 
-  it('keeps Force Reload available when developer tools are disabled and reports failures', async () => {
+  it('reports F5 reload failures', async () => {
     const restore = installMockOpenDesignHost({ host: {
       browser: { forceReload: async () => ({ ok: false, reason: 'Reload unavailable' }) },
     } });
     try {
       renderRail();
-      fireEvent.click(screen.getByTestId('entry-nav-account'));
-      expect(screen.queryByRole('menuitem', { name: '开发者工具' })).toBeNull();
-      await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '强制刷新' })));
+      await act(async () => {
+        fireEvent.keyDown(window, { code: 'F5', key: 'F5' });
+      });
       expect(screen.getByText('无法强制刷新')).toBeInTheDocument();
       expect(screen.queryByRole('menu')).toBeNull();
     } finally { restore(); }
   });
 
-  it('places enabled native developer tools directly below Settings and closes the menu on activation', async () => {
-    const open = vi.fn(async () => ({ ok: true as const }));
-    const restore = installMockOpenDesignHost({ host: { developerTools: { open } } });
+  it('toggles developer tools with F12 without opening the avatar menu', async () => {
+    const toggle = vi.fn(async () => ({ ok: true as const }));
+    const restore = installMockOpenDesignHost({ host: { developerTools: { open: async () => ({ ok: true }), toggle } } });
     try {
       renderRail();
-      const trigger = screen.getByTestId('entry-nav-account');
-      fireEvent.click(trigger);
-      const settings = screen.getByRole('menuitem', { name: '设置' });
-      const tools = screen.getByRole('menuitem', { name: '开发者工具' });
-      expect(settings.nextElementSibling).toBe(tools);
-      expect(tools.className).toBe(settings.className);
-      await act(async () => fireEvent.click(tools));
-      expect(open).toHaveBeenCalledOnce();
-      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      await act(async () => {
+        fireEvent.keyDown(window, { code: 'F12', key: 'F12' });
+      });
+      expect(toggle).toHaveBeenCalledOnce();
+      expect(screen.getByTestId('entry-nav-account')).toHaveAttribute('aria-expanded', 'false');
     } finally { restore(); }
   });
 
-  it('omits developer tools in browser and older desktop hosts', () => {
+  it('does not intercept function keys on older desktop hosts', () => {
     const restore = installMockOpenDesignHost();
     try {
       renderRail();
-      fireEvent.click(screen.getByTestId('entry-nav-account'));
-      expect(screen.queryByRole('menuitem', { name: '开发者工具' })).toBeNull();
-      expect(screen.queryByRole('menuitem', { name: '强制刷新' })).toBeNull();
+      fireEvent.keyDown(window, { code: 'F5', key: 'F5' });
+      fireEvent.keyDown(window, { code: 'F12', key: 'F12' });
+      expect(screen.queryByText('无法强制刷新')).toBeNull();
+      expect(screen.queryByText('无法切换开发者工具')).toBeNull();
     } finally { restore(); }
   });
 
-  it('reports native developer tools failures after the menu closes', async () => {
+  it('reports native developer tools failures', async () => {
     const restore = installMockOpenDesignHost({ host: {
-      developerTools: { open: async () => ({ ok: false, reason: 'Tools unavailable' }) },
+      developerTools: {
+        open: async () => ({ ok: false, reason: 'Open unavailable' }),
+        toggle: async () => ({ ok: false, reason: 'Tools unavailable' }),
+      },
     } });
     try {
       renderRail();
-      fireEvent.click(screen.getByTestId('entry-nav-account'));
-      await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '开发者工具' })));
-      expect(screen.getByText('无法打开开发者工具')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.keyDown(window, { code: 'F12', key: 'F12' });
+      });
+      expect(screen.getByText('无法切换开发者工具')).toBeInTheDocument();
       expect(screen.queryByRole('menu')).toBeNull();
     } finally { restore(); }
   });

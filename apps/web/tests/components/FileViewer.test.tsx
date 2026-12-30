@@ -3769,6 +3769,36 @@ describe('FileViewer SVG artifacts', () => {
     expect(restoreCalls()).toHaveLength(0);
   });
 
+  it('parks an existing powered URL across comment and edit handoffs without navigating it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      supported: true, baseOrigin: 'http://127.0.0.1:43111',
+    })));
+    const file = baseFile({ name: 'powered.html', path: 'powered.html', mime: 'text/html', kind: 'html' });
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={file}
+      liveHtml='<html><body><script>new Worker("worker.js")</script></body></html>' />);
+    const frame = await waitFor(() => {
+      const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(active.dataset.odPowered).toBe('true');
+      return active;
+    });
+    fireEvent.load(frame);
+    const url = frame.src;
+    const sandbox = frame.getAttribute('sandbox');
+    const comments = screen.getByTestId('chrome-comment-panel-toggle');
+    const edit = screen.getByTestId('manual-edit-mode-toggle');
+    fireEvent.click(comments);
+    await waitFor(() => expect(screen.getByTestId('artifact-preview-frame-url-load')).toBe(frame));
+    expect(frame.src).toBe(url);
+    expect(frame.getAttribute('sandbox')).toBe(sandbox);
+    fireEvent.click(edit);
+    await waitFor(() => expect(edit.getAttribute('aria-pressed')).toBe('true'));
+    expect(frame.src).toBe(url);
+    fireEvent.click(edit);
+    await waitFor(() => expect(screen.getByTestId('artifact-preview-frame')).toBe(frame));
+    expect(frame.src).toBe(url);
+    expect(frame.getAttribute('sandbox')).toBe(sandbox);
+  });
+
   it('keeps the srcDoc edit transport active after canceling manual edit', async () => {
     const file = baseFile({
       name: 'page.html',

@@ -524,6 +524,13 @@ const hostBridge = {
           return actionFailure(reasonFromError(error));
         }
       },
+      toggle: async (): Promise<OpenDesignHostActionResult> => {
+        try {
+          return await ipcRenderer.invoke('od:developer-tools:toggle');
+        } catch (error) {
+          return actionFailure(reasonFromError(error));
+        }
+      },
     },
   } : {}),
   ...(process.platform === 'win32' ? {

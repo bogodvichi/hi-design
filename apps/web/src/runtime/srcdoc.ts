@@ -56,6 +56,7 @@ import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildNestedPreviewTools } from './nested-preview-tools';
 import { RUNTIME_OVERRIDE_APPLIER_SOURCE } from '../edit-mode/source-patches';
 import { offlineFetchUrlShim } from './offline-fetch';
+import { srcdocUrlShim } from './srcdoc-url';
 import { findHtmlInjectionPoints } from './html-injection-points';
 import { bindVue2PreviewComments } from './vue2-comment-projection';
 
@@ -433,7 +434,9 @@ export function buildSrcdoc(
   const withDeferredFonts = options.deferFontStylesheets
     ? deferTrustedFontStylesheets(withPreviewBaseBridge)
     : withPreviewBaseBridge;
-  const withShim = injectSandboxShim(withDeferredFonts, originalHtml);
+  const withShim = injectSandboxShim(options.baseHref
+    ? injectAfterHeadOpen(withDeferredFonts, srcdocUrlShim)
+    : withDeferredFonts, originalHtml);
   const blockLoadTimeScriptRedirect = htmlHasLoadTimeLocationNavigation(withPreviewBaseBridge);
   // Always on: a redirect loop can freeze ANY previewed artifact, and the guard
   // is inert on documents that never self-redirect. Injected right after the
@@ -1536,7 +1539,9 @@ export function htmlHasAuthoredBase(doc: string): boolean {
 function injectBaseHref(doc: string, baseHref: string): string {
   if (htmlHasAuthoredBase(doc)) return doc;
   const safeHref = escapeAttr(baseHref);
-  const tag = `<base href="${safeHref}" data-od-project-preview-base>`;
+  const leaseRoot = /^(https?:\/\/[^/]+\/_od\/[\w-]{8,128}\/)/.exec(baseHref)?.[1];
+  const projectRoot = leaseRoot ? ' data-od-project-root="' + escapeAttr(leaseRoot) + '"' : '';
+  const tag = `<base href="${safeHref}" data-od-project-preview-base${projectRoot}>`;
   const points = findHtmlInjectionPoints(doc);
   if (points.headOpen >= 0) {
     return doc.slice(0, points.headOpen) + tag + doc.slice(points.headOpen);

@@ -57,6 +57,33 @@ describe('buildSrcdoc', () => {
     dom.window.close();
   });
 
+  it.each(['about:srcdoc', 'blob:https://preview.test/123'])(
+    'resolves location-relative resources against the current project base in %s',
+    (url) => {
+      const html = buildSrcdoc(`<!doctype html><html><head><script>
+        document.documentElement.dataset.asset = new URL('./assets/start.js', location.href).href;
+      </script></head><body></body></html>`, { baseHref: 'https://preview.test/project/' });
+      const dom = new JSDOM(html, { url, runScripts: 'dangerously' });
+      try {
+        const { document, URL, location } = dom.window;
+        expect(document.documentElement.dataset.asset).toBe('https://preview.test/project/assets/start.js');
+        expect(new URL('/api/meta', location.href).href).toBe('https://preview.test/api/meta');
+        expect(new URL('#anchor', location.href).href).toBe(url + '#anchor');
+        expect(new URL('file', 'https://assets.test/').href).toBe('https://assets.test/file');
+        expect(new URL('https://elsewhere.test/', location.href).origin).toBe('https://elsewhere.test');
+        expect(() => new URL('file', 'about:blank')).toThrow();
+        expect(() => new URL('file')).toThrow();
+        document.querySelector('base')!.href = 'https://preview.test/renewed/';
+        expect(new URL('next', location.href).href).toBe('https://preview.test/renewed/next');
+        expect(URL.canParse('next', location.href)).toBe(true);
+        expect(URL.parse('next', location.href)?.href).toBe('https://preview.test/renewed/next');
+        expect(new URL('next', location.href)).toBeInstanceOf(URL);
+      } finally {
+        dom.window.close();
+      }
+    },
+  );
+
   it('updates an injected preview base in place without navigating the document', () => {
     const doc = buildSrcdoc(
       '<!doctype html><html><head></head><body><main>Preview</main></body></html>',
@@ -573,6 +600,26 @@ describe('buildSrcdoc', () => {
       await vi.waitFor(() => expect(frame.srcdoc).toContain('data-od-edit-bridge'));
       expect(read).toHaveBeenCalledWith(encodeURI(`https://app.test/api/projects/demo/${route}/设计稿/子页/新页面.html`), { redirect: 'error' });
       expect(window.document.querySelector('base')?.getAttribute('href')).toBe('../子页/');
+    } finally { window.close(); }
+  });
+
+  it('only prepares isolated child documents from the same application lease', async () => {
+    const root = 'https://portal.test/_od/current-lease/';
+    const html = buildSrcdoc('<html><head></head><body></body></html>', {
+      baseHref: root + 'pages/', selectionBridge: true, editBridge: true,
+    });
+    const { window } = new JSDOM(html, { url: 'about:srcdoc', runScripts: 'outside-only' });
+    try {
+      const read = vi.fn(async () => new Response('<h1>Orders</h1>', { headers: { 'Content-Type': 'text/html' } }));
+      window.fetch = read;
+      window.eval(window.document.querySelector('script[data-od-nested-preview-tools]')!.textContent!);
+      window.document.body.innerHTML = '<iframe src="/_od/other-lease/page.html"></iframe>'
+        + '<iframe src="https://outside.test/_od/current-lease/page.html"></iframe>'
+        + '<iframe id="orders" src="../orders.html"></iframe>';
+      const frame = window.document.querySelector<HTMLIFrameElement>('#orders')!;
+      await vi.waitFor(() => expect(frame.srcdoc).toContain('data-od-selection-bridge'));
+      expect(frame.srcdoc).toContain('data-od-project-root="' + root + '"');
+      expect(read).toHaveBeenCalledExactlyOnceWith(root + 'orders.html', { redirect: 'error' });
     } finally { window.close(); }
   });
 

@@ -171,7 +171,7 @@ export function createApplicationPreviews(options: {
 function applicationShell(entry: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{width:100%;height:100%;border:0;margin:0;display:block}</style></head><body><iframe sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-forms allow-modals allow-pointer-lock"></iframe><script>
   (function(){
-    var child=document.querySelector('iframe'), queue=[];
+    var child=document.querySelector('iframe'), queue=[], generation=null, complete=false, probe=null;
     if(parent===window){
       var entry=${JSON.stringify(entry).replaceAll('<', '\\u003c')};
       fetch(entry).then(function(response){if(!response.ok)throw new Error('Preview unavailable');return response.text();}).then(function(html){
@@ -187,16 +187,38 @@ function applicationShell(entry: string): string {
       if(event.source===parent){
         if(data&&data.type==='od:srcdoc-transport-shell-probe'){ready();return;}
         if(data&&data.type==='od:srcdoc-transport-activate'&&typeof data.html==='string'&&typeof data.generation==='string'){
-          queue=[];child.srcdoc=data.html;
+          // A repeated ready handshake can reach a mounted document. Probe
+          // that generation instead of destroying its live child frames.
+          if(complete&&generation===data.generation&&child.getAttribute('srcdoc')===data.html){
+            child.contentWindow.postMessage({type:'od:srcdoc-transport-ready-probe',generation:generation},'*');
+            return;
+          }
+          generation=data.generation;complete=false;queue=[];child.srcdoc=data.html;
           return;
+        }
+        // The host can challenge the shell while the child still has its
+        // initial about:blank document. Replay that challenge on child load.
+        if(data&&data.type==='od:srcdoc-transport-ready-probe'){
+          probe=data;
+          if(!child.hasAttribute('srcdoc'))return;
         }
         if(!child.hasAttribute('srcdoc')){queue.push(data);return;}
         child.contentWindow.postMessage(data,'*');
       }else if(event.source===child.contentWindow){
+        if(data&&data.type==='od:srcdoc-transport-activated'&&data.generation===generation&&data.bodyComplete){
+          complete=true;
+          if(probe&&data.probeId===probe.probeId)probe=null;
+        }
         parent.postMessage(data,'*');
       }
     });
-    child.addEventListener('load',function(){queue.splice(0).forEach(function(data){child.contentWindow.postMessage(data,'*');});});
+    child.addEventListener('load',function(){
+      if(generation&&!complete){
+        child.contentWindow.postMessage(probe&&probe.generation===generation
+          ?probe:{type:'od:srcdoc-transport-ready-probe',generation:generation},'*');
+      }
+      queue.splice(0).forEach(function(data){child.contentWindow.postMessage(data,'*');});
+    });
     ready();
   })();
   </script></body></html>`;

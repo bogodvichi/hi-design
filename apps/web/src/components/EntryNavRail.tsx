@@ -37,7 +37,7 @@ import {
   type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { forceReloadHostWindow, getOpenDesignHost, openHostDeveloperTools } from '@open-design/host';
+import { forceReloadHostWindow, getOpenDesignHost, toggleHostDeveloperTools } from '@open-design/host';
 import { WORKSPACE_ACCOUNT_CLUSTER_EVENT } from './workspaceTabsDock';
 import {
   workspaceSeatCapacityState,
@@ -597,11 +597,14 @@ export function EntryTopRightCluster({
 }: EntryTopRightClusterProps) {
   const { t } = useI18n();
   const openVueGuide = useOpenVueGuide();
-  const canOpenDeveloperTools = typeof getOpenDesignHost()?.developerTools?.open === 'function';
   const [developerToolsError, setDeveloperToolsError] = useState<string | null>(null);
-  const canForceReload = typeof getOpenDesignHost()?.browser?.forceReload === 'function';
   const [forceReloadError, setForceReloadError] = useState<'entry.forceReloadFailed' | 'entry.forceReloadUnsaved' | null>(null);
   const reloading = useRef(false);
+  const requestDeveloperTools = useCallback(async () => {
+    setDeveloperToolsError(null);
+    const result = await toggleHostDeveloperTools();
+    if (!result.ok) setDeveloperToolsError(result.reason);
+  }, []);
   const requestForceReload = useCallback(async () => {
     if (reloading.current) return;
     reloading.current = true;
@@ -620,6 +623,28 @@ export function EntryTopRightCluster({
     }
   }, []);
   useEffect(() => getOpenDesignHost()?.tray?.subscribeForceReload?.(requestForceReload), [requestForceReload]);
+  useEffect(() => {
+    const handleHostFunctionKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.code === 'F5') {
+        if (typeof getOpenDesignHost()?.browser?.forceReload !== 'function') return;
+        event.preventDefault();
+        if (event.repeat) return;
+        void requestForceReload();
+        return;
+      }
+      if (event.code === 'F12') {
+        const host = getOpenDesignHost();
+        if (typeof host?.developerTools?.toggle !== 'function'
+          && typeof host?.developerTools?.open !== 'function') return;
+        event.preventDefault();
+        if (event.repeat) return;
+        void requestDeveloperTools();
+      }
+    };
+    window.addEventListener('keydown', handleHostFunctionKey, true);
+    return () => window.removeEventListener('keydown', handleHostFunctionKey, true);
+  }, [requestDeveloperTools, requestForceReload]);
   const analytics = useAnalytics();
   const workspaceDimensions = workspaceAnalyticsDimensions(context);
   const clusterRef = useRef<HTMLDivElement | null>(null);
@@ -1084,35 +1109,6 @@ export function EntryTopRightCluster({
                         <Icon name="help-circle" size={16} /> {t('vueGuide.name')}
                       </button>
                     )}
-                    {canOpenDeveloperTools ? (
-                      <button
-                        type="button"
-                        className="entry-nav-rail__menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          closeAccountMenu();
-                          setDeveloperToolsError(null);
-                          void openHostDeveloperTools().then((result) => {
-                            if (!result.ok) setDeveloperToolsError(result.reason);
-                          });
-                        }}
-                      >
-                        <Icon name="terminal" size={16} /> {t('entry.developerTools')}
-                      </button>
-                    ) : null}
-                    {canForceReload ? (
-                      <button
-                        type="button"
-                        className="entry-nav-rail__menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          closeAccountMenu();
-                          void requestForceReload();
-                        }}
-                      >
-                        <Icon name="refresh" size={16} /> {t('entry.forceReload')}
-                      </button>
-                    ) : null}
                     {/* The Discord/X/mail social row used to sit here (#5517).
                         It now lives in the nav rail's footer — see
                         `RailSocialRow` — so the account menu stays a pure list

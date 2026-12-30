@@ -6,6 +6,7 @@ import { buildNativeScrollbarsScript } from '../../packages/components/src/overl
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../packages/components/src/preview-overlay-css.ts';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentRevisionDigest, previewCommentSourceRevision } from '../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSandboxShim } from '../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
+import { srcdocUrlShim } from '../../packages/preview-comments/src/srcdoc-url.ts';
 import { buildShareNestedPreview } from '../../packages/preview-comments/src/nested-preview.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../packages/preview-comments/src/selection.ts';
 export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../packages/preview-comments/src/selection.ts';
@@ -72,5 +73,5 @@ export function makeShareCommentDocument() {
     icons: PREVIEW_COMMENT_ICONS,
     scrollbarsScript: buildNativeScrollbarsScript(),
   });
-  return { token, html, nestedBridge: buildShareNestedPreview(), selectionBridge: buildShareCommentSelection(), sandboxShim: buildPreviewSandboxShim() };
+  return { token, html, srcdocUrlShim, nestedBridge: buildShareNestedPreview(), selectionBridge: buildShareCommentSelection(), sandboxShim: buildPreviewSandboxShim() };
 }

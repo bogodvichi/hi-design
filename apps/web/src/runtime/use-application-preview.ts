@@ -9,6 +9,7 @@ export function useApplicationPreview(input: {
   file: string;
   revision: string;
   assetVersion?: string | null;
+  nestedSource?: string;
   authority?: string | null;
   enabled: boolean;
   classifying?: boolean;
@@ -16,7 +17,8 @@ export function useApplicationPreview(input: {
   active: boolean;
 }) {
   const { taskId, file, revision, assetVersion, authority, enabled, active, classifying = false, workspaceContext } = input;
-  const owner = `${taskId}\0${file}\0${authority ?? ''}`;
+  const { nestedSource } = input;
+  const owner = `${taskId}\0${file}\0${authority ?? ''}\0${nestedSource === undefined ? 'application' : 'nested'}`;
   const identity = `${owner}\0${revision}\0${assetVersion ?? ''}`;
   const [state, setState] = useState<{ owner: string; identity: string; assetVersion?: string | null; result: ApplicationPreviewResolution } | null>(null);
   const latest = useRef(state);
@@ -38,7 +40,8 @@ export function useApplicationPreview(input: {
     const resolve = async () => {
       const previous = latest.current;
       const preview = previous?.owner === owner && previous.result.status === 'ready' ? previous.result.preview : undefined;
-      const result = await resolveApplicationPreview(taskId, file, preview, workspaceContext, controller.signal);
+      const result = await resolveApplicationPreview(taskId, file, preview, workspaceContext, controller.signal,
+        nestedSource === undefined ? 'application' : { nestedSource });
       if (result.status === 'ready' && previous?.owner === owner && previous.result.status === 'ready') {
         const changedAssets = previous.assetVersion != null && assetVersion != null && previous.assetVersion !== assetVersion && !result.preview.compiled
           && previous.result.preview.source === result.preview.source;
@@ -59,10 +62,11 @@ export function useApplicationPreview(input: {
     // not make an unsupported application transport available for this revision.
     if (existing?.owner === owner && existing.result.status === 'unsupported'
       && existing.identity.startsWith(`${owner}\0${revision}\0`)) return;
-    if (existing?.identity === identity && existing.result.status === 'ready') publish(existing.result);
+    if (existing?.identity === identity && existing.result.status === 'ready'
+      && (nestedSource === undefined || existing.result.preview.source === nestedSource)) publish(existing.result);
     else void resolve();
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
-  }, [active, assetVersion, enabled, file, identity, owner, revision, taskId, workspaceContext]);
+  }, [active, assetVersion, enabled, file, identity, nestedSource, owner, revision, taskId, workspaceContext]);
   // Unsupported origin capability does not change with a file revision. Keep
   // the established legacy transport while the next revision is checked.
   if (!enabled && !(classifying && state?.owner === owner && state.result.status === 'ready')) return null;

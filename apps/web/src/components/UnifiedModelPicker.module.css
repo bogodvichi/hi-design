@@ -20,6 +20,16 @@
   color: inherit;
   background: var(--bg);
 }
+/* Selected reasoning tier, reported inside the model button at its right edge. */
+.reasoningTier {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: color-mix(in srgb, var(--blue) 86%, black);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
 .error {
   color: var(--error, var(--text));
   font-size: 12px;

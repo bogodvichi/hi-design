@@ -8,6 +8,7 @@ import { cliEnvFieldsForAgent, updateAgentCliEnvValue } from '../state/cli-confi
 import { defaultAgentModelId, effectiveAgentModelChoice } from './agentModelSelection';
 import { CUSTOM_MODEL_SENTINEL, SearchableModelSelect } from './modelOptions';
 import { MemoryExecutionPicker } from './MemoryExecutionPicker';
+import { reasoningEffortForModelChange } from './reasoningEffort';
 import styles from './ModelConnectionForm.module.css';
 import cliStyles from './SettingsCliCards.module.css';
 
@@ -86,7 +87,10 @@ export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemor
             setCustomEditing(modelId === CUSTOM_MODEL_SENTINEL);
             const nextModel = models.find(model => model.id === modelId);
             setChoice({ model: modelId === CUSTOM_MODEL_SENTINEL ? '' : modelId,
-              reasoning: (nextModel?.reasoningOptions ?? agent.reasoningOptions)?.some(option => option.id === choice.reasoning) ? choice.reasoning : undefined,
+              reasoning: reasoningEffortForModelChange(
+                nextModel?.reasoningOptions ?? agent.reasoningOptions,
+                choice.reasoning,
+              ),
               serviceTier: nextModel?.serviceTierOptions?.some(option => option.id === choice.serviceTier) ? choice.serviceTier : undefined });
           }} />
       </label>}
