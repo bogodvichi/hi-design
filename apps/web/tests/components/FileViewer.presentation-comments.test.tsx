@@ -292,7 +292,7 @@ describe('FileViewer presentation comments', () => {
     expect(urlFrame.contentWindow).toBe(urlWindow);
   });
 
-  it('includes the source revision in a large HTML comment bridge after opening Edit first', async () => {
+  it('preserves the large HTML document and its comment source revision when opening Edit first', async () => {
     const projectId = 'project-large-html-comment-source';
     const file = { ...pageFile(), size: 3 * 1024 * 1024 };
     installFetchMock(projectId, file);
@@ -303,19 +303,20 @@ describe('FileViewer presentation comments', () => {
     );
     const edit = await screen.findByTestId('manual-edit-mode-toggle');
     fireEvent.click(edit);
-    await waitFor(() => {
+    const editFrame = await waitFor(() => {
       expect(edit).toHaveAttribute('aria-pressed', 'true');
       const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
-      expect(frame.srcdoc).toContain('var artifactSourceRevision = ""');
+      expect(frame.srcdoc.match(/var artifactSourceRevision = "([^"]*)"/)?.[1] ?? '').toMatch(/^\d+:[0-9a-f]+$/);
+      return frame;
     });
+    const document = editFrame.srcdoc;
     fireEvent.click(edit);
     await waitFor(() => expect(edit).toHaveAttribute('aria-pressed', 'false'));
-    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-
-    await waitFor(() => {
-      const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
-      expect(frame.srcdoc.match(/var artifactSourceRevision = "([^"]*)"/)?.[1] ?? '').toMatch(/^\d+:[0-9a-f]+$/);
-    });
+    const comments = screen.getByTestId('chrome-comment-panel-toggle');
+    fireEvent.click(comments);
+    await waitFor(() => expect(comments).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(editFrame);
+    expect(editFrame.srcdoc).toBe(document);
   });
 
   it('uses the signed-in account avatar in the reply field when the workspace has no avatar', async () => {

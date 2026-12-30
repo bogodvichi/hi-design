@@ -138,14 +138,14 @@ export type ApplicationPreviewResolution =
 /** Resolve an isolated srcDoc transport without loading a second app instance. */
 export async function resolveApplicationPreview(taskId: string, file: string, previous?: ApplicationPreview,
   workspaceContext?: WorkspaceCollabContext | null, signal?: AbortSignal,
-  runtime: 'application' | 'thumbnail' = 'application'): Promise<ApplicationPreviewResolution> {
+  runtime: 'application' | 'thumbnail' | { nestedSource: string } = 'application'): Promise<ApplicationPreviewResolution> {
   const isolation = await fetchPreviewIsolation();
   const remoteOrigin = isolation?.applicationOrigin;
   if (!remoteOrigin && (!isolation?.supported || !isolation.baseOrigin || !resolvePoweredBaseOrigin(isolation.baseOrigin))) {
     return { status: 'unsupported' };
   }
   try {
-    const params = new URLSearchParams({ file, runtime });
+    const params = new URLSearchParams({ file, runtime: typeof runtime === 'string' ? runtime : 'nested' });
     const scope = previous ? new URL(previous.url).searchParams.get('scope') : null;
     if (scope) params.set('scope', scope);
     const response = await fetch(`/api/projects/${encodeURIComponent(taskId)}/preview-url?${params}`, {
@@ -183,6 +183,13 @@ export async function resolveApplicationPreview(taskId: string, file: string, pr
       return { status: 'failed', buildRequired: false };
     }
     const scopeHref = new URL(documentUrl, window.location.href).href;
+    if (typeof runtime !== 'string') {
+      // The viewer already holds the complete, authorized file. Only acquire
+      // an isolated shell here, without fetching a second large copy.
+      return { status: 'ready', preview: {
+        url, baseHref, source: runtime.nestedSource, scopeHref, expiresAt: body.expiresAt,
+      } };
+    }
     if (runtime === 'thumbnail') {
       // Keep the real pathname for pages that choose their data or router
       // from location. Only the observing wrapper lives in about:srcdoc.

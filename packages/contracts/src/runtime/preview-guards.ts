@@ -21,6 +21,9 @@ export const PREVIEW_REDIRECT_LOOP_MESSAGE = 'od:redirect-loop-blocked';
  */
 export const PREVIEW_URL_GUARD_MAX_HTML_BYTES = 2 * 1024 * 1024;
 
+/** Bound full-document preloading and the extra scan after a powered hint. */
+export const PREVIEW_NESTED_PRELOAD_MAX_HTML_BYTES = 16 * 1024 * 1024;
+
 /** Matches the two writes intercepted by the nested preview bridge. */
 export function previewHtmlWritesSrcdoc(source: string): boolean {
   return /(?:\.\s*srcdoc|\[\s*['"]srcdoc['"]\s*\])\s*=(?!=)|\bsetAttribute\s*\(\s*['"]srcdoc['"]/i.test(source);

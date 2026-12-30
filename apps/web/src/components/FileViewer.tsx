@@ -42,7 +42,7 @@ import {
 } from '@open-design/preview-comments';
 import { normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
-import { PREVIEW_URL_GUARD_MAX_HTML_BYTES, previewHtmlWritesSrcdoc } from '@open-design/contracts/runtime/preview-guards';
+import { PREVIEW_NESTED_PRELOAD_MAX_HTML_BYTES, PREVIEW_URL_GUARD_MAX_HTML_BYTES, previewHtmlWritesSrcdoc } from '@open-design/contracts/runtime/preview-guards';
 import {
   appendResourceQuery,
   workspaceIdentityCacheKey,
@@ -394,8 +394,6 @@ type PreviewRuntimeState = {
   entries: PreviewRuntimeStateEntry[];
 };
 const HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT = 2 * 1024 * 1024;
-// Keep the initial materialization bounded even for self-contained multi-page artifacts.
-const HTML_NESTED_EDIT_PRELOAD_LIMIT = 16 * 1024 * 1024;
 const HTML_ROUTING_TEXT_PREVIEW_LIMIT = 96 * 1024;
 const HTML_PREVIEW_ASSET_PREFLIGHT_LIMIT = 32;
 type HtmlSourceLoadMode = 'full' | 'routing-preview';
@@ -9587,7 +9585,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [liveCommentTargets]);
 
   const workspaceHtmlToolbar = onManualEditExitHandlerChange !== undefined;
-  const preloadNestedEditor = workspaceHtmlToolbar && file.size <= HTML_NESTED_EDIT_PRELOAD_LIMIT;
+  const hasPreviewTools = workspaceHtmlToolbar || Boolean(overviewComments || externalCommentToolbar);
+  const preloadNestedEditor = hasPreviewTools && file.size <= PREVIEW_NESTED_PRELOAD_MAX_HTML_BYTES;
   const shouldDeferPassivePreviewSource =
     liveHtml === undefined &&
     !gitContextFile &&
@@ -9757,7 +9756,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           workspaceContext,
         }).then(async (preview) => {
           const previewText = preview?.text ?? null;
-          const nestedEditor = preloadNestedEditor && !preview?.poweredPreview.required
+          const nestedEditor = preloadNestedEditor
             && (preview?.hasNestedSrcdoc ?? previewHtmlWritesSrcdoc(previewText ?? ''));
           if (nestedEditor || previewTextNeedsFullSourceForSafeInline(previewText)) {
             const fullText = await loadFullSource({ force: true });
@@ -10213,7 +10212,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const nestedEditorDocument = useMemo(() => preloadNestedEditor && source !== null
     && file.size > HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && previewHtmlWritesSrcdoc(source),
   [preloadNestedEditor, source, file.size]);
-  const taskToolbarBridges = (workspaceHtmlToolbar || Boolean(overviewComments))
+  const taskToolbarBridges = hasPreviewTools
     && (file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT || nestedEditorDocument) && !needsPowered
     && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
   const verifiedPublished = usePublishedReadonlyPreview({
@@ -10252,12 +10251,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     iframeKeepAlivePool.evict(editedPublishedKey);
   }, [editedPublishedKey, iframeKeepAlivePool, projectId]);
   const usePrivateApplicationPreview = !publishedReadonly.pending && publishedReadonly.preview === null;
+  // A powered portal needs both its isolated origin and its live child
+  // browsing contexts. Start it once in the isolated srcDoc shell, even
+  // for legacy tasks. Large non-nested files remain streamed URL previews.
+  const nestedApplication = nestedEditorDocument && needsPowered;
   const applicationCandidate = useMemo(() => usePrivateApplicationPreview && !effectiveDeck && liveHtml === undefined
     && !gitContextFile
-    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES
+    && (nestedApplication || file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES)
     && routingSourceIdentity === currentSourceIdentity
     && htmlNeedsApplicationPreview(routingHtmlSource, serverPoweredPreviewRequired), [
-      currentSourceIdentity, effectiveDeck, file.size, liveHtml, routingHtmlSource,
+      currentSourceIdentity, effectiveDeck, file.size, liveHtml, nestedApplication, routingHtmlSource,
       routingSourceIdentity, serverPoweredPreviewRequired, usePrivateApplicationPreview,
     ]);
   // Do not execute an unknown application once in the legacy sandbox before
@@ -10274,6 +10277,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     file: file.name,
     revision: `${file.mtime}:${reloadKey}:${filesRefreshKey}`,
     assetVersion: applicationAssetVersion,
+    ...(nestedApplication && source !== null ? { nestedSource: source } : {}),
     authority: sourceAuthorizationScopeKey,
     workspaceContext,
     enabled: applicationCandidate && !projectResourceReadBlocked,
@@ -10359,11 +10363,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     : (annotationFreezeActive && annotationFrozenSource !== null)
       ? annotationFrozenSource
       : livePreviewSource;
-  const commentArtifactSource = manualEditMode ? undefined
-    : applicationPreview ? previewSource ?? undefined
-      : annotationFreezeActive && annotationFrozenSource !== null
-        ? annotationFrozenArtifactSourceRef.current ?? undefined
-        : source ?? undefined;
+  // An editor-first document must already carry its original comment
+  // evidence. Switching tools must not replace a running app just to add it.
+  const commentArtifactSource = applicationPreview ? previewSource ?? undefined
+    : annotationFreezeActive && annotationFrozenSource !== null
+      ? annotationFrozenArtifactSourceRef.current ?? undefined
+      : source ?? undefined;
   const manualEditPageStylesEnabled = typeof source === 'string' && isManualEditFullHtmlDocument(source);
   const urlModeBridge = hasUrlModeBridge(routingHtmlSource);
   const manualEditRequiresSrcDoc = !publishedSrcDoc && (manualEditMode || manualEditSrcDocActive);
@@ -11092,6 +11097,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => window.removeEventListener('message', onMessage);
   }, [workspaceActive]);
 
+  const urlPreviewCacheBase =
+    `${previewIframeKeepAliveKey(projectId, file.name)}`
+    + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`;
+  // Keep only an already-loaded isolated URL alive while tools use a
+  // separate sandbox. Never start a second app for a tool opened directly.
+  const retainPoweredUrl = (manualEditMode || boardMode || mode === 'source')
+    && !gitContextFile && !publishedReadonly.preview && !publishedReadonly.pending
+    && urlPreviewLoadedKeys.has(urlPreviewCacheBase + ':powered')
+    && shouldUrlLoadHtmlPreview({ ...urlLoadDecision, mode: 'preview', editMode: false, commentMode: false });
+  const poweredUrlEnabled = needsPowered && !projectResourceReadBlocked && (useUrlLoadPreview || retainPoweredUrl);
   // Resolve the cross-origin powered-preview URL for artifacts that need it.
   // `resolved:false` means the (cached) daemon isolation probe is still in
   // flight — the URL iframe stays parked at about:blank until it settles so a
@@ -11104,7 +11119,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     url: null,
   });
   useEffect(() => {
-    if (!(needsPowered && useUrlLoadPreview) || applicationPending) {
+    if (!poweredUrlEnabled || applicationPending) {
       setPowered({ resolved: false, url: null });
       return;
     }
@@ -11121,16 +11136,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       cancelled = true;
     };
   }, [
-    needsPowered,
+    poweredUrlEnabled,
     applicationPending,
-    useUrlLoadPreview,
     projectId,
     file.name,
     file.mtime,
     previewBridgeQuery,
     reloadKey,
   ]);
-  const usePoweredPreview = needsPowered && useUrlLoadPreview && powered.url != null;
+  const usePoweredPreview = poweredUrlEnabled && powered.url != null;
   const poweredResolving = applicationPending || (needsPowered && useUrlLoadPreview && !powered.resolved);
   const [poweredPreviewSrcOverride, setPoweredPreviewSrcOverride] = useState<{
     projectId: string;
@@ -11916,10 +11930,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // Segregate the pooled-iframe cache by powered-ness: a powered frame carries
   // a different origin + sandbox, so reusing a plain frame's DOM node for it
   // (or vice-versa) would leave a stale sandbox attribute on a live iframe.
-  const urlPreviewKeepAliveKey =
-    `${previewIframeKeepAliveKey(projectId, file.name)}`
-    + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`
-    + (usePoweredPreview ? ':powered' : '');
+  const urlPreviewKeepAliveKey = urlPreviewCacheBase + (usePoweredPreview ? ':powered' : '');
   const activeUrlPreviewKeepAliveKey = overviewLinkedUrl
     ? `${publishedReadonly.preview!.cacheKey}:link:${overviewLinkedUrl}`
     : publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
@@ -12287,7 +12298,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const lastRenderedUrlFrameSrcRef = useRef(computedUrlFrameSrc);
   const ordinaryUrlFrameSrc = filesRefreshPending
     ? lastRenderedUrlFrameSrcRef.current
-    : activePoweredPreviewSrcOverride ?? computedUrlFrameSrc;
+    : (usePoweredPreview ? activePoweredPreviewSrcOverride : null) ?? computedUrlFrameSrc;
   lastRenderedUrlFrameSrcRef.current = ordinaryUrlFrameSrc;
   const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : overviewLinkedUrl ?? publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
   const urlFrameSandbox = publishedReadonly.preview ? 'allow-scripts' : usePoweredPreview
@@ -15560,7 +15571,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setInspectMode(false);
         setDrawOverlayOpen(false);
         setMode('preview');
-        setManualEditSrcDocActive(true);
+        // The isolated URL supplies capabilities (Workers, storage) that
+        // cannot be retained by the opaque editor sandbox after exit.
+        setManualEditSrcDocActive(!usePoweredPreview);
         setManualEditMode(true);
         closeArtifactToolMenus();
       };
@@ -18065,7 +18078,7 @@ async function openReviewListModal() {
             />
           ) : null}
           <div ref={presentStageRef} className="present-stage">
-            {!artifactActionAvailable ? null : applicationPreview?.transport === 'document-url' ? (
+            {!artifactActionAvailable ? null : applicationPreview && (nestedApplication || applicationPreview.transport === 'document-url') ? (
               <iframe
                 ref={presentIframeRef}
                 title="present"

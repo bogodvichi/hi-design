@@ -946,6 +946,9 @@
             if (documentUrl && !OVERVIEW && SHARED_COMMENTS.nestedBridge) {
               parsed.head.insertAdjacentHTML('afterbegin', SHARED_COMMENTS.nestedBridge);
             }
+            if (documentUrl && SHARED_COMMENTS.srcdocUrlShim) {
+              parsed.head.insertAdjacentHTML('afterbegin', SHARED_COMMENTS.srcdocUrlShim);
+            }
             var sandboxShim = SHARED_COMMENTS.sandboxShim || '';
             if (sandboxShim && !parsed.querySelector('script[data-od-sandbox-shim]')) {
               parsed.head.insertAdjacentHTML('afterbegin', sandboxShim);
