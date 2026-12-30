@@ -19,13 +19,13 @@ vi.mock('../../src/i18n', () => ({
 }));
 
 vi.mock('../../src/components/ChatComposer', () => ({
-  ChatComposer: forwardRef<unknown, { placeholderScenarios?: readonly unknown[] }>((props, ref) => {
+  ChatComposer: forwardRef<unknown, { placeholderScenarios?: readonly unknown[]; showReuseHint?: boolean }>((props, ref) => {
     useImperativeHandle(ref, () => ({
       focus: composerMocks.focus,
       restoreDraft: composerMocks.restoreDraft,
       setDraft: composerMocks.setDraft,
     }));
-    return <output data-testid="composer" data-placeholder-count={props.placeholderScenarios?.length} />;
+    return <output data-testid="composer" data-placeholder-count={props.placeholderScenarios?.length} data-reuse={props.showReuseHint} />;
   }),
 }));
 
@@ -61,6 +61,21 @@ function renderPane(extra: Partial<React.ComponentProps<typeof ChatPane>>) {
     />,
   );
 }
+
+it.each([
+  ['conv-1', false, 'true'],
+  ['conv-1', true, 'false'],
+  ['other', false, 'false'],
+] as const)('limits reuse guidance to its empty conversation (bound to %s, started %s)', (conversationId, started, expected) => {
+  renderPane({
+    projectMetadata: {
+      kind: 'prototype',
+      communityTemplate: { name: 'grid', version: '1', mode: 'reuse', conversationId, snapshotId: 'a'.repeat(64) },
+    },
+    messages: started ? [{ id: 'first', role: 'user', content: 'Change the title', createdAt: 1 }] : [],
+  });
+  expect(screen.getByTestId('composer').getAttribute('data-reuse')).toBe(expected);
+});
 
 it.each([
   { kind: 'prototype' },

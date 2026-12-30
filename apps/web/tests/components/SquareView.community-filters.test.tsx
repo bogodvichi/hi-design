@@ -12,6 +12,51 @@ const organization = {
 };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it.each([
+  ['简短说明', false],
+  ['这是超过一行宽度的简介', true],
+  ['设备概览\n支持按日期筛选', true],
+  ['Shared from 设备管理', false],
+] as const)('shows the community description in the project preview: %s', async (description, multiline) => {
+  if (multiline && !description.includes('\n')) {
+    vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      return this.textContent === description ? 500 : 0;
+    });
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).startsWith('/api/marketplaces/hdw-community/plugins')) {
+      return Response.json({ plugins: [{
+        name: 'devices', title: '设备管理', version: '0.0.0', description,
+        publisher: { displayName: '张三', avatarUrl: multiline ? '/author.jpg' : null },
+      }] });
+    }
+    return Response.json({ items: [] });
+  }));
+  render(<I18nProvider initial="zh-CN"><SquareView tab="projects" /></I18nProvider>);
+  fireEvent.click(await screen.findByText('设备管理'));
+  const header = screen.getByRole('dialog').querySelector('header')!;
+  const author = within(header).getByText('张三').closest('.ds-modal-subtitle')!;
+  expect(author.textContent).not.toContain('设备管理');
+  const avatar = author.querySelector('img');
+  if (multiline) {
+    expect(avatar?.getAttribute('src')).toBe('/author.jpg');
+    fireEvent.error(avatar!);
+    expect(avatar?.style.display).toBe('none');
+  } else {
+    expect(avatar).toBeNull();
+  }
+  expect(within(header).getByText('张')).toBeTruthy();
+  expect(header.textContent).not.toContain('v0.0.0');
+  expect(header.textContent?.includes(description.split('\n')[0]!)).toBe(!description.startsWith('Shared from'));
+  const toggle = within(header).queryByRole('button', { name: '展开' });
+  if (!multiline) return expect(toggle).toBeNull();
+  expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(toggle!);
+  expect(header.textContent).toContain(description);
+  fireEvent.click(within(header).getByRole('button', { name: '收起' }));
+  expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+});
+
 it.each(['community', 'my-publishes'] as const)('distinguishes same-name Skill sources in %s without filtering by department', async (mode) => {
   vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

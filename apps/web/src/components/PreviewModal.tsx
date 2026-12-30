@@ -195,7 +195,7 @@ function buildSocialShareUrl(
 
 interface Props {
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   views: PreviewView[];
   initialViewId?: string;
   // Per-view filename hint for the share menu — receives the active view id
@@ -228,6 +228,7 @@ interface Props {
   // affordance reads consistently across HTML / design-system / media
   // variants.
   headerExtras?: ReactNode;
+  headerBelow?: ReactNode;
   // Social-share target for the active preview. Callers must pass an explicit
   // recipient-openable URL before the modal exposes copy/social actions.
   shareTarget?: PreviewShareTarget;
@@ -263,6 +264,7 @@ export function PreviewModal({
   primaryAction,
   compact = false,
   headerExtras,
+  headerBelow,
   shareTarget,
   initialShareOpen = false,
   onFullscreenClick,
@@ -969,6 +971,7 @@ export function PreviewModal({
               <Icon name="close" size={14} />
             </button>
           </div>
+          {headerBelow}
         </header>
         <div
           data-dialog-part="body"

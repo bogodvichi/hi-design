@@ -114,6 +114,9 @@ describe('home composer sending state', () => {
     );
     const submit = screen.getByTestId('home-hero-submit');
     expect(submit).toBeDisabled();
+    expect(screen.getByTestId('home-hero-input')).toHaveAttribute(
+      'aria-placeholder', 'What would you like to create using this template as a reference?',
+    );
     setHomeHeroPrompt('A city guide');
     fireEvent.click(submit);
     expect(await screen.findByRole('alert')).toHaveTextContent(/template.*try again/i);

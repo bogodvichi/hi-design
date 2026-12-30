@@ -726,9 +726,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     return stagedFiles.find((file, index) => homeFileKey(file, index) === previewHomeFileKey) ?? null;
   }, [previewHomeFileKey, stagedFiles]);
   const previewHomeFileUrl = previewHomeFileKey ? stagedFilePreviewUrls.get(previewHomeFileKey) ?? null : null;
-  const placeholder = activePluginTitle || visibleSkills.length > 0
-    ? t('homeHero.placeholderActive')
-    : t('homeHero.placeholder');
+  const placeholder = communityReference
+    ? t('homeHero.referencePlaceholder')
+    : activePluginTitle || visibleSkills.length > 0
+      ? t('homeHero.placeholderActive')
+      : t('homeHero.placeholder');
   const mentionActive = Boolean(mentionTrigger);
   const mentionQuery = mentionTrigger?.query ?? '';
   // Scenarios the carousel cycles, with copy resolved through `t()` so the
@@ -779,6 +781,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   }, []);
 
   const carouselActive =
+    !communityReference &&
     active &&
     !submitting &&
     !inputDisabled &&

@@ -1799,6 +1799,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.loadFailed': string;
 'squareScope.reference': string;
   'squareScope.referenceDescription': string;
+  'squareScope.expandDescription': string;
+  'squareScope.collapseDescription': string;
   'squareScope.referenceFailed': string;
   'squareScope.referenceChanged': string;
 'squareScope.remix': string;
@@ -1833,10 +1835,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.deleteConfirmTitle': string;
   'squareScope.deleteConfirmDesc': string;
   'publishDialog.designNotes': string;
-  'publishDialog.designPlaceholder': string;
   'publishDialog.designBusy': string;
-  'publishDialog.designDone': string;
+  'publishDialog.designBusyHint': string;
+  'publishDialog.designUnavailable': string;
+  'publishDialog.designTruncated': string;
   'publishDialog.designFailed': string;
+  'publishDialog.designFailureHint': string;
+  'publishDialog.designCancel': string;
   'publishDialog.designRetry': string;
   'publishDialog.designConfirm': string;
   'publishDialog.designWarning': string;
@@ -2112,6 +2117,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeHero.templatesCollapse': string;
   'homeHero.subtitlePrefix': string;
   'homeHero.placeholder': string;
+  'homeHero.referencePlaceholder': string;
+  'chat.reusePlaceholder': string;
   'homeHero.placeholderActive': string;
   // Rotating typewriter placeholder scenarios + idle hint (home-hero carousel).
   'homeHero.carousel.hint': string;

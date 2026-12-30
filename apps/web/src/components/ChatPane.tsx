@@ -2089,6 +2089,11 @@ export function ChatPane({
       inputDisabled={viewerOnly || inputDisabled}
       initialDraft={initialDraft}
       composerPlaceholder={composerPlaceholder}
+      showReuseHint={Boolean(
+        activeConversationId && projectMetadata?.communityTemplate?.mode === 'reuse'
+        && projectMetadata.communityTemplate.conversationId === activeConversationId
+        && !loading && !streaming && messages.length === 0 && queuedItems.length === 0
+      )}
       composerStatus={composerStatus}
       placeholderScenarios={composerPlaceholderScenarios}
       suggestionTurn={composerVisible && tab === 'chat' && revisionReady && !displayError && !hasActiveRunMessage

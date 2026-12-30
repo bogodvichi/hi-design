@@ -870,11 +870,12 @@ function meaningfulDomFallbackTarget(el) {
   }
   function regionText(root){
     if (root.closest(privateText)) return '';
-    if (!root.querySelector(privateText)) return root.textContent || '';
+    var caption = pickedCaption && root !== pickedCaption && root.contains(pickedCaption) ? pickedCaption : null;
+    if (!caption && !root.querySelector(privateText)) return root.textContent || '';
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var text = '';
     while (walker.nextNode()) {
-      if (!walker.currentNode.parentElement.closest(privateText)) text += walker.currentNode.nodeValue;
+      if (!caption?.contains(walker.currentNode) && !walker.currentNode.parentElement.closest(privateText)) text += walker.currentNode.nodeValue;
     }
     return text;
   }
@@ -917,7 +918,7 @@ function meaningfulDomFallbackTarget(el) {
     var text = '';
     function read(node){
       if (node.nodeType === 3) { text += node.nodeValue; return; }
-      if (node.nodeType !== 1 || node.matches(privateText)) return;
+      if (node === pickedCaption || node.nodeType !== 1 || node.matches(privateText)) return;
       // New regions exclude nested popups. Old ones included whichever
       // captions were still inline. Verify the full candidate below.
       var slots = saved && inlineCaptions.get(node), index = 0;
@@ -1393,6 +1394,7 @@ function meaningfulDomFallbackTarget(el) {
     if (!commentElementRendered(element) || hit.closest('[inert]') || blockingCommentModal(element, new Set())
       || !mediaReady(element) || !mediaReady(hit) || !matchesDisplayNode(element, pick.target)
       || pick.child && !matchesDisplayNode(hit, pick.child)
+      || plan?.captionHash && !verifiedCaptionHit(plan, hit)
       || !sameKeys(Array.from(controlRegions(element)), pick.regions)
       || (plan ? plan.sourceRevision !== artifactSourceRevision || plan.view !== pick.view
         || !displayPositionMatches(comment, element) : displayState() !== pick.view)) return;
@@ -1567,7 +1569,7 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   function childTags(element){
-    return Array.from(element.children, function(child){ return child.localName; }).join(' ');
+    return Array.from(element.children).filter(child => child !== pickedCaption).map(child => child.localName).join(' ');
   }
   function matchesFingerprint(node, identity){
     if (!node || node.localName !== identity.tag || !matchesAttributes(node, identity)) return false;
@@ -6171,7 +6173,7 @@ function meaningfulDomFallbackTarget(el) {
       var declaredPath = replayPage && anchor.display?.view.pageId === anchor.view.pageId
         && !anchor.objectView && !anchor.owner?.record && !anchor.view.choices;
       // Current page and target evidence take precedence over incidental actions.
-      var scopedTarget = anchor && (!position.replay.steps.length || data.staged && (anchor.display || anchor.row
+      var scopedTarget = !position.replay.captionHash && anchor && (!position.replay.steps.length || data.staged && (anchor.display || anchor.row
         || position.homePoint?.view && displayViewMatches(position.homePoint.view)))
         && declaredCommentTarget(position).el;
       // A row behind an automatically opened dialog still needs the recorded dismissal.
@@ -6192,8 +6194,8 @@ function meaningfulDomFallbackTarget(el) {
         || anchor?.row && !navigatesToRow;
       // Only the verified dialog path can check the hover button's owner before activation.
       var hoverDialog = anchor?.display?.steps.some(step => step.hoverOwnerHash);
-      if (!hoverDialog && (!scopedTarget || blocked) && !rowTab && (data.staged || !position.anchorId || !position.replay.steps.length)) {
-        var background = inheritedLayoutPoint(data);
+      if (!hoverDialog && (!scopedTarget || blocked) && !rowTab && (data.staged || position.replay.captionHash || !position.anchorId || !position.replay.steps.length)) {
+        var background = !position.replay.captionHash && inheritedLayoutPoint(data);
         if (background) { post(background); return; }
         var candidate = displayTarget(position.replay, position);
         var direct = candidate && displayHit(data, candidate);
@@ -6216,7 +6218,7 @@ function meaningfulDomFallbackTarget(el) {
         if (selected?.plan && retryReplay && !(anchor?.row && commentViewMatches(anchor, activeCommentPage()))) {
           post(null, 'stateMismatch'); return;
         }
-        if (!position.anchorId) { homeRequired = !data.staged; post(null, 'stateMismatch'); return; }
+        if (!position.anchorId || position.replay.captionHash) { homeRequired = !data.staged; post(null, 'stateMismatch'); return; }
       }
     }
     if (!anchorId && !position.reference && !legacyApplicationPage && !freePin) { post(null); return; }
@@ -7155,6 +7157,7 @@ function meaningfulDomFallbackTarget(el) {
     if (!comment?.position || nestedPageMismatch(comment)) return null;
     var live = livePickPayload(comment);
     if (live) return live;
+    if (comment.position.replay?.captionHash) return displayHit(comment);
     var observed = focusedCommentDisplay?.observed;
     if (observed && focusedCommentDisplay.id === (comment.commentId || comment.id) && comment.position.replay) {
       var plan = comment.position.replay;
@@ -8020,9 +8023,11 @@ function meaningfulDomFallbackTarget(el) {
     else if (!ev) clearPickerHover();
   });
   document.addEventListener('mouseover', function(ev){
+    if (ev.isTrusted && artifactSourceRevision) hoverHit = ev.target;
     if (inspectEnabled) postPickerHover(ev);
   }, true);
   document.addEventListener('mouseout', function(ev){
+    if (ev.isTrusted) hoverHit = null;
     if (!inspectEnabled) return;
     var result = closestTarget(ev);
     if (!result) return;
@@ -8076,6 +8081,7 @@ function meaningfulDomFallbackTarget(el) {
     if (commentPickerClick) ev.stopImmediatePropagation();
     else ev.stopPropagation();
     var clickPoint = commentPickerClick ? { x:ev.clientX, y:ev.clientY } : null;
+    pickedCaption = commentPickerClick && observedCaption(target, ev.target);
     var payload = targetFrom(target, commentPickerClick, clicked, clickPoint);
     if (!payload) return;
     if (commentPickerClick) captureDisplayPosition(payload, target, ev, 'element');
@@ -8311,7 +8317,13 @@ function meaningfulDomFallbackTarget(el) {
   }, true);
   var mo = new MutationObserver(function(records){
     if (!window.document?.documentElement) return;
+    if (pickedCaption && !pickedCaption.isConnected) pickedCaption = null;
     for (var record of records) if (record.type !== 'attributes') {
+      if (record.addedNodes.length && hoverHit && record.target.contains(hoverHit)) {
+        var additions = hoverAdditions.get(record.target) || new WeakSet();
+        for (var added of record.addedNodes) if (added.nodeType === 1) additions.add(added);
+        hoverAdditions.set(record.target, additions);
+      }
       observeReading(record);
       observeEditorCopy(record);
     }

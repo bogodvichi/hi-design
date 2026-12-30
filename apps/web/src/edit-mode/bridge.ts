@@ -1011,6 +1011,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     var recycled = nestedEditFrame && findById(session.id) !== el;
     var value = (recycled ? session.lastInput : el.textContent || '').trim();
     var changed = value !== session.originalText.trim();
+    if (!recycled) syncLiveOverride('text', session.id, commit ? value : session.originalText);
     if (commit && changed) {
       window.parent.postMessage({
         type: 'od-edit-text-commit',
@@ -1051,6 +1052,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       }
     }
     function onInput(ev){
+      if (activeTextEdit) syncLiveOverride('text', editId, el.textContent || '');
       if (!activeTextEdit || ev.isComposing) return;
       activeTextEdit.drafted = true;
       activeTextEdit.lastInput = el.textContent || '';
@@ -1066,6 +1068,20 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }
   function camelToKebab(name){ return String(name).replace(/[A-Z]/g, function(m){ return '-' + m.toLowerCase(); }); }
   function cssEscapeId(value){ if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(value); return String(value).replace(/"/g, '\\\\"'); }
+  // Previously saved applications observe DOM mutations and replay this JSON.
+  // Update it before touching the live node so that replay cannot undo typing.
+  function syncLiveOverride(group, id, value){
+    if (!id || !id.startsWith('runtime:body ')) return;
+    var node = document.getElementById('od-manual-edit-runtime-overrides');
+    if (!node || node.type !== 'application/json') return;
+    try {
+      var data = JSON.parse(node.textContent);
+      if (!data[group]) data[group] = {};
+      if (data[group][id] === value) return;
+      data[group][id] = value;
+      node.textContent = JSON.stringify(data);
+    } catch (_) { /* Leave unreadable application metadata intact. */ }
+  }
   function findById(id){
     if (!id) return null;
     if (id === '__body__') return document.body;
@@ -1292,10 +1308,24 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       var patch = ev.data.patch || {};
       var contentEl = findById(patch.id || '');
       if (!contentEl) return;
-      if (patch.kind === 'set-image') {
+      if (patch.kind === 'set-outer-html') {
+        if (ev.source !== window.parent || !patch.id.startsWith('runtime:body > ')) return;
+        var template = document.createElement('template');
+        template.innerHTML = patch.html.trim();
+        if (template.content.children.length !== 1) return;
+        var next = template.content.firstElementChild;
+        if (!next.hasAttribute('data-od-id')) next.setAttribute('data-od-id', patch.id);
+        syncLiveOverride('html', patch.id, patch.html);
+        if (!contentEl.isEqualNode(next)) {
+          contentEl.replaceWith(next);
+          if (selectedTargetId === patch.id) setSelectedTarget(patch.id);
+        }
+      } else if (patch.kind === 'set-image') {
+        syncLiveOverride('images', patch.id, {src: patch.src, alt: patch.alt});
         contentEl.setAttribute('src', patch.src);
         contentEl.setAttribute('alt', patch.alt);
       } else if (patch.kind === 'set-link') {
+        syncLiveOverride('links', patch.id, {href: patch.href, text: patch.text});
         contentEl.setAttribute('href', patch.href);
         if (!contentEl.children.length) contentEl.textContent = patch.text;
         else {
@@ -1321,6 +1351,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       var ptEl = findById(ev.data.id || '');
       if (ptEl && ptEl !== document.body && ptEl.children.length === 0) {
         var nextText = String(ev.data.value == null ? '' : ev.data.value);
+        syncLiveOverride('text', ev.data.id, nextText);
         if (ptEl.textContent !== nextText) ptEl.textContent = nextText;
         renderSelectedChromeForCurrent();
       }

@@ -13989,7 +13989,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const content = manualEditContentPatchForDraft(selectedManualEditTarget, draft);
     // Advanced HTML must validate before it enters the automatic save queue.
     if (content.patch.kind === 'set-outer-html') {
-      const validation = applyManualEditPatch(sourceRef.current ?? '', content.patch);
+      // Generated elements exist only in the preview. Validate their replacement
+      // fragment without parsing and serializing the entire app on every key.
+      const validation = manualEditRuntimeSelector(content.patch.id)?.startsWith('body > ')
+        ? validateRuntimeHtml(content.patch.html)
+        : applyManualEditPatch(sourceRef.current ?? '', content.patch);
       if (!validation.ok) {
         setManualEditError(userFacingError(validation.error ?? 'Could not apply edit.', t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return;
@@ -13999,9 +14003,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     manualEditAutosave.schedule(content.patch, content.label);
   }
 
+  function validateRuntimeHtml(html: string) {
+    const template = document.createElement('template');
+    template.innerHTML = html.trim();
+    return template.content.children.length === 1
+      ? { ok: true }
+      : { ok: false, error: 'Replacement HTML must contain exactly one root element.' };
+  }
+
   function previewManualEditContent(patch: ManualEditPatch): boolean {
     if (patch.kind === 'set-text') return previewTextToIframe(patch.id, patch.value);
-    if (patch.kind !== 'set-link' && patch.kind !== 'set-image') return false;
+    if (patch.kind !== 'set-link' && patch.kind !== 'set-image'
+      && !(patch.kind === 'set-outer-html' && manualEditRuntimeSelector(patch.id)?.startsWith('body > '))) return false;
     const win = iframeRef.current?.contentWindow;
     if (!win) return false;
     win.postMessage({ type: 'od-edit-preview-content', patch }, '*');
@@ -14047,6 +14060,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const pending = manualEditAutosave.contentFor(patch.id);
       liveDocumentMatchesSavedSource = savedText !== undefined
         && previewTextToIframe(patch.id, pending?.kind === 'set-text' ? pending.value : savedText);
+    } else if (patch?.kind === 'set-outer-html') {
+      // The inspector already sent the latest HTML. Replaying a completed
+      // write here could replace a newer draft or disturb the selection.
+      liveDocumentMatchesSavedSource = workspaceActive && !!iframeRef.current?.contentWindow
+        && !!manualEditRuntimeSelector(patch.id)?.startsWith('body > ')
+        && manualEditAutosave.contentFor(patch.id)?.kind === 'set-outer-html';
     } else if (patch?.kind === 'set-link' || patch?.kind === 'set-image') {
       liveDocumentMatchesSavedSource = previewManualEditContent(manualEditAutosave.contentFor(patch.id) ?? patch);
     } else if (patch?.kind === 'set-style') {

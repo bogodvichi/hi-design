@@ -32,6 +32,7 @@ export const REPLAY_OBSERVER = String.raw`
     var field = el.closest(hui.selectors.formGroup)?.querySelector('label');
     var key = displayKey(el, fingerprint);
     var children = chart ? [] : region ? Array.from(el.children).filter(child => !child.matches(floatingDisplaySelector)) : el.children;
+    if (pickedCaption?.parentElement === el) children = Array.from(children).filter(child => child !== pickedCaption);
     var text = chart || children.length > 4 || el.matches('html,body,main,aside,section,form,' + hui.selectors.fields)
       ? '' : ((region ? regionContent(el) : undefined) ?? commentTargetContent(el)).replace(/(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)/g, '');
     var popup = owningDisplayPopup(el);
@@ -692,6 +693,12 @@ export const REPLAY_OBSERVER = String.raw`
       payload.position.replay.target.identity = metric;
     }
     var point = payload.position.contentPoint, plan = payload.position.replay;
+    if (pickedCaption && plan.hit && payload.position.anchorId && payload.position.artifactAnchor) {
+      plan.hit = captionHitIdentity(hit);
+      plan.captionHash = digestDisplay(regionText(pickedCaption));
+      if (pickedCaption.parentElement === el.parentElement) plan.captionOnParent = true;
+      verifiedCaptions.set(hit, plan.captionHash);
+    }
     if (kind === 'point' && el.matches(chartSelector)) {
       // Only the destination view can omit this chart's caption. Keep the
       // original history intact for later pins outside the chart.
@@ -771,6 +778,12 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function displayPositionMatches(data, el){
     var plan = data.position.replay;
+    if (plan.captionHash) {
+      if (!data.position.anchorId || !data.position.artifactAnchor) return false;
+      var outer = unscopedContext(data.position.artifactAnchor);
+      if (plan.sourceRevision !== artifactSourceRevision || plan.view !== displayState(plan.view, false)
+        || outer && !resolveCommentFingerprint(outer)?.contains(el)) return false;
+    }
     // An automatically opened detail may show the same value for another record.
     var reference = data.position.reference;
     // A candidate may veto a mismatched month or picker, never open one.
@@ -1018,7 +1031,9 @@ export const REPLAY_OBSERVER = String.raw`
     if (plan.kind === 'element' && imageUnderDecoration(el, hit, point)) hit = el;
     if (!detailMarginClear(el, hit, data.position)) return null;
     if (!hit || (surface ? hit !== el : !el.contains(hit))) return null;
-    if (plan.hit && displayNode(hit).identity !== plan.hit && !(regionHit(hit)
+    if (plan.captionHash) {
+      if (!verifiedCaptionHit(plan, hit)) return null;
+    } else if (plan.hit && displayNode(hit).identity !== plan.hit && !(regionHit(hit)
       && inlineRegionTarget(plan, data.position) === el && displayNode(hit, undefined, true).identity === plan.hit)) {
       point = reflowHitPoint(data.position, el, point);
       if (!point) return null;
@@ -1304,6 +1319,44 @@ export const REPLAY_OBSERVER = String.raw`
     }
     if (found && displayNode(found.button).path === step.control.path) return found;
   }
+  // Only a newly inserted, pointer-transparent sibling of the hovered
+  // branch can be separated from the selected container's own content.
+  var hoverHit, pickedCaption;
+  var hoverAdditions = new WeakMap(), verifiedCaptions = new WeakMap();
+  document.addEventListener('mouseleave', function(event){
+    if (!event.isTrusted) return;
+    hoverAdditions.delete(event.target);
+    if (pickedCaption?.parentElement === event.target) pickedCaption = null;
+  }, true);
+  function passiveCaption(node){
+    if (!passiveHit(node) || !commentElementRendered(node) || !regionText(node).trim()
+      || node.querySelector(displayTriggerSelector + ', ' + privateText + ', [tabindex], [onclick], [onpointerdown]')) return false;
+    var style = getComputedStyle(node);
+    return style.pointerEvents === 'none' && ['absolute','fixed'].includes(style.position);
+  }
+  function observedCaption(el, hit){
+    var parent = el.parentElement;
+    if (hit !== hoverHit || hit === el || !el.contains(hit)
+      || !hoverAdditions.has(el) && !hoverAdditions.has(parent) || !passiveLayout(el)) return;
+    for (var node = hit; node !== el; node = node.parentElement) {
+      if (!passiveHit(node) || recordKeys(node).length) return;
+    }
+    // A selected date group may share a single caption with its siblings.
+    var roots = [el];
+    if (parent && hoverAdditions.has(parent) && passiveLayout(parent) && !recordKeys(el).length) roots.push(parent);
+    var hints = roots.flatMap(function(root){
+      var added = hoverAdditions.get(root);
+      return added ? Array.from(root.children).filter(child => added.has(child) && !child.contains(hit) && passiveCaption(child)) : [];
+    });
+    if (hints.length === 1) return hints[0];
+  }
+  function captionHitIdentity(hit){
+    var node = displayNode(hit);
+    return digestDisplay([node.path, node.identity]);
+  }
+  function verifiedCaptionHit(plan, hit){
+    return verifiedCaptions.get(hit) === plan.captionHash && captionHitIdentity(hit) === plan.hit;
+  }
   // Older aggregate fingerprints can include a caption that only existed
   // while the pointer was over the saved descendant. Never probe a control
   // or search other points for a caption that happens to match.
@@ -1319,39 +1372,55 @@ export const REPLAY_OBSERVER = String.raw`
   }
   async function verifyPointCaption(data, el, signal){
     var plan = data.position.replay, anchor = data.position.artifactAnchor;
+    var owner = plan.captionOnParent ? el.parentElement : el;
+    if (plan.captionOnParent && (!owner || !passiveLayout(owner) || recordKeys(el).length)) return;
+    if (plan.captionHash && (!data.staged || !passiveLayout(el) || !displayPositionMatches(data, el)
+      || declaredCommentTarget(data.position).el !== el || displayNode(el).path !== plan.target.path)) return;
     var box = displayBox(el);
     var point = { x:box.left + box.width * plan.offset.x, y:box.top + box.height * plan.offset.y };
     var hit = displayHitNode(point);
-    if (!hit || hit === el || !el.contains(hit) || displayNode(hit).identity !== plan.hit
+    if (!hit || hit === el || !el.contains(hit)
+      || (plan.captionHash ? captionHitIdentity(hit) : displayNode(hit).identity) !== plan.hit
       || plan.view !== displayState(plan.view, false)) return;
     var path = [], children = new Set();
-    for (var node = hit; node !== el; node = node.parentElement) {
+    for (var node = hit; node !== owner; node = node.parentElement) {
       if (!passiveHit(node) || recordKeys(node).length) return;
       path.push(node);
       for (var child of node.children) children.add(child);
     }
-    var before = commentTargetContent(el);
+    if (plan.captionHash) {
+      path.push(owner);
+      for (var child of owner.children) children.add(child);
+    }
+    var before = commentTargetContent(owner);
     try {
       for (var parent of path.slice().reverse()) parent.dispatchEvent(new MouseEvent('mouseenter', { clientX:point.x, clientY:point.y }));
       await nextGeometrySample();
-      if (signal.aborted || !matchesFingerprint(el, anchor.target)
-        || !resolveCommentFingerprint(unscopedContext(anchor))?.contains(el) || !displayHit(data, el)) return;
       var additions = path.flatMap(parent => Array.from(parent.children).filter(child => !children.has(child)));
-      if (additions.length !== 1) return;
+      if (signal.aborted || additions.length !== 1) return;
       var tip = additions[0], container = tip.parentElement;
-      if (!['absolute','fixed'].includes(getComputedStyle(tip).position) || !commentElementRendered(tip)
-        || tip.matches(displayTriggerSelector) || tip.querySelector(displayTriggerSelector + ', ' + privateText)
-        || inlineCaptions.has(container)) return;
-      var caption = regionText(tip);
-      var index = Array.from(container.childNodes).indexOf(tip);
+      if (plan.captionHash) {
+        if (container !== owner || !passiveCaption(tip) || digestDisplay(regionText(tip)) !== plan.captionHash) return;
+      } else {
+        if (!matchesFingerprint(el, anchor.target)
+          || !resolveCommentFingerprint(unscopedContext(anchor))?.contains(el) || !displayHit(data, el)) return;
+        if (!['absolute','fixed'].includes(getComputedStyle(tip).position) || !commentElementRendered(tip)
+          || tip.matches(displayTriggerSelector) || tip.querySelector(displayTriggerSelector + ', ' + privateText)
+          || inlineCaptions.has(container)) return;
+        var caption = regionText(tip);
+        var index = Array.from(container.childNodes).indexOf(tip);
+      }
     } finally {
       for (var parent of path) parent.dispatchEvent(new MouseEvent('mouseleave'));
       await nextGeometrySample();
     }
-    // Reuse the inline-caption check. Both the original aggregate and its
-    // enclosing record must still match in full after the caption vanishes.
-    if (!caption || signal.aborted || tip.isConnected || before !== commentTargetContent(el)
-      || displayHitNode(point) !== hit || !el.contains(container)) return;
+    if (signal.aborted || tip.isConnected || before !== commentTargetContent(owner)
+      || displayHitNode(point) !== hit || !owner.contains(container)) return;
+    if (plan.captionHash) {
+      verifiedCaptions.set(hit, plan.captionHash);
+      return;
+    }
+    if (!caption) return;
     inlineCaptions.set(container, new Map([[index, [caption]]]));
     if (!displayHit(data, el)) inlineCaptions.delete(container);
   }
@@ -1636,7 +1705,7 @@ export const REPLAY_OBSERVER = String.raw`
       }
       if (!payload && !checkedCaption && el === scrolled) {
         checkedCaption = true;
-        if (captionCandidate(data, el)) await verifyPointCaption(data, el, signal);
+        if (plan.captionHash || captionCandidate(data, el)) await verifyPointCaption(data, el, signal);
       }
       var key = payload && JSON.stringify(payload.hoverPoint);
       if (key && key === previous && !commentGeometryAnimating(el)) {

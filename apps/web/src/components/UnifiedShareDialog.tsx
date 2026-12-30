@@ -1,3 +1,4 @@
+import { communityCoverFields } from '../lib/capture-cover';
 import { CommunityDesignNotes, useCommunityDesignNotes } from './CommunityDesignNotes';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
@@ -248,20 +249,22 @@ export function UnifiedShareDialog({
     setPublishing(true);
 
     try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(workspaceContext && (!publishIdentity || workspaceContext.workspaceId === publishIdentity.workspaceId)
+          ? workspaceProjectHeaders(workspaceContext) : {}),
+        ...(publishIdentity ? {
+          'x-od-workspace-id': publishIdentity.workspaceId,
+          'x-od-workspace-member-id': publishIdentity.workspaceMemberId,
+        } : {}),
+      };
       const resp = await fetch(
         `/api/projects/${encodeURIComponent(projectId)}/publish-community`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(workspaceContext && (!publishIdentity || workspaceContext.workspaceId === publishIdentity.workspaceId)
-              ? workspaceProjectHeaders(workspaceContext) : {}),
-            ...(publishIdentity ? {
-              'x-od-workspace-id': publishIdentity.workspaceId,
-              'x-od-workspace-member-id': publishIdentity.workspaceMemberId,
-            } : {}),
-          },
+          headers,
           body: JSON.stringify({
+            ...await communityCoverFields(projectId, entryFile, headers),
             title: communityTitle.trim(),
             description: communityDesc.trim(),
             ...design.selection,
@@ -597,7 +600,8 @@ const footerActionDisabled =
                    className={styles.fieldTextarea}
                  />
                </label>
-               <CommunityDesignNotes notes={design} disabled={publishing} />
+               <CommunityDesignNotes notes={design} disabled={publishing}
+                 labelProps={{ className: styles.fieldLabel, 'data-dialog-part': 'label' }} />
              </>
            )}
          </div>

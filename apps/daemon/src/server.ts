@@ -10618,6 +10618,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               title: project.name || entryFileName,
             });
             const coverBuffer = await renderProjectCover({
+              target: 'community',
               file: { name: entryFileName, buffer: fileResult.buffer },
               title: project.name || entryFileName,
               ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
@@ -10644,11 +10645,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         try {
           const { uploadHdwCommunityBlob } = await import('./http/hdw.js');
           const { promises: fsp } = await import('node:fs');
-          const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
+          const { normalizeCommunityCover } = await import('./artifacts/project-cover.js');
           const base64Match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
           if (base64Match) {
             const rawCoverBuffer = Buffer.from(base64Match[1], 'base64');
-            const coverBuffer = await normalizeProjectCover(rawCoverBuffer);
+            const coverBuffer = await normalizeCommunityCover(rawCoverBuffer);
             const tmpCoverPath = folder + '.cover.png';
             await fsp.writeFile(tmpCoverPath, coverBuffer);
             const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);

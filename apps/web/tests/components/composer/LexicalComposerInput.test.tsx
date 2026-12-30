@@ -63,6 +63,16 @@ afterEach(() => {
 });
 
 describe('LexicalComposerInput', () => {
+  it('renders a single hint and leaves the visual layer empty during carousel playback', () => {
+    const { container, getByTestId, unmount } = setup();
+    expect(getByTestId('chat-composer-input').getAttribute('aria-placeholder')).toBe('Message');
+    const hints = container.querySelectorAll('.composer-input-placeholder');
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.textContent).toBe('Message');
+    unmount();
+    expect(setup({ placeholder: '' }).container.querySelector('.composer-input-placeholder')).toBeNull();
+  });
+
   it('mounts the contenteditable with the expected testid', () => {
     const { getByTestId } = setup();
     const editable = getByTestId('chat-composer-input');

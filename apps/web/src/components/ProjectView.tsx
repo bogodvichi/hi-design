@@ -1,3 +1,4 @@
+import { CommunityModelContext } from '../state/community-model';
 import { notifyToast } from './toast-context';
 import {
   DeveloperToolsMenu,
@@ -11725,6 +11726,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // element and replay the `.app` entrance animation, which reads as the
   // project frame flashing twice on the way in from Home.
   return (
+    <CommunityModelContext.Provider value={{
+      conversationId: activeConversationId ?? undefined,
+      executionSelection: localExecution ?? selectionForConfig(config),
+    }}>
     <CollabProvider value={collabValue}>
       <CritiqueTheaterMount
         projectId={project.id}
@@ -12199,6 +12204,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         {projectActionsToast && !projectActionsToastInChatPane ? projectActionsToastNode : null}
       </AnimatePresence>
     </CollabProvider>
+    </CommunityModelContext.Provider>
   );
 }
 
