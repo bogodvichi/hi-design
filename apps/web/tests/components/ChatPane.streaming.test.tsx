@@ -2009,6 +2009,14 @@ describe('context size recovery shortcuts', () => {
     fireEvent.click(within(actions).getByRole('button', { name: 'chat.newConversation' }));
     expect(onNewConversation).toHaveBeenCalledOnce();
   });
+  it('keeps context compression out of the conversation history menu even when available', () => {
+    renderFailure();
+    fireEvent.click(screen.getByTestId('conversation-history-trigger'));
+    const menu = within(screen.getByTestId('conversation-history-menu'));
+    expect(menu.getByTestId('conversation-history-new')).toBeTruthy();
+    expect(menu.getByTestId('conversation-history-search')).toBeTruthy();
+    expect(menu.queryByRole('button', { name: 'chat.compact.action' })).toBeNull();
+  });
   it('runs the native command against the current conversation and records the returned message', async () => {
     const message = { id: 'compacted', role: 'assistant', content: 'Context compacted', createdAt: 2 };
     const fetch = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) =>

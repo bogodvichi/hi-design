@@ -85,6 +85,10 @@ async function startProjectStubServer(): Promise<StubServer> {
         }));
         return;
       }
+      if (captured.method === 'POST' && captured.url === '/api/projects/project-1/conversations/conv-1/suggestions') {
+        res.end(JSON.stringify({ suggestions: ['Design an alert card'] }));
+        return;
+      }
       if (captured.method === 'POST' && captured.url === '/api/projects/project-1/conversations/conv-1/compact') {
         res.end(JSON.stringify({ compacted: true, message: { content: 'Context compacted' } }));
         return;
@@ -819,6 +823,17 @@ describe('od project CLI', () => {
   });
 });
 
+
+it('requests suggestions for a conversation with its workspace identity', async () => {
+  stub = await startProjectStubServer();
+  const result = await runCli(['conversation', 'suggestions', 'project-1', 'conv-1', '--locale', 'en',
+    '--workspace', 'ws-1', '--workspace-member', 'member-1', '--daemon-url', stub.baseUrl, '--json']);
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ suggestions: ['Design an alert card'] });
+  expect(stub.requests[0]).toMatchObject({ method: 'POST', url: '/api/projects/project-1/conversations/conv-1/suggestions',
+    headers: { 'x-od-workspace-id': 'ws-1', 'x-od-workspace-member-id': 'member-1' } });
+  expect(JSON.parse(stub.requests[0]!.body)).toEqual({ locale: 'en' });
+});
 
 describe('conversation compact CLI', () => {
   it('uses the shared endpoint with workspace identity, JSON output, and a focus file', async () => {

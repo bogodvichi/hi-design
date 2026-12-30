@@ -9559,6 +9559,7 @@ async function runConversation(args) {
                                            conversation's messages in (Side Chat).
                                            --fork-after stops the copy at one
                                            source message.
+  od conversation suggestions <taskId> <conversationId> [--locale zh-CN|en] [--json]
   od conversation compact <projectId> <conversationId> [--prompt "<focus>" | --prompt-file <path|->] [--json]
   od conversation list <projectId>           List conversations in a project.
   od conversation info <conversationId>      Print one conversation.
@@ -9572,20 +9573,40 @@ Common options:
   }
   const sub = args[0];
   const rest = args.slice(1);
-  const conversationStringFlags =
-    sub === 'new' || sub === 'list' || sub === 'compact'
-      ? PROJECT_RESOURCE_STRING_FLAGS
-      : PROJECT_STRING_FLAGS;
+  const scoped = sub === 'new' || sub === 'list' || sub === 'compact' || sub === 'suggestions';
+  const conversationStringFlags = sub === 'suggestions'
+    ? new Set([...PROJECT_RESOURCE_STRING_FLAGS, 'locale'])
+    : scoped ? PROJECT_RESOURCE_STRING_FLAGS : PROJECT_STRING_FLAGS;
   const flags = parseFlags(rest, {
     string: conversationStringFlags,
     boolean: PROJECT_BOOLEAN_FLAGS,
   });
   const base = (await projectDaemonUrl(flags)).replace(/\/$/, '');
-  const workspaceHeaders =
-    sub === 'new' || sub === 'list' || sub === 'compact'
-      ? workspaceHeadersFromExplicitFlags(flags) ?? {}
-      : {};
+  const workspaceHeaders = scoped ? workspaceHeadersFromExplicitFlags(flags) ?? {} : {};
   switch (sub) {
+    case 'suggestions': {
+      const [taskId, conversationId] = positionalArgs(rest, conversationStringFlags);
+      const locale = flags.locale ?? 'zh-CN';
+      if (!taskId || !conversationId || (locale !== 'zh-CN' && locale !== 'en')) {
+        console.error('Usage: od conversation suggestions <taskId> <conversationId> [--locale zh-CN|en] [--json]');
+        process.exit(2);
+      }
+      const body: import('@open-design/contracts').ConversationSuggestionsRequest = { locale };
+      let response;
+      try {
+        response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/conversations/${encodeURIComponent(conversationId)}/suggestions`, {
+          method: 'POST', headers: { 'content-type': 'application/json', ...workspaceHeaders },
+          body: JSON.stringify(body),
+        });
+      } catch (error) {
+        surfaceFetchError(error, base);
+        process.exit(3);
+      }
+      if (!response.ok) return structuredHttpFailure(response);
+      const result: import('@open-design/contracts').ConversationSuggestionsResponse = await response.json();
+      console.log(flags.json ? JSON.stringify(result) : result.suggestions.join('\n'));
+      return;
+    }
     case 'compact': {
       const [projectId, conversationId] = positionalArgs(rest, conversationStringFlags);
       if (!projectId || !conversationId) {
