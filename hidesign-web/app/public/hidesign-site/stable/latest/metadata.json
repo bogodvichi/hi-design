@@ -1,6 +1,6 @@
 {
   "channel": "stable",
-  "stableVersion": "0.21.1",
+  "stableVersion": "0.22.0",
   "releaseDate": "2026-10-10T08:53:48Z",
   "platforms": {
     "mac": {
@@ -8,10 +8,10 @@
       "arch": "arm64",
       "artifacts": {
         "dmg": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64.dmg"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-mac-arm64.dmg"
         },
         "payload": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64-payload.zip"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-mac-arm64-payload.zip"
         }
       }
     },
@@ -20,10 +20,10 @@
       "arch": "x64",
       "artifacts": {
         "dmg": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64.dmg"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-mac-x64.dmg"
         },
         "payload": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64-payload.zip"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-mac-x64-payload.zip"
         }
       }
     },
@@ -32,10 +32,10 @@
       "arch": "x64",
       "artifacts": {
         "installer": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-setup.exe"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-win-x64-setup.exe"
         },
         "payload": {
-          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-payload.7z"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.22.0/Hi.Design-0.22.0-win-x64-payload.7z"
         }
       }
     }
