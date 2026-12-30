@@ -57,6 +57,13 @@ it('round trips observed transitions for both pins and controls and rejects part
   expect(read({ ...replay, offset: { x: 1.1, y: 0 } })).toBeUndefined();
   expect(read({ ...replay, steps: [{ ...step, before: 'URL' }] })).toBeUndefined();
   expect(read({ ...replay, hit: node.identity })?.hit).toBe(node.identity);
+  const caption = { ...replay, hit: node.identity, captionHash: 'abcdabcdabcdabcd' };
+  expect(read(caption)).toEqual(caption);
+  expect(read({ ...caption, captionOnParent: true })).toEqual({ ...caption, captionOnParent: true });
+  expect(read({ ...replay, captionOnParent: true })).toBeUndefined();
+  expect(read({ ...caption, captionOnParent: 2 })).toBeUndefined();
+  expect(read({ ...caption, captionHash: 'tooltip text' })).toBeUndefined();
+  expect(read({ ...replay, captionHash: caption.captionHash })).toBeUndefined();
   expect(read({ ...replay, kind: 'point', hit: node.identity })).toBeUndefined();
 });
 

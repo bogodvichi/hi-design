@@ -3010,7 +3010,8 @@ test('[P1] a transient caption on a recorded descendant must not become the iden
   await ui.frame.locator('button').click();
   const saved = await ui.capture();
   expect(saved.position.replay?.hit).toBeTruthy();
-  expect(saved.position.artifactAnchor?.target.tag).toBe('main');
+  expect(saved.position.artifactAnchor?.target).toMatchObject({ tag: 'div', text: 'RevenueDemand' });
+  expect(saved.position.replay?.captionHash).toMatch(/^[0-9a-f]{16}$/);
   expect(saved.position.replay?.steps).toHaveLength(1);
   await page.mouse.move(1, 1);
   await render();
@@ -3025,6 +3026,79 @@ test('[P1] a transient caption on a recorded descendant must not become the iden
   expect(await ui.frame.locator('.series').getAttribute('data-entered')).toBeNull();
   await render('Team A', 'Demand 52');
   expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] a chart column pin only replays its own hover, even when adjacent values match', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (reversed = false) => ui.render(
+    '<article><h2>Energy</h2><div class="series"><span>kWh</span>'
+    + '<div><i></i></div><div><i class="probe"></i></div></div></article>',
+    `<style>.series{display:flex;position:relative;width:300px;flex-direction:${reversed ? 'row-reverse' : 'row'}}
+      .series i{display:block;width:120px;height:48px}output{position:absolute;pointer-events:none}</style>
+    <script>
+      const series = document.querySelector('.series');
+      for (const bar of series.querySelectorAll('div')) bar.onmouseenter = () => {
+        series.dataset.entered = 'true';
+        series.insertAdjacentHTML('beforeend', '<output>2100</output>');
+      };
+      series.onmouseleave = () => series.querySelector('output')?.remove();
+    </script>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps).toEqual([]);
+  await page.mouse.move(1, 1);
+  await render();
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.series')).not.toHaveAttribute('data-entered');
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('output')).toHaveCount(0);
+  await expect(ui.watch([{ ...saved, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await render(true);
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.series')).not.toHaveAttribute('data-entered');
+});
+
+test('[P1] a trend bar keeps its own date when its caption belongs to the parent chart', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (value = '158') => ui.render(
+    '<section><h3>Trend</h3><div class="chart" style="position:relative">'
+    + '<div>12th</div><div class="bar"><div><i class="probe"></i><i></i></div><span>13th</span></div>'
+    + '<div>14th</div></div></section>',
+    `<script>
+      document.getElementById('scope').removeAttribute('id');
+      const chart = document.querySelector('.chart');
+      chart.querySelector('.bar').onmouseenter = () => {
+        chart.insertAdjacentHTML('beforeend', '<div class="hint" style="position:absolute;pointer-events:none">13th Amount ${value}</div>');
+      };
+      chart.onmouseleave = () => chart.querySelector('.hint')?.remove();
+    </script>`,
+  );
+  await render();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target).toMatchObject({ tag: 'div', text: '13th' });
+  await page.mouse.move(1, 1);
+  await render();
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('.hint')).toHaveCount(0);
+  await render('159');
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('.hint')).toHaveCount(0);
+});
+
+test('[P1] a label that outlives a hover stays part of the selected region', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render('<div class="series" style="position:relative"><div><i class="probe"></i></div><strong>Revenue</strong></div>',
+    `<script>
+      document.querySelector('.series').addEventListener('mouseenter', event => {
+        event.target.insertAdjacentHTML('beforeend', '<output style="position:absolute;pointer-events:none">Annual</output>');
+      }, { once:true });
+    </script>`);
+  await ui.frame.locator('.probe').hover();
+  await page.mouse.move(1, 1);
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.target.text).toBe('RevenueAnnual');
+  expect(saved.position.replay?.captionHash).toBeUndefined();
 });
 
 test('[P1] an unidentified view cannot substitute its coordinates for a missing home element', async ({ page }) => {

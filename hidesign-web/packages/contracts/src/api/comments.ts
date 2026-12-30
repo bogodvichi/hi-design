@@ -853,6 +853,10 @@ export interface PreviewCommentReplay {
   layoutHash?: string;
   /** Descendant hit inside the annotated element. */
   hit?: string;
+  /** Fingerprint of a passive hover caption. When present, hit also binds the descendant path. */
+  captionHash?: string;
+  /** The selected group and its hover caption are siblings inside the chart. */
+  captionOnParent?: true;
   offset: { x: number; y: number };
   view: string;
   steps: {
@@ -876,7 +880,7 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
 
 function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | undefined {
   if (!input || typeof input !== 'object' || depth > 8) return;
-  const { version, sourceRevision, kind, target, layoutHash, hit, offset, view, steps } = input as PreviewCommentReplay;
+  const { version, sourceRevision, kind, target, layoutHash, hit, captionHash, captionOnParent, offset, view, steps } = input as PreviewCommentReplay;
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
     if (!value || typeof value.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.tag)
@@ -910,11 +914,13 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }
   if (layoutHash !== undefined && (kind !== 'point' || actions.length || !digest(layoutHash))) return;
+  if (captionHash !== undefined && (!hit || !digest(captionHash))) return;
+  if (captionOnParent !== undefined && (!captionHash || captionOnParent !== true)) return;
   const nested = (input as PreviewCommentReplay).child;
   const child = nested !== undefined && subject.tag === 'iframe' ? normalizeReplay(nested, depth + 1) : undefined;
   if (nested !== undefined && !child) return;
   return { version, sourceRevision, kind, ...(child && { child }), target: subject, ...(layoutHash ? { layoutHash } : {}),
-    ...(hit ? { hit } : {}), offset: point, view, steps: actions };
+    ...(hit ? { hit } : {}), ...(captionHash && { captionHash }), ...(captionOnParent && { captionOnParent }), offset: point, view, steps: actions };
 }
 
 export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewCommentPosition,
