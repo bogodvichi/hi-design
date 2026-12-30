@@ -220,6 +220,7 @@ describe('GitBranchPicker', () => {
     expect(screen.queryByText('main')).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/git/repository-options');
     if (role === 'owner') {
+      expect(screen.getByTestId('git-branch-configure')).toHaveClass('primary');
       fireEvent.click(screen.getByRole('button', { name: '添加 Git 仓库' }));
       expect(screen.getByRole('dialog', { name: '添加 Git 仓库' })).toBeTruthy();
       expect(await screen.findByLabelText('仓库地址')).toHaveFocus();

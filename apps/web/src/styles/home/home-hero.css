@@ -850,6 +850,10 @@
 .inline-switcher__chip-conn[data-availability='unavailable'] {
   background: var(--danger, #d44545);
 }
+.inline-switcher__chip-conn[data-availability='checking'] {
+  background: var(--info, #8ab4ff);
+  animation: inline-switcher-chip-check-blink 1.2s ease-in-out infinite;
+}
 .inline-switcher__chip-conn[data-availability='checking']::after,
 .inline-switcher__chip-conn[data-availability='unknown']::after {
   animation: none;
@@ -873,9 +877,22 @@
     opacity: 0;
   }
 }
+@keyframes inline-switcher-chip-check-blink {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .inline-switcher__chip-conn::after {
     animation: none;
+  }
+  .inline-switcher__chip-conn[data-availability='checking'] {
+    animation: none;
+    opacity: 1;
   }
 }
 .inline-switcher__chip-model-name {
