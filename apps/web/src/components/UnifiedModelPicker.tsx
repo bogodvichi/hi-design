@@ -17,6 +17,7 @@ import { AgentIcon } from './AgentIcon';
 import { ModelConnectionIcon } from './ModelConnectionIcon';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
 import {
+  reasoningEffortForModelChange,
   reasoningEffortLevels,
   reasoningEffortOptionId,
   selectedReasoningEffortLevel,
@@ -325,9 +326,20 @@ export function ModelPickerView({
                 }
                 onChange={(value) => {
                   if (agent && !agentModelIsSelectable(agent, value)) return;
+                  const nextReasoningOptions = agent?.models?.find(
+                    (option) => option.id === value,
+                  )?.reasoningOptions ?? agent?.reasoningOptions;
                   onChange(
                     selection?.kind === 'cli'
-                      ? { ...selection, model: value, reasoning: undefined, serviceTier: undefined }
+                      ? {
+                          ...selection,
+                          model: value,
+                          reasoning: reasoningEffortForModelChange(
+                            nextReasoningOptions,
+                            selection.reasoning,
+                          ),
+                          serviceTier: undefined,
+                        }
                       : { ...selection, model: value },
                   );
                   setPending(null);

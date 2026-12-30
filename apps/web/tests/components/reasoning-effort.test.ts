@@ -3,6 +3,7 @@ import {
   REASONING_EFFORT_LEVELS,
   defaultReasoningEffortLevel,
   reasoningEffortLevels,
+  reasoningEffortForModelChange,
   reasoningEffortOptionId,
   selectedReasoningEffortLevel,
 } from '../../src/components/reasoningEffort';
@@ -40,5 +41,44 @@ describe('reasoning effort levels', () => {
     expect(selectedReasoningEffortLevel(options(['medium', 'high']), undefined)).toBe('medium');
     expect(selectedReasoningEffortLevel(options(['low', 'high']), 'default')).toBe('low');
     expect(selectedReasoningEffortLevel(options(['low', 'high']), 'high')).toBe('high');
+  });
+
+  it('keeps the selected effort when the next model supports it', () => {
+    expect(
+      reasoningEffortForModelChange(
+        options(['low', 'medium', 'high', 'xhigh']),
+        'high',
+      ),
+    ).toBe('high');
+    expect(
+      reasoningEffortForModelChange(options(['minimal', 'low']), 'minimal'),
+    ).toBe('minimal');
+  });
+
+  it('downgrades only as far as needed for the next model', () => {
+    expect(
+      reasoningEffortForModelChange(options(['low', 'medium', 'high']), 'xhigh'),
+    ).toBe('high');
+    expect(
+      reasoningEffortForModelChange(options(['low', 'max']), 'high'),
+    ).toBe('low');
+    expect(
+      reasoningEffortForModelChange(options(['minimal']), 'medium'),
+    ).toBe('minimal');
+    expect(
+      reasoningEffortForModelChange(options(['max']), 'xhigh'),
+    ).toBe('max');
+  });
+
+  it('clears the effort only when no equal or lower supported level exists', () => {
+    expect(
+      reasoningEffortForModelChange(options(['medium', 'high']), 'low'),
+    ).toBeUndefined();
+    expect(
+      reasoningEffortForModelChange(options(['low', 'medium']), undefined),
+    ).toBeUndefined();
+    expect(
+      reasoningEffortForModelChange(options([]), 'xhigh'),
+    ).toBeUndefined();
   });
 });

@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mergeAgentModelChoice } from '../../src/App';
 import { DEEPSEEK_V4_FLASH_CAMPAIGN } from '../../src/campaigns/deepseek-v4-flash';
 import { InlineModelSwitcher } from '../../src/components/InlineModelSwitcher';
-import type { AgentInfo, AppConfig } from '../../src/types';
+import type { AgentInfo, AgentModelChoice, AppConfig } from '../../src/types';
 
 vi.mock('../../src/providers/provider-models', () => ({
   fetchProviderModels: vi.fn(async () => ({ ok: false, models: [] })),
@@ -83,11 +83,13 @@ function StatefulSwitcher({
   initialConfig,
   compact = true,
   onPersist,
+  onChoice,
 }: {
   agents: AgentInfo[];
   initialConfig?: Partial<AppConfig>;
   compact?: boolean;
   onPersist?: (agentId: string, model: string | undefined) => void;
+  onChoice?: (agentId: string, choice: AgentModelChoice) => void;
 }) {
   const [config, setConfig] = useState<AppConfig>({ ...baseConfig, ...initialConfig });
   const persistedRef = useRef(config);
@@ -112,6 +114,7 @@ function StatefulSwitcher({
         };
         persistedRef.current = next;
         onPersist?.(agentId, merged.model);
+        onChoice?.(agentId, merged);
         setConfig(next);
       }}
       onApiProtocolChange={vi.fn()}
@@ -343,5 +346,90 @@ describe('compact home model list — a clicked model reaches the chip', () => {
     expect(screen.getByTestId('inline-model-switcher-agent-model')).toHaveTextContent(
       'deepseek-v4-pro',
     );
+  });
+
+  it('keeps, downgrades, or clears reasoning when switching models', () => {
+    const reasoningAgent: AgentInfo = {
+      ...amrAgentAllEnabled,
+      models: [
+        {
+          id: 'full',
+          label: 'Full',
+          enabled: true,
+          default: true,
+          reasoningOptions: [
+            { id: 'low', label: 'Low' },
+            { id: 'medium', label: 'Medium' },
+            { id: 'high', label: 'High' },
+            { id: 'xhigh', label: 'XHigh' },
+          ],
+        },
+        {
+          id: 'capped',
+          label: 'Capped',
+          enabled: true,
+          reasoningOptions: [
+            { id: 'low', label: 'Low' },
+            { id: 'medium', label: 'Medium' },
+          ],
+        },
+        {
+          id: 'higher-only',
+          label: 'Higher only',
+          enabled: true,
+          reasoningOptions: [{ id: 'high', label: 'High' }],
+        },
+      ],
+    };
+    const choices: AgentModelChoice[] = [];
+
+    render(
+      <StatefulSwitcher
+        agents={[reasoningAgent]}
+        initialConfig={{
+          agentModels: { amr: { model: 'full', reasoning: 'xhigh' } },
+        }}
+        onChoice={(_, choice) => choices.push(choice)}
+      />,
+    );
+    openSwitcher();
+    fireEvent.click(compactRow('capped'));
+    expect(choices.at(-1)).toEqual({ model: 'capped', reasoning: 'medium' });
+    cleanup();
+
+    choices.length = 0;
+    render(
+      <StatefulSwitcher
+        agents={[reasoningAgent]}
+        initialConfig={{
+          agentModels: { amr: { model: 'full', reasoning: 'high' } },
+        }}
+        onChoice={(_, choice) => choices.push(choice)}
+      />,
+    );
+    openSwitcher();
+    fireEvent.click(compactRow('higher-only'));
+    expect(choices.at(-1)).toEqual({
+      model: 'higher-only',
+      reasoning: 'high',
+    });
+    cleanup();
+
+    choices.length = 0;
+    render(
+      <StatefulSwitcher
+        agents={[reasoningAgent]}
+        initialConfig={{
+          agentModels: { amr: { model: 'full', reasoning: 'low' } },
+        }}
+        onChoice={(_, choice) => choices.push(choice)}
+      />,
+    );
+    openSwitcher();
+    fireEvent.click(compactRow('higher-only'));
+    expect(choices.at(-1)).toEqual({ model: 'higher-only' });
+    expect(
+      Object.prototype.hasOwnProperty.call(choices.at(-1), 'reasoning'),
+    ).toBe(false);
   });
 });
