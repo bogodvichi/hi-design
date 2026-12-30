@@ -80,6 +80,19 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return switches;
   }
+  // A toggle's hint can appear between pointerdown and click. Keep the
+  // actual expansion, interactive panels and pins inside the hint observable.
+  function toggleHint(el, target){
+    if (!el.matches(hui.selectors.tooltip + ', [role="tooltip"]') || el.contains(target)
+      || el.matches(hui.selectors.popoverPanels + ', ' + dropdownSelector + ', [popover], [role]:not([role="tooltip"])')) return false;
+    var actions = displayTriggerSelector + ', ' + displayOptionSelector
+      + ', input, textarea, select, [contenteditable], [tabindex], [onclick], [onpointerdown]';
+    if (el.matches(actions) || el.querySelector(actions + ', [role]')) return false;
+    var control = pendingDisplay?.element;
+    if (control?.matches('[aria-expanded]') && linkedDisplayPopup(control) === el) return true;
+    control = controlForDisplayPopup(el);
+    return control?.matches('[aria-expanded]') && linkedDisplayPopup(control) === el;
+  }
   function displayState(expected, requirePage, ignoreDropdowns, previousLandmark, point, gapForm, omitFrames){
     var view = readDisplayView();
     var panel = point?.chart?.closest('section,article,[role="region"]');
@@ -96,9 +109,10 @@ export const REPLAY_OBSERVER = String.raw`
       if (el === point?.radio?.active) el = point.radio.control;
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
-    var layers = visibleDisplayPopups().filter(function(el){
+    var popups = visibleDisplayPopups().filter(function(el){
       return !ignoreDropdowns || !el.matches(dropdownSelector);
-    }).map(function(el){
+    });
+    var layers = popups.map(function(el){
       return [displayPopupKind(el), popupLabel(el), Array.from(el.querySelectorAll(displayOptionSelector))
         .map(function(option){ return [displayOptionValue(option), commentTargetContent(option)]; })];
     });
@@ -131,7 +145,13 @@ export const REPLAY_OBSERVER = String.raw`
       if (withoutPages && (Array.isArray(expected) ? expected.includes(withoutPages) : expected === withoutPages)) return withoutPages;
       state.push(pages);
     }
+    // A pin inside the hint still requires the full recorded view.
     var current = digestDisplay(state);
+    if (Array.isArray(expected) ? expected.includes(current) : expected === current) return current;
+    for (var i = popups.length - 1; i >= 0; i--) {
+      if (toggleHint(popups[i], point?.target)) layers.splice(i, 1);
+    }
+    if (layers.length !== popups.length) current = digestDisplay(state);
     if (point?.el && current !== expected && independentSelectionMatches(point, selected, selection, state, expected)) return expected;
     return current;
   }
@@ -507,7 +527,7 @@ export const REPLAY_OBSERVER = String.raw`
   function finishDisplay(target){
     completeFrameNavigation(displayHistory);
     if (!pendingDisplay) return;
-    var effect = displayState();
+    var effect = displayState(null, false, false, undefined, { target });
     if (pendingDisplay.fromFrame) {
       var pages = window.__odNestedFramePages?.();
       if (pages?.length !== 1 || pages[0][1] === pendingDisplay.fromFrame.page
@@ -539,6 +559,7 @@ export const REPLAY_OBSERVER = String.raw`
       appendDisplayStep(displayHistory, step);
     }
     pendingDisplay = null;
+    return effect;
   }
   function replayableControl(el){
     return !!el && (el.matches(displayTriggerSelector + ', label, [role="radio"], input[type="radio"], input[type="checkbox"], ' + displayOptionSelector)
@@ -616,7 +637,9 @@ export const REPLAY_OBSERVER = String.raw`
     }
     finishDisplay(control);
     if (!replayableControl(control)) return;
-    pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayControlNode(control), before:displayState() };
+    pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayControlNode(control) };
+    // HUI can show the hint before its opening has been observed.
+    pendingDisplay.before = displayState();
     var pager = control.closest(hui.selectors.pager);
     if (pager) pendingDisplay.pagination = boundPagination(pager);
     if (pendingDisplay.pagination) pendingDisplay.pagination.background = backgroundState();
@@ -633,8 +656,7 @@ export const REPLAY_OBSERVER = String.raw`
   }
   function captureDisplayPosition(payload, el, event, kind){
     if (!artifactSourceRevision || !event.isTrusted || !el?.isConnected || !payload.position || payload.position.noticePresentation || el.closest(transientNotice)) return;
-    finishDisplay(el);
-    var view = displayState();
+    var view = finishDisplay(el) ?? displayState(null, false, false, undefined, { target:el });
     displayHistory = stepsThroughView(displayHistory, view);
     var steps = displayHistory;
     if (!el.closest(dropdownSelector)) {

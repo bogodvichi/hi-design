@@ -1374,6 +1374,83 @@ test('[P1] keeps pins captured with different sets of inline menus across a cold
   await expect(ui.watch(comments)).resolves.toMatchObject({ hiddenCommentIds: ['left', 'right', 'new'] });
 });
 
+test('[P1] a filter pin replays the click when its tooltip appears before or during the press', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (show: string) => ui.render(
+    '<button aria-expanded="false">Filters</button>'
+    + '<div id="hint" class="el-tooltip__popper" hidden>Expand filters</div>'
+    + '<section hidden><input class="probe" placeholder="Object code"></section>',
+    `<script>
+      const button = document.querySelector('button'), hint = document.querySelector('#hint');
+      button.__vue__ = { $el: button, popperElm: hint };
+      button.addEventListener('${show}', () => hint.hidden = false);
+      button.onmouseleave = () => hint.hidden = true;
+      button.onclick = () => {
+        const panel = document.querySelector('section');
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        hint.textContent = panel.hidden ? 'Expand filters' : 'Collapse filters';
+      };
+    </script>`,
+  );
+  const button = ui.frame.getByRole('button', { name: 'Filters' });
+  for (const show of ['pointerdown', 'mouseenter']) {
+    await render(show);
+    await button.click();
+    await expect(ui.frame.locator('#hint')).toBeVisible();
+    const saved = await ui.capture();
+    expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['click']);
+    await button.click();
+    await expect(ui.frame.locator('.probe')).toBeHidden();
+    await render(show);
+    await ui.verify(saved, true);
+  }
+});
+
+test('[P1] pins inside a toggle tooltip keep their hover path across consecutive picks', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button aria-expanded="false" aria-describedby="hint">Filters</button>'
+    + '<div role="tooltip" id="hint" hidden><span class="probe">Show fields</span></div>',
+    `<script>document.querySelector('button').onmouseenter = () => document.querySelector('#hint').hidden = false;</script>`,
+  );
+  await render();
+  await ui.frame.getByRole('button').hover();
+  const first = await ui.capture();
+  const second = await ui.capture();
+  expect(second.position.replay?.view).toBe(first.position.replay?.view);
+  for (const saved of [first, second]) {
+    expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['hover']);
+    await render();
+    await ui.verify(saved, true);
+  }
+});
+
+test('[P1] a toggle with an interactive tooltip retains the hover that enables its click', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button id="filters" aria-expanded="false" aria-describedby="hint">Filters</button>'
+    + '<div role="tooltip" id="hint" hidden><button>Reset filters</button></div>'
+    + '<section hidden><input class="probe" placeholder="Object code"></section>',
+    `<script>
+      const button = document.querySelector('#filters'), hint = document.querySelector('#hint');
+      button.onmouseenter = () => hint.hidden = false;
+      button.onclick = () => {
+        if (hint.hidden) return;
+        hint.hidden = true;
+        button.setAttribute('aria-expanded', 'true');
+        document.querySelector('section').hidden = false;
+      };
+    </script>`,
+  );
+  await render();
+  await ui.frame.locator('#filters').click();
+  const saved = await ui.capture();
+  expect(saved.position.replay?.steps.map(step => step.action)).toEqual(['hover', 'click']);
+  await render();
+  await ui.verify(saved, true);
+});
+
 test('[P1] a sidebar pin ignores temporary panel text but still verifies the page and heading', async ({ page }) => {
   const ui = await preview(page);
   const render = (id: string) => ui.render(
