@@ -1444,8 +1444,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'entry.discordOnlineLabel': string;
   'entry.mailAria': string;
   'entry.accountSettings': string;
-  'entry.developerTools': string;
-  'entry.forceReload': string;
   'entry.forceReloadFailed': string;
   'entry.forceReloadUnsaved': string;
   'entry.developerToolsFailed': string;

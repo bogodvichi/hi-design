@@ -92,6 +92,7 @@ export {
 // --- actions: renderer-facing host action wrappers ---
 export {
   openHostDeveloperTools,
+  toggleHostDeveloperTools,
   forceReloadHostWindow,
   openHostExternalUrl,
   openHostProjectPath,

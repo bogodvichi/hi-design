@@ -58,6 +58,26 @@ export async function openHostDeveloperTools(scope: OpenDesignHostGlobalScope = 
   }
 }
 
+/** Toggle native developer tools; older hosts fall back to opening them. */
+export async function toggleHostDeveloperTools(scope: OpenDesignHostGlobalScope = globalThis): Promise<OpenDesignHostActionResult> {
+  const host = getOpenDesignHost(scope);
+  if (typeof host?.developerTools?.toggle === "function") {
+    try {
+      return await host.developerTools.toggle();
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (typeof host?.developerTools?.open === "function") {
+    try {
+      return await host.developerTools.open();
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return unavailable("host build does not support developer tools");
+}
+
 /** Perform the native Force Reload action on the main host page. */
 export async function forceReloadHostWindow(scope: OpenDesignHostGlobalScope = globalThis): Promise<OpenDesignHostActionResult> {
   const host = getOpenDesignHost(scope);
