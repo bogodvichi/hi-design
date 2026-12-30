@@ -2111,6 +2111,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeHero.templatesCollapse': string;
   'homeHero.subtitlePrefix': string;
   'homeHero.placeholder': string;
+  'homeHero.referencePlaceholder': string;
+  'chat.reusePlaceholder': string;
   'homeHero.placeholderActive': string;
   // Rotating typewriter placeholder scenarios + idle hint (home-hero carousel).
   'homeHero.carousel.hint': string;

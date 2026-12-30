@@ -200,6 +200,7 @@ interface Props {
   inputDisabled?: boolean;
   initialDraft?: string;
   composerPlaceholder?: string;
+  showReuseHint?: boolean;
   /**
    * Transient status rendered above the editor. The placeholder only shows on
    * an empty composer, so a status that must stay readable next to a draft
@@ -497,6 +498,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       inputDisabled = false,
       initialDraft,
       composerPlaceholder,
+      showReuseHint,
       composerStatus,
       placeholderScenarios = [],
       suggestionTurn,
@@ -2887,8 +2889,10 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
         .sort((a, b) => skillMentionRank(a, mentionQuery) - skillMentionRank(b, mentionQuery));
     }, [mention, mentionQuery, skills, stagedSkills]);
     const liveCommentAttachments = currentCommentAttachments();
+    const reuseHint = showReuseHint ? composerPlaceholder ?? t('chat.reusePlaceholder') : undefined;
     const placeholderCarouselActive =
-      !streaming
+      !showReuseHint
+      && !streaming
       && !composerSendDisabled
       && !activeFileContext
       && placeholderScenarios.length > 0
@@ -3162,14 +3166,14 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
                   draft={draft}
                   inputDisabled={composerInputDisabled || Boolean(composerStatus)}
                   placeholder={
-                    activeFileDisplayName
+                    reuseHint ?? (activeFileDisplayName
                       ? t('chat.activeFilePlaceholder', { file: activeFileDisplayName })
                       : placeholderCarouselActive
                           ? ''
-                          : composerPlaceholder ?? t('chat.composerPlaceholder')
+                          : composerPlaceholder ?? t('chat.composerPlaceholder'))
                   }
                   title={
-                    activeFileDisplayName
+                    reuseHint ?? activeFileDisplayName
                     ?? (composerPlaceholder ?? t('chat.composerPlaceholder'))
                   }
                   knownEntities={composerMentionEntities}

@@ -1723,6 +1723,8 @@ export const en: Dict = {
   'homeHero.templatesCollapse': 'Collapse templates',
   'homeHero.subtitlePrefix': 'The source-available Claude Design alternative.',
   'homeHero.placeholder': 'Describe what you want to generate…',
+  'homeHero.referencePlaceholder': 'What would you like to create using this template as a reference?',
+  'chat.reusePlaceholder': 'What would you like to change in this template?',
   'homeHero.placeholderActive': 'Edit the example query or write your own…',
   'homeHero.carousel.hint': 'Attach a file or describe what you want to make',
   'homeHero.carousel.loadingAnimation': 'Create a loading animation',

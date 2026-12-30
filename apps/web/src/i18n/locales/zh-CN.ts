@@ -1725,6 +1725,8 @@ export const zhCN: Dict = {
   "homeHero.templatesCollapse": "收起模板",
   "homeHero.subtitlePrefix": "Claude Design 的源码可用替代方案。",
   "homeHero.placeholder": "描述你想生成的内容…",
+  "homeHero.referencePlaceholder": "想参考这个模板，创作什么内容？",
+  "chat.reusePlaceholder": "想在这个模板上做哪些修改？",
   "homeHero.placeholderActive": "编辑示例请求，或写下你自己的需求…",
   "homeHero.carousel.hint": "上传文件，或描述你想创作的内容",
   "homeHero.carousel.loadingAnimation": "制作一个加载动画",
