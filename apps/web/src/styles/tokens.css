@@ -53,6 +53,7 @@
   --text-strong: #202020;
   --text-muted: #5c5c5c;
   --text-soft: #848484;
+  --text-composer-hint: #a6a6a6;
   --text-nav-section: #969798;
   --text-faint: #bdbdbd;
 
@@ -183,6 +184,7 @@
   --text-strong: #fafafa;
   --text-muted: #bdbdbd;
   --text-soft: #848484;
+  --text-composer-hint: #848484;
   --text-faint: #5c5c5c;
 
   --info: #8ab4ff;
@@ -247,6 +249,7 @@
     --text-strong: #fafafa;
     --text-muted: #bdbdbd;
     --text-soft: #848484;
+    --text-composer-hint: #848484;
     --text-faint: #5c5c5c;
 
     --info: #8ab4ff;

@@ -1350,7 +1350,7 @@
 /* Shared typography for static and rotating hints in home and task chat. */
 .composer-input-placeholder,
 .home-hero__carousel {
-  color: var(--text-soft);
+  color: var(--text-composer-hint);
   font-size: 13px;
   font-weight: 400;
   line-height: 1.6;
