@@ -1242,6 +1242,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                         description: selection.description,
                         designNotes: selection.designNotes,
                         designAnalysisId: selection.designAnalysisId,
+                        executionSelection: selection.executionSelection,
+                        conversationId: selection.conversationId,
                         designNotesFallback: selection.designNotesFallback,
                         ...(selection.entryFile ? { entryFile: selection.entryFile } : {}),
                         publishAttemptId,

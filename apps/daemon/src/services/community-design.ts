@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
-import { LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL, type CommunityDesignSelection } from '@open-design/contracts';
-import { LanzAccountService } from '../integrations/lanz-account.js';
-import { readLanzCompletion } from '../runtimes/lanz-vision-extraction.js';
+import { communityDesignHeadings, type CommunityDesignSelection, type ConversationExecutionSelection } from '@open-design/contracts';
+import { designApi } from './community-design-api.js';
+import { designLocal } from './community-design-local.js';
 import { communityDesignPrompt } from '../prompts/community-design.js';
 import { hdwPost } from '../http/hdw.js';
 
@@ -10,62 +10,109 @@ export interface DesignEvidence {
   sources: { name: string; text: string }[];
   screenshot: Buffer | null;
   locale: string;
+  selection: ConversationExecutionSelection | undefined;
+  signal?: AbortSignal;
+}
+
+const sectionKeys = ['visualStyle', 'layout', 'designTokens', 'components', 'interactions'] as const;
+
+// Render the headings ourselves so switching providers cannot change the outline.
+export function formatDesignNotes(raw: string, locale: string): string {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+  } catch {
+    return '';
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
+  const headings = communityDesignHeadings(locale);
+  const sections = sectionKeys.map(key => {
+    const value = (data as Record<string, unknown>)[key];
+    return typeof value === 'string' ? value.replace(/^\s*#{1,6}\s+/gm, '').trim() : '';
+  });
+  if (!sections.some(Boolean)) return '';
+  return sections.map((body, index) => headings[index] + '\n' + body).join('\n\n').trim();
 }
 
 export function createCommunityAnalyzer(dataDir: string) {
-  const account = new LanzAccountService(dataDir);
-  return async ({ sources, screenshot, locale }: DesignEvidence) => {
+  return async ({ sources, screenshot, locale, selection, signal }: DesignEvidence) => {
+    signal?.throwIfAborted();
     const image = screenshot && await sharp(screenshot, { limitInputPixels: 40_000_000 })
       .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
       .png().toBuffer().catch(() => null);
     if (!image && !sources.length) throw new Error('Missing design evidence');
-    const credentials = await account.load();
-    if (!credentials.ok) throw new Error('Lanz unavailable');
+    if (!selection) throw new Error('Design model unavailable');
     const snippets = sources.map(({ name, text }) => ({
       name: name.split('/').pop(),
       text: text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
         .replace(/data:[^\s"')]+/gi, '[asset]').slice(0, 12000),
     }));
-    const response = await fetch(`${LANZ_OPENAI_BASE_URL}/chat/completions`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credentials.apiKey}` },
-      body: JSON.stringify({
-        model: LANZ_DEFAULT_MODEL, temperature: 0.2, max_tokens: 3000, stream: true,
-        messages: [
-          { role: 'system', content: communityDesignPrompt(locale) },
-          { role: 'user', content: [
-            { type: 'text', text: JSON.stringify({ sources: snippets }) },
-            ...(image ? [{ type: 'image_url', image_url: { url: `data:image/png;base64,${image.toString('base64')}` } }] : []),
-          ] },
-        ],
-      }),
-    });
-    if (!response.ok) throw new Error('Design model unavailable');
-    const completion = await readLanzCompletion(response);
-    const notes = completion.text.trim();
-    if (completion.issue || completion.finishReason !== 'stop' || !notes || notes.length > 8000) {
-      throw new Error('Invalid analysis');
+    signal?.throwIfAborted();
+    const complete = selection.kind === 'api' ? await designApi(dataDir, selection) : await designLocal(dataDir, selection);
+    const source = snippets.length ? JSON.stringify({ sources: snippets }) : '';
+    let truncated = false;
+    for (const compact of [false, true]) {
+      const prompt = communityDesignPrompt(locale) + (compact ? '\nKeep it under 500 characters. Use one sentence per field. Return valid JSON.' : '');
+      signal?.throwIfAborted();
+      const result = await complete(prompt, source, image, signal);
+      signal?.throwIfAborted();
+      truncated = result.truncated;
+      if (truncated) continue;
+      const notes = formatDesignNotes(result.text, locale);
+      if (notes && notes.length <= 8000) return notes;
     }
-    return notes;
+    throw new Error(truncated ? 'Design output truncated' : 'Invalid analysis');
   };
 }
 
 // A client-generated analysis ID lets publish attach to work still running after
 // the dialog has closed. Retain only the result promise, never source files.
 export class CommunityDesignJobs {
-  private jobs = new Map<string, { task: string | null; result: Promise<string | null> }>();
+  // Cancellation can reach the daemon before the original request finishes authorization.
+  private earlyCancellations = new Set<string>();
+  private jobs = new Map<string, {
+    task: string | null;
+    controller: AbortController | null;
+    result: Promise<{ notes: string } | { error: string } | null>;
+  }>();
 
-  start(id: string, task: string | null, generate: () => Promise<string>) {
+  cancel(id: string) {
+    const job = this.jobs.get(id);
+    if (!job) {
+      if (this.earlyCancellations.size < 128 && !this.earlyCancellations.has(id)) {
+        this.earlyCancellations.add(id);
+        setTimeout(() => this.earlyCancellations.delete(id), 30_000).unref();
+      }
+      return false;
+    }
+    if (!job.controller) return false;
+    job.controller.abort();
+    job.controller = null;
+    return true;
+  }
+
+  start(id: string, task: string | null, generate: (signal: AbortSignal) => Promise<string>) {
+    if (this.earlyCancellations.has(id)) return Promise.resolve(null);
     const previous = this.jobs.get(id);
     if (previous) return previous.task === task ? previous.result : null;
     if (this.jobs.size >= 128) return null;
-    const result = generate().catch(() => null);
-    this.jobs.set(id, { task, result });
-    setTimeout(() => this.jobs.delete(id), 10 * 60_000).unref();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const result = generate(signal).then(notes => signal.aborted ? null : { notes }, (error: unknown) => signal.aborted ? null : ({
+      error: error instanceof Error && error.message === 'Design output truncated'
+        ? 'Design output truncated' : error instanceof Error && error.message === 'Invalid analysis'
+          ? 'Design analysis failed' : 'Design model unavailable',
+    }));
+    const job = { task, controller: controller as AbortController | null, result };
+    this.jobs.set(id, job);
+    void result.then(() => { job.controller = null; });
+    setTimeout(() => {
+      if (this.jobs.get(id) === job) this.jobs.delete(id);
+    }, 10 * 60_000).unref();
     return result;
   }
 
-  publication(task: string, selection: CommunityDesignSelection, generate: () => Promise<string>) {
+  publication(task: string, selection: CommunityDesignSelection, generate: (signal: AbortSignal) => Promise<string>) {
     if (selection.designNotes !== undefined || !selection.designAnalysisId) {
       return { fields: { designNotes: selection.designNotes?.trim() }, complete: null };
     }
@@ -79,7 +126,8 @@ export class CommunityDesignJobs {
     return {
       fields: { designWriteHash: createHash('sha256').update(token).digest('hex') },
       complete: async (versionId: string) => {
-        const designNotes = await result || fallback;
+        const outcome = await result;
+        const designNotes = (outcome && 'notes' in outcome && outcome.notes) || fallback;
         if (!designNotes) return false;
         const reply = await hdwPost<{ updated: boolean }>('/community/design-notes',
           { versionId, token, designNotes }, []);

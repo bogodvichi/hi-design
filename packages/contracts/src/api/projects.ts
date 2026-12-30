@@ -1481,7 +1481,21 @@ export interface DeployPreflightResponse {
   warnings: DeployPreflightWarning[];
 }
 
-export interface CommunityDesignRequest {
+/** Shared order and wording for generated Markdown and the editable outline. */
+export function communityDesignHeadings(locale: string): string[] {
+  const titles = locale.startsWith('en')
+    ? ['Visual style', 'Layout', 'Design tokens', 'Components', 'Interactions']
+    : ['视觉风格', '布局结构', '设计规范', '组件构成', '交互方式'];
+  return titles.map(title => '## ' + title);
+}
+
+export interface CommunityDesignModel {
+  /** Only identifiers, never credentials or provider URLs. */
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
+  conversationId?: string;
+}
+
+export interface CommunityDesignRequest extends CommunityDesignModel {
   analysisId: string;
   entryFile?: string;
   locale?: string;
@@ -1493,11 +1507,19 @@ export interface StagedCommunityDesignRequest extends CommunityDesignRequest {
   image?: string;
 }
 
+export interface CommunityDesignCancelRequest {
+  analysisId: string;
+}
+
+export interface CommunityDesignCancelResponse {
+  cancelled: boolean;
+}
+
 export interface CommunityDesignResponse {
   designNotes: string;
 }
 
-export interface CommunityDesignSelection {
+export interface CommunityDesignSelection extends CommunityDesignModel {
   /** An explicitly edited value (including "") always wins over late analysis. */
   designNotes?: string;
   designAnalysisId?: string;

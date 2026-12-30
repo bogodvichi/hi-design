@@ -1159,6 +1159,7 @@ function printRootHelp() {
       Inspect and edit the memory tree that is injected into agent prompts.
 
   od community-design <analyze|publish> --task <id> [options]
+  od community-design cancel --analysis-id <id> [--json]
   od community-design context --template <name> --version <version> --mode <reference|reuse> [--json]
   od community-design reuse --template <name> --version <version> [--json]
       Analyze, publish, reference or copy a community template. Use --help for details.

@@ -2310,7 +2310,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           } catch { /* best-effort: publish without cover */ }
         }
 
-        const notes = design.jobs.publication(req.params.id, body, () => design.generate(req.params.id, entryFile));
+        const notes = design.jobs.publication(req.params.id, body, signal => design.generate(req.params.id, entryFile, undefined, body, signal));
         const publishInput = {
           ...notes.fields,
           name: derivedName,

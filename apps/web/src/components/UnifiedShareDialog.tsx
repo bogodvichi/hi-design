@@ -602,7 +602,8 @@ const footerActionDisabled =
                    className={styles.fieldTextarea}
                  />
                </label>
-               <CommunityDesignNotes notes={design} disabled={publishing} />
+               <CommunityDesignNotes notes={design} disabled={publishing}
+                 labelProps={{ className: styles.fieldLabel, 'data-dialog-part': 'label' }} />
              </>
            )}
          </div>

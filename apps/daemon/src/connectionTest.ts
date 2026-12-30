@@ -1441,7 +1441,7 @@ function openAIResponsesProviderCall(
   };
 }
 
-function buildProviderCall(input: ProviderTestRequest): ProviderCallShape {
+export function buildProviderCall(input: ProviderTestRequest): ProviderCallShape {
   const baseUrl = String(input.baseUrl);
   const apiKey = String(input.apiKey);
   const model = String(input.model);
