@@ -1226,6 +1226,8 @@ export interface ConversationSuggestionsRequest {
 export interface ConversationSuggestionsResponse {
   /** Empty when no usable completion is available. The composer keeps its local suggestions. */
   suggestions: string[];
+  /** Omitted for successful requests and turns that do not need a model call. */
+  fallbackReason?: 'timeout' | 'truncated' | 'invalid_response' | 'unavailable';
 }
 
 export interface CreateConversationRequest {

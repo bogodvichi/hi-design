@@ -134,10 +134,10 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid suggestion request.');
     }
     const request: ConversationSuggestionsRequest = { locale, latestMessageId };
-    const suggestions = await suggestConversation(conversation.id, request)
-      .catch(() => []);
+    const result = await suggestConversation(conversation.id, request)
+      .catch((): ConversationSuggestionsResponse => ({ suggestions: [], fallbackReason: 'unavailable' }));
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ suggestions } satisfies ConversationSuggestionsResponse);
+    res.json(result);
   });
 
   app.post('/api/projects/:id/conversations/:cid/compact', async (req, res) => {

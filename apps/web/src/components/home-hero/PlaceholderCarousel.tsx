@@ -32,6 +32,8 @@ function usePrefersReducedMotion(): boolean {
 
 interface Props {
   scenarios: ReadonlyArray<PlaceholderScenario>;
+  // Asynchronous recommendations take over at the next line boundary.
+  nextScenarios?: ReadonlyArray<PlaceholderScenario>;
   randomStart?: boolean;
   // When false the carousel stops and renders nothing (the editor shows its
   // own static placeholder instead). The parent gates this on "empty composer,
@@ -53,7 +55,8 @@ interface Props {
 // over the (empty) Lexical editor. It owns the per-character animation state so
 // the frequent re-renders stay confined here and never touch the editor.
 export function PlaceholderCarousel({
-  scenarios,
+  scenarios: localScenarios,
+  nextScenarios,
   randomStart = false,
   active,
   paused = false,
@@ -63,6 +66,12 @@ export function PlaceholderCarousel({
   const reducedMotion = usePrefersReducedMotion();
   const visualStabilityMode = isVisualStabilityMode();
   const [state, setState] = useState(initialTypewriterState);
+  const [applied, setApplied] = useState<Props['nextScenarios']>();
+  // A late response must not restart the current character or hold timer.
+  const pending = useRef(nextScenarios);
+  pending.current = nextScenarios;
+  const scenarios = nextScenarios?.length && (visualStabilityMode || applied === nextScenarios)
+    ? nextScenarios : localScenarios;
   const [seed] = useState(Math.random);
   const offset = randomStart && !visualStabilityMode ? Math.floor(seed * scenarios.length) : 0;
   const scenario = scenarios.length ? scenarios[(state.index + offset) % scenarios.length] : undefined;
@@ -111,7 +120,15 @@ export function PlaceholderCarousel({
       DEFAULT_TYPEWRITER_TIMING,
       reducedMotion,
     );
-    const timer = window.setTimeout(() => setState(nextState), Math.max(16, delayMs));
+    const timer = window.setTimeout(() => {
+      const next = pending.current;
+      if ((reducedMotion || state.phase === 'pausing') && next?.length && next !== scenarios) {
+        setApplied(next);
+        setState(initialTypewriterState());
+      } else {
+        setState(nextState);
+      }
+    }, Math.max(16, delayMs));
     return () => window.clearTimeout(timer);
   }, [active, paused, state, scenarios, text, reducedMotion, visualStabilityMode]);
 

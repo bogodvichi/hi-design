@@ -71,3 +71,34 @@ describe('PlaceholderCarousel', () => {
     expect(onScenarioChange).toHaveBeenCalledTimes(1);
   });
 });
+
+it('finishes typing, holding and deleting the current line before starting the recommendation', () => {
+  vi.useFakeTimers();
+  const local = [{ id: 'local', text: '门禁', chipId: 'project' }];
+  const next = [{ id: 'ai', text: '补充告警规则', chipId: 'project' }];
+  const change = vi.fn();
+  const { rerender, container } = render(
+    <PlaceholderCarousel active scenarios={local} onScenarioChange={change} />,
+  );
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  const { typeMs, holdMs, deleteMs, pauseMs } = DEFAULT_TYPEWRITER_TIMING;
+  advance(typeMs);
+  expect(container.textContent).toBe('门');
+  rerender(<PlaceholderCarousel active scenarios={local} nextScenarios={next} onScenarioChange={change} />);
+  advance(typeMs);
+  expect(container.textContent).toBe('门禁');
+  advance(holdMs);
+  advance(deleteMs);
+  advance(deleteMs);
+  expect(container.textContent).toBe('门');
+  advance(deleteMs);
+  expect(container.textContent).toBe('');
+  expect(change).toHaveBeenCalledTimes(1);
+  advance(pauseMs);
+  advance(typeMs);
+  advance(typeMs);
+  expect(change).toHaveBeenLastCalledWith(next[0]);
+  expect(container.textContent).toBe('补');
+  rerender(<PlaceholderCarousel active scenarios={local} onScenarioChange={change} />);
+  expect(change).toHaveBeenLastCalledWith(local[0]);
+});

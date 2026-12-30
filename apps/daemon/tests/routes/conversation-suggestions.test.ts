@@ -79,6 +79,7 @@ it('uses the configured Lanz model for the latest saved exchange without creatin
   expect(new Headers(init?.headers).get('authorization')).toBe('Bearer saved-key');
   const payload = JSON.parse(String(init?.body));
   expect(payload.model).toBe('my-lanz-model');
+  expect(payload.max_tokens).toBe(1024);
   expect(payload.messages[1].content).toContain('梳理门禁告警需求');
   expect(payload.messages[1].content).toContain('已完成需求分析');
   expect(listMessages(db, 'chat')).toHaveLength(2);
@@ -105,7 +106,7 @@ it('shows only distinct, short, plain requests and falls back when the answer is
   ]));
   expect(await (await suggest()).json()).toEqual({ suggestions });
   model.mockResolvedValueOnce(complete(['only one', 'only one']));
-  expect(await (await suggest({ locale: 'en' })).json()).toEqual({ suggestions: [] });
+  expect(await (await suggest({ locale: 'en' })).json()).toEqual({ suggestions: [], fallbackReason: 'invalid_response' });
 });
 
 it('sends only bounded visible context from the current conversation to Lanz', async () => {
@@ -151,10 +152,66 @@ it('keeps the configured model with account credentials and recovers from an una
     name: 'Lanz', protocol: 'openai', baseUrl: LANZ_OPENAI_BASE_URL, model: 'selected-model',
   }, true);
   account.load.mockResolvedValueOnce({ ok: false, kind: 'not_signed_in' });
-  expect(await (await suggest()).json()).toEqual({ suggestions: [] });
+  expect(await (await suggest()).json()).toEqual({ suggestions: [], fallbackReason: 'unavailable' });
   expect(model).not.toHaveBeenCalled();
   model.mockRejectedValueOnce(new Error('temporary failure'));
-  expect(await (await suggest()).json()).toEqual({ suggestions: [] });
+  expect(await (await suggest()).json()).toEqual({ suggestions: [], fallbackReason: 'unavailable' });
   expect(await (await suggest()).json()).toEqual({ suggestions });
   expect(JSON.parse(String(model.mock.calls[0]![1]?.body)).model).toBe('selected-model');
+});
+
+it('distinguishes a truncated model reply from malformed suggestions without returning partial content', async () => {
+  model.mockResolvedValueOnce(Response.json({
+    choices: [{ message: { content: JSON.stringify(suggestions) }, finish_reason: 'length' }],
+  }));
+  expect(await (await suggest()).json()).toEqual({ suggestions: [], fallbackReason: 'truncated' });
+  model.mockResolvedValueOnce(Response.json({
+    choices: [{ message: { content: 'not JSON' }, finish_reason: 'stop' }],
+  }));
+  expect(await (await suggest()).json()).toEqual({ suggestions: [], fallbackReason: 'invalid_response' });
+  expect(await (await suggest()).json()).toEqual({ suggestions });
+});
+
+it('allows 15 seconds for generation and reports timeout without caching it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let signalReady!: (signal: AbortSignal) => void;
+  const started = new Promise<AbortSignal>(resolve => { signalReady = resolve; });
+  model.mockImplementationOnce(async (_url, init) => {
+    const signal = init!.signal!;
+    signalReady(signal);
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  });
+  try {
+    const pending = suggest();
+    const signal = await started;
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(await (await pending).json()).toEqual({ suggestions: [], fallbackReason: 'timeout' });
+    expect(await (await suggest()).json()).toEqual({ suggestions });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reuses the last turn beyond five minutes and invalidates it on edits or a new reply', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    expect(await (await suggest()).json()).toEqual({ suggestions });
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    expect(await (await suggest()).json()).toEqual({ suggestions });
+    expect(model).toHaveBeenCalledTimes(1);
+    upsertMessage(db, 'chat', { id: 'answer', role: 'assistant', content: '改为告警验收', createdAt: 2 });
+    await suggest();
+    expect(model).toHaveBeenCalledTimes(2);
+    upsertMessage(db, 'chat', { id: 'next', role: 'assistant', content: '补充验收清单', createdAt: 3 });
+    expect(await (await suggest({ latestMessageId: 'answer' })).json()).toEqual({ suggestions: [] });
+    await suggest({ latestMessageId: 'next' });
+    expect(model).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

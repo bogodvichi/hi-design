@@ -111,7 +111,7 @@ it('does not request AI for an empty, streaming, read-only or drafted conversati
   expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/suggestions'))).toBe(false);
 });
 
-it('keeps rotating local suggestions and cancels a stalled request after 12 seconds', async () => {
+it('keeps rotating local suggestions and cancels a stalled request after 18 seconds', async () => {
   vi.useFakeTimers();
   let signal: AbortSignal | undefined;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -120,7 +120,7 @@ it('keeps rotating local suggestions and cancels a stalled request after 12 seco
     return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(new Error('timeout'))));
   });
   renderPane(completed);
-  await act(async () => { await vi.advanceTimersByTimeAsync(350 + 11_999); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(350 + 17_999); });
   expect(signal?.aborted).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(signal?.aborted).toBe(true);

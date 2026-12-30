@@ -29,7 +29,7 @@ export function useConversationSuggestions(
     const controller = new AbortController();
     let timeout: number | undefined;
     const timer = window.setTimeout(async () => {
-      timeout = window.setTimeout(() => controller.abort(), 12_000);
+      timeout = window.setTimeout(() => controller.abort(), 18_000);
       const body: ConversationSuggestionsRequest = { locale, latestMessageId };
       const url = `/api/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/suggestions`;
       try {
