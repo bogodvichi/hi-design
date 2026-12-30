@@ -2279,12 +2279,6 @@ export function ChatPane({
                   </button>
                 ) : null}
               </div>
-              {nativeCompactAvailable ? (
-                <Button className="chat-history-new" disabled={streaming || compactBusy}
-                  onClick={() => { setShowConvList(false); void executeCompact(); }}>
-                  <Icon name="refresh" size={12} />{t('chat.compact.action')}
-                </Button>
-              ) : null}
               <div className="plus-menu__search chat-history-search">
                 <Icon name="search" size={14} />
                 <input
