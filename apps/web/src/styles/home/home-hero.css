@@ -564,7 +564,6 @@
 .home-hero__lexical .composer-input-placeholder {
   top: 0;
   left: 0;
-  color: var(--text-soft);
 }
 /* Typewriter placeholder carousel — a pointer-events-none overlay aligned to
    the editor's first text line (matches .composer-input-placeholder metrics).
@@ -579,9 +578,6 @@
   align-items: center;
   pointer-events: none;
   user-select: none;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-soft);
   overflow: hidden;
 }
 .home-hero__carousel-text {

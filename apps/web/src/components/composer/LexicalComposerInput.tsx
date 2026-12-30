@@ -875,14 +875,11 @@ export const LexicalComposerInput = forwardRef<
               {...(comboboxAria?.activeId
                 ? { 'aria-activedescendant': comboboxAria.activeId }
                 : {})}
-              placeholder={() => statusMessage
+              placeholder={() => statusMessage || !placeholder
                 ? null
                 : <div className="composer-input-placeholder">{placeholder}</div>}
             />
           }
-          placeholder={statusMessage
-            ? null
-            : <div className="composer-input-placeholder">{placeholder}</div>}
           ErrorBoundary={LexicalErrorBoundary}
         />
       </div>

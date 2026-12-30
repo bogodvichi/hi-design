@@ -1254,7 +1254,6 @@
   text-overflow: clip;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--text-soft);
 }
 /* Design-system picker row at the top of the composer card (moved out of
    the former chrome header). A full-bleed hairline divider separates it
@@ -1348,6 +1347,14 @@
 .composer.composer-active-file-mode .composer-input-editor .composer-editable {
   min-height: clamp(150px, 20vh, 210px);
 }
+/* Shared typography for static and rotating hints in home and task chat. */
+.composer-input-placeholder,
+.home-hero__carousel {
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+}
 /* Lexical placeholder — absolutely positioned over the empty editor. The
    editor adds/removes its sibling automatically; we style by class. */
 .composer-input-placeholder {
@@ -1356,9 +1363,6 @@
   left: 9px;
   pointer-events: none;
   user-select: none;
-  color: var(--text-faint);
-  font-size: 13px;
-  line-height: 1.6;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1373,9 +1377,6 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  color: var(--text-faint);
-  font-size: 13px;
-  line-height: 1.6;
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
