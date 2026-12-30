@@ -110,6 +110,11 @@ module.exports = appInfo => {
     maxAge: 0,
   };
 
+  config.siteFile = {
+    cacheControl: 'no-cache, must-revalidate',
+    '/favicon.ico': fs.readFileSync(path.join(hiDesignSiteDir, 'favicon.ico')),
+  };
+
   // use for cookie sign key, should change to your own and keep security
   config.keys = appInfo.name + '_1755242675950_7921';
 
