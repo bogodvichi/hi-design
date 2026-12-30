@@ -276,7 +276,11 @@ beforeAll(() => {
 
 beforeEach(() => {
   mockedFetchProjectFileText.mockResolvedValue('');
-  mockedFetchProjectHtmlPreviewStatus.mockResolvedValue({ status: {}, moduleHtml: {} });
+  mockedFetchProjectHtmlPreviewStatus.mockResolvedValue({
+    status: {},
+    moduleHtml: {},
+    multiViewHtml: {},
+  });
 });
 
 afterEach(() => {
@@ -1187,6 +1191,7 @@ describe('FileWorkspace launcher tab creation', () => {
     vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
       status: { 'module-entry.html': true, 'ordinary.html': false },
       moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+      multiViewHtml: {},
     });
     const onTabsStateChange = vi.fn();
     function Harness() {
@@ -1229,6 +1234,7 @@ describe('FileWorkspace launcher tab creation', () => {
     vi.mocked(fetchProjectHtmlPreviewStatus).mockResolvedValue({
       status: { 'module-entry.html': true, 'ordinary.html': false },
       moduleHtml: { 'module-entry.html': true, 'ordinary.html': false },
+      multiViewHtml: {},
     });
     const onTabsStateChange = vi.fn();
     function Harness({ openNonce }: { openNonce: number }) {

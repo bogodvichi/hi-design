@@ -97,7 +97,7 @@ import { moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
-import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, invalidateProjectFilesCache, projectGitContextDirUrl, projectGitContextRawUrl, readProjectGitContextFile, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectGitContextFile, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
+import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectGitContextHtmlPreviewStatus, fetchProjectHtmlPreviewStatus, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, invalidateProjectFilesCache, projectGitContextDirUrl, projectGitContextRawUrl, readProjectGitContextFile, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectGitContextFile, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
 import type { PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
@@ -214,6 +214,7 @@ import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
 import { notifyToast } from './toast-context';
  import { ReviewAddModal } from './ReviewAddModal';
+import { HtmlReviewSplitPromptModal } from './HtmlReviewSplitPromptModal';
  import { UEDRO_HOME_URL } from './reviewMeta';
  import { resolveUedroLaunchUrl } from './uedroLaunch';
  import { exportProjectAsAxureZip } from '../runtime/axure-export';
@@ -1786,6 +1787,7 @@ function FileViewerContent({
         onReorderPreviewComment={onReorderPreviewComment}
         onSendBoardCommentAttachments={onSendBoardCommentAttachments}
         onFileSaved={onFileSaved}
+        htmlDelivery={htmlDelivery}
         onAppendEditPrompt={onAppendEditPrompt}
         onBrandExtractionStopRequest={onBrandExtractionStopRequest}
         onOpenFile={onOpenFile}
@@ -1802,6 +1804,7 @@ function FileViewerContent({
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
         viewerOnly={viewerOnly}
+        mutationBlocked={mutationBlocked}
         projectName={projectName}
         projectDir={projectDir}
         agents={agents}
@@ -7438,6 +7441,7 @@ function HtmlViewer({
   onReorderPreviewComment,
   onSendBoardCommentAttachments,
   onFileSaved,
+  htmlDelivery,
   onAppendEditPrompt,
   onBrandExtractionStopRequest,
   onOpenFile,
@@ -7454,6 +7458,7 @@ function HtmlViewer({
   downloadRequest,
   slideNavRequest,
   viewerOnly = false,
+  mutationBlocked = false,
   projectName,
   projectDir,
   agents,
@@ -7488,6 +7493,7 @@ function HtmlViewer({
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
+  htmlDelivery?: HtmlDeliveryActions;
   onAppendEditPrompt?: (prompt: string, actionCard?: ChatActionCard) => void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
@@ -7505,6 +7511,7 @@ function HtmlViewer({
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
   // Read-only viewer of a team-shared project: comment-only, no edit/export.
   viewerOnly?: boolean;
+  mutationBlocked?: boolean;
   projectName?: string;
   projectDir?: string | null;
   agents?: AgentInfo[];
@@ -8006,6 +8013,25 @@ const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
 // 发起评审 Modal：弹出 ReviewAddModal。
 const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
+// 发起评审前先检测当前 HTML 是否承载多个页面级视图，命中才提示拆分。
+const [reviewSplitOpen, setReviewSplitOpen] = useState(false);
+const [reviewSplitPhase, setReviewSplitPhase] = useState<'checking' | 'split'>('checking');
+const reviewCheckSeqRef = useRef(0);
+const reviewCheckAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    reviewCheckSeqRef.current += 1;
+    reviewCheckAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    // A different file or an inactive workspace invalidates the pending check;
+    // a late answer must never attach to the new preview.
+    reviewCheckSeqRef.current += 1;
+    reviewCheckAbortRef.current?.abort();
+    reviewCheckAbortRef.current = null;
+    setReviewSplitOpen(false);
+  }, [file.name, workspaceActive]);
   const [shareAccess, setShareAccess] = useState<'private' | 'workspace'>('private');
   const [shareAccessMenuOpen, setShareAccessMenuOpen] = useState(false);
   const [shareAccessConfirm, setShareAccessConfirm] = useState<'private' | 'workspace' | null>(null);
@@ -16113,14 +16139,73 @@ async function openReviewListModal() {
   const launchUrl = await resolveUedroLaunchUrl(UEDRO_HOME_URL);
   if (launchUrl) await openExternalUrl(launchUrl);
 }
-// 打开发起评审 Modal。表单数据由独立组件 ReviewAddModal 自行拉取并提交。
-  function openReviewAddModal() {
+  function cancelReviewCheck() {
+    reviewCheckSeqRef.current += 1;
+    reviewCheckAbortRef.current?.abort();
+    reviewCheckAbortRef.current = null;
+  }
+
+// 直接打开发起评审 Modal。表单数据由独立组件 ReviewAddModal 自行拉取并提交。
+  function openReviewAddModalNow() {
     // Read-only teammates and guests may inspect review history but cannot
     // initiate reviews. Keep this guard independent of the menu affordance.
     if (viewerOnly || isTeamGuest) return;
     setReviewMenuOpen(false);
+    setReviewSplitOpen(false);
     setReviewAddModalOpen(true);
   }
+
+  /**
+   * First step of every review start: check whether this HTML carries several
+   * page-level views. Static rules run in the daemon; only an unresolved page
+   * continues to the configured local-agent CLI. A hit shows the split prompt,
+   * anything else opens the real review dialog directly.
+   */
+  async function openReviewWithMultiViewCheck() {
+    if (viewerOnly || isTeamGuest) return;
+    setReviewMenuOpen(false);
+    cancelReviewCheck();
+    const seq = reviewCheckSeqRef.current;
+    const controller = new AbortController();
+    reviewCheckAbortRef.current = controller;
+    setReviewSplitPhase('checking');
+    setReviewSplitOpen(true);
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    let multiView = false;
+    try {
+      const options = { workspaceContext, signal: controller.signal, multiViewCli: true };
+      const result = await (gitContextFile
+        ? fetchProjectGitContextHtmlPreviewStatus(projectId, [file.name], options)
+        : fetchProjectHtmlPreviewStatus(projectId, [file.name], options));
+      multiView = result.multiViewHtml[file.name] === true;
+    } catch {
+      // Detection never blocks a review: an unreadable page or a timed-out
+      // check continues straight to the review dialog.
+      multiView = false;
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (reviewCheckSeqRef.current !== seq) return;
+    reviewCheckAbortRef.current = null;
+    if (multiView) {
+      setReviewSplitPhase('split');
+      return;
+    }
+    setReviewSplitOpen(false);
+    setReviewAddModalOpen(true);
+  }
+
+  const reviewSplitActions: HtmlDeliveryActions | undefined = viewerOnly || isTeamGuest || mutationBlocked
+    ? { disabled: true }
+    : htmlDelivery ?? (onAppendEditPrompt
+      ? {
+          send: async (prompt: string) => {
+            onAppendEditPrompt(prompt);
+            return true;
+          },
+          disabled: false,
+        }
+      : undefined);
   const captureExportImageSnapshot = useCallback(async (
     options?: { wholeDeck?: boolean; context?: HtmlVersionExportContext | null },
   ) => {
@@ -17264,7 +17349,7 @@ async function openReviewListModal() {
             [
               ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
                 icon: <RemixIcon name="draft-line" size={16} />, disabled: Boolean(exportToast), submenu: <>
-                  {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
+                  {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewWithMultiViewCheck()}>
                     <RemixIcon name="draft-line" size={16} /><span>{t('fileViewer.startReview')}</span></button> : null}
                   <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
                     <RemixIcon name="history-line" size={16} /><span>{t('fileViewer.reviewHistory')}</span></button>
@@ -18413,6 +18498,17 @@ async function openReviewListModal() {
         document.body,
      ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
+    <HtmlReviewSplitPromptModal
+      open={reviewSplitOpen}
+      name={file?.name ?? ''}
+      phase={reviewSplitPhase}
+      actions={reviewSplitActions}
+      onClose={() => {
+        cancelReviewCheck();
+        setReviewSplitOpen(false);
+      }}
+      onStartReview={openReviewAddModalNow}
+    />
     {unifiedShareOpen && !gitContextFile ? (
       <UnifiedShareDialog
         portalHost={inTabPresent ? presentOverlayRef.current : null}

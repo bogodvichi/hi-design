@@ -61,6 +61,23 @@ function ShareDialogHeader({ title, onClose }: {
   </DialogHeader>;
 }
 
+/** Centered icon-and-title progress panel shared by the compile gate and the review check. */
+export function ShareDialogProgressPanel({ icon, title, loading = false }: {
+  icon: string;
+  title: string;
+  loading?: boolean;
+}) {
+  return <div className={styles.vueCompilePanel}>
+    <div
+      className={`${styles.vueCompileIcon}${loading ? ` ${styles.vueCompileIconLoading}` : ''}`}
+      aria-hidden="true"
+    >
+      <RemixIcon name={icon} size={24} />
+    </div>
+    <p className={styles.vueCompileTitle}>{title}</p>
+  </div>;
+}
+
 export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onConfirm }: {
   description: string;
   busy: boolean;

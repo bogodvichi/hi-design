@@ -4683,6 +4683,21 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'htmlDelivery.copyFailed': string;
   'htmlDelivery.unavailable': string;
   'htmlDelivery.readonly': string;
+  'htmlReviewSplit.title': string;
+  'htmlReviewSplit.checkingTitle': string;
+  'htmlReviewSplit.description': string;
+  'htmlReviewSplit.recommendation': string;
+  'htmlReviewSplit.prompt': string;
+  'htmlReviewSplit.send': string;
+  'htmlReviewSplit.sending': string;
+  'htmlReviewSplit.rejected': string;
+  'htmlReviewSplit.retrySend': string;
+  'htmlReviewSplit.copy': string;
+  'htmlReviewSplit.copied': string;
+  'htmlReviewSplit.copyFailed': string;
+  'htmlReviewSplit.readonly': string;
+  'htmlReviewSplit.startReview': string;
+  'htmlReviewSplit.close': string;
   'designFiles.previewServiceTitle': string;
   /** Subtitle of the service card while no preview URL is live. */
   'designFiles.previewServiceStopped': string;

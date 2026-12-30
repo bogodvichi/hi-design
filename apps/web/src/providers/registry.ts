@@ -3280,6 +3280,8 @@ export async function fetchProjectHtmlPreviewStatus(
   options?: {
     signal?: AbortSignal;
     checkAssets?: boolean;
+    /** Run the local-agent second stage when the static rules find one view. */
+    multiViewCli?: boolean;
     workspaceContext?: WorkspaceCollabContext | null;
   },
 ): Promise<ProjectHtmlPreviewStatusResult> {
@@ -3288,8 +3290,9 @@ export async function fetchProjectHtmlPreviewStatus(
     const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
+      const multiViewCli = options?.multiViewCli && batch.length === 1 ? '&multiViewCli=1' : '';
       const resp = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}${options?.checkAssets ? '&checkAssets=1' : ''}`,
+        `/api/projects/${encodeURIComponent(projectId)}/files/html-preview-status?${query}${options?.checkAssets ? '&checkAssets=1' : ''}${multiViewCli}`,
         {
           signal: options?.signal,
           cache: 'no-store',
@@ -3305,6 +3308,9 @@ export async function fetchProjectHtmlPreviewStatus(
       if (json.moduleHtml && typeof json.moduleHtml === 'object') {
         Object.assign(result.moduleHtml, json.moduleHtml);
       }
+      if (json.multiViewHtml && typeof json.multiViewHtml === 'object') {
+        Object.assign(result.multiViewHtml, json.multiViewHtml);
+      }
     }
     return result;
   } catch {
@@ -3318,6 +3324,8 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
   files: readonly string[],
   options?: {
     signal?: AbortSignal;
+    /** Run the local-agent second stage when the static rules find one view. */
+    multiViewCli?: boolean;
     workspaceContext?: WorkspaceCollabContext | null;
   },
 ): Promise<ProjectHtmlPreviewStatusResult> {
@@ -3326,8 +3334,9 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
     const result = createEmptyHtmlPreviewStatus();
     for (const batch of batchHtmlPreviewPaths(files)) {
       const query = batch.map((name) => `files=${encodeURIComponent(name)}`).join('&');
+      const multiViewCli = options?.multiViewCli && batch.length === 1 ? '&multiViewCli=1' : '';
       const resp = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/git-context/html-preview-status?${query}`,
+        `/api/projects/${encodeURIComponent(projectId)}/git-context/html-preview-status?${query}${multiViewCli}`,
         {
           signal: options?.signal,
           cache: 'no-store',
@@ -3340,10 +3349,14 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
       const json = (await resp.json()) as {
         status?: Record<string, boolean>;
         moduleHtml?: Record<string, boolean>;
+        multiViewHtml?: Record<string, boolean>;
       };
       if (json.status && typeof json.status === 'object') Object.assign(result.status, json.status);
       if (json.moduleHtml && typeof json.moduleHtml === 'object') {
         Object.assign(result.moduleHtml, json.moduleHtml);
+      }
+      if (json.multiViewHtml && typeof json.multiViewHtml === 'object') {
+        Object.assign(result.multiViewHtml, json.multiViewHtml);
       }
     }
     return result;
@@ -3354,10 +3367,11 @@ export async function fetchProjectGitContextHtmlPreviewStatus(
 
 export type ProjectHtmlPreviewStatusResult = ProjectHtmlPreviewStatusResponse & {
   moduleHtml: Record<string, boolean>;
+  multiViewHtml: Record<string, boolean>;
 };
 
 function createEmptyHtmlPreviewStatus(): ProjectHtmlPreviewStatusResult {
-  return { status: {}, moduleHtml: {} };
+  return { status: {}, moduleHtml: {}, multiViewHtml: {} };
 }
 
 /** Keep one status request inside common URL and header limits. */

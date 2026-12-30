@@ -28,6 +28,7 @@ import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.j
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
 import { requestsStandaloneHtml, checkHtmlDelivery } from './artifacts/html-delivery.js';
+import { detectMultiViewHtmlWithCli } from './artifacts/html-multi-view-cli.js';
 import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
 import { FILE_COPY_EDIT_GUIDANCE } from './prompts/file-copy-edits.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
@@ -9391,6 +9392,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     validation: validationDeps,
     authorizeProjectRequest,
+    detectMultiViewHtmlWithCli: (source, options) => detectMultiViewHtmlWithCli(source, {
+      dataDir: RUNTIME_DATA_DIR,
+      ...options,
+    }),
     // Resolved lazily: the runner mirror and preview release exist further
     // down in startup, long after this route registration.
     refreshProjectGitRuntimeRunner: input => refreshProjectGitRuntimeRunner(input),
@@ -10260,6 +10265,10 @@ const projectRouteResult = registerProjectRoutes(app, {
   });
   const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
+    detectMultiViewHtmlWithCli: (source, options) => detectMultiViewHtmlWithCli(source, {
+      dataDir: RUNTIME_DATA_DIR,
+      ...options,
+    }),
     // A direct task-file save is task-owned work: it must reach the runner
     // immediately instead of depending on a watcher event.
     syncGitRuntimeMirrorPath: (taskRoot, runtimeRoot, relativePath) =>

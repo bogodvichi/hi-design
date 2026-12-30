@@ -24,6 +24,7 @@ import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
 import {
   ShareDialogFrame,
+  ShareDialogProgressPanel,
   ShareLinkPanel,
   ShareLinkRevokeConfirmation,
 } from './ShareDialogParts';
@@ -509,23 +510,17 @@ const footerActionDisabled =
         secondaryAction={compileSecondary}
         action={shareAction ?? compilePrimary}
       >
-        <div className={styles.vueCompilePanel}>
-          <div
-            className={`${styles.vueCompileIcon}${vueGateCompiling || vueGateState === 'checking' ? ` ${styles.vueCompileIconLoading}` : ''}`}
-            aria-hidden="true"
-          >
-            <RemixIcon name="hammer-line" size={24} />
-          </div>
-          <p className={styles.vueCompileTitle}>
-            {vueGateState === 'checking'
-              ? t('share.vueCompileChecking')
-              : vueGateCompiling
-                ? t('share.vueCompilingTitle')
-                : vueGateStale
-                  ? t('share.vueStaleTitle')
-                  : t('share.vueCompileRequiredTitle')}
-          </p>
-        </div>
+        <ShareDialogProgressPanel
+          icon="hammer-line"
+          loading={vueGateCompiling || vueGateState === 'checking'}
+          title={vueGateState === 'checking'
+            ? t('share.vueCompileChecking')
+            : vueGateCompiling
+              ? t('share.vueCompilingTitle')
+              : vueGateStale
+                ? t('share.vueStaleTitle')
+                : t('share.vueCompileRequiredTitle')}
+        />
       </ShareDialogFrame>
     );
   }
