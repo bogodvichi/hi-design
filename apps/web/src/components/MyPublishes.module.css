@@ -138,6 +138,78 @@
   cursor: default;
 }
 
+/* Keep the shared dialog spacing intact for other preview types. */
+[data-dialog-surface] > header[data-dialog-part='header']:global(.ds-modal-header):has(> .projectDescription) {
+  gap: 8px;
+  padding-bottom: 16px;
+}
+
+[data-dialog-surface] > header[data-dialog-part='header']:global(.ds-modal-header)
+  :global(.ds-modal-title-block):has(> [data-dialog-part='description'] > .previewAuthor) {
+  gap: 8px;
+}
+
+.previewAuthor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.previewAuthor :global(.recent-projects__card-owner-avatar) {
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+  font-size: 10px;
+}
+
+.projectDescription {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+}
+
+.descriptionMeasure,
+.descriptionLine {
+  white-space: pre;
+  overflow: hidden;
+}
+
+.descriptionMeasure {
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
+}
+
+.projectDescription[data-expanded='true'] {
+  display: block;
+  max-height: 25vh;
+  overflow-y: auto;
+}
+
+.descriptionFull {
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.projectDescription button {
+  flex: none;
+  height: auto;
+  min-height: 0;
+  vertical-align: baseline;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+}
+
+.projectDescription button:hover {
+  text-decoration: underline;
+}
 
 .communityPreviewScroll {
   width: 100%;

@@ -1796,6 +1796,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.loadFailed': string;
 'squareScope.reference': string;
   'squareScope.referenceDescription': string;
+  'squareScope.expandDescription': string;
+  'squareScope.collapseDescription': string;
   'squareScope.referenceFailed': string;
   'squareScope.referenceChanged': string;
 'squareScope.remix': string;

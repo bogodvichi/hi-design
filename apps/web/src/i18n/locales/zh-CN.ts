@@ -1417,6 +1417,8 @@ export const zhCN: Dict = {
 "squareScope.loadFailed": "加载社区模板失败。",
 "squareScope.reference": "参考",
   'squareScope.referenceDescription': '参考模板的视觉风格和布局，按你的需求创作新内容',
+  'squareScope.expandDescription': '展开',
+  'squareScope.collapseDescription': '收起',
   'squareScope.referenceFailed': "参考模板加载失败，请重试或移除模板。",
   'squareScope.referenceChanged': "模板已更新或不可用，请重新选择或移除模板。",
 "squareScope.remix": "复用",

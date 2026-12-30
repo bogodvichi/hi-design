@@ -1415,6 +1415,8 @@ export const en: Dict = {
 'squareScope.loadFailed': 'Failed to load community templates.',
 'squareScope.reference': 'Reference',
   'squareScope.referenceDescription': 'Use the visual style and layout for your own content',
+  'squareScope.expandDescription': 'Expand',
+  'squareScope.collapseDescription': 'Collapse',
   'squareScope.referenceFailed': "Could not load the reference template. Try again or remove it.",
   'squareScope.referenceChanged': "This template has changed or is unavailable. Select it again or remove it.",
 'squareScope.remix': 'Remix',
