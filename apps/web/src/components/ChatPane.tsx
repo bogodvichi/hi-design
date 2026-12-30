@@ -2091,6 +2091,11 @@ export function ChatPane({
       composerPlaceholder={composerPlaceholder}
       composerStatus={composerStatus}
       placeholderScenarios={composerPlaceholderScenarios}
+      suggestionTurn={composerVisible && tab === 'chat' && revisionReady && !displayError && !hasActiveRunMessage
+        && !latestMessage.content.includes('<question-form') && activeConversationId
+        && activeConversationId === messagesConversationId
+        ? { conversationId: activeConversationId, latestMessageId: messages.at(-1)!.id }
+        : undefined}
       draftStorageKey={composerDraftStorageKey}
       onEnsureProject={onEnsureProject}
       commentAttachments={commentsToAttachments(attachedComments)}

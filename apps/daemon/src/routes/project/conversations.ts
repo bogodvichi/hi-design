@@ -8,7 +8,9 @@ import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { prepareProjectGitWorktree } from '../../git-workspace.js';
 import { loadMmdRouteLaunchEnv } from '../../runtimes/mmd-routes.js';
 import { activeClaudeCompactions, runClaudeCompact } from '../../runtimes/claude-compact.js';
-import type { CompactConversationResponse } from '@open-design/contracts';
+import type { LanzAccountService } from '../../integrations/lanz-account.js';
+import { createConversationSuggester } from '../../services/conversation-suggestions.js';
+import type { CompactConversationResponse, ConversationSuggestionsRequest, ConversationSuggestionsResponse } from '@open-design/contracts';
 import { type ChatSessionMode, type ProjectMetadata } from '@open-design/contracts';
 import { readAnalyticsContext } from '../../analytics.js';
 import { backfillBrandExtractionTranscriptForProject } from '../../brands/index.js';
@@ -29,6 +31,7 @@ import {
 } from '../../db.js';
 
 export interface RegisterProjectConversationRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'conversations' | 'ids' | 'telemetry' | 'appConfig' | 'agents'> {
+  lanzAccountService?: Pick<LanzAccountService, 'load'>;
   onLocalCommentsChanged?: (projectId: string) => void;
   /**
    * Threaded straight through to `registerProjectCommentRoutes` — a comment
@@ -119,6 +122,23 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       );
     });
   }
+
+  const suggestConversation = createConversationSuggester(db, ctx.paths.RUNTIME_DATA_DIR, ctx.lanzAccountService);
+  app.post('/api/projects/:id/conversations/:cid/suggestions', async (req, res) => {
+    if (!await authorizeProjectRequest(req, res, req.params.id, { mode: 'write', capability: 'updateConversation' })) return;
+    const conversation = getRoutableConversation(req.params.id, req.params.cid);
+    if (!conversation) return sendApiError(res, 404, 'NOT_FOUND', 'Conversation not found.');
+    const { locale, latestMessageId } = req.body ?? {};
+    if ((locale !== undefined && locale !== 'zh-CN' && locale !== 'en')
+      || (latestMessageId !== undefined && (typeof latestMessageId !== 'string' || !latestMessageId.trim()))) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid suggestion request.');
+    }
+    const request: ConversationSuggestionsRequest = { locale, latestMessageId };
+    const suggestions = await suggestConversation(conversation.id, request)
+      .catch(() => []);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ suggestions } satisfies ConversationSuggestionsResponse);
+  });
 
   app.post('/api/projects/:id/conversations/:cid/compact', async (req, res) => {
     if (!await authorizeProjectRequest(req, res, req.params.id, { mode: 'write', capability: 'writeFiles' })) return;

@@ -1216,6 +1216,18 @@ export interface ConversationResponse {
   conversation: Conversation;
 }
 
+/** POST /api/projects/:id/conversations/:cid/suggestions. Only persisted messages are used. */
+export interface ConversationSuggestionsRequest {
+  locale?: 'zh-CN' | 'en';
+  /** Skip generation if the caller and the daemon disagree about the last turn. */
+  latestMessageId?: string;
+}
+
+export interface ConversationSuggestionsResponse {
+  /** Empty when no usable completion is available. The composer keeps its local suggestions. */
+  suggestions: string[];
+}
+
 export interface CreateConversationRequest {
   title?: string | null;
   sessionMode?: ChatSessionMode;

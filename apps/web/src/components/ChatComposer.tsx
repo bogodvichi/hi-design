@@ -99,6 +99,7 @@ import {
 } from "../lib/project-events";
 import { listenForConnectorsChanged } from './connectors-events';
 import { fetchConnectorCatalogSnapshot } from './connectors-state';
+import { useConversationSuggestions, type SuggestionTurn } from './useConversationSuggestions';
 import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import type { McpServerConfig, McpTemplate } from "../state/mcp";
@@ -206,6 +207,7 @@ interface Props {
    */
   composerStatus?: string;
   placeholderScenarios?: ReadonlyArray<PlaceholderScenario>;
+  suggestionTurn?: SuggestionTurn;
   draftStorageKey?: string;
   // Lazy ensure — the composer calls this before its first upload, so the
   // project folder exists on disk before files land in it. Returns the
@@ -497,6 +499,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       composerPlaceholder,
       composerStatus,
       placeholderScenarios = [],
+      suggestionTurn,
       draftStorageKey,
       onEnsureProject,
       onProjectFilesChange,
@@ -2894,6 +2897,12 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
       && liveCommentAttachments.length === 0
       && !mention
       && !slash;
+    const aiSuggestions = useConversationSuggestions(
+      placeholderCarouselActive && !offlineExample && !inputDisabled && !workspaceContextLoading
+        && !selectedProjectUnavailable && projectResourceAuthority !== 'denied' && writerAuthority !== 'denied'
+        ? suggestionTurn : undefined,
+      projectId, locale, workspaceContext, accountGeneration,
+    );
     // Deliberately does NOT include the placeholder carousel's rotating
     // scenario text: that ghost text stands in for the editor's own
     // placeholder while the composer is genuinely empty, and must never make
@@ -3183,7 +3192,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
                 {placeholderScenarios.length > 0 ? (
                   <PlaceholderCarousel
                     randomStart
-                    scenarios={placeholderScenarios}
+                    scenarios={aiSuggestions ?? placeholderScenarios}
                     active={placeholderCarouselActive}
                     paused={composerFocused}
                     onScenarioChange={setPlaceholderScenario}
