@@ -1100,10 +1100,11 @@ class TeamController extends Controller {
         return;
       }
 
-      const list = await k('workspace_members')
-        .where({ workspace_id: workspaceId })
-        .select('workspace_member_id', 'username', 'displayname', 'email', 'role', 'created_at')
-        .orderBy('created_at', 'asc');
+      const list = await k('workspace_members as wm')
+        .leftJoin('community_publisher_profiles as cpp', 'cpp.username', k.raw('LOWER(??)', [ 'wm.username' ]))
+        .where({ 'wm.workspace_id': workspaceId })
+        .select('wm.workspace_member_id', 'wm.username', 'wm.displayname', 'wm.email', 'wm.role', 'wm.created_at', 'cpp.avatar_digest')
+        .orderBy('wm.created_at', 'asc');
 
       ctx.body = {
         code: 0,
@@ -1112,7 +1113,10 @@ class TeamController extends Controller {
           workspace_id: ws.workspace_id,
           workspace_name: ws.workspace_name,
           owner_username: ws.owner_username,
-          members: list,
+          members: list.map(({ avatar_digest, ...member }) => ({
+            ...member,
+            avatar_url: avatar_digest ? '/api/hdw/api/community/avatar/' + avatar_digest : null,
+          })),
         },
       };
     } catch (err) {

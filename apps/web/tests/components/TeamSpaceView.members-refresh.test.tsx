@@ -91,6 +91,21 @@ function renderMembers(members: typeof roster | (() => Promise<Response>) = rost
 }
 
 describe('project members', () => {
+  it('shows the added member’s photo with their name before the directory poll', async () => {
+    const avatar = '/api/hdw/api/community/avatar/' + 'a'.repeat(64);
+    const added = { ...roster[2]!, avatar_url: avatar };
+    renderMembers(vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: 0, data: { members: [roster[1]] } }))
+      .mockResolvedValueOnce(Response.json({ code: 0, data: { members: [roster[1], added] } })));
+    await screen.findByText('张佳雯');
+
+    fireEvent(window, new CustomEvent('hdw:members-updated', { detail: { teamId: 'team-1' } }));
+
+    const row = (await screen.findByText('施立强')).closest('tr')!;
+    expect(row.querySelector('img')).toHaveAttribute('src', avatar);
+    expect(screen.getByText('张佳雯').closest('tr')?.querySelector('img')).toBeNull();
+  });
+
   it('shows the matching account’s last two organization levels, never an email or a namesake’s path', async () => {
     renderMembers(roster, 'admin', [
       { name: '施立强', email: 'shi@other.example.com', userDeptPath: '其他部门' },
