@@ -117,22 +117,22 @@ it('can stage a provider without a default model and apply its model without cha
   });
 });
 
-it('fits composer menus to their parent, with search for custom models and a plain reasoning list', () => {
+it('fits composer menus to their parent, with search for custom models and an inline reasoning slider', () => {
   const parentRect = new DOMRect(120, 160, 260, 210);
   const fieldRect = new DOMRect(132, 210, 236, 36);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     return this.classList.contains('inline-switcher__popover') ? parentRect : fieldRect;
   });
-  const reasoningOptions = Array.from({ length: 7 }, (_, index) => ({
-    id: `level-${index}`,
-    label: `Level ${index}`,
+  const reasoningOptions = ['low', 'medium', 'high', 'xhigh'].map((id) => ({
+    id,
+    label: id,
   }));
   const onChange = vi.fn();
-  render(
+  const { container } = render(
     <UnifiedModelPicker
       config={{
         ...DEFAULT_CONFIG,
-        executionSelection: { kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'level-0' },
+        executionSelection: { kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'low' },
       }}
       agents={[{
         id: 'codex',
@@ -146,7 +146,7 @@ it('fits composer menus to their parent, with search for custom models and a pla
       onOpenSettings={() => {}}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'inlineSwitcher.modelDefault' }));
+  fireEvent.click(screen.getByRole('button', { name: /^inlineSwitcher\.modelDefault/ }));
   const openMenu = (name: string) => {
     fireEvent.click(screen.getByRole('combobox', { name }));
     expect(screen.getByRole('listbox').parentElement).toHaveStyle({
@@ -156,17 +156,85 @@ it('fits composer menus to their parent, with search for custom models and a pla
       minWidth: '0px',
     });
   };
+  // The chip only reports the current tier; the slider lives in the popover.
+  expect(screen.getByTestId('unified-model-picker-reasoning')).toHaveTextContent(
+    'reasoningEffort.low',
+  );
+  const slider = screen.getByRole('slider', { name: 'inlineSwitcher.reasoningEffort' });
+  expect(slider).toHaveValue('0');
+  expect(slider).toHaveAttribute('aria-valuetext', 'reasoningEffort.low');
+  expect(screen.getByTestId('unified-model-picker-reasoning-tier')).toHaveTextContent(
+    'reasoningEffort.low',
+  );
+  // Every supported stop is drawn as a dot on the track.
+  expect(container.querySelectorAll('[data-testid="reasoning-effort-control"] [data-stop]')).toHaveLength(4);
+  const track = slider.parentElement as HTMLElement;
+  fireEvent.pointerMove(track, { clientX: fieldRect.left + 20 });
+  const lowDot = container.querySelector('[data-stop="low"]') as HTMLElement;
+  const mediumDot = container.querySelector('[data-stop="medium"]') as HTMLElement;
+  expect(lowDot.className).toContain('isHovered');
+  expect(mediumDot.className).not.toContain('isHovered');
+  fireEvent.pointerMove(track, { clientX: fieldRect.left + 100 });
+  expect(mediumDot.className).toContain('isHovered');
+  expect(lowDot.className).not.toContain('isHovered');
+  fireEvent.change(slider, { target: { value: '2' } });
+  expect(onChange).toHaveBeenLastCalledWith({ kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'high' });
   openMenu('modelConnections.connection');
   fireEvent.keyDown(document, { key: 'Escape' });
-  openMenu('settings.reasoningPicker');
-  expect(screen.queryByRole('searchbox')).toBeNull();
-  fireEvent.click(screen.getByRole('option', { name: 'Level 1' }));
-  expect(onChange).toHaveBeenLastCalledWith({ kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'level-1' });
   openMenu('inlineSwitcher.modelLabel');
   const search = screen.getByRole('searchbox');
   fireEvent.change(search, { target: { value: 'private-cli-model' } });
   fireEvent.keyDown(search, { key: 'Enter' });
   expect(onChange).toHaveBeenCalledWith({ kind: 'cli', agentId: 'codex', model: 'private-cli-model', reasoning: undefined, serviceTier: undefined });
+});
+
+it('renders only the four canonical reasoning stops the CLI supports, defaulting to medium', () => {
+  const onChange = vi.fn();
+  const { container } = render(
+    <UnifiedModelPicker
+      config={{
+        ...DEFAULT_CONFIG,
+        executionSelection: { kind: 'cli', agentId: 'codex', model: 'default' },
+      }}
+      agents={[{
+        id: 'codex',
+        name: 'Codex',
+        bin: 'codex',
+        available: true,
+        models: [{ id: 'default', label: 'Default' }],
+        reasoningOptions: [
+          { id: 'default', label: 'Default' },
+          { id: 'off', label: 'Off' },
+          { id: 'minimal', label: 'Minimal' },
+          { id: 'medium', label: 'Medium' },
+          { id: 'x-high', label: 'Extra high' },
+          { id: 'max', label: 'Max' },
+        ],
+      }]}
+      onChange={onChange}
+      onOpenSettings={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /^inlineSwitcher\.modelDefault/ }));
+  expect(screen.getByTestId('unified-model-picker-reasoning')).toHaveTextContent(
+    'reasoningEffort.medium',
+  );
+  const slider = screen.getByRole('slider', { name: 'inlineSwitcher.reasoningEffort' });
+  // minimal folds into low, max folds into xhigh: three stops, no off/default.
+  expect(container.querySelectorAll('[data-testid="reasoning-effort-control"] [data-stop]')).toHaveLength(3);
+  expect(slider).toHaveValue('1');
+  expect(slider).toHaveAttribute('aria-valuetext', 'reasoningEffort.medium');
+  expect(screen.getByTestId('unified-model-picker-reasoning-tier')).toHaveTextContent(
+    'reasoningEffort.medium',
+  );
+  expect(slider).toHaveAttribute('max', '2');
+  fireEvent.change(slider, { target: { value: '2' } });
+  expect(onChange).toHaveBeenLastCalledWith({
+    kind: 'cli',
+    agentId: 'codex',
+    model: 'default',
+    reasoning: 'x-high',
+  });
 });
 
 it('uses the detected CLI as the first-run selection after probing', () => {

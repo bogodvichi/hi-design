@@ -807,14 +807,14 @@
      own max-width applied and squeezed the model name to zero width. The
      ≤900px block collapses both back to an icon. */
   width: auto;
-  max-width: 220px;
+  max-width: 420px;
 }
 .home-hero__execution-switcher .inline-switcher__chip {
   /* Now shows a connection-status dot + the selected model name, so it sizes
      to its content instead of a fixed icon square. */
   width: auto;
   min-width: 104px;
-  max-width: 220px;
+  max-width: 420px;
   height: 36px;
   justify-content: center;
   padding: 0 14px;
@@ -2661,6 +2661,11 @@ button.home-hero__submit {
     width: 104px;
     min-width: 104px;
     max-width: 104px;
+  }
+  /* The collapsed icon pill has no room for the current reasoning tier. */
+  .home-hero__execution-switcher .inline-switcher__chip-divider,
+  .home-hero__execution-switcher .inline-switcher__chip-reasoning {
+    display: none;
   }
 }
 

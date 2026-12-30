@@ -860,6 +860,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'settings.modelUsesCliDefault': string;
   'settings.modelSourceFallback': string;
   'settings.reasoningPicker': string;
+  'inlineSwitcher.reasoningEffort': string;
+  'reasoningEffort.low': string;
+  'reasoningEffort.medium': string;
+  'reasoningEffort.high': string;
+  'reasoningEffort.xhigh': string;
   'settings.serviceTierPicker': string;
   'settings.modelPickerHint': string;
   'settings.modelPickerLiveHint': string;

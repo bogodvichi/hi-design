@@ -907,6 +907,11 @@ export const zhCN: Dict = {
   "settings.modelUsesCliDefault": "CLI 默认设置",
   "settings.modelSourceFallback": "内置列表",
   "settings.reasoningPicker": "推理强度",
+  "inlineSwitcher.reasoningEffort": "推理强度",
+  "reasoningEffort.low": "轻度",
+  "reasoningEffort.medium": "中",
+  "reasoningEffort.high": "高",
+  "reasoningEffort.xhigh": "极高",
   "settings.serviceTierPicker": "服务层级",
   "settings.modelPickerHint":
     "当 CLI 提供 `models` 命令时会自动拉取。选择「默认」则沿用 CLI 自身的配置；选择「自定义」可手动输入任何 CLI 支持的模型 id。",

@@ -1,0 +1,89 @@
+.control {
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  user-select: none;
+}
+.track {
+  --effort-track-height: 28px;
+  position: relative;
+  width: 100%;
+  height: var(--effort-track-height);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+}
+.track > span {
+  pointer-events: none;
+}
+.fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  /* A fill narrower than the track would clamp its pill radius and poke out
+     past the thumb at the first stop. */
+  min-width: var(--effort-track-height);
+  border-radius: var(--radius-pill);
+  transition: width 140ms var(--ease-out);
+  background: var(--blue);
+}
+.dot {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 30%, transparent);
+  transition: transform 120ms var(--ease-out);
+}
+/* Pointer tracking marks the nearest stop only; the resting slider keeps its small dots. */
+.dot.isHovered {
+  transform: scale(1.75);
+}
+.dot.isFilled {
+  background: color-mix(in srgb, #fff 60%, var(--blue));
+}
+.thumb {
+  position: absolute;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin: -16px 0 0 -16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--text) 28%, transparent);
+  transition: left 140ms var(--ease-out);
+}
+.range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+/* The invisible native thumb is half the visual size on purpose: its travel is
+   inset by half its own width, which must equal the drawn stop inset. */
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+}
+.range::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border: 0;
+}
+.range:focus-visible ~ .thumb {
+  box-shadow:
+    0 0 0 2px var(--bg-panel),
+    0 0 0 4px color-mix(in srgb, var(--blue) 45%, transparent);
+}

@@ -153,6 +153,8 @@ interface SearchableModelSelectProps
   popoverClassName?: string;
   additionalOptions?: Array<{ value: string; label: string }>;
   renderOptionIcon?: (option: AgentModelOption) => ReactNode;
+  /** Rendered inside the select button at its trailing edge (e.g. a tier). */
+  valueSuffix?: ReactNode;
   allowCustomValue?: boolean;
   emptyValueLabel?: string;
   disabledOptionHint?: (option: AgentModelOption) => string | null | undefined;
@@ -201,6 +203,7 @@ export const SearchableModelSelect = forwardRef<
     popoverClassName,
     additionalOptions,
     renderOptionIcon,
+    valueSuffix,
     allowCustomValue = false,
     emptyValueLabel,
     disabledOptionHint,
@@ -618,6 +621,7 @@ export const SearchableModelSelect = forwardRef<
               {selectedTagLabel}
             </span>
           ) : null}
+          {valueSuffix}
         </span>
       </button>
       {open && popoverStyle
