@@ -379,6 +379,19 @@ describe('mergeAgentModelChoice', () => {
     });
     expect(Object.prototype.hasOwnProperty.call(merged, 'serviceTier')).toBe(false);
   });
+
+  it('removes reasoning only when the update explicitly clears it', () => {
+    const merged = mergeAgentModelChoice(
+      { model: 'gpt-5.5', reasoning: 'xhigh', serviceTier: 'priority' },
+      { model: 'higher-floor-only', reasoning: undefined },
+    );
+
+    expect(merged).toEqual({
+      model: 'higher-floor-only',
+      serviceTier: 'priority',
+    });
+    expect(Object.prototype.hasOwnProperty.call(merged, 'reasoning')).toBe(false);
+  });
 });
 
 describe('persistComposioConfigChange', () => {

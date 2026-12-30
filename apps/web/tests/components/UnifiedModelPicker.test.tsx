@@ -185,7 +185,7 @@ it('fits composer menus to their parent, with search for custom models and an in
   const search = screen.getByRole('searchbox');
   fireEvent.change(search, { target: { value: 'private-cli-model' } });
   fireEvent.keyDown(search, { key: 'Enter' });
-  expect(onChange).toHaveBeenCalledWith({ kind: 'cli', agentId: 'codex', model: 'private-cli-model', reasoning: undefined, serviceTier: undefined });
+  expect(onChange).toHaveBeenCalledWith({ kind: 'cli', agentId: 'codex', model: 'private-cli-model', reasoning: 'low', serviceTier: undefined });
 });
 
 it('renders only the four canonical reasoning stops the CLI supports, defaulting to medium', () => {
@@ -234,6 +234,102 @@ it('renders only the four canonical reasoning stops the CLI supports, defaulting
     agentId: 'codex',
     model: 'default',
     reasoning: 'x-high',
+  });
+});
+
+it('keeps or downgrades the selected reasoning effort when switching models', () => {
+  const onChange = vi.fn();
+  const picker = (model: string, reasoning: string) => (
+    <UnifiedModelPicker
+      config={{
+        ...DEFAULT_CONFIG,
+        executionSelection: {
+          kind: 'cli',
+          agentId: 'codex',
+          model,
+          reasoning,
+        },
+      }}
+      agents={[{
+        id: 'codex',
+        name: 'Codex',
+        bin: 'codex',
+        available: true,
+        models: [
+          {
+            id: 'full',
+            label: 'Full',
+            reasoningOptions: [
+              { id: 'low', label: 'Low' },
+              { id: 'medium', label: 'Medium' },
+              { id: 'high', label: 'High' },
+              { id: 'xhigh', label: 'XHigh' },
+            ],
+          },
+          {
+            id: 'same',
+            label: 'Same',
+            reasoningOptions: [
+              { id: 'low', label: 'Low' },
+              { id: 'medium', label: 'Medium' },
+              { id: 'high', label: 'High' },
+            ],
+          },
+          {
+            id: 'downgrade',
+            label: 'Downgrade',
+            reasoningOptions: [
+              { id: 'low', label: 'Low' },
+              { id: 'medium', label: 'Medium' },
+            ],
+          },
+          {
+            id: 'higher-only',
+            label: 'Higher only',
+            reasoningOptions: [{ id: 'high', label: 'High' }],
+          },
+        ],
+      }]}
+      onChange={onChange}
+      onOpenSettings={() => {}}
+    />
+  );
+  const selectModel = (label: string) => {
+    fireEvent.click(screen.getByRole('button', { name: /^Full/ }));
+    fireEvent.click(screen.getByRole('combobox', {
+      name: 'inlineSwitcher.modelLabel',
+    }));
+    fireEvent.click(screen.getByRole('option', { name: label }));
+  };
+
+  const { rerender } = render(picker('full', 'high'));
+  selectModel('Same');
+  expect(onChange).toHaveBeenLastCalledWith({
+    kind: 'cli',
+    agentId: 'codex',
+    model: 'same',
+    reasoning: 'high',
+    serviceTier: undefined,
+  });
+
+  rerender(picker('full', 'xhigh'));
+  selectModel('Downgrade');
+  expect(onChange).toHaveBeenLastCalledWith({
+    kind: 'cli',
+    agentId: 'codex',
+    model: 'downgrade',
+    reasoning: 'medium',
+    serviceTier: undefined,
+  });
+
+  rerender(picker('full', 'low'));
+  selectModel('Higher only');
+  expect(onChange).toHaveBeenLastCalledWith({
+    kind: 'cli',
+    agentId: 'codex',
+    model: 'higher-only',
+    reasoning: undefined,
+    serviceTier: undefined,
   });
 });
 

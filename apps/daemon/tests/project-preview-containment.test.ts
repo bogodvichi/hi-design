@@ -319,6 +319,10 @@ describe('project preview containment routes', () => {
     const { application } = await thumbnail.json() as ProjectPreviewUrlResponse;
     expect(new URL(application!.url).hostname).toMatch(/^od-preview-[a-f0-9]{32}\.localhost$/);
     expect(application!.documentUrl).toContain(`/api/projects/${taskId}/preview/`);
+    const nested = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html&runtime=nested`);
+    const portal = await nested.json() as ProjectPreviewUrlResponse;
+    expect(new URL(portal.application!.url).origin).toBe(new URL(application!.url).origin);
+    expect(portal.application!.transport).toBeUndefined();
     expect(getProject(database, taskId)!.metadata?.applicationPreviewVersion).toBeUndefined();
     expect((await edit({ kind: 'prototype', applicationPreviewVersion: 1 })).status).toBe(400);
     expect(await (await fetch(`${baseUrl}/api/projects/${taskId}/raw/index.html`)).text()).toBe('<h1>Application</h1>');

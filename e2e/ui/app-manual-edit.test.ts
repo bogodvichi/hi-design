@@ -2872,6 +2872,64 @@ test('[P1] preview toolbar exports PDF and PPTX through the daemon contracts', a
   });
 });
 
+test('[P1] editing and commenting preserve a large powered portal and its nested form', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createEmptyProject(page, 'Powered asset URLs');
+  const file = 'portal.html';
+  // Cross the streamed-document boundary without shipping an application bundle.
+  const html = `<!doctype html><html><body><main></main><script>
+    document.createElement('canvas').getContext('webgl2');
+    const asset = new URL('./assets/entry.js', location.href);
+    const panel = document.createElement('iframe');
+    panel.id = 'panel';
+    panel.srcdoc = '<h1>Ready</h1><details><summary>Options</summary><input></details>';
+    if (asset.pathname.endsWith('/assets/entry.js')) document.querySelector('main').append(panel);
+  </script><!--${'x'.repeat(2 * 1024 * 1024)}--></body></html>`;
+  await seedHtmlArtifact(page, projectId, file, html);
+  await page.goto(`/projects/${projectId}/files/${file}`);
+  await openDesignFile(page, file);
+  const preview = artifactPreview(page);
+  const frame = artifactPreviewFrame(page).frameLocator('iframe').first();
+  const panel = frame.frameLocator('#panel');
+  const heading = panel.getByRole('heading', { name: 'Ready' });
+  const field = panel.getByRole('textbox');
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  const edit = page.getByTestId('manual-edit-mode-toggle');
+  await expect(preview).toHaveAttribute('data-od-powered', 'true');
+  await expect(heading).toBeVisible();
+  await panel.getByText('Options').click();
+  await field.fill('Unsaved');
+  await edit.click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  await expect(field).toHaveValue('Unsaved');
+  await expect(heading).toBeVisible();
+  await heading.click();
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await comments.click();
+  await expect(panel.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  await expect(field).toHaveValue('Unsaved');
+  await heading.click({ modifiers: ['Alt'] });
+  const composer = page.getByTestId('comment-popover');
+  await expect(composer.getByTestId('comment-popover-input')).toBeEditable();
+  await composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await comments.click();
+  await expect(panel.locator('html[data-od-comment-picker]')).toHaveCount(0);
+  await expect(preview).toHaveAttribute('data-od-powered', 'true');
+  await expect(field).toHaveValue('Unsaved');
+
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Fullscreen preview', exact: true }).click();
+  const fullscreen = page.getByRole('dialog', { name: 'Present', exact: true });
+  const presented = fullscreen.frameLocator('iframe[title="present"]').frameLocator('iframe').first().frameLocator('#panel');
+  await presented.getByText('Options').click();
+  await presented.getByRole('textbox').fill('Presentation');
+  await fullscreen.getByTestId('present-comment-toggle').click();
+  await expect(presented.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  await expect(presented.getByRole('textbox')).toHaveValue('Presentation');
+  await fullscreen.getByTestId('present-exit').click();
+  await expect(field).toHaveValue('Unsaved');
+});
+
 test('[P1] powered WebGL HTML artifacts open through the isolated preview route', async ({ page }) => {
   test.setTimeout(60_000);
 
@@ -2965,13 +3023,19 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
     await composer.getByRole('button', { name: /^Comment$/ }).click();
     const response = await saved;
     expect(response.ok()).toBe(true);
-    expect(await response.json()).toMatchObject({ comment: { elementId: `${surface}-control`, note } });
+    // Alt picks the specific label under the pointer on enabled controls.
+    // Disabled buttons below are intentionally picked as a whole.
+    const { comment } = await response.json();
+    expect(comment.note).toBe(note);
+    expect(await control.evaluate((label, id: string) => id.startsWith('dom:')
+      && label.ownerDocument.querySelector(id.slice(4)) === label, comment.elementId)).toBe(true);
   }
 
   const designToggle = page.getByTestId('chrome-comment-panel-toggle');
-  await designToggle.click();
   const design = artifactPreviewFrame(page);
-  await expect(design.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  await design.locator('html').evaluate(node => node.setAttribute('data-instance', 'design'));
+  await designToggle.click();
+  await expect(design.locator('html[data-od-comment-picker]')).toHaveAttribute('data-instance', 'design');
   const disabled = design.getByRole('button', { name: 'Batch delete' });
   await expect(disabled).toBeDisabled();
   const disabledText = await disabled.locator('span').boundingBox();
@@ -3007,8 +3071,12 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
   await page.getByRole('menuitem', { name: 'Fullscreen preview', exact: true }).click();
   const fullscreen = page.getByRole('dialog', { name: 'Present', exact: true });
   await expect(fullscreen).toBeVisible();
+  const presentation = fullscreen.frameLocator('iframe[title="present"]');
+  await presentation.getByRole('button', { name: 'Fullscreen action' }).waitFor();
+  await presentation.locator('html').evaluate(node => node.setAttribute('data-instance', 'fullscreen'));
   await fullscreen.getByTestId('present-comment-toggle').click();
-  await checkControl(fullscreen.frameLocator('iframe[title="present"]'), 'Fullscreen action', 'fullscreen');
+  await expect(presentation.locator('html[data-od-comment-picker]')).toHaveAttribute('data-instance', 'fullscreen');
+  await checkControl(presentation, 'Fullscreen action', 'fullscreen');
 });
 
 test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', async ({ page }) => {

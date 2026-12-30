@@ -74,3 +74,29 @@ export function selectedReasoningEffortLevel(
     defaultReasoningEffortLevel(options)
   );
 }
+
+/**
+ * Carry the selected effort to a newly selected model. Exact ids survive when
+ * supported; otherwise step down through lower canonical levels and clear only
+ * after no equal-or-lower option remains.
+ */
+export function reasoningEffortForModelChange(
+  options: readonly AgentModelOption[] | null | undefined,
+  savedReasoning: string | null | undefined,
+): string | undefined {
+  if (!savedReasoning) return undefined;
+  if (options?.some((option) => option.id === savedReasoning)) {
+    return savedReasoning;
+  }
+  const savedLevel = reasoningEffortLevelForOption(savedReasoning);
+  if (!savedLevel) return undefined;
+  const savedIndex = REASONING_EFFORT_LEVELS.indexOf(savedLevel);
+  for (let index = savedIndex; index >= 0; index -= 1) {
+    const optionId = reasoningEffortOptionId(
+      options,
+      REASONING_EFFORT_LEVELS[index]!,
+    );
+    if (optionId) return optionId;
+  }
+  return undefined;
+}

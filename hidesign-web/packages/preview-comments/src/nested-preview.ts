@@ -1,3 +1,4 @@
+import { srcdocUrlShim } from './srcdoc-url.ts';
 import { buildPreviewSelectionBridge } from './selection.ts';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentRevisionDigest } from '../../contracts/src/api/comments.ts';
 import type { findHtmlInjectionPoints } from './html-injection-points.ts';
@@ -107,7 +108,7 @@ export function buildShareNestedPreview() {
     const depth = Number(installer?.dataset.depth || 0);
     if (installer) installer.dataset.depth = String(depth + 1);
     let childHead;
-    const childStyle = ${nestedScriptArgument(selection.style)};
+    const childStyle = ${nestedScriptArgument(srcdocUrlShim + selection.style)};
     const childTools = ${nestedScriptArgument(selection.script)};
     const frames = new Set();
     const readyFrames = new WeakSet();
