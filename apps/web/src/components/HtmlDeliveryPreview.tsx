@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, ViewModeSwitch } from '@open-design/components';
+import type { ChatActionCard } from '@open-design/contracts';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -9,7 +10,7 @@ import styles from './HtmlDeliveryPreview.module.css';
 import toolbar from './FileViewerToolbar.module.css';
 
 export interface HtmlDeliveryActions {
-  send?: (prompt: string) => Promise<boolean>;
+  send?: (prompt: string, actionCard?: ChatActionCard) => Promise<boolean>;
   disabled: boolean;
 }
 

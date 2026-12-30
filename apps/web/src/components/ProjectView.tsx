@@ -9814,9 +9814,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const htmlDelivery = useMemo(() => ({
     disabled: currentConversationQueueDisabled || developmentPreparation !== null,
     send: !activeConversationId || projectViewerOnlyPresentation || projectMutationReadOnly ? undefined
-      : async (prompt: string) => {
+      : async (prompt: string, actionCard?: ChatActionCard) => {
         if (currentConversationQueueDisabled || developmentPreparation !== null) return false;
-        const accepted = await handleSend(prompt, [], [], { queueOnly: true });
+        const accepted = await handleSend(prompt, [], [], {
+          queueOnly: true,
+          ...(actionCard ? { actionCard } : {}),
+        });
         if (accepted) setWorkspaceFocused(false);
         return accepted;
       },

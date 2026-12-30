@@ -160,6 +160,28 @@ describe('HTML review start with multi-view detection', () => {
     expect(document.getElementById('review-add-title')).not.toBeNull();
   });
 
+  it('sends the split prompt through the delivery send path with the html-split action card', async () => {
+    const pending = installFetchMock('proj-review-split-delivery');
+    const htmlDeliverySend = vi.fn(async () => true);
+    const onAppendEditPrompt = vi.fn();
+    render(<Wrap><FileViewer projectId="proj-review-split-delivery" projectKind="prototype"
+      file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>"
+      htmlDelivery={{ disabled: false, send: htmlDeliverySend }}
+      onAppendEditPrompt={onAppendEditPrompt} /></Wrap>);
+
+    await openStartReview();
+    await act(async () => pending.resolve(true));
+    const prompt = (await screen.findByText(/请将「page\.html」/)).textContent!;
+
+    fireEvent.click(screen.getByRole('button', { name: '发送改造指令' }));
+
+    expect(htmlDeliverySend).toHaveBeenCalledTimes(1);
+    expect(htmlDeliverySend).toHaveBeenCalledWith(prompt, 'html-split');
+    expect(onAppendEditPrompt).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('html-review-split-prompt')).not.toBeInTheDocument());
+    expect(document.getElementById('review-add-title')).toBeNull();
+  });
+
   it('cancels the detection request from the checking dialog and ignores a late answer', async () => {
     const pending = installFetchMock('proj-review-split-cancel');
     render(<Wrap><FileViewer projectId="proj-review-split-cancel" projectKind="prototype"

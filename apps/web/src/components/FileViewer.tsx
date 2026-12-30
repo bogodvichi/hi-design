@@ -16216,15 +16216,20 @@ async function openReviewListModal() {
 
   const reviewSplitActions: HtmlDeliveryActions | undefined = viewerOnly || isTeamGuest || mutationBlocked
     ? { disabled: true }
-    : htmlDelivery ?? (onAppendEditPrompt
+    : htmlDelivery?.send
       ? {
-          send: async (prompt: string) => {
-            onAppendEditPrompt(prompt, 'html-split');
-            return true;
-          },
-          disabled: false,
+          disabled: htmlDelivery.disabled,
+          send: (prompt: string) => htmlDelivery.send!(prompt, 'html-split'),
         }
-      : undefined);
+      : htmlDelivery ?? (onAppendEditPrompt
+        ? {
+            send: async (prompt: string) => {
+              onAppendEditPrompt(prompt, 'html-split');
+              return true;
+            },
+            disabled: false,
+          }
+        : undefined);
   const captureExportImageSnapshot = useCallback(async (
     options?: { wholeDeck?: boolean; context?: HtmlVersionExportContext | null },
   ) => {
