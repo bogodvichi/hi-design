@@ -64,6 +64,8 @@ export interface ActiveConversationChatState {
 
 interface Props {
   projectId: string;
+  taskName?: string;
+  irdmsProjectName?: string;
   /** The conversation this side chat is bound to (the `chat:<id>` tab id). */
   conversationId: string;
   /** Live app config + agent map + locale, threaded from ProjectView so the
@@ -102,6 +104,8 @@ interface Props {
 // scroll state.
 export function SideChatTab({
   projectId,
+  taskName,
+  irdmsProjectName,
   conversationId,
   config,
   agentsById,
@@ -145,6 +149,8 @@ export function SideChatTab({
       </div>
       <div className={styles.pane}>
         <ChatPane
+          taskName={taskName}
+          irdmsProjectName={irdmsProjectName}
           messages={controlledChat?.messages ?? chat.messages}
           streaming={controlledChat?.streaming ?? chat.streaming}
           loading={controlledChat?.loading ?? chat.loading}

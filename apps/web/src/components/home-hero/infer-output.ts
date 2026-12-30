@@ -1,4 +1,4 @@
-// Conservative first-turn overrides for the silent prototype default.
+// Infer the output only for a first turn without an explicit selection.
 // A product that uses media (e.g. a photo editor) still needs the prototype strategy.
 const PRODUCT = /交互|原型|可编辑|网站|应用|工具|平台|系统|小程序|组件|按钮|生成器|编辑器|播放器|上传|管理后台|仪表盘|社区|商城|软件|\b(?:html|app|website|prototype|interactive|editable|generator|editor|dashboard|button|upload)\b/i;
 const SCREEN = /网页|页面|界面|登录页|首页|落地页|详情页|列表页|表单页|弹窗|\b(?:page|ui)\b/i;

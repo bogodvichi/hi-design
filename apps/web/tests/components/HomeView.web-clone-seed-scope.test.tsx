@@ -10,14 +10,14 @@
 // Document and every other tab it means nothing in.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 
 import { HomeView } from '../../src/components/HomeView';
 import { I18nProvider } from '../../src/i18n';
 import type { Dict } from '../../src/i18n/types';
 import { en } from '../../src/i18n/locales/en';
 import { zhCN } from '../../src/i18n/locales/zh-CN';
-import { writeHomeGuideStage } from '../../src/components/home-hero/firstRunGuide';
+import { pickHomeTemplate } from '../helpers/home-intent';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
 
 const analyticsMocks = vi.hoisted(() => ({ track: vi.fn() }));
@@ -103,11 +103,6 @@ function renderHome() {
   );
 }
 
-async function pickTypePill(id: string) {
-  const pill = await screen.findByTestId(`home-hero-type-pill-${id}`);
-  fireEvent.click(pill);
-}
-
 function composerText(): string {
   return (screen.getByTestId('home-hero-input').textContent ?? '');
 }
@@ -122,24 +117,22 @@ afterEach(() => {
 
 describe('Website-clone composer scaffold is host-authored, not a draft', () => {
   it('seeds an empty composer when the Website-clone chip is picked', async () => {
-    writeHomeGuideStage('done');
     stubPlugins();
     renderHome();
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
 
     await waitFor(() => expect(composerText()).toContain(SEED));
   });
 
   it('takes the untouched scaffold back out when another type is picked', async () => {
-    writeHomeGuideStage('done');
     stubPlugins();
     renderHome();
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
     await waitFor(() => expect(composerText()).toContain(SEED));
 
-    await pickTypePill('deck');
+    await pickHomeTemplate('deck');
 
     // The scaffold stood in for an empty composer, so releasing it restores
     // exactly that — Slide deck must not inherit a prompt about cloning a site.
@@ -147,18 +140,17 @@ describe('Website-clone composer scaffold is host-authored, not a draft', () => 
   });
 
   it('keeps the draft when the user has typed into the scaffold', async () => {
-    writeHomeGuideStage('done');
     stubPlugins();
     renderHome();
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
     await waitFor(() => expect(composerText()).toContain(SEED));
 
     const typed = `${SEED}https://example.com`;
     setHomeHeroPrompt(typed);
     await waitFor(() => expect(composerText()).toContain('https://example.com'));
 
-    await pickTypePill('deck');
+    await pickHomeTemplate('deck');
 
     // Once the user makes it theirs it is a draft like any other, and the
     // draft-preserving rule that governs every other chip applies.
@@ -166,33 +158,31 @@ describe('Website-clone composer scaffold is host-authored, not a draft', () => 
   });
 
   it('still releases the scaffold after Website clone is re-picked', async () => {
-    writeHomeGuideStage('done');
     stubPlugins();
     renderHome();
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
     await waitFor(() => expect(composerText()).toContain(SEED));
     // A second pick writes no seed — the composer is no longer empty — so this
     // pass must not be mistaken for the scaffold having been handed back.
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
     await waitFor(() => expect(composerText()).toContain(SEED));
 
-    await pickTypePill('deck');
+    await pickHomeTemplate('deck');
 
     await waitFor(() => expect(composerText().trim()).toBe(''));
   });
 
   it('seeds again when the user returns to Website clone', async () => {
-    writeHomeGuideStage('done');
     stubPlugins();
     renderHome();
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
     await waitFor(() => expect(composerText()).toContain(SEED));
-    await pickTypePill('deck');
+    await pickHomeTemplate('deck');
     await waitFor(() => expect(composerText().trim()).toBe(''));
 
-    await pickTypePill('web-clone');
+    await pickHomeTemplate('web-clone');
 
     await waitFor(() => expect(composerText()).toContain(SEED));
   });

@@ -14,7 +14,6 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { HomeView } from '../../src/components/HomeView';
 import { createPluginUseHandoff } from '../../src/components/home-hero/plugin-authoring';
 import { I18nProvider } from '../../src/i18n';
-import { writeHomeGuideStage } from '../../src/components/home-hero/firstRunGuide';
 
 const WEB_PROTOTYPE_PLUGIN = {
   id: 'example-web-prototype',
@@ -63,7 +62,6 @@ const REQUIRED_INPUT_PLUGIN = {
 
 describe('use-with-query send pulse gating', () => {
   it('does not pulse Send when required inputs are still missing', async () => {
-    writeHomeGuideStage('done');
     vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
       if (typeof url === 'string' && url === '/api/plugins') {
         return new Response(JSON.stringify({ plugins: [REQUIRED_INPUT_PLUGIN] }), {

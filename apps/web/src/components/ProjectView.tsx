@@ -258,6 +258,7 @@ import {
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
 import { ChatPane, type ComposerDraftSignal } from './ChatPane';
+import { irdmsPromptName } from './home-hero/placeholderScenarios';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import { normalizeBrowserAddress } from './DesignBrowserPanel';
 import type { PreviewServiceCardState } from './DesignFilesPanel';
@@ -1524,7 +1525,7 @@ function useProjectLocationLabel(
   context: WorkspaceCollabContext | null,
   personalLabel: string,
   teamFallbackLabel: string,
-): { locationLabel: string; workspaceName: string } {
+): { locationLabel: string; workspaceName: string; irdmsProjectName?: string } {
   const workspaceLookupKey = context?.workspaceId.trim() || null;
   const [resolvedWorkspace, setResolvedWorkspace] = useState<{
     key: string;
@@ -1580,6 +1581,7 @@ function useProjectLocationLabel(
   return {
     locationLabel: resolvedFolder?.key === lookupKey ? resolvedFolder.name : rootLabel,
     workspaceName: rootLabel,
+    irdmsProjectName: irdmsPromptName(directoryItem ?? context),
   };
 }
 
@@ -2371,7 +2373,7 @@ export function ProjectView({
     detailedProject,
     authoritativeProjectName,
   );
-  const { locationLabel: projectLocationLabel, workspaceName } = useProjectLocationLabel(
+  const { locationLabel: projectLocationLabel, workspaceName, irdmsProjectName } = useProjectLocationLabel(
     projectDetail.folderId,
     projectRunWorkspaceContext,
     t('workspaceSwitcher.draftsTooltip'),
@@ -11753,6 +11755,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
+              taskName={currentProject.name}
+              irdmsProjectName={irdmsProjectName}
               workspaceName={workspaceName}
               centered={designFilesCollapsed}
               composerVisible={!workspaceFocused && chatTransitionSettled}
@@ -12060,6 +12064,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           designFilesControl={!designFilesCollapsed ? designFilesToggle : null}
           projectId={project.id}
           projectName={currentProject.name}
+          irdmsProjectName={irdmsProjectName}
           projectFramework={currentProject.metadata?.framework ?? null}
           gitBranch={currentProject.metadata?.defaultGitBranch}
           viewerOnly={projectViewerOnlyPresentation}

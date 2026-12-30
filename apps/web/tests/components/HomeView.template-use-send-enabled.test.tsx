@@ -28,7 +28,6 @@ import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { HomeView } from '../../src/components/HomeView';
 import { createPluginUseHandoff } from '../../src/components/home-hero/plugin-authoring';
 import { I18nProvider } from '../../src/i18n';
-import { writeHomeGuideStage } from '../../src/components/home-hero/firstRunGuide';
 
 let workspaceContextForTest: WorkspaceCollabContext | null = null;
 const reloadTeamProjects = vi.fn();
@@ -337,7 +336,6 @@ afterEach(() => {
 
 describe('community template Use lands a sendable composer', () => {
   it('enables Send after Use on a template whose required inputs have no default', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     renderHome(1, PITCH_DECK.id);
@@ -353,7 +351,6 @@ describe('community template Use lands a sendable composer', () => {
   });
 
   it('stays sendable across two Use clicks with different templates', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     const view = renderHome(1, PITCH_DECK.id);
@@ -382,7 +379,6 @@ describe('community template Use lands a sendable composer', () => {
   });
 
   it('keeps the control template (required inputs with defaults) sendable', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     renderHome(1, CONTROL_DECK.id);
@@ -391,7 +387,6 @@ describe('community template Use lands a sendable composer', () => {
   });
 
   it('enables Send when a template is tracked but names no fillable placeholder', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     // A queryTemplate exists here, so "a template is tracked" is not enough to
@@ -402,7 +397,6 @@ describe('community template Use lands a sendable composer', () => {
   });
 
   it('fills live-dashboard workspace_name from the active Workspace', async () => {
-    writeHomeGuideStage('done');
     workspaceContextForTest = {
       workspaceId: 'ws-qa',
       workspaceType: 'team',
@@ -452,7 +446,6 @@ describe('community template Use lands a sendable composer', () => {
   });
 
   it('refreshes live-dashboard workspace_name after the tab switches Workspaces', async () => {
-    writeHomeGuideStage('done');
     workspaceContextForTest = {
       workspaceId: 'ws-personal',
       workspaceType: 'personal',
@@ -521,7 +514,6 @@ describe('community template Use lands a sendable composer', () => {
 
 describe('required-input gate survives where the user can still fill it', () => {
   it('keeps Send blocked while a write-back placeholder is required and blank', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     renderHome(1, WRITE_BACK_PLUGIN.id);
@@ -536,7 +528,6 @@ describe('required-input gate survives where the user can still fill it', () => 
 
 describe('daemon rejection is legible', () => {
   it('names the missing fields instead of a generic apply failure', async () => {
-    writeHomeGuideStage('done');
     stubFetch();
 
     renderHome(1, PITCH_DECK.id);

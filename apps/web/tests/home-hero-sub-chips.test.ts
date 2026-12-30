@@ -1,102 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { InstalledPluginRecord } from '@open-design/contracts';
 import { automaticStrategyTaskProfileForRouteId } from '@open-design/contracts';
 import {
-  filterPluginsBySubChip,
-  isSubChipParent,
   legacyPrototypeSceneForChipId,
   prototypeSceneProjectMetadata,
   prototypeSubChipForSlug,
-  subChipsForChip,
 } from '../src/components/home-hero/sub-chips';
 import { findChip, HOME_HERO_CHIPS } from '../src/components/home-hero/chips';
 
-// Minimal record whose facet derivation lands in a known prototype scene.
-// `byMode('prototype')` keys off manifest.od.mode; subcategory tests key off
-// tags (slugified). See plugins-home/facets.ts.
-function prototypePlugin(id: string, tags: string[]): InstalledPluginRecord {
-  return {
-    id,
-    title: id,
-    manifest: { name: id, od: { mode: 'prototype' }, tags },
-  } as unknown as InstalledPluginRecord;
-}
+const savedScenes = [
+  'landing-marketing', 'business-dashboards', 'mobile', 'wireframe',
+  'app-prototypes', 'developer-tools', 'brand-design', 'docs-reports',
+];
 
-describe('subChipsForChip', () => {
-  it('returns no sub-chips for chips without a second-level rail', () => {
-    const records = [prototypePlugin('p-dash', ['dashboard'])];
-    expect(subChipsForChip('image', records)).toEqual([]);
-    expect(subChipsForChip('video', records)).toEqual([]);
-    expect(subChipsForChip('audio', records)).toEqual([]);
-    expect(subChipsForChip('live-artifact', records)).toEqual([]);
-    // Neighbour witness: HyperFrames owns no second-level rail at all, so it
-    // has no nested scene that could ever swap its route.
-    expect(subChipsForChip('hyperframes', records)).toEqual([]);
-    expect(subChipsForChip(null, records)).toEqual([]);
-  });
-
-  it('always exposes the fixed eight prototype scenes in product order', () => {
-    const records = [
-      prototypePlugin('p-dash', ['dashboard']),
-      prototypePlugin('p-land', ['landing-page']),
-    ];
-    const result = subChipsForChip('prototype', records);
-    expect(result.map((s) => s.slug)).toEqual([
-      'landing-marketing',
-      'business-dashboards',
-      'mobile',
-      'wireframe',
-      'app-prototypes',
-      'developer-tools',
-      'brand-design',
-      'docs-reports',
-    ]);
-    const dash = result.find((s) => s.slug === 'business-dashboards');
-    expect(dash?.label).toBe('Dashboards');
-    // Mobile app and Wireframe carry a metadata refinement of their parent, not
-    // a pointer at a first-level chip: nothing here names a chip id.
-    expect(result.find((s) => s.slug === 'mobile')?.projectMetadata).toEqual({
-      platform: 'auto',
-      platformTargets: ['mobile-ios', 'mobile-android'],
-    });
-    expect(result.find((s) => s.slug === 'wireframe')?.projectMetadata).toEqual({
-      fidelity: 'wireframe',
-    });
-    // Every other scene narrows the example rail only and stamps nothing.
-    expect(
-      result.filter((s) => s.projectMetadata !== undefined).map((s) => s.slug),
-    ).toEqual(['mobile', 'wireframe']);
-  });
-
-  it('keeps the fixed prototype hierarchy visible without installed plugins', () => {
-    expect(subChipsForChip('prototype', [])).toHaveLength(8);
-  });
-
-  it('keeps the Home prototype hierarchy independent from the dynamic plugin catalog', () => {
-    const displayed = [prototypePlugin('p-land', ['landing-page'])];
-    const slugs = subChipsForChip('prototype', displayed).map((s) => s.slug);
-    expect(slugs).toContain('business-dashboards');
-    expect(slugs).toContain('developer-tools');
-    expect(slugs).toContain('mobile');
-  });
-});
-
-describe('filterPluginsBySubChip', () => {
-  it('narrows a plugin list to the chosen sub-category', () => {
-    const dash = prototypePlugin('p-dash', ['dashboard']);
-    const land = prototypePlugin('p-land', ['landing-page']);
-    const result = filterPluginsBySubChip([dash, land], 'prototype', 'business-dashboards');
-    expect(result.map((p) => p.id)).toEqual(['p-dash']);
-  });
-});
-
-describe('isSubChipParent', () => {
-  it('matches only prototype and deck', () => {
-    expect(isSubChipParent('prototype')).toBe(true);
-    expect(isSubChipParent('deck')).toBe(true);
-    expect(isSubChipParent('image')).toBe(false);
-    expect(isSubChipParent(null)).toBe(false);
-  });
+it('recognizes saved scenes and only refines mobile and wireframe metadata', () => {
+  const scenes = savedScenes.map(prototypeSubChipForSlug);
+  expect(scenes.map(scene => scene?.slug)).toEqual(savedScenes);
+  expect(scenes.filter(scene => scene?.projectMetadata).map(scene => scene?.slug))
+    .toEqual(['mobile', 'wireframe']);
+  expect(prototypeSubChipForSlug('unknown')).toBeNull();
 });
 
 describe('prototypeSceneProjectMetadata', () => {
@@ -177,8 +98,8 @@ describe('legacyPrototypeSceneForChipId', () => {
     expect(routed).toEqual(['deck', 'prototype']);
     // And a second-level scene has no id of its own to route by, so it can
     // neither claim a route nor strand its parent's.
-    for (const scene of subChipsForChip('prototype', [])) {
-      expect(automaticStrategyTaskProfileForRouteId(scene.slug), scene.slug).toBeNull();
+    for (const slug of savedScenes) {
+      expect(automaticStrategyTaskProfileForRouteId(slug), slug).toBeNull();
     }
   });
 });

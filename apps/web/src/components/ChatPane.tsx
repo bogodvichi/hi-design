@@ -120,6 +120,7 @@ import {
   type ChatSendOutcome,
   type ChatSendMeta,
 } from './ChatComposer';
+import { buildTaskPlaceholderScenarios } from './taskPlaceholderScenarios';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { Icon, type IconName } from './Icon';
@@ -130,21 +131,7 @@ import type { SettingsSection } from './SettingsDialog';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
-// Featured starter prompts shown on the empty chat. Clicking one fills
-// the composer (does not auto-send) so users can tweak before sending.
-// Each prompt is intentionally dense — it should showcase ambitious
-// layout, typographic, and information-design moves rather than a
-// generic landing page.
-//
-// Starter sets are picked per project kind so a
-// fresh video, an image
-// project and an audio project each see relevant prompts instead of the
-// generic starter set. The default (prototype/deck/template/other/
-// live-artifact) set stays i18n-translated via existing chat.example*
-// keys so the user-facing copy keeps its localizations. The new media
-// sets are inline English literals — they are technical agent prompts
-// that work well across locales without translation, and going through
-// i18n for each of them would balloon every Dict entry by 12+ keys.
+// Media tasks keep their dedicated prompts on an empty conversation.
 type StarterPrompt = {
   icon: string;
   title: string;
@@ -152,38 +139,6 @@ type StarterPrompt = {
   tag: string;
   prompt: string;
 };
-
-const DEFAULT_STARTER_KEYS: Array<{
-  icon: string;
-  titleKey: keyof Dict;
-  tagKey: keyof Dict;
-  promptKey: keyof Dict;
-}> = [
-  {
-    icon: '▤',
-    titleKey: 'chat.example1Title',
-    tagKey: 'chat.example1Tag',
-    promptKey: 'chat.example1Prompt',
-  },
-  {
-    icon: '▦',
-    titleKey: 'chat.example2Title',
-    tagKey: 'chat.example2Tag',
-    promptKey: 'chat.example2Prompt',
-  },
-  {
-    icon: '◈',
-    titleKey: 'chat.example3Title',
-    tagKey: 'chat.example3Tag',
-    promptKey: 'chat.example3Prompt',
-  },
-  {
-    icon: '▶',
-    titleKey: 'chat.example4Title',
-    tagKey: 'chat.example4Tag',
-    promptKey: 'chat.example4Prompt',
-  },
-];
 
 const CHAT_RAIL_MIN_USER_MESSAGES = 2;
 // Above this the rail becomes a compact rolling wheel with faded extremes;
@@ -286,24 +241,6 @@ const AUDIO_STARTERS: StarterPrompt[] = [
   },
 ];
 
-function pickStarters(
-  metadata: ProjectMetadata | undefined,
-  t: TranslateFn,
-): StarterPrompt[] {
-  const kind = metadata?.kind;
-  if (kind === 'image') return IMAGE_STARTERS;
-  if (kind === 'video') {
-    return metadata?.videoModel === 'hyperframes-html' ? [] : VIDEO_SEEDANCE_STARTERS;
-  }
-  if (kind === 'audio') return AUDIO_STARTERS;
-  return DEFAULT_STARTER_KEYS.map((entry) => ({
-    icon: entry.icon,
-    title: t(entry.titleKey),
-    tag: t(entry.tagKey),
-    prompt: t(entry.promptKey),
-  }));
-}
-
 export interface ComposerDraftSignal {
   text: string;
   nonce: number;
@@ -315,6 +252,8 @@ export interface ComposerDraftSignal {
 
 interface Props {
   messages: ChatMessage[];
+  taskName?: string;
+  irdmsProjectName?: string;
   workspaceName?: string;
   /** The body-level composer must follow its pane's focus transition without
    * unmounting the editor or discarding an unsent draft. */
@@ -710,6 +649,8 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
 
 export function ChatPane({
   messages,
+  taskName,
+  irdmsProjectName,
   workspaceName,
   composerVisible = true,
   streaming,
@@ -1023,24 +964,21 @@ export function ChatPane({
       }
     };
   }, []);
-  const blankProjectComposerScenarios = useMemo<PlaceholderScenario[]>(
-    () => pickStarters(projectMetadata, t).map((starter, index) => ({
-      id: `blank-${projectMetadata?.kind ?? 'prototype'}-${index}`,
-      text: starter.prompt,
-      chipId: 'project',
-    })),
-    [projectMetadata, t],
-  );
   const composerPlaceholderScenarios = useMemo<PlaceholderScenario[]>(() => {
-    if (loading || initialDraft?.trim()) return [];
-    if (displayMessages.length === 0 && queuedItems.length === 0) return blankProjectComposerScenarios;
-    return [];
+    if (loading || streaming || initialDraft?.trim() || queuedItems.length > 0
+      || (messagesConversationId && messagesConversationId !== activeConversationId)) return [];
+    const kind = projectMetadata?.kind;
+    if (kind === 'image' || kind === 'video' || kind === 'audio') {
+      if (displayMessages.length || (kind === 'video' && projectMetadata?.videoModel === 'hyperframes-html')) return [];
+      const media = kind === 'image' ? IMAGE_STARTERS : kind === 'audio' ? AUDIO_STARTERS : VIDEO_SEEDANCE_STARTERS;
+      return media.map((starter, index) => ({
+        id: `blank-${kind}-${index}`, text: starter.prompt, chipId: 'project',
+      }));
+    }
+    return buildTaskPlaceholderScenarios({ taskName, irdmsProjectName, messages: displayMessages, t });
   }, [
-    blankProjectComposerScenarios,
-    displayMessages.length,
-    initialDraft,
-    loading,
-    queuedItems.length,
+    loading, streaming, initialDraft, queuedItems.length, messagesConversationId, activeConversationId,
+    projectMetadata?.kind, projectMetadata?.videoModel, taskName, irdmsProjectName, displayMessages, t,
   ]);
   const [tab, setTab] = useState<Tab>('chat');
   const [showConvList, setShowConvList] = useState(false);

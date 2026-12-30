@@ -22,7 +22,7 @@
 // missing translation can't silently break the one-click create.
 
 import type { Dict } from '../../i18n/types';
-import type { ChatSessionMode } from '@open-design/contracts';
+import type { ChatSessionMode, WorkspaceCollabContext } from '@open-design/contracts';
 
 // A scenario after its copy has been resolved through `t()`. Carousel display
 // and the submit path consume this shape.
@@ -31,6 +31,8 @@ export interface PlaceholderScenario {
   id: string;
   // The localized text typed into the placeholder AND sent as the project query.
   text: string;
+  // Only the preview may abbreviate a long name. Send always uses text.
+  displayText?: string;
   // Create-rail chip id the scenario binds on submit (the "template").
   chipId: string;
   // Second-level scene under `chipId` the scenario belongs to, when it is
@@ -58,55 +60,66 @@ export interface PlaceholderScenarioDef {
 export const PLACEHOLDER_BASE_HINT_KEY: keyof Dict = 'homeHero.carousel.hint';
 
 export const PLACEHOLDER_SCENARIO_DEFS: ReadonlyArray<PlaceholderScenarioDef> = [
-  { id: 'one-page-brief', textKey: 'homeHero.carousel.onePageBrief', chipId: 'document' },
-  { id: 'notes-to-deck', textKey: 'homeHero.carousel.notesToDeck', chipId: 'deck' },
-  { id: 'signup-flow', textKey: 'homeHero.carousel.signupFlow', chipId: 'prototype' },
-  { id: 'improve-brief', textKey: 'homeHero.carousel.improveBrief', chipId: 'document' },
-  { id: 'team-update-slides', textKey: 'homeHero.carousel.teamUpdateSlides', chipId: 'deck' },
-  { id: 'orders-dashboard', textKey: 'homeHero.carousel.ordersDashboard', chipId: 'prototype' },
-  {
-    id: 'product-detail',
-    textKey: 'homeHero.carousel.productDetail',
-    chipId: 'prototype',
-    prototypeSubtypeId: 'wireframe',
-  },
-  { id: 'case-study', textKey: 'homeHero.carousel.caseStudy', chipId: 'document' },
-  { id: 'landing-intro', textKey: 'homeHero.carousel.landingIntro', chipId: 'prototype' },
-  { id: 'pitch-deck', textKey: 'homeHero.carousel.pitchDeck', chipId: 'deck' },
-  {
-    id: 'app-idea',
-    textKey: 'homeHero.carousel.appIdea',
-    chipId: 'prototype',
-    prototypeSubtypeId: 'mobile',
-  },
-  {
-    id: 'landing-layout',
-    textKey: 'homeHero.carousel.landingLayout',
-    chipId: 'prototype',
-    prototypeSubtypeId: 'wireframe',
-  },
+  { id: 'patrolNeeds', textKey: 'homeHero.carousel.patrolNeeds', chipId: 'document' },
+  { id: 'playbackResearch', textKey: 'homeHero.carousel.playbackResearch', chipId: 'document' },
+  { id: 'campusOverview', textKey: 'homeHero.carousel.campusOverview', chipId: 'prototype' },
+  { id: 'playbackHtml', textKey: 'homeHero.carousel.playbackHtml', chipId: 'prototype' },
+  { id: 'alarmFlow', textKey: 'homeHero.carousel.alarmFlow', chipId: 'document' },
+  { id: 'deviceTests', textKey: 'homeHero.carousel.deviceTests', chipId: 'document' },
+  { id: 'entryFlow', textKey: 'homeHero.carousel.entryFlow', chipId: 'document' },
+  { id: 'cameraSetup', textKey: 'homeHero.carousel.cameraSetup', chipId: 'prototype' },
+  { id: 'competitorReview', textKey: 'homeHero.carousel.competitorReview', chipId: 'document' },
+  { id: 'monitorGrid', textKey: 'homeHero.carousel.monitorGrid', chipId: 'prototype', prototypeSubtypeId: 'wireframe' },
+  { id: 'alarmRequirements', textKey: 'homeHero.carousel.alarmRequirements', chipId: 'document' },
+  { id: 'entryHtml', textKey: 'homeHero.carousel.entryHtml', chipId: 'prototype' },
+  { id: 'operatorResearch', textKey: 'homeHero.carousel.operatorResearch', chipId: 'document' },
+  { id: 'alarmMobile', textKey: 'homeHero.carousel.alarmMobile', chipId: 'prototype', prototypeSubtypeId: 'mobile' },
+  { id: 'offlineCases', textKey: 'homeHero.carousel.offlineCases', chipId: 'document' },
+  { id: 'securityNavigation', textKey: 'homeHero.carousel.securityNavigation', chipId: 'prototype', prototypeSubtypeId: 'wireframe' },
+  { id: 'deviceList', textKey: 'homeHero.carousel.deviceList', chipId: 'prototype' },
+  { id: 'monitorReview', textKey: 'homeHero.carousel.monitorReview', chipId: 'document' },
+  { id: 'statusLabels', textKey: 'homeHero.carousel.statusLabels', chipId: 'prototype' },
+  { id: 'securityDeck', textKey: 'homeHero.carousel.securityDeck', chipId: 'deck' },
+];
+
+const IRDMS_SCENARIOS: ReadonlyArray<PlaceholderScenarioDef> = [
+  { id: 'iterationNeeds', textKey: 'homeHero.carousel.iterationNeeds', chipId: 'document' },
+  { id: 'iterationFlow', textKey: 'homeHero.carousel.iterationFlow', chipId: 'prototype' },
+  { id: 'iterationResearch', textKey: 'homeHero.carousel.iterationResearch', chipId: 'document' },
+  { id: 'iterationScreens', textKey: 'homeHero.carousel.iterationScreens', chipId: 'document' },
+  { id: 'iterationReview', textKey: 'homeHero.carousel.iterationReview', chipId: 'deck' },
+  { id: 'iterationTasks', textKey: 'homeHero.carousel.iterationTasks', chipId: 'document' },
+  { id: 'iterationHtml', textKey: 'homeHero.carousel.iterationHtml', chipId: 'prototype' },
+  { id: 'iterationScope', textKey: 'homeHero.carousel.iterationScope', chipId: 'document' },
+  { id: 'iterationAcceptance', textKey: 'homeHero.carousel.iterationAcceptance', chipId: 'document' },
+  { id: 'iterationBackground', textKey: 'homeHero.carousel.iterationBackground', chipId: 'document' },
+  { id: 'iterationPlan', textKey: 'homeHero.carousel.iterationPlan', chipId: 'document' },
+  { id: 'iterationSummary', textKey: 'homeHero.carousel.iterationSummary', chipId: 'deck' },
 ];
 
 export interface BuildPlaceholderScenariosInput {
   activeChipId: string | null;
   // Second-level scene selected under `activeChipId`, when it has one.
   activePrototypeSubtypeId?: string | null;
-  resolveTextKey: (key: keyof Dict) => string;
+  irdmsProjectName?: string;
+  resolveTextKey: (key: keyof Dict, vars?: Record<string, string | number>) => string;
   examplesForChip?: (chipId: string) => ReadonlyArray<string>;
   fallbackForChip?: (chipId: string) => string | null;
-  scenarioDefs?: ReadonlyArray<PlaceholderScenarioDef>;
 }
 
-function resolveScenario(
-  def: PlaceholderScenarioDef,
-  resolveTextKey: (key: keyof Dict) => string,
-): PlaceholderScenario {
-  return {
-    id: def.id,
-    chipId: def.chipId,
-    ...(def.prototypeSubtypeId ? { prototypeSubtypeId: def.prototypeSubtypeId } : {}),
-    text: resolveTextKey(def.textKey),
-  };
+export function irdmsPromptName(
+  context: Pick<WorkspaceCollabContext, 'workspaceKind' | 'workspaceId' | 'workspaceName' | 'teamName' | 'isDefaultTeam'> | null,
+): string | undefined {
+  if (context?.workspaceKind !== 'irdms' || context.isDefaultTeam) return;
+  return [context.workspaceName, context.teamName]
+    .map(name => name?.trim())
+    .find(name => name && name !== context.workspaceId);
+}
+
+export function shortPromptName(name: string): string {
+  const chars = Array.from(name);
+  if (chars.length <= 16) return name;
+  return chars.slice(0, 7).join('') + '…' + chars.slice(-8).join('');
 }
 
 export function buildPlaceholderScenarios({
@@ -115,8 +128,18 @@ export function buildPlaceholderScenarios({
   resolveTextKey,
   examplesForChip = () => [],
   fallbackForChip = () => null,
-  scenarioDefs = PLACEHOLDER_SCENARIO_DEFS,
+  irdmsProjectName,
 }: BuildPlaceholderScenariosInput): PlaceholderScenario[] {
+  const name = irdmsProjectName?.trim();
+  const shortName = name && shortPromptName(name);
+  const scenarioDefs = name ? IRDMS_SCENARIOS : PLACEHOLDER_SCENARIO_DEFS;
+  function resolveScenario({ textKey, ...scenario }: PlaceholderScenarioDef): PlaceholderScenario {
+    return {
+      ...scenario,
+      text: resolveTextKey(textKey, name ? { name } : undefined),
+      ...(shortName && shortName !== name ? { displayText: resolveTextKey(textKey, { name: shortName }) } : {}),
+    };
+  }
   if (activeChipId) {
     // A selected scene narrows its parent's lines to its own — but only when it
     // curates some. A scene with no lines of its own (Dashboards, Apps, …)
@@ -131,7 +154,7 @@ export function buildPlaceholderScenarios({
       ? sceneScenarioDefs
       : scenarioDefs.filter((def) => def.chipId === activeChipId && !def.prototypeSubtypeId);
     if (chipScenarioDefs.length > 0) {
-      return chipScenarioDefs.map((def) => resolveScenario(def, resolveTextKey));
+      return chipScenarioDefs.map(resolveScenario);
     }
     const examples = examplesForChip(activeChipId);
     if (examples.length > 0) {
@@ -147,7 +170,7 @@ export function buildPlaceholderScenarios({
       : [];
   }
 
-  return scenarioDefs.map((def) => resolveScenario(def, resolveTextKey));
+  return scenarioDefs.map(resolveScenario);
 }
 
 // ---- Typewriter state machine (pure, so it is unit-testable) --------------
@@ -174,10 +197,10 @@ export interface TypewriterTiming {
 }
 
 export const DEFAULT_TYPEWRITER_TIMING: TypewriterTiming = {
-  typeMs: 42,
-  deleteMs: 22,
-  holdMs: 1900,
-  pauseMs: 320,
+  typeMs: 50,
+  deleteMs: 20,
+  holdMs: 3000,
+  pauseMs: 400,
 };
 
 export function initialTypewriterState(): TypewriterState {

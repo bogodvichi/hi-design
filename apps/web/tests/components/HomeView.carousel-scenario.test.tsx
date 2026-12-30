@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
 //
-// One-click create from the placeholder carousel with a second-level Prototype
-// scene selected.
-//
-// Picking a scene narrows the carousel to that scene's own curated lines, and
-// Send on an empty composer creates from the showing line. The scene is a
-// metadata refinement of Prototype rather than a template of its own, so this
-// create must carry the scene's platform targets / lo-fi fidelity AND stay on
-// the Prototype OD Next route — the same result as typing a prompt by hand.
-
+// A suggested mobile or wireframe screen should preserve its scene on submit,
+// even though the original scene picker is no longer displayed.
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -139,7 +132,7 @@ describe('HomeView one-click create from a scene-specific carousel line', () => 
 
   it.each([
     {
-      scenarioId: 'app-idea',
+      scenarioId: 'alarmMobile',
       scene: 'mobile',
       metadata: {
         kind: 'prototype',
@@ -148,13 +141,12 @@ describe('HomeView one-click create from a scene-specific carousel line', () => 
       },
     },
     {
-      scenarioId: 'product-detail',
+      scenarioId: 'monitorGrid',
       scene: 'wireframe',
       metadata: { kind: 'prototype', fidelity: 'wireframe' },
     },
   ])('creates on the Prototype route with the $scene refinement intact', async ({
     scenarioId,
-    scene,
     metadata,
   }) => {
     carouselMock.targetScenarioId = scenarioId;
@@ -172,15 +164,6 @@ describe('HomeView one-click create from a scene-specific carousel line', () => 
     );
 
     await screen.findByTestId('home-hero-input');
-    // The composer seeds 原型 by default; pick the scene under it.
-    fireEvent.click(await screen.findByTestId(`home-hero-subtype-${scene}`));
-    await waitFor(() => {
-      expect(screen.getByTestId(`home-hero-subtype-${scene}`).getAttribute('aria-selected'))
-        .toBe('true');
-    });
-
-    // The scene's own line is now what the carousel offers, so Send lights up
-    // on a composer the user never typed into.
     const submit = await screen.findByTestId('home-hero-submit');
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     expect(carouselMock.reportedScenarioId).toBe(scenarioId);

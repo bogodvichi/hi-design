@@ -65,7 +65,7 @@ function renderPane(extra: Partial<React.ComponentProps<typeof ChatPane>>) {
 it.each([
   { kind: 'prototype' },
   { kind: 'other', importedFrom: 'design-system' },
-] as const)('does not add retired follow-up prompts or shortcuts to %j conversations', (projectMetadata) => {
+] as const)('offers follow-ups only inside the composer for %j conversations', (projectMetadata) => {
   renderPane({
     projectMetadata,
     messages: [
@@ -73,7 +73,7 @@ it.each([
     ],
   });
 
-  expect(screen.getByTestId('composer').getAttribute('data-placeholder-count')).toBe('0');
+  expect(screen.getByTestId('composer').getAttribute('data-placeholder-count')).toBe('4');
   expect(screen.queryByTestId('next-step-actions')).toBeNull();
 });
 

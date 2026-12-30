@@ -32,6 +32,7 @@ function usePrefersReducedMotion(): boolean {
 
 interface Props {
   scenarios: ReadonlyArray<PlaceholderScenario>;
+  randomStart?: boolean;
   // When false the carousel stops and renders nothing (the editor shows its
   // own static placeholder instead). The parent gates this on "empty composer,
   // nothing else bound".
@@ -53,6 +54,7 @@ interface Props {
 // the frequent re-renders stay confined here and never touch the editor.
 export function PlaceholderCarousel({
   scenarios,
+  randomStart = false,
   active,
   paused = false,
   showCaret = true,
@@ -61,11 +63,15 @@ export function PlaceholderCarousel({
   const reducedMotion = usePrefersReducedMotion();
   const visualStabilityMode = isVisualStabilityMode();
   const [state, setState] = useState(initialTypewriterState);
+  const [seed] = useState(Math.random);
+  const offset = randomStart && !visualStabilityMode ? Math.floor(seed * scenarios.length) : 0;
+  const scenario = scenarios.length ? scenarios[(state.index + offset) % scenarios.length] : undefined;
+  const text = scenario?.displayText ?? scenario?.text ?? '';
   const onChangeRef = useRef(onScenarioChange);
   onChangeRef.current = onScenarioChange;
   const reportedIndexRef = useRef(-1);
 
-  // Reset to the first scenario whenever the carousel is (re)activated, so a
+  // Reset to the starting scenario whenever the carousel is (re)activated, so a
   // user who types then clears the composer sees it start fresh.
   useEffect(() => {
     if (!active) {
@@ -74,7 +80,7 @@ export function PlaceholderCarousel({
     }
   }, [active]);
 
-  // Restart from the first scenario whenever the pool changes — e.g. a
+  // Restart from the starting scenario whenever the pool changes — e.g. a
   // different template is selected, which swaps the scenario set. (The parent
   // memoises the array, so this fires only on a real switch, not every render.)
   useEffect(() => {
@@ -87,37 +93,33 @@ export function PlaceholderCarousel({
   // the current scenario so an empty, focused composer remains submittable.
   useEffect(() => {
     if (!active || scenarios.length === 0) return;
-    const scenario = scenarios[state.index % scenarios.length];
     if (scenario && reportedIndexRef.current !== state.index) {
       reportedIndexRef.current = state.index;
       onChangeRef.current(scenario);
     }
-  }, [active, state.index, scenarios]);
+  }, [active, state.index, scenarios, scenario]);
 
   // Drive the machine: each committed state schedules the next step. Changing
   // state re-runs this effect, whose cleanup clears the prior timer — so the
   // chain self-sustains without overlapping timers (StrictMode-safe).
   useEffect(() => {
     if (!active || paused || visualStabilityMode || scenarios.length === 0) return;
-    const scenario = scenarios[state.index % scenarios.length];
-    const length = scenario?.text.length ?? 0;
     const { state: nextState, delayMs } = advanceTypewriter(
       state,
-      length,
+      text.length,
       scenarios.length,
       DEFAULT_TYPEWRITER_TIMING,
       reducedMotion,
     );
     const timer = window.setTimeout(() => setState(nextState), Math.max(16, delayMs));
     return () => window.clearTimeout(timer);
-  }, [active, paused, state, scenarios, reducedMotion, visualStabilityMode]);
+  }, [active, paused, state, scenarios, text, reducedMotion, visualStabilityMode]);
 
   if (!active || paused || scenarios.length === 0) return null;
-  const scenario = scenarios[state.index % scenarios.length];
   if (!scenario) return null;
   const visible = reducedMotion || visualStabilityMode
-    ? scenario.text
-    : scenario.text.slice(0, state.charCount);
+    ? text
+    : text.slice(0, state.charCount);
   return (
     <div className="home-hero__carousel" aria-hidden="true" data-testid="home-hero-carousel">
       <span className="home-hero__carousel-text">{visible}</span>

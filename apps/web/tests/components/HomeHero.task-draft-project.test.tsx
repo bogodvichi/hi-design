@@ -12,10 +12,6 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../src/components/home-hero/PlaceholderCarousel', () => ({
-  PlaceholderCarousel: () => null,
-}));
-
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { HomeHero } from '../../src/components/HomeHero';
 import { I18nProvider } from '../../src/i18n';
@@ -82,6 +78,26 @@ afterEach(() => {
   localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('rotates and submits the selected IRDMS project, clearing its name on project change', async () => {
+  localStorage.setItem('open-design:visual-stability', '1');
+  const onSubmitScenario = vi.fn();
+  const team = { ...TEAM_WORKSPACES[0]!, workspaceName: 'huiV2.6.1', workspaceKind: 'irdms' as const };
+  render(
+    <I18nProvider initial="zh-CN">
+      <HomeHero {...taskDraftProps} teamWorkspaceItems={[team, TEAM_WORKSPACES[1]!]} onSubmitScenario={onSubmitScenario} />
+    </I18nProvider>,
+  );
+  const carousel = screen.getByTestId('home-hero-carousel');
+  expect(carousel).toHaveTextContent('帮我分析【huiV2.6.1】的迭代需求');
+  fireEvent.click(screen.getByTestId('home-hero-submit'));
+  expect(onSubmitScenario).toHaveBeenCalledWith(expect.objectContaining({ text: carousel.textContent }));
+  localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({ workspaceId: 'team-b', workspaceName: 'Team B' }));
+  fireEvent(window, new Event('od:folder-context-changed'));
+  expect(carousel).toHaveTextContent('视频巡检');
+  fireEvent.click(screen.getByTestId('home-hero-submit'));
+  expect(onSubmitScenario).toHaveBeenLastCalledWith(expect.objectContaining({ text: carousel.textContent }));
 });
 
 describe('HomeHero Git repository scope', () => {

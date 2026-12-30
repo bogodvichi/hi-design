@@ -189,6 +189,7 @@ interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
   projectName?: string;
+  irdmsProjectName?: string;
   projectFramework?: 'vue' | 'other' | null;
   gitBranch?: ProjectMetadata['defaultGitBranch'];
   // Basename of the project's chosen working directory (e.g. "openclaw").
@@ -702,6 +703,7 @@ export function FileWorkspace({
   projectId,
   projectKind,
   projectName,
+  irdmsProjectName,
   projectFramework,
   gitBranch,
   rootDirName,
@@ -4339,6 +4341,8 @@ export function FileWorkspace({
           )
         ) : isSideChatTabId(activeTab) && chatConfig && chatAgentsById ? (
           <SideChatTab
+            taskName={projectName}
+            irdmsProjectName={irdmsProjectName}
             key={`${projectId}:${activeTab}`}
             projectId={projectId}
             conversationId={conversationIdFromSideChatTabId(activeTab)}

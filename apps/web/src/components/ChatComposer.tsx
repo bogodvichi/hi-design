@@ -3182,6 +3182,7 @@ const ComposerContent = forwardRef<ChatComposerHandle, Props & { accountGenerati
                 />
                 {placeholderScenarios.length > 0 ? (
                   <PlaceholderCarousel
+                    randomStart
                     scenarios={placeholderScenarios}
                     active={placeholderCarouselActive}
                     paused={composerFocused}

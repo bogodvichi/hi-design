@@ -34,7 +34,6 @@ import { createCommunityReferenceHandoff } from '../../src/components/home-hero/
 import { HomeView } from '../../src/components/HomeView';
 import { I18nProvider } from '../../src/i18n';
 import { ProjectCreateError } from '../../src/state/projects';
-import { writeHomeGuideStage } from '../../src/components/home-hero/firstRunGuide';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
 
 afterEach(() => {
@@ -56,9 +55,6 @@ function stubPluginsFetch(plugins: unknown[] = []) {
 }
 
 function renderHome(onSubmit: (payload: unknown) => Promise<boolean> | void) {
-  // Keep the first-run guide quiet so sheen classes never race the
-  // sending-state classes asserted below.
-  writeHomeGuideStage('done');
   stubPluginsFetch();
   return render(
     <I18nProvider initial="en">
@@ -96,7 +92,6 @@ describe('home composer sending state', () => {
   });
 
   it('retries the selected template version and binds its snapshot only when preparation succeeds', async () => {
-    writeHomeGuideStage('done');
     const template = { name: 'grid', version: '2', mode: 'reference', snapshotId: 'd'.repeat(64) };
     const url = '/api/marketplaces/hdw-community/plugins/grid/design-context';
     let attempts = 0;
@@ -140,7 +135,6 @@ describe('home composer sending state', () => {
   });
 
   it('keeps the draft and asks for a new selection when the snapshot belongs to another version', async () => {
-    writeHomeGuideStage('done');
     const onSubmit = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
       if (String(url).endsWith('/design-context')) return Response.json({

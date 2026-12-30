@@ -38,7 +38,6 @@ vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => {
 import { HomeView } from '../../src/components/HomeView';
 import { I18nProvider } from '../../src/i18n';
 import { ProjectCreateError } from '../../src/state/projects';
-import { writeHomeGuideStage } from '../../src/components/home-hero/firstRunGuide';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
 
 const WINDOW_LIMIT_MESSAGE =
@@ -54,7 +53,6 @@ function renderHome(
   onSubmit: (payload: unknown) => Promise<boolean> | void,
   locale: 'en' | 'zh-CN' = 'en',
 ) {
-  writeHomeGuideStage('done');
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
     if (typeof url === 'string' && url === '/api/plugins') {
       return new Response(JSON.stringify({ plugins: [] }), {

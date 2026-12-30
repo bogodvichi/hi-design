@@ -14,6 +14,31 @@ afterEach(() => {
 });
 
 describe('PlaceholderCarousel', () => {
+  it('reports the full prompt corresponding to a randomly selected short preview', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.75);
+    const onScenarioChange = vi.fn();
+    const selected = { id: 'second', text: 'Full project name', displayText: 'Full…name', chipId: 'document' };
+    try {
+      render(
+        <PlaceholderCarousel
+          active
+          randomStart
+          scenarios={[{ id: 'first', text: 'First', chipId: 'document' }, selected]}
+          onScenarioChange={onScenarioChange}
+        />,
+      );
+      expect(screen.getByTestId('home-hero-carousel')).toHaveTextContent('Full…name');
+      expect(onScenarioChange).toHaveBeenLastCalledWith(selected);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   it('pins the first full scenario without scheduling carousel advances in visual stability mode', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', vi.fn(() => ({

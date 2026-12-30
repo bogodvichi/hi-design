@@ -12,7 +12,6 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -58,11 +57,6 @@ import { PixelScanLogo } from './home-hero/PixelScanLogo';
 import { ScenarioArt } from './home-hero/ScenarioArt';
 import { useEdgeAutoScroll, EdgeScrollZones } from './home-hero/EdgeAutoScroll';
 import {
-  isSubChipParent,
-  subChipsForChip,
-  type HomeHeroSubChip,
-} from './home-hero/sub-chips';
-import {
   inlineMentionToken,
   type InlineMentionEntity,
 } from '../utils/inlineMentions';
@@ -82,16 +76,12 @@ import {
 } from '../i18n/content';
 import { PreviewSurface } from './plugins-home/cards/PreviewSurface';
 import { pluginCategoryLabel } from './plugins-home/categoryLabel';
-import { readHomeGuideStage, writeHomeGuideStage } from './home-hero/firstRunGuide';
 import { curatedPluginPriorityForChip } from './plugins-home/curatedPriority';
 import { comparePluginGalleryOrder } from './plugins-home/pluginPopularity';
-import { sortByVisualAppeal } from './plugins-home/visualScore';
-import { applyFacetSelection } from './plugins-home/facets';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
 import { workspaceContextFromDirectoryItem } from '../collab/useWorkspaceContext';
 import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { inferPluginPreview } from './plugins-home/preview';
-import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
@@ -129,6 +119,7 @@ import {
 import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
 import {
   buildPlaceholderScenarios,
+  irdmsPromptName,
   PLACEHOLDER_BASE_HINT_KEY,
   type PlaceholderScenario,
 } from './home-hero/placeholderScenarios';
@@ -204,11 +195,6 @@ interface Props {
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
-  // Arms the first-run guidance trail (prototype chip → first preset
-  // card sheen). Tri-state: true = brand-new user (no projects), false =
-  // existing user, undefined = projects still loading — the guide neither
-  // arms nor completes until the answer is known.
-  firstRunGuide?: boolean;
   prompt: string;
   onPromptChange: (value: string, mentions?: InlineMentionEntity[]) => void;
   restoredMentionEntities?: InlineMentionEntity[];
@@ -315,7 +301,6 @@ interface Props {
   onPickConnector?: (connector: ConnectorDetail, nextPrompt: string) => void;
   onStageConnector?: (connector: ConnectorDetail) => void;
   onPickChip: (chip: HomeHeroChip) => void;
-  onPickPrototypeSubtype?: (sub: HomeHeroSubChip | null) => void;
   contextItemCount: number;
   error: string | null;
   showActivePluginChip?: boolean;
@@ -463,7 +448,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     restoredMentionEntities,
     onSubmit,
     onSubmitScenario = () => undefined,
-    firstRunGuide,
     activePluginTitle,
     activePluginIsExplicit = false,
     activePluginRecord = null,
@@ -536,7 +520,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onStageConnector = () => undefined,
     onPickChip,
     activePrototypeSubtypeId,
-    onPickPrototypeSubtype,
     contextItemCount,
     error,
     showActivePluginChip = true,
@@ -655,19 +638,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
-  // First-run guidance trail (see home-hero/firstRunGuide.ts): which rail
-  // chip is pulsing, and whether the first example-prompt card is pulsing.
-  const [guidePulseChipId, setGuidePulseChipId] = useState<string | null>(null);
-  const [guidePulseFirstPreset, setGuidePulseFirstPreset] = useState(false);
-  // Selected second-level sub-category slug (Prototype / Slide deck rail).
-  // Deck remains a local example filter. Prototype is controlled by HomeView:
-  // every scene binds the Prototype action, while Mobile/Wireframe additionally
-  // retain the project metadata from their former top-level actions.
-  const [localSelectedSubcategory, setLocalSelectedSubcategory] = useState<string | null>(null);
-  const selectedSubcategory =
-    activeChipId === 'prototype' && activePrototypeSubtypeId !== undefined
-      ? activePrototypeSubtypeId
-      : localSelectedSubcategory;
   // Footer Template pill preview: the create-rail card the pointer is over,
   // so hovering a card below previews it in the pill (cleared on rail-leave).
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
@@ -767,15 +737,17 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   // the suggestions match the picked output and a submit keeps that template);
   // with nothing bound we cycle the full set. Memoised by chip + locale so the
   // reference only changes on a real switch, which restarts the carousel.
+  const irdmsProjectName = irdmsPromptName(selectedProjectContext);
   const carouselScenarios = useMemo<PlaceholderScenario[]>(() => buildPlaceholderScenarios({
     activeChipId,
     // The scene narrows the parent's lines; it is not a template of its own, so
     // prompt-example and label fallbacks still key off the parent task type.
     activePrototypeSubtypeId: activeChipId === 'prototype' ? activePrototypeSubtypeId ?? null : null,
-    resolveTextKey: (key) => t(key),
+    irdmsProjectName,
+    resolveTextKey: t,
     examplesForChip: (chipId) => homeHeroChipPromptExamples(chipId, locale),
     fallbackForChip: (chipId) => fallbackPlaceholderScenarioText(chipId, locale, t),
-  }), [activeChipId, activePrototypeSubtypeId, locale, t]);
+  }), [activeChipId, activePrototypeSubtypeId, irdmsProjectName, locale, t]);
   // The placeholder carousel is the visual empty state, including when files,
   // a plugin or a skill are already staged. Whether its current scenario may
   // be submitted is decided separately below so those staged routes keep
@@ -827,7 +799,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     !activePluginIsExplicit &&
     !pluginsLoading &&
     carouselScenario !== null &&
-    carouselScenarios.some((scenario) => scenario.id === carouselScenario.id);
+    carouselScenarios.includes(carouselScenario);
   const sendEnabled = canSubmit || carouselSubmittable;
   function handleSend() {
     if (submitting || submitDisabled || inputDisabled) return;
@@ -985,107 +957,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     window.addEventListener(HOME_APPLY_TEMPLATE_EVENT, onApplyTemplate);
     return () => window.removeEventListener(HOME_APPLY_TEMPLATE_EVENT, onApplyTemplate);
   });
-  const activeExamplePlugins = useMemo(
-    () =>
-      activeChipId
-        ? homeHeroExamplePluginsForChip(activeChipId, pluginOptions, locale)
-        : [],
-    [activeChipId, locale, pluginOptions],
-  );
-  // Derive sub-category pills from the FULL install set so the rail mirrors the
-  // Community section exactly — same sub-category set and same order. (Earlier
-  // this read only `activeExamplePlugins` to guarantee non-empty slices, but
-  // that left the rail showing fewer types than Community; the empty case is
-  // now handled by the full-catalog fallback in `filteredExamplePlugins`.)
-  const activeSubChips = useMemo(
-    () => subChipsForChip(activeChipId, pluginOptions),
-    [activeChipId, pluginOptions],
-  );
-  // When a sub-category pill is active, show the SAME set the Community section
-  // shows for that sub-category — every matching plugin from the full install
-  // set, in the same visual-appeal order — rather than the small curated
-  // example showcase. This keeps the example-prompt count consistent with the
-  // Community count badge (e.g. Brand / design shows all 16, not just 1).
-  // Atoms are excluded to match Community's `visiblePlugins` derivation, and
-  // `applyFacetSelection` is the exact filter Community uses — it requires the
-  // plugin's primary category to be this chip AND match the sub-category, so a
-  // deck/image plugin that merely carries a "brand" tag is not pulled in.
-  const filteredExamplePlugins = useMemo(() => {
-    if (!selectedSubcategory || !isSubChipParent(activeChipId)) return activeExamplePlugins;
-    // Mobile shares the existing Apps facet. Wireframe is a generation
-    // constraint rather than a plugin taxonomy, so keep the Prototype starter
-    // pool visible while the selected action carries its lo-fi metadata.
-    const facetSubcategory =
-      activeChipId === 'prototype' && selectedSubcategory === 'mobile'
-        ? 'app-prototypes'
-        : activeChipId === 'prototype' && selectedSubcategory === 'wireframe'
-          ? null
-          : selectedSubcategory;
-    if (!facetSubcategory) return activeExamplePlugins;
-    const pool = pluginOptions.filter((plugin) => plugin.manifest?.od?.kind !== 'atom');
-    return sortByVisualAppeal(
-      applyFacetSelection(pool, { category: activeChipId, subcategory: facetSubcategory }),
-    );
-  }, [activeExamplePlugins, activeChipId, selectedSubcategory, pluginOptions]);
-
-  // First-run guide, beat 1: pulse the Prototype chip for brand-new users only
-  // when Home could not bind a default type. A successfully seeded default has
-  // already completed that choice, so skip the redundant pulse and let beat 2
-  // guide the user to its first example card.
-  // The settle delay lets the hero finish its entrance before the sheen.
-  useEffect(() => {
-    if (firstRunGuide !== true) return;
-    if (readHomeGuideStage() !== 'chip') return;
-    if (activeChipId) {
-      writeHomeGuideStage('card');
-      setGuidePulseChipId(null);
-      return;
-    }
-    const arm = window.setTimeout(() => setGuidePulseChipId('prototype'), 900);
-    const disarm = window.setTimeout(() => setGuidePulseChipId(null), 3600);
-    return () => {
-      window.clearTimeout(arm);
-      window.clearTimeout(disarm);
-    };
-  }, [firstRunGuide, activeChipId]);
-
-  // Users with existing projects never see the trail — complete ANY
-  // unfinished stage silently. A chip pick during the loading window can
-  // move the stage to 'card' before we know the user is not new, so 'chip'
-  // alone is not enough to close off.
-  useEffect(() => {
-    if (firstRunGuide !== false) return;
-    if (readHomeGuideStage() !== 'done') writeHomeGuideStage('done');
-  }, [firstRunGuide]);
-
-  const activePromptExamples = useMemo(
-    () => activeChipId && activeExamplePlugins.length === 0
-      ? homeHeroChipPromptExamples(activeChipId, locale)
-      : [],
-    [activeChipId, activeExamplePlugins.length, locale],
-  );
-
-  // Beat 2: once the picked chip's example cards render, pulse the first
-  // card exactly once, then the trail is done (the send pulse takes over
-  // after a card pick).
-  useEffect(() => {
-    if (firstRunGuide !== true) return;
-    if (readHomeGuideStage() !== 'card') return;
-    // Either card surface counts: plugin preset tiles, or the static
-    // prompt-example fallback a presetless chip renders instead.
-    const hasExampleCards =
-      filteredExamplePlugins.length > 0 || activePromptExamples.length > 0;
-    if (!activeChipId || !hasExampleCards) return;
-    const arm = window.setTimeout(() => {
-      setGuidePulseFirstPreset(true);
-      writeHomeGuideStage('done');
-    }, 500);
-    const disarm = window.setTimeout(() => setGuidePulseFirstPreset(false), 3200);
-    return () => {
-      window.clearTimeout(arm);
-      window.clearTimeout(disarm);
-    };
-  }, [firstRunGuide, activeChipId, filteredExamplePlugins.length, activePromptExamples.length]);
   const authoringLayoutActive =
     activeChipId === 'create-plugin' || pendingChipId === 'create-plugin';
   const promptMaxHeight = authoringLayoutActive
@@ -1137,7 +1008,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
 
   useEffect(() => {
     setSelectedPromptExample(null);
-    setLocalSelectedSubcategory(null);
   }, [activeChipId]);
 
   useEffect(() => {
@@ -1470,12 +1340,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       element: 'task_chip',
       chip_id: chip.id,
     });
-    // First chip pick completes the guide's first beat; the preset-card
-    // pulse arms once the example cards for this chip render.
-    if (readHomeGuideStage() === 'chip') {
-      writeHomeGuideStage('card');
-      setGuidePulseChipId(null);
-    }
     onPickChip(chip);
   }
 
@@ -1512,17 +1376,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {!taskDraft ? <span className="home-hero__logo-wrap">
         <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
       </span> : null}
-
-      {/* Capsule type row: the 10 top-level create-scenario types as pill chips above
-          the composer (per product — replaces the fanned card carousel); the
-          selected pill carries the accent tint, click switches. */}
-      {/* <TypePillRow
-        chips={templateChips}
-        activeChipId={activeChipId}
-        disabled={pluginsLoading || pendingChipId !== null || pendingPluginId !== null}
-        labelFor={(id) => homeHeroChipLabel(id, t)}
-        onPick={handlePickTaskChip}
-      /> */}
 
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
@@ -1699,6 +1552,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               }}
             />
             <PlaceholderCarousel
+              randomStart
               active={carouselActive}
               paused={promptFocused}
               scenarios={carouselScenarios}
@@ -2127,85 +1981,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
 
      {recommendationSlot}
 
-      {/* {activeSubChips.length > 0 && isSubChipParent(activeChipId) ? (
-        <SubTypeRow
-          subChips={activeSubChips}
-          selectedSlug={selectedSubcategory}
-          pluginsLoading={pluginsLoading}
-          onPickSubChip={(sub) => {
-            trackHomeChatComposerClick(analytics.track, {
-              page_name: 'home',
-              area: 'chat_composer',
-              element: 'subcategory_chip',
-              chip_id: activeChipId ?? undefined,
-              subcategory: sub.slug,
-            });
-            const next = selectedSubcategory === sub.slug ? null : sub;
-            setLocalSelectedSubcategory(next?.slug ?? null);
-            if (activeChipId === 'prototype') onPickPrototypeSubtype?.(next);
-          }}
-          onSelectAll={() => {
-            trackHomeChatComposerClick(analytics.track, {
-              page_name: 'home',
-              area: 'chat_composer',
-              element: 'subcategory_chip',
-              chip_id: activeChipId ?? undefined,
-              subcategory: 'all',
-            });
-            setLocalSelectedSubcategory(null);
-            if (activeChipId === 'prototype') onPickPrototypeSubtype?.(null);
-          }}
-        />
-      ) : null} */}
-
-      {/* {pluginsLoading ? (
-        <PluginPromptPresetsLoading />
-      ) : filteredExamplePlugins.length > 0 && activeChipId ? (
-        <PluginPromptPresets
-          chipId={activeChipId}
-          plugins={filteredExamplePlugins}
-          activePluginId={activePluginRecord?.id ?? null}
-          pendingPluginId={pendingPluginId}
-          locale={locale}
-          onPick={pickExamplePluginPreset}
-          pulseFirstPreset={guidePulseFirstPreset}
-          workspaceContext={workspaceContext}
-        />
-      ) : activePromptExamples.length > 0 ? (
-        <div
-          className="home-hero__prompt-examples"
-          data-testid="home-hero-prompt-examples"
-        >
-          <div className="home-hero__prompt-examples-title">
-            {t('homeHero.promptExamples')}
-          </div>
-          <div
-            className={`home-hero__prompt-examples-grid${activeChipId === 'web-clone' ? ' home-hero__prompt-examples-grid--sites' : ''}`}
-          >
-            {activePromptExamples.map((example, index) =>
-              webCloneExampleSite(example) ? (
-                <WebClonePromptExampleCard
-                  key={example}
-                  example={example}
-                  pulse={guidePulseFirstPreset && index === 0}
-                  onPick={usePromptExample}
-                />
-              ) : (
-                <button
-                  key={example}
-                  type="button"
-                  className={`home-hero__prompt-example${guidePulseFirstPreset && index === 0 ? ' home-hero__attention-sheen' : ''}`}
-                  data-testid="home-hero-prompt-example"
-                  onClick={() => usePromptExample(example)}
-                >
-                  <span>{example}</span>
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-      ) : null} */}
-
       {error ? (
         <div role="alert" className="home-hero__error">
           {error}
@@ -2252,7 +2027,6 @@ function PluginPromptPresets({
   onPick,
   pendingPluginId,
   plugins,
-  pulseFirstPreset = false,
   workspaceContext = null,
 }: {
   activePluginId: string | null;
@@ -2262,8 +2036,6 @@ function PluginPromptPresets({
   pendingPluginId: string | null;
   plugins: InstalledPluginRecord[];
   workspaceContext?: WorkspaceCollabContext | null;
-  // First-run guide: the first card carries the attention sheen.
-  pulseFirstPreset?: boolean;
 }) {
   const { t } = useI18n();
   // Same edge hover/click auto-scroll as the scenario rail, so this row is
@@ -2292,7 +2064,6 @@ function PluginPromptPresets({
               active={activePluginId === record.id}
               pending={pendingPluginId === record.id}
               disabled={pendingPluginId !== null}
-              pulse={pulseFirstPreset && index === 0}
               onPick={onPick}
               workspaceContext={workspaceContext}
             />
@@ -2337,11 +2108,9 @@ function webCloneExampleSite(example: string): { domain: string; iconUrl: string
 
 function WebClonePromptExampleCard({
   example,
-  pulse,
   onPick,
 }: {
   example: string;
-  pulse: boolean;
   onPick: (example: string) => void;
 }) {
   const [iconStage, setIconStage] = useState<'primary' | 'fallback' | 'failed'>('primary');
@@ -2357,7 +2126,7 @@ function WebClonePromptExampleCard({
   return (
     <button
       type="button"
-      className={`home-hero__prompt-example home-hero__prompt-example--site${pulse ? ' home-hero__attention-sheen' : ''}`}
+      className="home-hero__prompt-example home-hero__prompt-example--site"
       data-testid="home-hero-prompt-example"
       onClick={() => onPick(example)}
       title={domain}
@@ -2389,7 +2158,6 @@ function PluginPromptPresetCard({
   locale,
   onPick,
   pending,
-  pulse = false,
   record,
   workspaceContext = null,
 }: {
@@ -2399,7 +2167,6 @@ function PluginPromptPresetCard({
   locale: Locale;
   onPick: (record: InstalledPluginRecord, chipId: string, promptText: string) => void;
   pending: boolean;
-  pulse?: boolean;
   record: InstalledPluginRecord;
   workspaceContext?: WorkspaceCollabContext | null;
 }) {
@@ -2431,7 +2198,7 @@ function PluginPromptPresetCard({
     <span className="home-hero__plugin-preset-cell" role="listitem">
       <button
         type="button"
-        className={`home-hero__plugin-preset${active ? ' is-active' : ''}${pending ? ' is-pending' : ''}${pulse ? ' home-hero__attention-sheen' : ''}`}
+        className={`home-hero__plugin-preset${active ? ' is-active' : ''}${pending ? ' is-pending' : ''}`}
         data-testid="home-hero-plugin-preset"
         data-plugin-id={record.id}
         {...(typeof odMode === 'string' ? { 'data-od-mode': odMode } : {})}
@@ -3173,8 +2940,6 @@ interface RailGroupProps {
   pluginsLoading: boolean;
   onPickChip: (chip: HomeHeroChip) => void;
   variant?: 'rail' | 'tabs';
-  // First-run guide: this chip carries the attention sheen.
-  pulseChipId?: string | null;
   // Hover-preview hook: the create rail reports which chip the pointer is over
   // (or null on leave) so the footer Template picker can preview it.
   onHoverChip?: (chipId: string | null) => void;
@@ -3189,7 +2954,6 @@ function RailGroup({
   pluginsLoading,
   onPickChip,
   variant = 'rail',
-  pulseChipId = null,
   onHoverChip,
   children,
 }: RailGroupProps) {
@@ -3223,7 +2987,6 @@ function RailGroup({
       const cardCls = ['home-hero__type-tab', `home-hero__type-tab--${group}`, 'home-hero__scenario-card'];
       if (isActive) cardCls.push('is-active');
       if (isPending) cardCls.push('is-pending');
-      if (pulseChipId === chip.id) cardCls.push('home-hero__attention-sheen');
       return (
         <button
           key={chip.id}
@@ -3255,7 +3018,6 @@ function RailGroup({
     const cls = ['home-hero__rail-chip', `home-hero__rail-chip--${group}`];
     if (isActive) cls.push('is-active');
     if (isPending) cls.push('is-pending');
-    if (pulseChipId === chip.id) cls.push('home-hero__attention-sheen');
     return (
       <button
         key={chip.id}
@@ -3311,234 +3073,6 @@ function RailGroup({
       {children}
     </div>
   );
-}
-
-function SubTypeChip({
-  sub,
-  isActive,
-  pluginsLoading,
-  onPick,
-}: {
-  sub: HomeHeroSubChip;
-  isActive: boolean;
-  pluginsLoading: boolean;
-  onPick: (sub: HomeHeroSubChip) => void;
-}) {
-  const t = useT();
-  return (
-    <FilterChip size="compact" selected={isActive}
-      type="button"
-      className={`home-hero__subtype-chip${isActive ? ' is-active' : ''}`}
-      data-sub-chip-id={sub.slug}
-      data-testid={`home-hero-subtype-${sub.slug}`}
-      onClick={() => onPick(sub)}
-      disabled={pluginsLoading}
-      role="tab"
-      aria-selected={isActive}
-    >
-      <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
-      <span className="home-hero__subtype-chip-label">
-        {homeHeroSubChipLabel(sub, t)}
-      </span>
-    </FilterChip>
-  );
-}
-
-function SubTypeRow({
-  subChips,
-  selectedSlug,
-  pluginsLoading,
-  onPickSubChip,
-  onSelectAll,
-}: {
-  subChips: HomeHeroSubChip[];
-  selectedSlug: string | null;
-  pluginsLoading: boolean;
-  onPickSubChip: (sub: HomeHeroSubChip) => void;
-  onSelectAll: () => void;
-}) {
-  const t = useT();
-  const allActive = selectedSlug === null;
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const measureRef = useRef<HTMLDivElement | null>(null);
-  // How many sub-chips fit on one line after the always-present "All" chip;
-  // the rest collapse into a "More" dropdown so the row never wraps.
-  const [visibleCount, setVisibleCount] = useState(subChips.length);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreRef = useRef<HTMLDivElement | null>(null);
-
-  // Measure against the always-full hidden ghost row so chip widths are stable
-  // no matter what the visible row currently shows, then pick the largest
-  // prefix that fits (reserving room for the More button when it's needed).
-  const measure = useCallback(() => {
-    const row = rowRef.current;
-    const ghost = measureRef.current;
-    if (!row || !ghost) return;
-    const avail = row.clientWidth;
-    if (avail <= 0) return;
-    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 4;
-    const allWidth = ghost.querySelector<HTMLElement>('[data-measure="all"]')?.offsetWidth ?? 0;
-    const moreWidth = ghost.querySelector<HTMLElement>('[data-measure="more"]')?.offsetWidth ?? 0;
-    const chipEls = Array.from(ghost.querySelectorAll<HTMLElement>('[data-measure="chip"]'));
-    // Everything (All + every chip) fits: no More button needed.
-    let full = allWidth;
-    for (const el of chipEls) full += gap + el.offsetWidth;
-    if (full <= avail) {
-      setVisibleCount(chipEls.length);
-      return;
-    }
-    // Overflow: reserve the More button and count the fitting prefix.
-    const budget = avail - gap - moreWidth;
-    let used = allWidth;
-    let count = 0;
-    for (let i = 0; i < chipEls.length; i++) {
-      const next = used + gap + chipEls[i]!.offsetWidth;
-      if (next <= budget) {
-        used = next;
-        count = i + 1;
-      } else {
-        break;
-      }
-    }
-    setVisibleCount(count);
-  }, []);
-
-  useLayoutEffect(() => {
-    measure();
-    const row = rowRef.current;
-    if (!row || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(measure);
-    ro.observe(row);
-    return () => ro.disconnect();
-  }, [measure, subChips]);
-
-  // Close the More menu on outside pointer / Escape.
-  useEffect(() => {
-    if (!moreOpen) return undefined;
-    function onDown(e: MouseEvent) {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMoreOpen(false);
-    }
-    window.addEventListener('mousedown', onDown, true);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown, true);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [moreOpen]);
-
-  const visibleChips = subChips.slice(0, visibleCount);
-  const overflowChips = subChips.slice(visibleCount);
-  const overflowActive = overflowChips.some((sub) => sub.slug === selectedSlug);
-  const allChip = (
-    <FilterChip size="compact" selected={allActive}
-      type="button"
-      className={`home-hero__subtype-chip${allActive ? ' is-active' : ''}`}
-      data-sub-chip-id="all"
-      data-testid="home-hero-subtype-all"
-      onClick={onSelectAll}
-      disabled={pluginsLoading}
-      role="tab"
-      aria-selected={allActive}
-    >
-      <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-    </FilterChip>
-  );
-
-  return (
-    <div
-      ref={rowRef}
-      className="home-hero__subtype-row"
-      data-testid="home-hero-subtype-row"
-      role="tablist"
-      aria-label={t('homeHero.subTypeAria')}
-    >
-      {allChip}
-      {visibleChips.map((sub) => (
-        <SubTypeChip
-          key={sub.slug}
-          sub={sub}
-          isActive={sub.slug === selectedSlug}
-          pluginsLoading={pluginsLoading}
-          onPick={onPickSubChip}
-        />
-      ))}
-      {overflowChips.length > 0 ? (
-        <div className="home-hero__subtype-more" ref={moreRef}>
-          <FilterChip size="compact" selected={overflowActive}
-            type="button"
-            className={`home-hero__subtype-chip home-hero__subtype-more-btn${overflowActive ? ' is-active' : ''}`}
-            data-testid="home-hero-subtype-more"
-            onClick={() => setMoreOpen((open) => !open)}
-            disabled={pluginsLoading}
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-          >
-            <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
-            <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-          </FilterChip>
-          {moreOpen ? (
-            <div className="home-hero__subtype-more-menu" role="menu" aria-label={t('homeHero.subTypeMore')}>
-              {overflowChips.map((sub) => {
-                const isActive = sub.slug === selectedSlug;
-                return (
-                  <button
-                    key={sub.slug}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isActive}
-                    className={`home-hero__subtype-more-item${isActive ? ' is-active' : ''}`}
-                    data-testid={`home-hero-subtype-more-${sub.slug}`}
-                    disabled={pluginsLoading}
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onPickSubChip(sub);
-                    }}
-                  >
-                    <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
-                    <span className="home-hero__subtype-chip-label">
-                      {homeHeroSubChipLabel(sub, t)}
-                    </span>
-                    {isActive ? <Icon name="check" size={14} /> : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {/* Hidden ghost row: always the full set, used only to measure chip
-          widths so the visible row can compute how many fit. */}
-      <div className="home-hero__subtype-measure" aria-hidden ref={measureRef}>
-        <FilterChip size="compact" tabIndex={-1} data-measure="all">
-          <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-        </FilterChip>
-        {subChips.map((sub) => (
-          <FilterChip size="compact" tabIndex={-1} key={sub.slug} data-measure="chip">
-            <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
-            <span className="home-hero__subtype-chip-label">
-              {homeHeroSubChipLabel(sub, t)}
-            </span>
-          </FilterChip>
-        ))}
-        <FilterChip size="compact" tabIndex={-1} data-measure="more">
-          <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
-          <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-        </FilterChip>
-      </div>
-    </div>
-  );
-}
-
-function homeHeroSubChipLabel(
-  sub: HomeHeroSubChip,
-  t: ReturnType<typeof useT>,
-): string {
-  if (sub.slug === 'mobile') return t('homeHero.chip.mobile');
-  if (sub.slug === 'wireframe') return t('homeHero.chip.wireframe');
-  return pluginSubfacetLabel(sub.slug, sub.label, t);
 }
 
 interface ShortcutsMenuProps {

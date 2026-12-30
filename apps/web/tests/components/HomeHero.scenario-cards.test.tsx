@@ -88,7 +88,7 @@ function renderHero(overrides: Partial<React.ComponentProps<typeof HomeHero>> = 
 
 describe('HomeHero scenario cards', () => {
 
-  it('uses the fixed ten-item Home creation hierarchy in product order', () => {
+  it('uses the supported Home creation hierarchy in product order', () => {
     const ordered = orderedCreateChips();
     const ids = ordered.map((chip) => chip.id);
     expect(ids).toEqual([
@@ -96,7 +96,6 @@ describe('HomeHero scenario cards', () => {
       'deck',
       'image',
       'document',
-      'hyperframes',
       'web-clone',
       'video',
       'audio',
@@ -216,7 +215,7 @@ describe('HomeHero scenario cards', () => {
     });
 
     await waitFor(() => {
-      expect(placeholderCarouselMock.reportedScenarioId).toBe('app-idea');
+      expect(placeholderCarouselMock.reportedScenarioId).toBe('alarmMobile');
     });
   });
 });

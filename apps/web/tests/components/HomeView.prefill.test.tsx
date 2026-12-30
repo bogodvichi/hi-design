@@ -572,7 +572,11 @@ describe('HomeView prompt handoff', () => {
     expect(screen.getByTestId('home-hero-submit').getAttribute('aria-busy')).toBe('false');
   });
 
-  it('keeps Send locked until the fresh-home default prototype binding is ready', async () => {
+  it.each([false, true])('allows typing and sending without an implicit prototype (legacy draft = %s)', async (legacy) => {
+    const key = 'open-design:home-composer:chip';
+    if (legacy) window.localStorage.setItem(key, JSON.stringify({
+      chipId: 'prototype', pluginId: WEB_PROTOTYPE_PLUGIN.id, implicitPrototype: true,
+    }));
     let resolvePlugins: (response: Response) => void = () => undefined;
     const pluginsResponse = new Promise<Response>((resolve) => {
       resolvePlugins = resolve;
@@ -595,7 +599,7 @@ describe('HomeView prompt handoff', () => {
 
     await setPromptAndSettle('Turn these review habits into an infographic.');
     const submit = screen.getByTestId('home-hero-submit') as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
+    expect(submit.disabled).toBe(false);
 
     await act(async () => {
       resolvePlugins(new Response(JSON.stringify({ plugins: [WEB_PROTOTYPE_PLUGIN] }), {
@@ -606,7 +610,7 @@ describe('HomeView prompt handoff', () => {
     });
 
     await waitFor(() => expect(submit.disabled).toBe(false));
-    expect(JSON.parse(window.localStorage.getItem('open-design:home-composer:chip') ?? '{}').chipId).toBe('prototype');
+    expect(window.localStorage.getItem(key)).toBeNull();
   });
 
   it('keeps creation types actionable while an expired plugin cache refreshes after a project round trip', async () => {

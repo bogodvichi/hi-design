@@ -143,8 +143,6 @@ import type { OnboardingEntry } from '../onboarding/onboarding-entry';
 import { AnimatePresence } from 'motion/react';
 
 export interface ActivePlugin {
-  /** Only the silent Home default may yield to an inferred output type. */
-  implicitPrototype?: boolean;
   record: InstalledPluginRecord;
   // `result` is `null` during the optimistic window — set on chip
   // click before applyPlugin's roundtrip finishes — and is filled in
@@ -373,7 +371,6 @@ const HOME_COMPOSER_TRANSIENT_KEY = 'open-design:home-composer:transient';
 const HOME_COMPOSER_CHIP_KEY = 'open-design:home-composer:chip';
 
 interface HomeComposerChipDraft {
-  implicitPrototype?: boolean;
   chipId: string | null;
   pluginId: string;
   projectKind: ProjectKind | null;
@@ -543,8 +540,10 @@ function readHomeComposerChipDraft(): HomeComposerChipDraft | null {
   const raw = readHomeComposerDraft(HOME_COMPOSER_CHIP_KEY);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<HomeComposerChipDraft> | null;
+    const parsed = JSON.parse(raw) as (Partial<HomeComposerChipDraft> & { implicitPrototype?: boolean }) | null;
     if (!parsed || typeof parsed.pluginId !== 'string' || !parsed.pluginId) return null;
+    // Older builds persisted the automatic Home selection alongside real user picks.
+    if (parsed.implicitPrototype && !parsed.explicitPick) return null;
     const parsedChipId = typeof parsed.chipId === 'string' ? parsed.chipId : null;
     // Drafts written before the creation hierarchy moved Mobile app and
     // Wireframe under Prototype persist their retired top-level chip ids, and
@@ -557,7 +556,6 @@ function readHomeComposerChipDraft(): HomeComposerChipDraft | null {
         : null;
     return {
       chipId: legacyPrototypeSubtype ? 'prototype' : parsedChipId,
-      implicitPrototype: parsed.implicitPrototype === true,
       pluginId: parsed.pluginId,
       projectKind: typeof parsed.projectKind === 'string' ? (parsed.projectKind as ProjectKind) : null,
       prototypeSubtypeId: parsedPrototypeSubtype?.slug ?? legacyPrototypeSubtype?.slug ?? null,
@@ -937,7 +935,6 @@ export function HomeView({
       active
         ? {
             chipId: active.chipId,
-            ...(active.implicitPrototype ? { implicitPrototype: true } : {}),
             pluginId: active.record.id,
             projectKind: active.projectKind,
             ...(active.prototypeSubtypeId
@@ -1736,7 +1733,6 @@ const handleMcpOpen = useCallback(() => {
       // input extraction must allow an arbitrary prefix instead of anchoring
       // the whole prompt.
       queryTemplateAllowsPrefix?: boolean;
-      implicitPrototype?: boolean;
       // Type chips are a mode switch, not a commitment to run. Keeping
       // their apply deferred makes Prototype <-> Deck <-> Media changes
       // feel instant; submit() still resolves the snapshot before sending.
@@ -1798,7 +1794,6 @@ const handleMcpOpen = useCallback(() => {
       inputsValid,
       queryTemplate,
       queryTemplateAllowsPrefix: options?.queryTemplateAllowsPrefix === true,
-      implicitPrototype: options?.implicitPrototype === true,
       // When prompt updates are suppressed we leave lastRenderedPrompt
       // null so the inline pattern-extraction in handlePromptChange
       // doesn't claim ownership of the user's typed text.
@@ -1972,7 +1967,6 @@ const handleMcpOpen = useCallback(() => {
       // path needs them so a re-resolved pick keeps the provenance it was
       // made with.
       explicitPick?: boolean;
-      implicitPrototype?: boolean;
       examplePick?: boolean;
     },
   ) {
@@ -2215,67 +2209,10 @@ const handleMcpOpen = useCallback(() => {
       // Community pick still pins its plugin. Rebuilding it as a bare type-chip
       // binding would quietly change what the next Send does.
       explicitPick: restore.explicitPick === true,
-      implicitPrototype: restore.implicitPrototype === true && !restore.explicitPick
-        && restoredChip?.id === 'prototype' && !restoredSubtype,
       examplePick: restore.examplePick === true,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingChipRestore, pluginsLoading, plugins, active, pendingPluginUseHandoff]);
-
-  // Default creation type (per product): a fresh Home composer starts on
-  // 原型 (the `prototype` chip) instead of typeless. One-shot per mount, decided
-  // from the MOUNT-time draft state — if a persisted chip draft exists, the
-  // restore effect above owns the composer and this seed must never race its
-  // async resolution, so it is skipped outright. Explicitly clearing the chip
-  // (×) also stays cleared: the ref flips on first seed.
-  //
-  // The seed uses the same silent, deferred-apply path as a user pick on a
-  // create chip (no daemon apply until submit, textarea untouched) but skips
-  // `pickChip` itself so no synthetic chat_composer click lands in analytics.
-  const defaultChipSeededRef = useRef(taskDraft || pendingChipRestore !== null);
-  // Keep Send locked during the one effect turn between a cold plugin-catalog
-  // load and the default prototype binding. The heavier Home chrome can otherwise
-  // make that turn user-visible: the composer accepts a click while `active`
-  // is still null and routes the prompt through the generic fallback even
-  // though Prototype becomes selected immediately afterwards.
-  const [defaultChipSeedPending, setDefaultChipSeedPending] = useState(
-    !taskDraft && pendingChipRestore === null,
-  );
-  useEffect(() => {
-    if (defaultChipSeededRef.current) return;
-    if (pluginsLoading || pendingPluginUseHandoff || pendingChipRestore) return;
-    // A live hand-off or another explicit intent may have bound a plugin in
-    // the same catalog-resolution turn. It supersedes the default prototype and is
-    // just as ready to submit.
-    if (active || communityReference) {
-      defaultChipSeededRef.current = true;
-      setDefaultChipSeedPending(false);
-      return;
-    }
-    defaultChipSeededRef.current = true;
-    const prototypeChip = findChip('prototype');
-    const prototypeAction = prototypeChip?.action;
-    if (!prototypeChip || !prototypeAction || prototypeAction.kind !== 'apply-scenario') {
-      setDefaultChipSeedPending(false);
-      return;
-    }
-    const record = plugins.find((plugin) => plugin.id === prototypeAction.pluginId);
-    if (!record) {
-      setDefaultChipSeedPending(false);
-      return;
-    }
-    void usePlugin(record, undefined, {
-      projectKind: prototypeAction.projectKind,
-      chipId: prototypeChip.id,
-      implicitPrototype: true,
-      inputs: prototypeAction.inputs,
-      projectMetadata: prototypeAction.projectMetadata ?? null,
-      suppressPromptUpdate: true,
-      deferApply: true,
-    });
-    setDefaultChipSeedPending(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginsLoading, active, communityReference, pendingPluginUseHandoff, pendingChipRestore, plugins]);
 
   function addPluginContext(record: InstalledPluginRecord, nextPrompt: string | null) {
     setSelectedPluginContexts((prev) => {
@@ -3176,7 +3113,7 @@ const handleMcpOpen = useCallback(() => {
     });
     // Resolve only this submission. A rejected send must leave the draft free
     // to take a different route when the user edits the brief and retries.
-    const inferOutput = (active?.implicitPrototype || (!active && !fallbackProjectKind))
+    const inferOutput = !active && !fallbackProjectKind
       && !activeSkill && !selectedPluginContexts.length && !communityReference;
     const inferred = inferOutput ? inferHomeOutput(trimmed) : null;
     let submittedActive = inferred ? null : active;
@@ -3504,23 +3441,6 @@ const handleMcpOpen = useCallback(() => {
     }
   }
 
-  // A deliberate resource/plugin selection already gives submit an exact
-  // route, so it must not remain behind the fresh-home default-prototype barrier.
-  // Keep the barrier for a plain prompt: that is the only lane where sending
-  // before the catalog settles could incorrectly fall back to the generic
-  // scenario immediately before Prototype binds.
-  const hasExplicitSubmitRoute = Boolean(
-    active
-    || activeSkill
-    || selectedPluginContexts.length > 0
-    || selectedMcpContexts.length > 0
-    || selectedConnectorContexts.length > 0
-    || contextWorkspaceItems.length > 0
-    || stagedFiles.length > 0
-    || pendingLibraryFiles?.items.length
-    || communityReference
-  );
-
   const recentSharedHomeWorkspaceId = useCallback((projectId: string) => (
     recentlyOpenedSharedWithMeWorkspaceId(projectId, {
       workspaceId: workspaceContext?.workspaceId ?? null,
@@ -3625,7 +3545,6 @@ const handleMcpOpen = useCallback(() => {
         defaultSelectedProject={defaultSelectedProject}
         ref={inputRef}
         active={isActive}
-        firstRunGuide={taskDraft ? false : projectsLoading ? undefined : projects.length === 0}
         prompt={prompt}
         onPromptChange={handlePromptChange}
         restoredMentionEntities={restoredMentionEntities}
@@ -3731,7 +3650,6 @@ const handleMcpOpen = useCallback(() => {
         pendingChipId={pendingChipId}
         submitDisabled={
           Boolean(communityReference && !prompt.trim()) ||
-          (defaultChipSeedPending && !hasExplicitSubmitRoute) ||
           Boolean(pendingChipRestore) ||
           Boolean(pendingPluginUseHandoff) ||
           Boolean(pendingApplyId) ||
@@ -3751,7 +3669,6 @@ const handleMcpOpen = useCallback(() => {
         onPickConnector={useConnector}
         onStageConnector={stageConnectorContext}
         onPickChip={pickChip}
-        onPickPrototypeSubtype={pickPrototypeSubtype}
         contextItemCount={contextItemCount}
         error={error}
         workingDir={workingDir}
