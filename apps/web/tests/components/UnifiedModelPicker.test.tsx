@@ -10,6 +10,9 @@ vi.mock('../../src/i18n', () => {
   const t = (key: string) => key;
   return { useT: () => t };
 });
+vi.mock('../../src/components/Icon', () => ({
+  Icon: ({ name }: { name: string }) => <span data-icon={name} />,
+}));
 vi.mock('../../src/state/model-connections', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('../../src/state/model-connections')
@@ -67,6 +70,26 @@ it('uses the connection availability for its status dot even when credentials ex
   expect(screen.getByRole('button', { name: 'two-model' })).toHaveTextContent(
     'two-model',
   );
+});
+it('renders the models-and-providers action as a default button with a sliders icon', () => {
+  render(
+    <UnifiedModelPicker
+      config={{ ...DEFAULT_CONFIG, agentId: 'codex' }}
+      agents={[{
+        id: 'codex',
+        name: 'Codex',
+        bin: 'codex',
+        available: true,
+        models: [{ id: 'default', label: 'Default' }],
+      }]}
+      onChange={() => {}}
+      onOpenSettings={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'inlineSwitcher.modelDefault' }));
+  const manage = screen.getByRole('button', { name: 'modelConnections.manage' });
+  expect(manage).not.toHaveClass('primary');
+  expect(manage.querySelector('[data-icon="sliders"]')).not.toBeNull();
 });
 it('can stage a provider without a default model and apply its model without changing another connection', async () => {
   vi.stubGlobal(
@@ -346,10 +369,12 @@ it('uses the detected CLI as the first-run selection after probing', () => {
     { id: 'gemini', name: 'Gemini', bin: 'gemini', available: true },
   ];
   const props = { agents, onChange: vi.fn(), onOpenSettings: vi.fn() };
-  const { rerender } = render(
+  const { container, rerender } = render(
     <UnifiedModelPicker {...props} config={DEFAULT_CONFIG} agentsLoading />,
   );
   expect(screen.getByRole('button', { name: 'modelConnections.checking' })).toBeDisabled();
+  expect(container.querySelector('.inline-switcher__chip-icon')).toBeNull();
+  expect(container.querySelector('.inline-switcher__chip-divider')).toBeNull();
   expect(selectionForConfig(DEFAULT_CONFIG)).toBeUndefined();
 
   const config = configWithDefaultCli(DEFAULT_CONFIG, agents);
@@ -358,6 +383,8 @@ it('uses the detected CLI as the first-run selection after probing', () => {
   const savedConfig = { ...DEFAULT_CONFIG, executionSelection: { kind: 'cli' as const, agentId: 'codex' } };
   expect(configWithDefaultCli(savedConfig, agents)).toBe(savedConfig);
   rerender(<UnifiedModelPicker {...props} config={config} />);
+  expect(container.querySelector('.inline-switcher__chip-icon')).not.toBeNull();
+  expect(container.querySelector('.inline-switcher__chip-divider')).not.toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Sonnet' }));
   fireEvent.click(screen.getByRole('combobox', { name: 'modelConnections.connection' }));
   expect(screen.getByRole('option', { name: 'Claude' })).toHaveAttribute('aria-selected', 'true');

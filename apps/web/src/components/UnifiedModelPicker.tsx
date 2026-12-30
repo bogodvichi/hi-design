@@ -14,6 +14,7 @@ import {
 } from '../state/model-connections';
 import { SearchableModelSelect } from './modelOptions';
 import { AgentIcon } from './AgentIcon';
+import { Icon } from './Icon';
 import { ModelConnectionIcon } from './ModelConnectionIcon';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
 import {
@@ -219,14 +220,18 @@ export function ModelPickerView({
           setOpen(!open);
         }}
       >
-        <span className="inline-switcher__chip-icon" aria-hidden="true">
-          {checking ? null : selection?.kind === 'cli' ? (
-            <AgentIcon id={selection.agentId} size={18} />
-          ) : (
-            selection ? <ModelConnectionIcon connection={provider} size={18} /> : null
-          )}
-        </span>
-        <span className="inline-switcher__chip-divider" aria-hidden="true" />
+        {!checking ? (
+          <span className="inline-switcher__chip-icon" aria-hidden="true">
+            {selection?.kind === 'cli' ? (
+              <AgentIcon id={selection.agentId} size={18} />
+            ) : (
+              selection ? <ModelConnectionIcon connection={provider} size={18} /> : null
+            )}
+          </span>
+        ) : null}
+        {!checking ? (
+          <span className="inline-switcher__chip-divider" aria-hidden="true" />
+        ) : null}
         <span
           className="inline-switcher__chip-conn"
           data-connected={connected ? 'true' : 'false'}
@@ -372,6 +377,7 @@ export function ModelPickerView({
               onOpenSettings();
             }}
           >
+            <Icon name="sliders" size={16} />
             {t('modelConnections.manage')}
           </Button>}
         </div>
