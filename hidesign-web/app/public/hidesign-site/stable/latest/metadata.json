@@ -8,10 +8,10 @@
       "arch": "arm64",
       "artifacts": {
         "dmg": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64.dmg"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64.dmg"
         },
         "payload": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64-payload.zip"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-arm64-payload.zip"
         }
       }
     },
@@ -20,10 +20,10 @@
       "arch": "x64",
       "artifacts": {
         "dmg": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64.dmg"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64.dmg"
         },
         "payload": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64-payload.zip"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-mac-x64-payload.zip"
         }
       }
     },
@@ -32,10 +32,10 @@
       "arch": "x64",
       "artifacts": {
         "installer": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-setup.exe"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-setup.exe"
         },
         "payload": {
-          "url": "https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-payload.7z"
+          "url": "http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v0.21.1/Hi.Design-0.21.1-win-x64-payload.7z"
         }
       }
     }
