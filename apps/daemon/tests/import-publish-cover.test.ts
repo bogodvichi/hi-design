@@ -61,7 +61,7 @@ vi.mock('../src/community-used-ids.js', async (importOriginal) => {
 });
 
 describe('community project publishing cover selection', () => {
-  it.each(['cover', 'pending', 'manual', 'failed', 'regenerate-failed', 'cancel'])('publishes a template with its task cover (%s)', async (mode) => {
+  it.each(['cover', 'pending', 'manual', 'failed', 'regenerate-failed', 'cancel'])('publishes a 16:9 community cover without changing the task cover (%s)', async (mode) => {
     let resolveNotes!: (value: string) => void;
     let rejectNotes!: (error: Error) => void;
     let started!: () => void;
@@ -91,7 +91,14 @@ describe('community project publishing cover selection', () => {
     ).png().toBuffer());
     await writeFile(path.join(projectDir, '.cover.png'), taskCover);
     hdwMocks.publishedInputs.length = 0;
-    const desktopArtifactExporter = vi.fn();
+    const capture = await sharp(pixels, { raw: { width: 16, height: 24, channels: 3 } })
+      .resize(1200, 800, { fit: 'fill' }).negate().png().toBuffer();
+    const desktopArtifactExporter = vi.fn(async () => {
+      if (mode !== 'cover') return { ok: false, error: 'capture unavailable' };
+      const output = path.join(root, 'capture.png');
+      await writeFile(output, capture);
+      return { ok: true, path: output };
+    });
 
     const authorizeProjectRequest = vi.fn(async () => true);
     const app = express();
@@ -144,10 +151,10 @@ describe('community project publishing cover selection', () => {
       exports: {
         createProjectArchiveStream: projectFiles.createProjectArchiveStream,
         buildDesktopPdfExportInput: vi.fn(),
-        buildDesktopArtifactExportInput: vi.fn(),
+        buildDesktopArtifactExportInput: vi.fn(async () => ({ baseHref: 'http://localhost/' })),
         desktopPdfExporter: undefined,
         desktopSlideRenderer: undefined,
-        desktopArtifactExporter,
+        desktopArtifactExporter: ['cover', 'pending'].includes(mode) ? desktopArtifactExporter : null,
         daemonUrlRef: { current: 'http://127.0.0.1:1234' },
         sanitizeArchiveFilename: vi.fn(),
       },
@@ -209,6 +216,7 @@ describe('community project publishing cover selection', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: 'Task cover publish',
+            ...(mode === 'manual' ? { coverImage: 'data:image/png;base64,' + capture.toString('base64') } : {}),
             ...(analysis ? { designAnalysisId: analysisId } : {}),
             ...(mode === 'regenerate-failed' ? { designNotesFallback: 'Prior notes' } : {}),
             ...(mode === 'manual' ? { designNotes: 'Keep my edits' } : {}),
@@ -235,9 +243,12 @@ describe('community project publishing cover selection', () => {
           if (mode === 'manual') expect(hdwMocks.publishedInputs[0]?.designNotes).toBe('Keep my edits');
         }
       }
-      expect(desktopArtifactExporter).not.toHaveBeenCalled();
+      expect(desktopArtifactExporter).toHaveBeenCalledTimes(['cover', 'pending'].includes(mode) ? 1 : 0);
+      expect(await readFile(path.join(projectDir, '.cover.png'))).toEqual(taskCover);
+      const expected = await sharp(mode === 'cover' || mode === 'manual' ? capture : taskCover)
+        .resize(800, 450, { fit: 'cover', position: 'top' }).png().toBuffer();
       expect(hdwMocks.publishedInputs[0]).toMatchObject({
-        coverDigest: createHash('sha256').update(taskCover).digest('hex'),
+        coverDigest: createHash('sha256').update(expected).digest('hex'),
       });
     } finally {
       server.closeAllConnections();

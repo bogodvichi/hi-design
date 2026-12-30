@@ -67,6 +67,7 @@ import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
 import { findSkillById } from './skills.js';
 import {
   isLikelyBlankCover,
+  normalizeCommunityCover,
   renderProjectCover,
   selectProjectCoverEntry,
 } from './artifacts/project-cover.js';
@@ -2133,7 +2134,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           HDW_MARKETPLACE_ID, HDW_MARKETPLACE_URL } = await import('./http/hdw.js');
         const { readSsoConfigFile } = await import('./http/hik_logins/hicoo.js');
         const { getSharedSpaceMemberId } = await import('./ids.js');
-        const { createHash } = await import('node:crypto');
+        const { createHash, randomUUID } = await import('node:crypto');
         const JSZip = (await import('jszip')).default;
 
         const dataDir = RUNTIME_DATA_DIR_CANONICAL;
@@ -2251,63 +2252,53 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           return sendApiError(res, 502, 'UPSTREAM_UNAVAILABLE', 'failed to upload archive to community storage');
         }
 
-        // The task cover is authoritative once it exists: upload it instead
-        // of re-rendering an entry and overwriting the user-visible thumbnail.
+        // Render from the entry before the task thumbnail loses detail. Never rewrite .cover.png.
         let coverDigest: string | null = null;
-        const taskCover = await readProjectCover(
-          PROJECTS_DIR,
-          req.params.id,
-          project.metadata,
-        );
-        if (taskCover
-          && taskCover.buffer.length > 0
-          && !await isLikelyBlankCover(taskCover.buffer)) {
+        let coverBuffer: Buffer | null = null;
+        if (entryFile && typeof desktopArtifactExporter === 'function') {
           try {
-            const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
-            const coverBuffer = await normalizeProjectCover(taskCover.buffer);
-            const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
-            try {
-              await fs.promises.writeFile(tmpCoverPath, coverBuffer);
-              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);
-              if (coverBlob) coverDigest = coverBlob.digest;
-            } finally { await fs.promises.unlink(tmpCoverPath).catch(() => {}); }
-          } catch (error) { console.warn('[community] cover generation failed:', (error as Error).message); }
-        }
-        if (!coverDigest && entryFile && typeof desktopArtifactExporter === 'function') {
-          try {
-            const fileResult = await readProjectFile(PROJECTS_DIR, req.params.id, entryFile, project.metadata);
+            const file = await readProjectFile(PROJECTS_DIR, req.params.id, entryFile, project.metadata);
+            const source = kindFor(entryFile) === 'html'
+              ? await resolveHtmlExportSource({
+                projectId: req.params.id, projectsRoot: PROJECTS_DIR, relPath: entryFile,
+                html: file.buffer.toString('utf8'), metadata: project.metadata, readProjectFile, resolveProjectFilePath,
+              })
+              : null;
+            const fileName = source?.relPath ?? entryFile;
             const baseInput = await buildDesktopArtifactExportInput({
-              daemonUrl: daemonUrlRef.current, fileName: entryFile,
+              daemonUrl: daemonUrlRef.current, fileName,
               format: 'image', sourceHtml: '', projectId: req.params.id, projectsRoot: PROJECTS_DIR,
             });
-            const coverBuffer = await renderProjectCover({
-              file: { name: entryFile, buffer: fileResult.buffer },
+            coverBuffer = await renderProjectCover({
+              target: 'community',
+              file: { name: fileName, buffer: source ? Buffer.from(source.html) : file.buffer },
               title: project.name || entryFile,
               ...(baseInput.baseHref ? { baseHref: baseInput.baseHref } : {}),
               exporter: desktopArtifactExporter,
             });
-            const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
-            try {
-              await fs.promises.writeFile(tmpCoverPath, coverBuffer);
-              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);
-              if (coverBlob) coverDigest = coverBlob.digest;
-            } finally { await fs.promises.unlink(tmpCoverPath).catch(() => {}); }
           } catch (error) { console.warn('[community] cover generation failed:', (error as Error).message); }
         }
-        if (!coverDigest && typeof body.coverImage === 'string' && body.coverImage.startsWith('data:image/')) {
+        if (!coverBuffer && typeof body.coverImage === 'string') {
+          const match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
+          if (match) {
+            const image = Buffer.from(match[1]!, 'base64');
+            if (!await isLikelyBlankCover(image)) coverBuffer = await normalizeCommunityCover(image).catch(() => null);
+          }
+        }
+        if (!coverBuffer) {
+          const taskCover = await readProjectCover(PROJECTS_DIR, req.params.id, project.metadata);
+          if (taskCover?.buffer.length && !await isLikelyBlankCover(taskCover.buffer)) {
+            coverBuffer = await normalizeCommunityCover(taskCover.buffer).catch(() => null);
+          }
+        }
+        if (coverBuffer) {
+          const tmpCoverPath = path.join(tmpDir, 'cover-' + randomUUID() + '.png');
           try {
-            const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
-            const base64Match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
-            if (base64Match) {
-              const rawCoverBuffer = Buffer.from(base64Match[1]!, 'base64');
-              const coverBuffer = await normalizeProjectCover(rawCoverBuffer);
-              const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
-              await fs.promises.writeFile(tmpCoverPath, coverBuffer);
-              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);
-              await fs.promises.unlink(tmpCoverPath).catch(() => {});
-              if (coverBlob) coverDigest = coverBlob.digest;
-            }
-          } catch { /* best-effort: publish without cover */ }
+            await fs.promises.writeFile(tmpCoverPath, coverBuffer);
+            const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);
+            if (coverBlob) coverDigest = coverBlob.digest;
+          } catch (error) { console.warn('[community] cover upload failed:', (error as Error).message); }
+          finally { await fs.promises.unlink(tmpCoverPath).catch(() => {}); }
         }
 
         const notes = design.jobs.publication(req.params.id, body, signal => design.generate(req.params.id, entryFile, undefined, body, signal));

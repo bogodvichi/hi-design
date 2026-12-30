@@ -1,3 +1,4 @@
+import { communityCoverFields } from '../lib/capture-cover';
 import { CardActionMenu } from './CardActionMenu';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
@@ -1238,6 +1239,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', ...headers },
                       body: JSON.stringify({
+                        ...await communityCoverFields(selection.projectId, selection.entryFile, headers),
                         title: selection.name,
                         description: selection.description,
                         designNotes: selection.designNotes,

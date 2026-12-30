@@ -31,6 +31,11 @@ export async function normalizeProjectCover(buffer: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
+/** Match the community card's top-aligned 16:9 crop before downsampling. */
+export async function normalizeCommunityCover(buffer: Buffer): Promise<Buffer> {
+  return sharp(buffer).resize(800, 450, { fit: 'cover', position: 'top' }).png().toBuffer();
+}
+
 export async function isLikelyBlankCover(buffer: Buffer): Promise<boolean> {
   try {
     const decoded = await sharp(buffer)
@@ -75,6 +80,7 @@ export async function renderProjectCover(options: {
   baseHref?: string;
   sourceUrl?: string;
   exporter: Exporter;
+  target?: 'task' | 'community';
 }): Promise<Buffer | null> {
   const { file, title, exporter } = options;
   const kind = kindFor(file.name);
@@ -100,7 +106,9 @@ export async function renderProjectCover(options: {
         if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, COVER_RETRY_DELAYS_MS[attempt - 1]));
         try {
           const buffer = await capture(candidate);
-          const normalized = await normalizeProjectCover(buffer);
+          const normalized = options.target === 'community'
+            ? await normalizeCommunityCover(buffer)
+            : await normalizeProjectCover(buffer);
           if (!await isLikelyBlankCover(normalized)) return normalized;
           console.warn(`[project-cover] capture appeared blank for ${file.name} (attempt ${attempt + 1})`);
         } catch (error) {
