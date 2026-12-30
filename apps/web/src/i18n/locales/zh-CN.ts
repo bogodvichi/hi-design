@@ -4017,6 +4017,7 @@ export const zhCN: Dict = {
   'htmlDelivery.unavailable': '暂时无法检测此页面，请重试。',
   'htmlDelivery.readonly': '当前为只读模式，可复制提示词。',
   'htmlReviewSplit.title': '当前 HTML 会影响羽点评审标记',
+  'htmlReviewSplit.cardTitle': '多页面拆分',
   'htmlReviewSplit.checkingTitle': '正在检测 HTML 页面结构',
   'htmlReviewSplit.description': '当前文件在一个 HTML 中承载了多个页面级视图，羽点评审标记可能无法准确区分这些视图。建议先拆分为多个独立 HTML，再发起评审。',
   'htmlReviewSplit.recommendation': '推荐提示词',

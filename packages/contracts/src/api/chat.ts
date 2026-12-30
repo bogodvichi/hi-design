@@ -86,11 +86,11 @@ export interface ByokMediaDefaults {
  * never changes execution authority, unlike `developmentAction`, which the
  * daemon also interprets.
  */
-export type ChatActionCard = 'git-pull' | 'git-commit' | 'git-push' | 'source-edit';
+export type ChatActionCard = 'git-pull' | 'git-commit' | 'git-push' | 'source-edit' | 'html-split';
 
 export function isChatActionCard(value: unknown): value is ChatActionCard {
   return value === 'git-pull' || value === 'git-commit' || value === 'git-push'
-    || value === 'source-edit';
+    || value === 'source-edit' || value === 'html-split';
 }
 
 export interface ChatRequest {

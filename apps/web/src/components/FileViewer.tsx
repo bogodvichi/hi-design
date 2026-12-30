@@ -16219,7 +16219,7 @@ async function openReviewListModal() {
     : htmlDelivery ?? (onAppendEditPrompt
       ? {
           send: async (prompt: string) => {
-            onAppendEditPrompt(prompt);
+            onAppendEditPrompt(prompt, 'html-split');
             return true;
           },
           disabled: false,

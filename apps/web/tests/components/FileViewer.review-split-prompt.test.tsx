@@ -142,7 +142,7 @@ describe('HTML review start with multi-view detection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '发送改造指令' }));
     expect(onAppendEditPrompt).toHaveBeenCalledTimes(1);
-    expect(onAppendEditPrompt).toHaveBeenCalledWith(prompt);
+    expect(onAppendEditPrompt).toHaveBeenCalledWith(prompt, 'html-split');
     // A sent instruction hands the user back to the chat: the prompt closes
     // and the review dialog is not opened on the user's behalf.
     await waitFor(() => expect(screen.queryByTestId('html-review-split-prompt')).not.toBeInTheDocument());

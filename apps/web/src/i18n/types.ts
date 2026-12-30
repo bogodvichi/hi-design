@@ -4691,6 +4691,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'htmlDelivery.unavailable': string;
   'htmlDelivery.readonly': string;
   'htmlReviewSplit.title': string;
+  'htmlReviewSplit.cardTitle': string;
   'htmlReviewSplit.checkingTitle': string;
   'htmlReviewSplit.description': string;
   'htmlReviewSplit.recommendation': string;

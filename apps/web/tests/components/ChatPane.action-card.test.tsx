@@ -105,4 +105,20 @@ describe('ChatPane git action cards', () => {
     expect(details?.hidden).toBe(false);
     expect(details?.textContent).toContain('Sync the selected branch');
   });
+
+  it('renders the multi-page split prompt as a collapsed html-split card', () => {
+    const { container } = renderChat([gitUserMessage('html-split')]);
+    const card = container.querySelector('[data-user-action-card="html-split"]');
+    expect(card?.textContent).toContain('htmlReviewSplit.cardTitle');
+
+    const toggle = screen.getByRole('button', { name: 'developerTools.instructions' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!);
+    expect(details?.hidden).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(details?.hidden).toBe(false);
+    expect(details?.textContent).toContain('Sync the selected branch');
+  });
 });

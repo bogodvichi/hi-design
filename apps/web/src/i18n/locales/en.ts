@@ -3867,6 +3867,7 @@ export const en: Dict = {
   'htmlDelivery.unavailable': 'Could not check this page. Try again.',
   'htmlDelivery.readonly': 'This view is read-only. You can copy the prompt.',
   'htmlReviewSplit.title': 'This HTML can affect Uedro review markers',
+  'htmlReviewSplit.cardTitle': 'Split into multiple pages',
   'htmlReviewSplit.checkingTitle': 'Checking the HTML page structure',
   'htmlReviewSplit.description': 'This file carries multiple page-level views in one HTML document, so Uedro review markers may not distinguish those views reliably. Split it into separate HTML files before starting the review.',
   'htmlReviewSplit.recommendation': 'Suggested prompt',
