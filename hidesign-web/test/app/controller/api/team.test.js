@@ -33,8 +33,15 @@ describe('test/app/controller/api/team.test.js', () => {
           }
           return null;
         },
-        async insert(row) {
+        insert(row) {
           inserted.push({ table, row });
+          return builder;
+        },
+        onConflict() {
+          return builder;
+        },
+        ignore() {
+          return builder;
         },
       };
       return builder;
