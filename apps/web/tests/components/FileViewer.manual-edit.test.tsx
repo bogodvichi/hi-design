@@ -184,6 +184,42 @@ describe('FileViewer manual edit regressions', () => {
     expect(visualScale).toBe(1);
   });
 
+  it('keeps the preview document while autosaving successive edits to a generated tab', async () => {
+    const initial = '<!doctype html><html><body><div id="app"></div></body></html>';
+    const id = 'runtime:body > div:nth-of-type(1) > span:nth-of-type(1)';
+    let persisted = initial;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        persisted = projectFileWriteContent(init.body, persisted);
+        return Response.json({ file: htmlPreviewFile() });
+      }
+      if (String(input).includes('/raw/')) return new Response(persisted);
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} liveHtml={initial} />);
+    await enterManualEditMode();
+    await selectManualEditTarget({ ...heroTarget(), kind: 'container', id, outerHtml: '<span><i></i>园区</span>' });
+    const input = document.querySelector<HTMLTextAreaElement>('.manual-edit-code')!;
+    const frame = await previewFrame();
+    const transport = frame.srcdoc;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    vi.useFakeTimers();
+    try {
+      for (const label of ['园区东', '园区东门']) {
+        const html = '<span><i></i>' + label + '</span>';
+        fireEvent.change(input, { target: { value: html } });
+        expect(post).toHaveBeenCalledWith({ type: 'od-edit-preview-content', patch: { kind: 'set-outer-html', id, html } }, '*');
+        await act(async () => { await vi.advanceTimersByTimeAsync(520); });
+        expect(persisted).toContain(label);
+        expect(input.value).toBe(html);
+        expect(frame.isConnected).toBe(true);
+        expect(frame.srcdoc).toBe(transport);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('previews text immediately and autosaves without closing or remounting the inspector', async () => {
     const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1><p data-od-id="other">Other</p></body></html>';
     let persisted = initial;
