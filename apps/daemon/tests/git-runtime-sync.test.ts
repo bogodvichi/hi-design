@@ -116,6 +116,34 @@ describe('git runtime sync', () => {
     expect(await readFile(path.join(runtimeRoot, 'sparse.txt'), 'utf8')).toBe('sparse\n');
   });
 
+  it('mirrors directory deletions without removing sparse-checkout base files', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-sparse-dir-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-sparse-dir-runner-');
+    await git(['init', '-b', 'main'], taskRoot);
+    await git(['config', 'user.name', 'Test User'], taskRoot);
+    await git(['config', 'user.email', 'test@example.com'], taskRoot);
+    await mkdir(path.join(taskRoot, 'feature'), { recursive: true });
+    await writeFile(path.join(taskRoot, 'feature', 'base.txt'), 'base\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'feature', 'task.txt'), 'task\n', 'utf8');
+    await git(['add', '.'], taskRoot);
+    await git(['commit', '-m', 'initial'], taskRoot);
+    await git(['sparse-checkout', 'init', '--no-cone'], taskRoot);
+    await git(['sparse-checkout', 'set', '/feature/task.txt'], taskRoot);
+    expect(await exists(path.join(taskRoot, 'feature', 'base.txt'))).toBe(false);
+
+    await mkdir(path.join(runtimeRoot, 'feature'), { recursive: true });
+    await writeFile(path.join(runtimeRoot, 'feature', 'base.txt'), 'base\n', 'utf8');
+    await writeFile(path.join(runtimeRoot, 'feature', 'task.txt'), 'task\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+    await rm(path.join(taskRoot, 'feature'), { recursive: true, force: true });
+    await waitFor(async () => !await exists(path.join(runtimeRoot, 'feature', 'task.txt')));
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    expect(await readFile(path.join(runtimeRoot, 'feature', 'base.txt'), 'utf8')).toBe('base\n');
+  });
+
   it('stops mirroring after release and resyncs on the next ensure', { timeout: 30_000 }, async () => {
     const taskRoot = await tempRoot('od-git-sync-release-task-');
     const runtimeRoot = await tempRoot('od-git-sync-release-runner-');
