@@ -1881,7 +1881,6 @@
   flex: 0 0 auto;
   padding: 2px 6px;
   border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1;
