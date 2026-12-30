@@ -177,9 +177,9 @@
   <script>
     (function(){
       // 动态下载链接：从 metadata.json 获取最新版本信息
-      var META_URL = 'https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/latest/metadata.json';
+      var META_URL = 'http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/latest/metadata.json';
       var FALLBACK_VERSION = '0.21.6';
-      var FALLBACK_BASE = 'https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/public/webresources/download/hi-design/stable/versions/v' + FALLBACK_VERSION + '/Hi.Design-' + FALLBACK_VERSION + '-';
+      var FALLBACK_BASE = 'http://hidesign.hikvision.com.cn/public/webresources/download/hi-design/stable/versions/v' + FALLBACK_VERSION + '/Hi.Design-' + FALLBACK_VERSION + '-';
 
       function fetchDownloads() {
         return fetch(META_URL)
