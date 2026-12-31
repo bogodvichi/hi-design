@@ -187,9 +187,39 @@ async function copyOptional(sourcePath, destinationPath, options = {}) {
   return true;
 }
 
+// Next's pnpm trace can leave a package.json-only directory at the public hoist
+// path (for example node_modules/@next/env). Node resolves the package name to
+// that directory and then fails to load its entry, so a real-directory stub
+// must be replaced with the complete hoisted package instead of being skipped.
+async function isIncompletePackageStub(packageRoot) {
+  const metadata = await lstat(packageRoot).catch(() => null);
+  if (metadata == null || !metadata.isDirectory()) return false;
+
+  const entries = await readdir(packageRoot).catch(() => null);
+  if (entries == null) return false;
+  if (entries.length === 0) return true;
+  if (entries.length === 1 && entries[0] === "package.json") return true;
+
+  try {
+    const manifest = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"));
+    return isRecord(manifest)
+      && typeof manifest.main === "string"
+      && manifest.main.length > 0
+      && !(await pathExists(path.resolve(packageRoot, manifest.main)));
+  } catch {
+    return false;
+  }
+}
+
 async function linkRelative(sourcePath, destinationPath, options = {}) {
   if (!(await pathExists(sourcePath))) return false;
-  if (await pathLstatExists(destinationPath)) return false;
+  if (await pathLstatExists(destinationPath)) {
+    if (options.copyInsteadOfSymlink !== true || !(await isIncompletePackageStub(destinationPath))) {
+      return false;
+    }
+    await copyRequired(sourcePath, destinationPath, { dereference: true });
+    return true;
+  }
   await mkdir(path.dirname(destinationPath), { recursive: true });
   if (options.copyInsteadOfSymlink === true) {
     await copyRequired(sourcePath, destinationPath, { dereference: true });

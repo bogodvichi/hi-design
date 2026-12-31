@@ -83,12 +83,20 @@ export interface GitRunnerWritebackResult {
   written: string[];
   /** Candidates whose task copy already matched the runner. */
   unchanged: number;
-  /** Candidates left alone because the task directory changed on its own. */
+  /**
+   * Paths whose task copy changed while the runner copy was being settled.
+   * Nothing was written; the next run re-reads both copies. A path that keeps
+   * appearing here means something is editing the task copy during every Git
+   * command, which is worth reporting rather than silently overriding.
+   */
   conflicted: string[];
   /**
-   * Candidates whose task copy moved past a runner copy that has not changed
-   * since the last writeback. The task directory is the Git authority, so
-   * these carry no new runner work and do not block a Git mutation.
+   * Paths whose task copy already differs from the runner and is the version
+   * to keep. The task directory is the Git authority and the runner only
+   * receives content (the task -> runner mirror, or a managed remote
+   * refresh), so a runner copy that differs from a task copy the task has
+   * since changed, or that has no writeback history, carries no work the
+   * task directory is missing. These do not block a Git mutation.
    */
   superseded: string[];
   /** Candidates or root operations that failed and need another attempt. */
@@ -223,6 +231,24 @@ async function writeState(
   }
 }
 
+/**
+ * Forget every writeback record for a task. A runner materialized anew at the
+ * same path is a clean checkout: records taken from the previous runner
+ * describe other bytes, and replaying them would let repository content
+ * overwrite task output that has not changed since the last writeback.
+ */
+export async function clearGitRunnerWritebackState(
+  dataDir: string,
+  projectId: string,
+): Promise<void> {
+  assertSafeProjectId(projectId);
+  await rm(writebackStateFile(dataDir, projectId), {
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  });
+}
+
 async function gitPathList(args: readonly string[], cwd: string): Promise<string[]> {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
@@ -314,7 +340,13 @@ async function collectCandidates(
   return [...candidates.values()].sort((left, right) => left.localeCompare(right));
 }
 
-type PathOutcome = 'written' | 'unchanged' | 'conflicted' | 'superseded' | 'skipped' | 'failed';
+type PathOutcome =
+  | 'written'
+  | 'unchanged'
+  | 'conflicted'
+  | 'superseded'
+  | 'skipped'
+  | 'failed';
 
 interface RegularFileState {
   content: Buffer;
@@ -366,14 +398,15 @@ async function readTaskFile(file: string): Promise<TaskFileState> {
   return { kind: 'file', value: await readRegularFile(file) };
 }
 
-async function writeTaskFile(taskFile: string, content: Buffer): Promise<void> {
+/** Write bytes next to the destination first so a reader never sees a partial copy. */
+async function writeTaskFile(file: string, content: Buffer): Promise<void> {
   const temporary = path.join(
-    path.dirname(taskFile),
-    `.${path.basename(taskFile)}.od-runner-writeback-${randomUUID()}.tmp`,
+    path.dirname(file),
+    `.${path.basename(file)}.od-runner-writeback-${randomUUID()}.tmp`,
   );
   try {
     await writeFile(temporary, content);
-    await rename(temporary, taskFile);
+    await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
@@ -400,12 +433,15 @@ async function verifyMatchingCopies(
   return runner.value;
 }
 
+/** One candidate's outcome plus the bookkeeping the caller records for it. */
+type PathDecision = { outcome: PathOutcome; record?: WritebackRecord };
+
 async function reconcilePath(input: {
   runnerRoot: string;
   taskRoot: string;
   relativePath: string;
   previous: WritebackRecord | undefined;
-}): Promise<{ outcome: PathOutcome; record?: WritebackRecord }> {
+}): Promise<PathDecision> {
   const { runnerRoot, taskRoot, relativePath, previous } = input;
   const runnerFile = path.join(runnerRoot, ...relativePath.split('/'));
   const runner = await readRunnerFile(runnerFile);
@@ -452,12 +488,18 @@ async function reconcilePath(input: {
   if (runnerUnchanged && taskMovedOn) {
     return { outcome: 'superseded' };
   }
-  // Without history, an existing different task file is never overwritten.
+  // The task directory is the authority for every path it owns, and the
+  // runner only receives content: the task -> runner mirror, or a managed
+  // remote refresh that merges the incoming version into the task directory
+  // itself. A runner copy that differs from a task copy with no writeback
+  // history (a runner still at an older commit, a fresh checkout) or that the
+  // task changed since the last writeback carries no work the task directory
+  // is missing. Keep the task bytes; the mirror brings the runner back in step.
   if (
     task.kind === 'file'
     && (!previous || previous.taskDigest !== task.value.digest)
   ) {
-    return { outcome: 'conflicted' };
+    return { outcome: 'superseded' };
   }
 
   // Close the read/decision/write window as far as the filesystem allows. A
@@ -493,9 +535,12 @@ function describeError(error: unknown): string {
 
 function finishResult(result: GitRunnerWritebackResult): GitRunnerWritebackResult {
   // Only an outcome that can lose task-bound work blocks a Git mutation. A
-  // runner path that disappeared and a task copy that moved past an unchanged
-  // runner copy are expected in a sparse task worktree and are reported for
-  // diagnostics instead of gating the operation.
+  // runner path that disappeared, or a task copy that already differs from
+  // the runner and is the version to keep, ends with the task directory
+  // holding the final bytes. They are reported for diagnostics instead of
+  // gating the operation. Only a task edit that lands inside the read/write
+  // window is reported as a conflict and still gates; the next run re-reads
+  // both copies.
   result.complete = result.failed.length === 0
     && result.conflicted.length === 0;
   return result;
@@ -508,17 +553,22 @@ function finishResult(result: GitRunnerWritebackResult): GitRunnerWritebackResul
  * committed, previewed, and shared. This reconciliation only ever adds or
  * overwrites a path, never deletes. It records what it handled so a task file
  * the user deleted is not resurrected until the runner really changes again.
- * A path the task directory changed on its own keeps the task bytes.
+ * The task directory is the authority for every path it owns: the runner is
+ * a passive copy that receives content from the task -> runner mirror or from
+ * a managed remote refresh, and that refresh merges incoming versions into
+ * the task directory itself. So a runner copy that differs from a task copy
+ * which has no writeback history, or which the task changed since the last
+ * writeback, carries no work the task directory is missing and keeps the task
+ * bytes. The mirror then brings the runner back in step.
  *
  * Compiled deliverables never travel this way. A runner build tree, including
  * `preview-dist`, reaches the task directory only when a registered build
  * mirrors it, so a build output is never reconciled behind the user's back.
  *
  * Only outcomes that can lose task-bound work make the result incomplete: a
- * write or verification failure, or a genuine two-sided edit. A runner path
- * that is no longer available and a task copy that moved past an unchanged
- * runner copy are reported but do not block, because the task directory is
- * the Git authority and the task -> runner mirror restores the runtime copy.
+ * write or verification failure, or a task edit that landed while the runner
+ * copy was being read and written. A runner path that is no longer available
+ * or a task copy that is the version to keep is reported but does not block.
  * Strict callers (the default) receive a `GitRunnerWritebackError`; read-only
  * callers may pass `strict: false` and inspect the result themselves.
  */
@@ -586,19 +636,18 @@ export async function reconcileGitRunnerWriteback(
           taskRoot,
           relativePath,
           previous: files.get(key),
-        }).catch((error: unknown) => {
+        }).catch(async (error: unknown): Promise<PathDecision> => {
           console.warn(
             `[git-runner-writeback] ${relativePath} failed:`,
             describeError(error),
           );
-          return { outcome: 'failed' as const };
+          return { outcome: 'failed' };
         });
+        if (outcome.record) files.set(key, outcome.record);
         if (outcome.outcome === 'written') {
           addPath(result.written, relativePath);
-          if (outcome.record) files.set(key, outcome.record);
         } else if (outcome.outcome === 'unchanged') {
           result.unchanged += 1;
-          if (outcome.record) files.set(key, outcome.record);
         } else if (outcome.outcome === 'conflicted') {
           addPath(result.conflicted, relativePath);
         } else if (outcome.outcome === 'superseded') {

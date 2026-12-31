@@ -120,6 +120,7 @@ async function writeStandaloneFixture(
   workspaceRoot: string,
   options: {
     includeHoistedNext: boolean;
+    includeRootHoistStubs?: boolean;
     includeRootNextNestedSharp?: boolean;
     includeRootNext?: boolean;
     includeWebNext: boolean;
@@ -165,6 +166,22 @@ async function writeStandaloneFixture(
       await writePackage(differentNext, "next");
       await writeFile(join(differentNext, "index.js"), "module.exports = { other: true };\n");
     }
+
+    if (options.includeRootHoistStubs) {
+      await writePackage(join(hoistRoot, "@next", "env"), "@next/env");
+      for (const [packageName, main] of [
+        ["@next/env", "index.js"],
+        ["react", "index.js"],
+      ] as const) {
+        const stubRoot = join(standaloneRoot, "node_modules", ...packageName.split("/"));
+        await mkdir(stubRoot, { recursive: true });
+        await writeFile(
+          join(stubRoot, "package.json"),
+          `${JSON.stringify({ main, name: packageName, version: "0.0.0" }, null, 2)}\n`,
+          "utf8",
+        );
+      }
+    }
   }
 
   await mkdir(join(sourceWebRoot, ".next", "static"), { recursive: true });
@@ -181,6 +198,7 @@ async function runFixture(options: {
   arch?: "arm64" | "x64";
   includeOnnx?: boolean;
   includeHoistedNext?: boolean;
+  includeRootHoistStubs?: boolean;
   includeRootNextNestedSharp?: boolean;
   includeRootNext?: boolean;
   includeWebNext: boolean;
@@ -203,6 +221,7 @@ async function runFixture(options: {
   const workspaceRoot = join(root, "workspace");
   const standaloneSourceRoot = await writeStandaloneFixture(workspaceRoot, {
     includeHoistedNext: options.includeHoistedNext ?? true,
+    includeRootHoistStubs: options.includeRootHoistStubs,
     includeRootNextNestedSharp: options.includeRootNextNestedSharp,
     includeRootNext: options.includeRootNext,
     includeWebNext: options.includeWebNext,
@@ -459,6 +478,22 @@ describe("web standalone afterPack hook", () => {
     await expect(runFixture({ includeHoistedNext: false, includeWebNext: false })).rejects.toThrow(
       /copied standalone Next package missing/,
     );
+  });
+
+  it("fills win32 public-hoist destinations that only contain a package.json stub", async () => {
+    const fixture = await runFixture({ includeRootHoistStubs: true, includeWebNext: true });
+
+    try {
+      const nodeModulesRoot = join(fixture.destinationRoot, "node_modules");
+      expect(await readFile(join(nodeModulesRoot, "@next", "env", "index.js"), "utf8")).toBe("module.exports = {};\n");
+      expect(await readFile(join(nodeModulesRoot, "react", "index.js"), "utf8")).toBe("module.exports = {};\n");
+
+      const serverRequire = createRequire(join(fixture.destinationRoot, "apps", "web", "server.js"));
+      expect(serverRequire.resolve("@next/env")).toBe(path.join(nodeModulesRoot, "@next", "env", "index.js"));
+      expect(serverRequire.resolve("react")).toBe(path.join(nodeModulesRoot, "react", "index.js"));
+    } finally {
+      await rm(fixture.root, { force: true, recursive: true });
+    }
   });
 
   it("defaults the mac ad-hoc signing hook option off for win32 configs", async () => {

@@ -88,6 +88,17 @@ export interface RegisterProjectGitRoutesDeps extends
     projectId: string;
     metadata: ProjectMetadata | null | undefined;
   }) => Promise<ProjectGitRunnerRefreshResult>;
+  /**
+    * Replace a present-but-unusable runner with a clean checkout at the task
+    * revision. Managed Git commands recover with it instead of dead-ending on
+    * GIT_RUNNER_NOT_READY, so a damaged runner no longer depends on a manual
+    * directory removal. The daemon resets the runner writeback records as
+    * part of the rebuild.
+    */
+  rebuildProjectGitRuntimeRunner?: (input: {
+    projectId: string;
+    metadata: ProjectMetadata | null | undefined;
+  }) => Promise<string | null>;
   /** Stop task -> runner mirroring while a repository page is rewritten. */
   suspendProjectGitRuntimeMirror?: (runtimeRoot: string) => Promise<void>;
   /** Resume task -> runner mirroring after a repository page rewrite. */
@@ -791,12 +802,47 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
   };
 
   /**
+   * Rebuild a runner that exists but fails identity validation. Without the
+   * daemon-owned rebuild the only recovery is removing the directory by hand,
+   * so every managed Git mutation stays blocked until someone does that.
+   */
+  const rebuildRunnerForGitOperation = async (
+    taskId: string,
+    metadata: ProjectMetadata | null | undefined,
+    runnerRoot: string,
+  ): Promise<void> => {
+    const fail = (message: string): GitRouteOperationError => new GitRouteOperationError(
+      message,
+      409,
+      'GIT_RUNNER_NOT_READY',
+    );
+    if (!ctx.rebuildProjectGitRuntimeRunner) {
+      throw fail('the task Git runner is not ready');
+    }
+    let rebuiltRoot: string | null;
+    try {
+      rebuiltRoot = await ctx.rebuildProjectGitRuntimeRunner({ projectId: taskId, metadata });
+    } catch (error) {
+      console.warn(
+        `[project-git] runner rebuild failed for ${taskId}:`,
+        error instanceof Error ? error.message : error,
+      );
+      throw fail('the task Git runner could not be rebuilt');
+    }
+    if (!rebuiltRoot || !await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
+      console.warn(`[project-git] rebuilt runner is still not ready for ${taskId}`);
+      throw fail('the task Git runner could not be rebuilt');
+    }
+  };
+
+  /**
    * Reconcile an already-existing runner before a Git mutation.
    *
    * Missing is a normal state: Git then uses only the object cache and the
    * task worktree, and this function never creates a runner. A present runner
-   * must have the exact task identity; its work is written back first and the
-   * task directory is then mirrored into it strictly.
+   * whose identity cannot be validated is rebuilt by the daemon first; its
+   * work is then written back and the task directory is mirrored into it
+   * strictly.
    */
   const prepareRunnerForGitOperation = async (
     taskId: string,
@@ -806,11 +852,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const runnerRoot = requireGitContextRunnerRoot(taskId, metadata);
     if (!await gitContextRunnerPathExists(runnerRoot)) return false;
     if (!await isGitContextRunnerReady(taskId, metadata, runnerRoot)) {
-      throw new GitRouteOperationError(
-        'the task Git runner is not ready',
-        409,
-        'GIT_RUNNER_NOT_READY',
-      );
+      await rebuildRunnerForGitOperation(taskId, metadata, runnerRoot);
     }
     await reconcileRunnerChangesStrict(taskId, metadata);
     if (!ctx.syncProjectGitRuntimeRunnerStrict) {
@@ -1466,8 +1508,8 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         }
       }
       // Only an already-existing runner participates. Missing is a supported
-      // state and never creates one; present-but-invalid fails without any
-      // deletion or rebuild.
+      // state and never creates one; a present runner that fails validation
+      // is rebuilt by the daemon before it takes part.
       const runnerExists = await prepareRunnerForGitOperation(taskId, settledMetadata);
       const runnerRefresh = runnerExists
         ? await refreshExistingRunner(taskId, settledMetadata)

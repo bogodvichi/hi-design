@@ -658,10 +658,12 @@ describe('project git routes', () => {
     async function createFixture(options: {
       generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
       createRunner?: boolean;
+      rebuildRunner?: boolean;
     } = {}): Promise<{
       app: express.Express;
       dataRoot: string;
       projectsRoot: string;
+      rebuildProjectGitRuntimeRunner: ReturnType<typeof vi.fn>;
       refreshProjectGitRuntimeRunner: ReturnType<typeof vi.fn>;
       root: string;
       runnerRoot: string;
@@ -673,7 +675,7 @@ describe('project git routes', () => {
       const dataRoot = path.join(root, 'data');
       const taskRoot = path.join(projectsRoot, taskId, '.worktree');
       const runnerRoot = gitContextRunnerPath(dataRoot, repositoryUrl, 'main', taskId);
-      const { createRunner = true, ...routeOptions } = options;
+      const { createRunner = true, rebuildRunner = false, ...routeOptions } = options;
       await mkdir(taskRoot, { recursive: true });
       if (createRunner) {
         await mkdir(runnerRoot, { recursive: true });
@@ -682,6 +684,7 @@ describe('project git routes', () => {
         state: 'refreshed' as const,
         runner: EMPTY_RUNNER_CHANGE,
       }));
+      const rebuildProjectGitRuntimeRunner = vi.fn(async () => runnerRoot);
       const syncProjectGitRuntimeRunnerStrict = vi.fn(async () => undefined);
       const app = express();
       app.use(express.json());
@@ -698,6 +701,7 @@ describe('project git routes', () => {
         validation: { isSafeId: (id: string) => id === taskId },
         authorizeProjectRequest: async () => true,
         refreshProjectGitRuntimeRunner,
+        ...(rebuildRunner ? { rebuildProjectGitRuntimeRunner } : {}),
         syncProjectGitRuntimeRunnerStrict,
         ...routeOptions,
       } as never);
@@ -705,6 +709,7 @@ describe('project git routes', () => {
         app,
         dataRoot,
         projectsRoot,
+        rebuildProjectGitRuntimeRunner,
         refreshProjectGitRuntimeRunner,
         root,
         runnerRoot,
@@ -785,6 +790,83 @@ describe('project git routes', () => {
         });
         expect(isRunnerReady).toHaveBeenCalledTimes(1);
         expect(vi.mocked(ensureProjectGitRuntimeCheckout)).not.toHaveBeenCalled();
+        expect(reconcileRunnerWriteback).not.toHaveBeenCalled();
+        expect(getFetchSelected).toHaveBeenCalledTimes(1);
+        expectNoCommitOrPush();
+      },
+    );
+
+    it.each(mutations)(
+      'rebuilds an invalid task runner before $name and continues',
+      async (mutation) => {
+        mockCompleteWriteback();
+        mockManagedFetch();
+        createCommit.mockResolvedValue({
+          projectId: taskId,
+          branch: 'main',
+          selectedBranch: 'main',
+          commit: 'abc123',
+          changedFiles: 1,
+        });
+        pushLinkedBranch.mockResolvedValue({
+          projectId: taskId,
+          branch: 'main',
+          selectedBranch: 'main',
+          commit: 'abc123',
+          pushed: true,
+        });
+        // The first probe rejects the damaged runner; the rebuilt runner at
+        // the same path then passes validation and the mutation continues.
+        isRunnerReady.mockResolvedValueOnce(false);
+        const {
+          app,
+          rebuildProjectGitRuntimeRunner,
+          runnerRoot,
+          syncProjectGitRuntimeRunnerStrict,
+          taskRoot,
+        } = await createFixture({ rebuildRunner: true });
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(200);
+        expect(rebuildProjectGitRuntimeRunner).toHaveBeenCalledTimes(1);
+        expect(rebuildProjectGitRuntimeRunner).toHaveBeenCalledWith({
+          projectId: taskId,
+          metadata,
+        });
+        expect(isRunnerReady.mock.invocationCallOrder[0])
+          .toBeLessThan(rebuildProjectGitRuntimeRunner.mock.invocationCallOrder[0]!);
+        expect(rebuildProjectGitRuntimeRunner.mock.invocationCallOrder[0]!)
+          .toBeLessThan(reconcileRunnerWriteback.mock.invocationCallOrder[0]!);
+        expect(reconcileRunnerWriteback).toHaveBeenCalledWith(expect.objectContaining({
+          projectId: taskId,
+          force: true,
+          strict: true,
+        }));
+        expect(syncProjectGitRuntimeRunnerStrict).toHaveBeenCalledWith(taskRoot, runnerRoot);
+        expect(createCommit).toHaveBeenCalledTimes(mutation.name === 'commit' ? 1 : 0);
+        expect(pushLinkedBranch).toHaveBeenCalledTimes(mutation.name === 'push' ? 1 : 0);
+      },
+    );
+
+    it.each(mutations)(
+      'stops $name when an invalid task runner cannot be rebuilt',
+      async (mutation) => {
+        isRunnerReady.mockResolvedValue(false);
+        const { app, rebuildProjectGitRuntimeRunner } = await createFixture({
+          rebuildRunner: true,
+        });
+        rebuildProjectGitRuntimeRunner.mockResolvedValue(null);
+        const base = await listen(app);
+
+        const response = await requestMutation(base, mutation);
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'GIT_RUNNER_NOT_READY' },
+        });
+        expect(rebuildProjectGitRuntimeRunner).toHaveBeenCalledTimes(1);
         expect(reconcileRunnerWriteback).not.toHaveBeenCalled();
         expect(getFetchSelected).toHaveBeenCalledTimes(1);
         expectNoCommitOrPush();
