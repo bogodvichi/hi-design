@@ -36,6 +36,7 @@ function createPackagedConfig(
     ...(config.velaWebUrl == null ? {} : { velaWebUrl: config.velaWebUrl }),
     ...(config.velaWebUrls == null ? {} : { velaWebUrls: config.velaWebUrls }),
     ...(config.hdwPathPrefix == null ? {} : { hdwPathPrefix: config.hdwPathPrefix }),
+    ...(config.hdwBaseUrl == null ? {} : { hdwBaseUrl: config.hdwBaseUrl }),
     webOutputMode: config.webOutputMode,
   };
 }

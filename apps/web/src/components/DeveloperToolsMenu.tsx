@@ -298,8 +298,11 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     setPreparingPreview(false);
     setPreparingBuild(false);
     return () => {
-      controller.abort();
       pending.current.clear();
+      // Drop local observation before aborting so routine navigation cannot
+      // turn cleanup into a stop request. The daemon keeps the action alive;
+      // the module-level status store preserves what it already reported.
+      controller.abort();
       for (const preparation of [...preparationRequests.current.values()]) preparation.cleanup();
       preparationRequests.current.clear();
       agentPreview.current = null;
@@ -613,6 +616,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           // The explicit Stop button owns cancellation and sends the final
           // stop itself; suppress the conversation-stop restore path.
           if (preparation?.explicitStop || cancelHandled) return;
+          // Unmounting for another task, conversation, or tab only drops this
+          // client's observation. Its timeout and user-initiated cancellation
+          // abort without the lifecycle controller, so those still send a stop.
+          if (controller.signal.aborted) return;
           // The composer unlocks as soon as the prompt handoff resolves. A
           // later terminal status may also clear the pending observation, so
           // only a live observation remains cancellable after that point.

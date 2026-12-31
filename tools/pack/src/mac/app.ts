@@ -190,6 +190,7 @@ export function renderMacPackagedConfig(options: {
       ...(options.config.velaWebUrl == null ? {} : { velaWebUrl: options.config.velaWebUrl }),
       ...(options.config.velaWebUrls == null ? {} : { velaWebUrls: options.config.velaWebUrls }),
       ...(options.config.hdwPathPrefix == null ? {} : { hdwPathPrefix: options.config.hdwPathPrefix }),
+      ...(options.config.hdwBaseUrl == null ? {} : { hdwBaseUrl: options.config.hdwBaseUrl }),
       ...(options.usePrebundledStandaloneWeb ? { webSidecarEntryRelative: MAC_PREBUNDLED_WEB_SIDECAR_RELATIVE_PATH } : {}),
       webOutputMode: options.config.webOutputMode,
     },

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { closeDatabase, insertConversation, insertProject, openDatabase } from '../../src/db.js';
+import { closeDatabase, insertConversation, insertProject, openDatabase, upsertMessage } from '../../src/db.js';
 import { registerDeveloperToolsRoutes, type RegisterDeveloperToolsRoutesDeps } from '../../src/routes/developer-tools.js';
 import type { DeveloperToolsResponse, DeveloperToolsStatus } from '@open-design/contracts';
 
@@ -46,7 +46,12 @@ async function createScenario() {
   return { db, root };
 }
 
-async function startServer(service: RegisterDeveloperToolsRoutesDeps['developerTools'], db: ReturnType<typeof openDatabase>, root: string) {
+async function startServer(
+  service: RegisterDeveloperToolsRoutesDeps['developerTools'],
+  db: ReturnType<typeof openDatabase>,
+  root: string,
+  design?: RegisterDeveloperToolsRoutesDeps['design'],
+) {
   const app = express();
   app.use(express.json());
   registerDeveloperToolsRoutes(app, {
@@ -55,8 +60,13 @@ async function startServer(service: RegisterDeveloperToolsRoutesDeps['developerT
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
     projectFiles: { resolveProjectDir: () => root },
     paths: { PROJECTS_DIR: root },
-    http: { resolvedPortRef: { current: 1234 } },
+    http: {
+      resolvedPortRef: { current: 1234 },
+      sendApiError: (response: import('express').Response, status: number, code: string,
+        message: string) => response.status(status).json({ error: { code, message } }),
+    },
     developerTools: service,
+    ...(design ? { design } : {}),
     authorizeProjectRequest: async () => true,
   } as unknown as RegisterDeveloperToolsRoutesDeps);
   const server = createServer(app);
@@ -150,6 +160,126 @@ it('stops the current attempt when a legacy conversation Stop names no attempt',
     const result = await post({ action: 'stop', conversationStop: true });
     expect(fake.stop).toHaveBeenCalledExactlyOnceWith('conversation', root, undefined, undefined);
     expect(result.status.preview.state).toBe('stopped');
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('names the attempt and keeps the stale instance id on an explicit Stop', async () => {
+  const { db, root } = await createScenario();
+  const fake = createService(statusWith({ attemptId: 'attempt-2', launchStarted: false }));
+  const { server, post } = await startServer(fake.service, db, root);
+  try {
+    const result = await post({
+      action: 'stop', attemptId: 'attempt-2', instanceId: 'instance-previous',
+    });
+    expect(fake.stop).toHaveBeenCalledExactlyOnceWith('conversation', root, 'instance-previous', 'attempt-2');
+    expect(result.status.preview.state).toBe('stopped');
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('cancels the active preview Run when stopping after a preview prompt', async () => {
+  const { db, root } = await createScenario();
+  const fake = createService(statusWith({
+    state: 'running', attemptId: 'attempt-1', launchStarted: true,
+    url: 'http://127.0.0.1:4321', canRestart: true,
+  }));
+  const cancel = vi.fn(async () => ({}));
+  const { server, post } = await startServer(fake.service, db, root, {
+    runs: { list: () => [{ id: 'run-preview' }], cancel },
+  });
+  try {
+    upsertMessage(db, 'conversation', {
+      id: 'user-preview', role: 'user', content: 'AI:prompt-preview', developmentAction: 'preview',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    const result = await post({ action: 'stop' });
+    expect(fake.stop).toHaveBeenCalledExactlyOnceWith('conversation', root, undefined, undefined);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-preview' }, 'user_stop');
+    expect(result.status.preview.state).toBe('stopped');
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not cancel a Run when the latest conversation turn was not a preview prompt', async () => {
+  const { db, root } = await createScenario();
+  const fake = createService(statusWith({
+    state: 'running', attemptId: 'attempt-1', launchStarted: true,
+    url: 'http://127.0.0.1:4321', canRestart: true,
+  }));
+  const cancel = vi.fn(async () => ({}));
+  const { server, post } = await startServer(fake.service, db, root, {
+    runs: { list: () => [{ id: 'run-chat' }], cancel },
+  });
+  try {
+    upsertMessage(db, 'conversation', {
+      id: 'user-question', role: 'user', content: '继续回答另一个问题',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    await post({ action: 'stop' });
+    expect(fake.stop).toHaveBeenCalledExactlyOnceWith('conversation', root, undefined, undefined);
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('cancels an in-flight preview Run on unload even before the receipt is active', async () => {
+  const { db, root } = await createScenario();
+  const fake = createService(statusWith({
+    state: 'stopped', attemptId: 'attempt-1', launchStarted: false,
+  }));
+  const cancel = vi.fn(async () => ({}));
+  const { server, post } = await startServer(fake.service, db, root, {
+    runs: { list: () => [{ id: 'run-preview' }], cancel },
+  });
+  try {
+    upsertMessage(db, 'conversation', {
+      id: 'user-preview', role: 'user', content: 'AI:prompt-preview', developmentAction: 'preview',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    await post({ action: 'stop', unload: true });
+    expect(fake.stop).toHaveBeenCalledExactlyOnceWith('conversation', root, undefined, undefined);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-preview' }, 'user_stop');
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('leaves an external preview alone on unload while cancelling its Run', async () => {
+  const { db, root } = await createScenario();
+  const fake = createService(statusWith({
+    state: 'running', attemptId: 'attempt-1', launchStarted: true,
+    url: 'http://127.0.0.1:4321', canRestart: false, ownership: 'external',
+    instanceId: 'instance-external',
+  }));
+  const cancel = vi.fn(async () => ({}));
+  const { server, post } = await startServer(fake.service, db, root, {
+    runs: { list: () => [{ id: 'run-preview' }], cancel },
+  });
+  try {
+    upsertMessage(db, 'conversation', {
+      id: 'user-preview', role: 'user', content: 'AI:prompt-preview', developmentAction: 'preview',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    const result = await post({ action: 'stop', unload: true, instanceId: 'instance-external' });
+    expect(fake.stop).not.toHaveBeenCalled();
+    expect(fake.service.status).toHaveBeenCalledExactlyOnceWith('conversation', root, undefined);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-preview' }, 'user_stop');
+    expect(result.status.preview.state).toBe('running');
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase();

@@ -51,6 +51,8 @@ type Entry = {
   heldBuildFailure?: { buildId: string; error: string };
   /** Fenced Stops that arrived before the attempt they named; see stop(). */
   stoppedAttemptIds?: string[];
+  /** Latest build Stop that found no live receipt; see noteBuildStop(). */
+  buildStoppedAt?: number;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
 
@@ -1014,31 +1016,33 @@ export function createDeveloperToolsService(
     },
     stop(key: string, root: string, instanceId?: string, attemptId?: string) {
       const entry = entryFor(key, root);
-      if (instanceId && instanceId !== entry.status.preview.instanceId) return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
-      // A fenced Stop names the attempt it owns. Once that attempt has been
-      // replaced it must do nothing, least of all abort the newer launch.
+      const fenced = Boolean(attemptId);
+      // The attempt id is the stronger fence: a Stop that names the live
+      // attempt identifies the same preview even when the instance id the
+      // client saw is one poll behind the launch.
+      if (instanceId && !fenced && instanceId !== entry.status.preview.instanceId) {
+        return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
+      }
+      // The Stop can outrun the prompt-preview that creates its attempt.
+      // Remember the id now, outside the queue, so a prepare that has not
+      // consumed it yet cannot launch behind this Stop.
+      if (attemptId) rememberStoppedAttempt(entry, attemptId);
       const expected = attemptId
         ? entry.previewAttempt?.id === attemptId ? entry.previewAttempt : null
         : entry.previewAttempt;
-      if (attemptId && !expected) return serial(entry, async () => {
-        // The Stop can outrun the prompt-preview that creates its attempt.
-        // Re-check inside the queue: a prepare that ran ahead of us now owns a
-        // live attempt and must be stopped like any other; otherwise remember
-        // the id so the late prepare cannot launch behind this Stop.
-        const raced = entry.previewAttempt?.id === attemptId ? entry.previewAttempt : undefined;
-        if (raced) {
-          cancelPreviewAttempt(entry, raced, 'explicit-stop');
-          await stopOwned(entry, raced);
-        } else {
-          rememberStoppedAttempt(entry, attemptId);
-        }
-        return snapshot(entry);
-      });
+      // Abort a live attempt immediately instead of waiting behind its
+      // startup readiness loop; the queued cleanup below reaps the process.
       if (expected) cancelPreviewAttempt(entry, expected, 'explicit-stop');
       return serial(entry, async () => {
-        if (instanceId && instanceId !== entry.status.preview.instanceId) throw new Error('Preview instance changed');
-        if (attemptId && entry.previewAttempt !== expected) return snapshot(entry);
-        await stopOwned(entry, expected ?? undefined); return snapshot(entry);
+        const raced = attemptId
+          ? entry.previewAttempt?.id === attemptId ? entry.previewAttempt : undefined
+          : entry.previewAttempt;
+        if (attemptId && !raced) return snapshot(entry);
+        if (!fenced && instanceId && instanceId !== entry.status.preview.instanceId) {
+          throw new Error('Preview instance changed');
+        }
+        await stopOwned(entry, raced);
+        return snapshot(entry);
       });
     },
     restart(key: string, root: string, instanceId?: string, runtimeRoot?: string) {
@@ -1107,6 +1111,17 @@ export function createDeveloperToolsService(
       delete entry.heldBuildFailure;
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
+    },
+    /**
+     * A Stop that found no live build receipt still ends the compile the user
+     * interrupted: the prompt-build that creates that receipt may still be in
+     * flight, and must retire it instead of starting the command.
+     */
+    noteBuildStop(key: string, root: string) {
+      entryFor(key, root).buildStoppedAt = Date.now();
+    },
+    buildStoppedSince(key: string, root: string, since: number): boolean {
+      return (entryFor(key, root).buildStoppedAt ?? 0) >= since;
     },
     /**
      * A stopped conversation run may withdraw its unclaimed preparation or

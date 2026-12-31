@@ -5,10 +5,10 @@ import {
 } from '../../src/http/hdw-constants.js';
 
 describe('HDW environment routing', () => {
-  it('routes development to the local 7002 gateway', () => {
+  it('routes development to the same remote gateway as production', () => {
     expect(resolveHdwAddress({ NODE_ENV: 'development' })).toEqual({
-      baseUrl: 'http://127.0.0.1:7002',
-      pathPrefix: '/hdw',
+      baseUrl: 'https://pixso.hikvision.com.cn',
+      pathPrefix: '/hik-plugin/hidesign-web/hdw',
     });
   });
 
@@ -23,12 +23,30 @@ describe('HDW environment routing', () => {
     expect(resolveHdwAddress({ NODE_ENV: mode, OD_HDW_PATH_PREFIX: ' /custom/hdw ' }).pathPrefix)
       .toBe('/custom/hdw');
   });
+
+  it.each(['development', 'production'])('uses an explicit base URL override in %s', (mode) => {
+    expect(resolveHdwAddress({
+      NODE_ENV: mode,
+      OD_HDW_BASE_URL: ' http://hidesign.hikvision.com.cn ',
+      OD_HDW_PATH_PREFIX: '/hdw',
+    })).toEqual({
+      baseUrl: 'http://hidesign.hikvision.com.cn',
+      pathPrefix: '/hdw',
+    });
+  });
+
+  it('normalizes trailing slashes in the base URL override', () => {
+    expect(resolveHdwAddress({
+      NODE_ENV: 'production',
+      OD_HDW_BASE_URL: 'http://hidesign.hikvision.com.cn///',
+    }).baseUrl).toBe('http://hidesign.hikvision.com.cn');
+  });
 });
 
 describe('HDW share public base', () => {
-  it('derives the local development share base from the HDW mount path', () => {
+  it('derives the development share base from the HDW gateway mount path', () => {
     expect(resolveHdwSharePublicBase({ NODE_ENV: 'development' })).toBe(
-      'http://127.0.0.1:7002',
+      'https://pixso.hikvision.com.cn/hik-plugin/hidesign-web',
     );
   });
 
@@ -50,5 +68,13 @@ describe('HDW share public base', () => {
       NODE_ENV: 'production',
       OD_HDW_PATH_PREFIX: ' /custom/hdw/// ',
     })).toBe('https://pixso.hikvision.com.cn/custom');
+  });
+
+  it('uses the packaged base URL override with a /hdw prefix', () => {
+    expect(resolveHdwSharePublicBase({
+      NODE_ENV: 'production',
+      OD_HDW_BASE_URL: 'http://hidesign.hikvision.com.cn',
+      OD_HDW_PATH_PREFIX: '/hdw',
+    })).toBe('http://hidesign.hikvision.com.cn');
   });
 });

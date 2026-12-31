@@ -4,6 +4,7 @@ import { userFacingError } from '../../src/utils/userFacingError';
 import {
   applyPlugin,
   cacheTabsLocally,
+  clearLocalDevelopmentPreviewTabs,
   contributeGeneratedPluginToHiDesign,
   createConversation,
   createDesignSystemProjectFromProject,
@@ -32,12 +33,14 @@ import {
   pickLocalFolderPath,
   projectListRetryDelayMs,
   publishGeneratedPluginToGitHub,
+  reconcileDevelopmentPreviewCleanup,
   resolvedWorkspaceContextForWrite,
   startGeneratedPluginShareTask,
   uploadPluginFolder,
   waitGeneratedPluginShareTask,
   workspaceProjectMoveErrorCode,
 } from '../../src/state/projects';
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
 import {
   buildWorkspacePermissions,
   buildWorkspaceSeatSummary,
@@ -2428,6 +2431,88 @@ describe('deleteProject local caches', () => {
     expect(store.has(tabsKey)).toBe(true);
     expect(store.has(historyKey)).toBe(true);
     expect(store.has(viewportKey)).toBe(true);
+  });
+});
+
+describe('development preview tab cleanup', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('removes only the preview from every cache partition for the closing project', () => {
+    const store = new Map<string, string>();
+    const previewTab = {
+      id: DEVELOPMENT_PREVIEW_TAB_ID,
+      label: 'Preview',
+      url: 'http://127.0.0.1:4321',
+    };
+    const normalTab = { id: '__browser__:1', label: 'Browser' };
+    store.set(
+      'open-design:project-tabs:v1:p1',
+      JSON.stringify({
+        tabs: ['index.html'],
+        active: DEVELOPMENT_PREVIEW_TAB_ID,
+        browserTabs: [previewTab, normalTab],
+      }),
+    );
+    store.set(
+      'open-design:project-tabs:v1:p1:team:member-1',
+      JSON.stringify({
+        tabs: [],
+        active: null,
+        browserTabs: [previewTab, normalTab],
+      }),
+    );
+    store.set(
+      'open-design:project-tabs:v1:p10',
+      JSON.stringify({ browserTabs: [previewTab] }),
+    );
+    const listeners = new Set<EventListener>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        get length() {
+          return store.size;
+        },
+        key: (index: number) => [...store.keys()][index] ?? null,
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
+      addEventListener: (_type: string, listener: EventListener) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: EventListener) => listeners.delete(listener),
+      dispatchEvent: (event: Event) => {
+        for (const listener of listeners) listener(event);
+        return true;
+      },
+    });
+
+    clearLocalDevelopmentPreviewTabs('p1', 100);
+
+    for (const key of [
+      'open-design:project-tabs:v1:p1',
+      'open-design:project-tabs:v1:p1:team:member-1',
+    ]) {
+      const state = JSON.parse(store.get(key)!);
+      expect(state.active).not.toBe(DEVELOPMENT_PREVIEW_TAB_ID);
+      expect(state.browserTabs).toEqual([normalTab]);
+      expect(state.developmentPreviewCleanupAt).toBe(100);
+    }
+    expect(JSON.parse(store.get('open-design:project-tabs:v1:p10')!).browserTabs)
+      .toEqual([previewTab]);
+  });
+
+  it('keeps a preview that was explicitly reopened after cleanup', () => {
+    const state = {
+      tabs: [],
+      active: DEVELOPMENT_PREVIEW_TAB_ID,
+      browserTabs: [{ id: DEVELOPMENT_PREVIEW_TAB_ID, label: 'Preview' }],
+      developmentPreviewOpenedAt: 200,
+    };
+
+    const next = reconcileDevelopmentPreviewCleanup(state, 100);
+
+    expect(next.browserTabs?.[0]?.id).toBe(DEVELOPMENT_PREVIEW_TAB_ID);
+    expect(next.developmentPreviewCleanupAt).toBe(100);
   });
 });
 

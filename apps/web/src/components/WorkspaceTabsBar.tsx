@@ -38,6 +38,7 @@ import {
   readStoredRailOpen,
 } from './entryRailBridge';
 import { homeHeroChipLabel } from './home-hero/chip-labels';
+import { stopDeveloperToolsForProject } from '../providers/developer-tools-status';
 import {
   dispatchCloseWorkspaceExternalTab,
   dispatchOpenWorkspaceTab,
@@ -1688,6 +1689,7 @@ export function WorkspaceTabsBar({
       const detail = (event as CustomEvent<{ projectId?: string }>).detail;
       const projectId = detail?.projectId;
       if (!projectId) return;
+      stopDeveloperToolsForProject(projectId);
       clearProjectCompletion(projectId);
       onCloseProjectTab?.(projectId);
       setState((current) => {
@@ -2133,6 +2135,7 @@ export function WorkspaceTabsBar({
     const closingTab = normalized.tabs[closingIndex]!;
     if (closingTab.kind === 'entry') return;
     if (closingTab.kind === 'project') {
+      stopDeveloperToolsForProject(closingTab.projectId);
       clearProjectCompletion(closingTab.projectId);
       onCloseProjectTab?.(closingTab.projectId);
     }

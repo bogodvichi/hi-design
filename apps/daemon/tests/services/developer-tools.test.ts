@@ -57,6 +57,35 @@ it('does not launch for a prompt-preview whose attempt a fenced Stop already ret
   }
 });
 
+it('stops a starting preview whose Stop still names the previous instance', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-quick-stop-'));
+  const service = createDeveloperToolsService();
+  try {
+    // A first launch leaves the panel with an instance id. The next launch
+    // replaces it, and a Stop clicked right after Start may still carry the
+    // old one; the attempt id it names is the newer and stronger fence.
+    await writeFile(path.join(root, 'index.html'), '<p>first preview</p>');
+    await service.preparePreview('c', root);
+    const previousInstance = (await service.status('c', root)).preview.instanceId!;
+    await service.stop('c', root);
+
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify({
+      command: 'node', args: ['-e', 'setInterval(() => {}, 1000)', '{port}'], cwd: '.', path: '/',
+    }));
+    const starting = service.preparePreview('c', root, undefined, 'attempt-2');
+    await vi.waitFor(() => {
+      expect(service.previewStatus('c', root)).toMatchObject({ state: 'starting', attemptId: 'attempt-2' });
+    });
+
+    const stopped = await service.stop('c', root, previousInstance, 'attempt-2');
+    expect(stopped.preview.state).toBe('stopped');
+    expect((await starting).status.preview).toMatchObject({ state: 'stopped', url: null });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('offers Restart only once a launch configuration the daemon can replay exists', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'preview-restart-gate-'));
   const service = createDeveloperToolsService();

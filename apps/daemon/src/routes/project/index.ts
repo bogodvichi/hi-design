@@ -2401,6 +2401,40 @@ export function withoutDevelopmentPreviewTab(state: ProjectTabsState): ProjectTa
   return next;
 }
 
+function hasDevelopmentPreviewTab(state: ProjectTabsState): boolean {
+  return state.tabs.includes(DEVELOPMENT_PREVIEW_TAB_ID)
+    || state.browserTabs?.some((tab) => tab.id === DEVELOPMENT_PREVIEW_TAB_ID) === true;
+}
+
+function developmentPreviewBrowserTab(
+  state: ProjectTabsState,
+): NonNullable<ProjectTabsState['browserTabs']>[number] | null {
+  return state.browserTabs?.find((tab) => tab.id === DEVELOPMENT_PREVIEW_TAB_ID) ?? null;
+}
+
+function preserveNewerDevelopmentPreview(
+  incoming: ProjectTabsState,
+  current: ProjectTabsState,
+): ProjectTabsState {
+  const previewTab = developmentPreviewBrowserTab(current);
+  if (!previewTab && !current.tabs.includes(DEVELOPMENT_PREVIEW_TAB_ID)) return incoming;
+  const next: ProjectTabsState = { ...incoming };
+  if (current.tabs.includes(DEVELOPMENT_PREVIEW_TAB_ID)
+    && !next.tabs.includes(DEVELOPMENT_PREVIEW_TAB_ID)) {
+    next.tabs = [...next.tabs, DEVELOPMENT_PREVIEW_TAB_ID];
+  }
+  if (previewTab) {
+    const browserTabs = (next.browserTabs ?? []).filter(
+      (tab) => tab.id !== DEVELOPMENT_PREVIEW_TAB_ID,
+    );
+    next.browserTabs = [...browserTabs, previewTab];
+  }
+  if (current.developmentPreviewOpenedAt !== undefined) {
+    next.developmentPreviewOpenedAt = current.developmentPreviewOpenedAt;
+  }
+  return next;
+}
+
 export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDeps) {
   const { db, design } = ctx;
   const projectTelemetry = ctx.telemetry;
@@ -8311,16 +8345,86 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     if (!Array.isArray(browserTabs)) {
       return res.status(400).json({ error: 'browserTabs must be an array' });
     }
+    const incoming: ProjectTabsState = {
+      tabs,
+      active: typeof active === 'string' ? active : null,
+      browserTabs,
+    };
+    const body = (req.body || {}) as Record<string, unknown>;
+    const current = listTabs(db, req.params.id);
+    const incomingCleanupAt = typeof body.developmentPreviewCleanupAt === 'number'
+      && Number.isFinite(body.developmentPreviewCleanupAt)
+      ? body.developmentPreviewCleanupAt
+      : 0;
+    const incomingOpenedAt = typeof body.developmentPreviewOpenedAt === 'number'
+      && Number.isFinite(body.developmentPreviewOpenedAt)
+      ? body.developmentPreviewOpenedAt
+      : 0;
+    const cleanupAt = Math.max(
+      current.developmentPreviewCleanupAt ?? 0,
+      incomingCleanupAt,
+    );
+    let next = incoming;
+    if (hasDevelopmentPreviewTab(next)) {
+      if (incomingOpenedAt > cleanupAt) {
+        next.developmentPreviewOpenedAt = incomingOpenedAt;
+      } else {
+        next = withoutDevelopmentPreviewTab(next);
+      }
+    } else if (
+      hasDevelopmentPreviewTab(current)
+      && (current.developmentPreviewOpenedAt ?? 0) > incomingCleanupAt
+    ) {
+      // A pre-reopen PUT arrived after a newer explicit open. Keep the newer
+      // tab instead of letting that stale write close it.
+      next = preserveNewerDevelopmentPreview(next, current);
+    }
+    if (cleanupAt > 0) next.developmentPreviewCleanupAt = cleanupAt;
+    else delete next.developmentPreviewCleanupAt;
+    if (!hasDevelopmentPreviewTab(next)) delete next.developmentPreviewOpenedAt;
     const result = setTabs(
       db,
       req.params.id,
-      {
-        tabs,
-        active: typeof active === 'string' ? active : null,
-        browserTabs,
-      },
+      next,
     );
     res.json(result);
+  });
+
+  app.post('/api/projects/:id/tabs/remove-development-preview', async (req, res) => {
+    if (!getProject(db, req.params.id)) {
+      return res.status(404).json({ error: 'project not found' });
+    }
+    if (!await enforceWorkspaceProjectMutation(
+      req,
+      res,
+      sendApiError,
+      getWorkspaceProject,
+      getWorkspaceProjectByProjectId,
+      db,
+      req.params.id,
+      'writeFiles',
+    )) return;
+    const requestedAt = typeof req.body?.requestedAt === 'number'
+      && Number.isFinite(req.body.requestedAt)
+      ? req.body.requestedAt
+      : Date.now();
+    const current = listTabs(db, req.params.id);
+    const cleanupAt = Math.max(
+      current.developmentPreviewCleanupAt ?? 0,
+      requestedAt,
+    );
+    let next: ProjectTabsState;
+    if ((current.developmentPreviewOpenedAt ?? 0) > cleanupAt) {
+      // A delayed cleanup must not close a preview that was legitimately
+      // reopened after the close request was issued.
+      next = { ...current, developmentPreviewCleanupAt: cleanupAt };
+    } else {
+      next = {
+        ...withoutDevelopmentPreviewTab(current),
+        developmentPreviewCleanupAt: cleanupAt,
+      };
+    }
+    res.json(setTabs(db, req.params.id, next));
   });
 
   // ---- Templates ----------------------------------------------------------

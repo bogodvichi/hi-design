@@ -169,9 +169,14 @@ export type DeveloperToolsAction = (
    *  answered can still name the preview attempt it cancels. */
   | { action: 'prompt-preview'; attemptId?: string }
   | { action: 'prompt-build' }
-  /** `buildId` is the daemon-reported build id from the status panel; a Stop
-   *  that names a different build must leave the newer build alone. */
-  | { action: 'stop-build'; buildId?: string; conversationStop?: boolean }
+  /**
+   * `buildId` is the daemon-reported build id from the status panel. A
+   * conversation or unload Stop that names a different build must leave the
+   * newer build alone; the explicit Stop control instead stops the compile
+   * this conversation is currently showing, even when the panel id is one
+   * poll behind the daemon receipt.
+   */
+  | { action: 'stop-build'; buildId?: string; conversationStop?: boolean; unload?: boolean }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   /**
    * `volatile` declares source-root-relative paths the compilation itself is
@@ -184,7 +189,7 @@ export type DeveloperToolsAction = (
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }
   | { action: 'start'; config: PreviewLaunchConfig }
-  | { action: 'stop'; instanceId?: string; attemptId?: string; conversationStop?: boolean }
+  | { action: 'stop'; instanceId?: string; attemptId?: string; conversationStop?: boolean; unload?: boolean }
   | { action: 'restart'; instanceId?: string }
   | { action: 'capture-cover' }
   /**

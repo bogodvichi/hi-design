@@ -11,8 +11,14 @@ const savedVelaWebUrl = process.env.OD_VELA_WEB_URL;
 const savedVelaWebUrlProd = process.env.OD_VELA_WEB_URL_PROD;
 const savedVelaWebUrlTest = process.env.OD_VELA_WEB_URL_TEST;
 const savedVelaWebUrlFeatureTest = process.env.OD_VELA_WEB_URL_FEATURE_TEST;
+const savedHdwBaseUrl = process.env.OD_HDW_BASE_URL;
+const savedHdwPathPrefix = process.env.OD_HDW_PATH_PREFIX;
 
 afterEach(() => {
+  if (savedHdwBaseUrl == null) delete process.env.OD_HDW_BASE_URL;
+  else process.env.OD_HDW_BASE_URL = savedHdwBaseUrl;
+  if (savedHdwPathPrefix == null) delete process.env.OD_HDW_PATH_PREFIX;
+  else process.env.OD_HDW_PATH_PREFIX = savedHdwPathPrefix;
   if (savedVelaWebUrl == null) {
     delete process.env.OD_VELA_WEB_URL;
   } else {
@@ -283,6 +289,53 @@ describe("resolveToolPackConfig vela web origin", () => {
     process.env.OD_VELA_WEB_URL = "vela.example.invalid";
     expect(() => resolveToolPackConfig("mac")).toThrow(
       /OD_VELA_WEB_URL must be an absolute URL/,
+    );
+  });
+});
+
+// The stable channel points the packaged client at the official HDW server
+// instead of the Pixso gateway. Both halves of the address are baked at
+// packaging time: the origin (OD_HDW_BASE_URL) and the mount path
+// (OD_HDW_PATH_PREFIX). They flow through open-design-config.json into the
+// packaged daemon spawn env, where resolveHdwAddress composes them.
+describe("resolveToolPackConfig HDW address", () => {
+  it("bakes the HDW origin and path prefix when set at build time", () => {
+    process.env.OD_HDW_BASE_URL = "http://hidesign.hikvision.com.cn";
+    process.env.OD_HDW_PATH_PREFIX = "/hdw";
+    const config = resolveToolPackConfig("mac", { namespace: "hdw-test" });
+    expect(config.hdwBaseUrl).toBe("http://hidesign.hikvision.com.cn");
+    expect(config.hdwPathPrefix).toBe("/hdw");
+  });
+
+  it("omits both HDW address fields for builds without the overrides", () => {
+    delete process.env.OD_HDW_BASE_URL;
+    delete process.env.OD_HDW_PATH_PREFIX;
+    const config = resolveToolPackConfig("mac", { namespace: "hdw-test" });
+    expect(config.hdwBaseUrl).toBeUndefined();
+    expect(config.hdwPathPrefix).toBeUndefined();
+  });
+
+  it("normalizes the HDW origin to a bare origin", () => {
+    process.env.OD_HDW_BASE_URL = " http://hidesign.example.invalid/// ";
+    const config = resolveToolPackConfig("mac", { namespace: "hdw-test" });
+    expect(config.hdwBaseUrl).toBe("http://hidesign.example.invalid");
+  });
+
+  it.each([
+    ["a relative value", "hidesign.example.invalid", /must be an absolute URL/],
+    ["a non-http scheme", "ftp://hidesign.example.invalid", /must be http\(s\)/],
+    ["a path", "http://hidesign.example.invalid/hdw", /must be a bare origin/],
+    ["a query", "http://hidesign.example.invalid/?x=1", /must be a bare origin/],
+    ["a fragment", "http://hidesign.example.invalid/#top", /must be a bare origin/],
+  ])("rejects %s in the HDW origin", (_label, value, pattern) => {
+    process.env.OD_HDW_BASE_URL = value;
+    expect(() => resolveToolPackConfig("mac")).toThrow(pattern);
+  });
+
+  it("rejects an HDW path prefix without a leading slash", () => {
+    process.env.OD_HDW_PATH_PREFIX = "hdw";
+    expect(() => resolveToolPackConfig("mac")).toThrow(
+      /OD_HDW_PATH_PREFIX must start with '\/'/,
     );
   });
 });

@@ -699,6 +699,17 @@ export interface ProjectTabsState {
   browserTabs?: ProjectBrowserWorkspaceTab[];
   hasSavedState?: boolean;
   updatedAt?: number;
+  /**
+    * Monotonic cleanup fence for the task-scoped development preview tab.
+    * A preview may be persisted again only when it was opened after this
+    * timestamp, which keeps a delayed pre-close write from restoring it.
+    */
+  developmentPreviewCleanupAt?: number;
+  developmentPreviewOpenedAt?: number;
+}
+
+export interface RemoveDevelopmentPreviewTabRequest {
+  requestedAt: number;
 }
 
 export interface Conversation {

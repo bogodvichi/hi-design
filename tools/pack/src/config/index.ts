@@ -195,8 +195,18 @@ export type ToolPackConfig = {
    * runtime can forward it to the daemon as `OD_HDW_PATH_PREFIX`, where
    * `resolveHdwAddress` uses it instead of the hardcoded
    * `PROD_HDW_PATH_PREFIX` constant. Absent for builds that want the
+   * default constant.
    */
   hdwPathPrefix?: string;
+  /**
+   * HDW backend origin override, sourced from `OD_HDW_BASE_URL` at
+   * packaging time. Baked into `open-design-config.json` so the packaged
+   * runtime can forward it to the daemon as `OD_HDW_BASE_URL`, where
+   * `resolveHdwAddress` uses it instead of the hardcoded
+   * `PROD_HDW_BASE_URL` constant. Absent for builds that want the
+   * default constant.
+   */
+  hdwBaseUrl?: string;
   posthogCliProjectId?: string;
   updateMetadataUrl?: string;
   /**
@@ -339,6 +349,39 @@ function resolveToolPackHdwPathPrefix(value: string | undefined): string | undef
     throw new Error(`OD_HDW_PATH_PREFIX contains whitespace or control chars: ${value}`);
   }
   return normalized.replace(/\/+$/, '');
+}
+
+/**
+ * HDW backend origin override. Must be a bare absolute http(s) origin: no
+ * path, query, or fragment, because tools/pack separately bakes the mount
+ * path via OD_HDW_PATH_PREFIX and the daemon composes both. An empty or
+ * absent value means "use the default constant".
+ */
+function resolveToolPackHdwBaseUrl(value: string | undefined): string | undefined {
+  if (value == null) return undefined;
+  const normalized = value.trim();
+  if (normalized.length === 0) return undefined;
+  if (/[\s\x00-\x1f]/.test(normalized)) {
+    throw new Error(`OD_HDW_BASE_URL contains whitespace or control chars: ${value}`);
+  }
+  const withoutTrailingSlashes = normalized.replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(withoutTrailingSlashes);
+  } catch {
+    throw new Error(`OD_HDW_BASE_URL must be an absolute URL: ${value}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`OD_HDW_BASE_URL must be http(s): ${value}`);
+  }
+  if (
+    parsed.pathname !== "/"
+    || parsed.search !== ""
+    || parsed.hash !== ""
+  ) {
+    throw new Error(`OD_HDW_BASE_URL must be a bare origin without a path, query, or fragment: ${value}`);
+  }
+  return `${parsed.protocol}//${parsed.host}`;
 }
 
 function resolveToolPackPosthogCliApiKey(value: string | undefined): string | undefined {
@@ -508,6 +551,7 @@ export function resolveToolPackConfig(
     velaWebUrl: resolveToolPackVelaWebUrl(process.env.OD_VELA_WEB_URL),
     velaWebUrls: resolveToolPackVelaWebUrls(process.env),
     hdwPathPrefix: resolveToolPackHdwPathPrefix(process.env.OD_HDW_PATH_PREFIX),
+    hdwBaseUrl: resolveToolPackHdwBaseUrl(process.env.OD_HDW_BASE_URL),
     posthogCliApiKey: resolveToolPackPosthogCliApiKey(
       process.env.POSTHOG_CLI_API_KEY ?? process.env.POSTHOG_PERSONAL_API_KEY,
     ),
