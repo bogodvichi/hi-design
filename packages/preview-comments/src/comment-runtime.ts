@@ -73,7 +73,7 @@ type WithDisplay = { display?: { steps: {
   kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
 }[] } | undefined };
 type Position = {
-  replay?: { sourceRevision?: string; view?: string; steps: unknown[]; target?: { tag: string } };
+  replay?: { child?: Position['replay']; sourceRevision?: string; view?: string; steps: unknown[]; target?: { tag: string } };
   anchorId?: string;
   pageId?: string;
   homePoint?: unknown;
@@ -123,6 +123,12 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   let native = false;
   // Single-page apps can share a source and URL across distinct tabs and dialogs.
   // This only selects a candidate frame. The bridge still verifies the target.
+  function actionCount(position: Position) {
+    let total = 0;
+    let replay = position.replay;
+    for (let depth = 0; replay && depth <= 8; depth++, replay = replay.child) total += replay.steps.length;
+    return total;
+  }
   function viewKey(pageId: string | undefined, position: Position) {
     if (pageId) return 'page:' + pageId;
     return position.replay?.view ? 'view:' + position.replay.view : undefined;
@@ -166,7 +172,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     const { position } = comment;
     const mountedOnly = stage === 'reuse';
     const unresolved = position.reference?.unresolved;
-    if (!stage && (position.replay?.steps.length || unresolved?.candidate || unresolved?.display)
+    if (!stage && (actionCount(position) || unresolved?.candidate || unresolved?.display)
       && host.canReplay(comment)) stage = 'home';
     const pending = mountedOnly
       ? (mounted === state.visible ? null : mounted ?? null)
@@ -177,7 +183,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
     // An independent child can require a fresh document. Original and parked
     // previews only need the short read-only probe.
     const reuseTimeout = reuseNavigation && display?.steps.length === 1 && display.steps[0]?.kind === 'dialog' ? 6000 : 750;
-    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay?.steps.length ?? display?.steps.length ?? 0);
+    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (position.replay ? actionCount(position) : display?.steps.length ?? 0);
     timer = setTimeout(() => {
       if (state.focus?.id !== id) return;
       if (mountedOnly) {
@@ -229,7 +235,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       if (picked !== undefined && (!native || picked === current)) candidates.add(picked);
       const compatible = current && sourceRevision && frameSources.get(current) === sourceRevision
         && (!view || frameViews.get(current) === view) && frameComments.get(current) !== comment.id;
-      const checkOriginal = !current && position.replay?.sourceRevision && (position.replay.steps.length || recent.size);
+      const checkOriginal = !current && position.replay?.sourceRevision && (actionCount(position) || recent.size);
       if (position.replay && (options.visibleTarget || checkOriginal || current && key && recent.get(current)?.includes(key))) {
         candidates.add(current);
       }
@@ -263,7 +269,7 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
       // Each fallback gets a fresh document. A frame may only advance to a
       // later recorded route, never restart the same attempt or supply actions.
       const retry = data.retryReplay;
-      if (pending && !focus.mountedOnly && position.replay?.steps.length && host.canReplay(comment)
+      if (pending && !focus.mountedOnly && actionCount(position) && host.canReplay(comment)
         && (!valid || data.hidden || data.locationKind !== 'exact')
         && ((retry === 'observed' && !focus.replayAttempt) || (retry === 'full' && focus.replayAttempt !== 'full'))) {
         request(comment, 'home', undefined, retry);

@@ -3,7 +3,11 @@ import type { Locator, Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
+import { buildPreviewSelectionBridge } from '../../packages/preview-comments/src/selection.ts';
 import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
+const { buildNestedPreviewTools } = createRequire(import.meta.url)('../../apps/web/src/runtime/nested-preview-tools.ts') as {
+  buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase: string): string;
+};
 const { makeShareCommentDocument, COMMENT_POINTER_FACTORY, COMMENT_ELEMENT_ANNOTATOR, COMMENT_SOURCE_REVISION } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
 
@@ -54,6 +58,121 @@ async function shareFrame(page: Page, html: string) {
     return (await result).locationKind;
   }
   return { portal, load, receive, focus };
+}
+
+async function defaultFramePreview(page: Page, share: boolean, anonymous = false) {
+  await page.clock.install();
+  const base = share ? 'http://localhost/bundle/' : 'http://localhost/api/projects/example/raw/';
+  const review = makeShareCommentDocument();
+  const tools = share ? review.nestedBridge : buildNestedPreviewTools(true, false, base);
+  const selection = share ? review.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd')
+    .replace('__OD_SHARE_EDITED_REVISION__', '100:abcd')
+    : buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { artifactSourceRevision: '100:abcd' }).script;
+  const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}</head>
+    <body><iframe title="Detail" ${anonymous ? '' : 'id="detail"'} src="default.html"></iframe><iframe id="other" src="other.html"></iframe>
+    <script>addEventListener('message', e => {
+      if (e.data?.type === 'od:comment-focus') document.body.dataset.request = e.data.requestId;
+      if (e.data?.type === 'od:comment-focus-cancel') document.body.dataset.cancel = e.data.requestId;
+    })</script>${selection}</body>`;
+  const child = '<!doctype html><section id="slot"><svg width="72" height="54" viewBox="0 0 80 60">'
+    + '<rect x="10" y="30" width="30" height="24"/></svg></section>';
+  let hold: Promise<void> | undefined;
+  let release!: () => void;
+  let releaseOther!: () => void;
+  const other = new Promise<void>(resolve => { releaseOther = resolve; });
+  await page.route(base + '*.html', async route => {
+    if (route.request().resourceType() !== 'fetch') return route.abort();
+    if (route.request().url().endsWith('/other.html')) await other;
+    else await hold;
+    await route.fulfill({ contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' }, body: child });
+  });
+  const ui = await shareFrame(page, html);
+  const target = ui.portal.frameLocator('iframe[title="Detail"]').locator('svg');
+  await ui.load(780);
+  await expect(target).toBeVisible();
+  const picked = ui.receive('od:comment-target');
+  await target.click({ modifiers: ['Alt'], position: { x: 21, y: 39 } });
+  const saved = await picked;
+  expect(saved.position).toMatchObject({ replay: { steps: [], child: { kind: 'element', target: { tag: 'svg' }, steps: [] } } });
+  hold = new Promise<void>(resolve => { release = resolve; });
+  await ui.load(780);
+  await page.evaluate(() => {
+    window.addEventListener('message', e => {
+      if (e.source !== frames[0] || e.data?.type !== 'od:comment-focus-result') return;
+      document.body.dataset.results = (document.body.dataset.results || '') + e.data.requestId + ':' + e.data.locationKind + ',';
+      if (e.data.locationKind === 'exact') document.body.dataset.hit = e.data.label;
+    });
+  });
+  const result = ui.focus(saved);
+  await expect(ui.portal.locator('body')).toHaveAttribute('data-request', '1');
+  return { ...ui, target, result, release, releaseOther, saved };
+}
+
+for (const share of [false, true]) {
+  const host = share ? 'share' : 'client';
+  test(`default iframe in ${host} waits only for the target and preserves the SVG hit`, async ({ page }) => {
+    const ui = await defaultFramePreview(page, share);
+    await page.clock.runFor(2200);
+    expect(await page.locator('body').getAttribute('data-results')).toBeNull();
+    ui.release();
+    expect(await ui.result).toBe('exact');
+    await expect(ui.target).toBeVisible();
+    expect(await ui.portal.locator('#other').getAttribute('srcdoc')).toBe('');
+    await expect(page.locator('body')).toHaveAttribute('data-results', '1:exact,');
+    await expect(page.locator('body')).toHaveAttribute('data-hit', 'svg');
+    ui.releaseOther();
+  });
+
+  test(`default iframe in ${host} waits for a child with a generated id`, async ({ page }) => {
+    const ui = await defaultFramePreview(page, share, true);
+    await page.clock.runFor(100);
+    ui.release();
+    expect(await ui.result).toBe('exact');
+    ui.releaseOther();
+  });
+
+  test(`default iframe in ${host} drops a cancelled request before the child is ready`, async ({ page }) => {
+    const ui = await defaultFramePreview(page, share);
+    await page.locator('iframe').evaluate((el: HTMLIFrameElement) =>
+      el.contentWindow!.postMessage({ type: 'od:comment-focus-cancel', requestId: '1' }, '*'));
+    await expect(ui.portal.locator('body')).toHaveAttribute('data-cancel', '1');
+    ui.release();
+    ui.releaseOther();
+    await expect(ui.target).toBeVisible();
+    expect(await ui.focus(ui.saved)).toBe('exact');
+    await page.clock.runFor(6100);
+    expect(await page.locator('body').getAttribute('data-results')).toBe('2:exact,');
+  });
+
+  test(`default iframe in ${host} expires a stalled request and ignores its late reply`, async ({ page }) => {
+    const ui = await defaultFramePreview(page, share);
+    await page.clock.runFor(5800);
+    expect(await page.locator('body').getAttribute('data-results')).toBeNull();
+    await page.clock.runFor(400);
+    expect(await ui.result).not.toBe('exact');
+    ui.release();
+    ui.releaseOther();
+    await expect(ui.target).toBeVisible();
+    await page.clock.runFor(500);
+    await expect(page.locator('body')).toHaveAttribute('data-results', /^1:[^,]+,$/);
+  });
+
+  test(`default iframe in ${host} cannot transfer a request to a replacement with the same id and URL`, async ({ page }) => {
+    const ui = await defaultFramePreview(page, share);
+    await ui.portal.locator('#detail').evaluate((el: HTMLIFrameElement) => {
+      const replacement = document.createElement('iframe');
+      replacement.id = el.id;
+      replacement.title = el.title;
+      replacement.src = el.getAttribute('src')!;
+      el.replaceWith(replacement);
+    });
+    ui.release();
+    ui.releaseOther();
+    await expect(ui.target).toBeVisible();
+    await page.clock.runFor(6100);
+    expect(await ui.result).not.toBe('exact');
+    expect(await ui.focus(ui.saved)).toBe('exact');
+  });
 }
 
 test('share replays a collapsed frame menu and verifies a changed field at the current width', async ({ page }) => {
@@ -1441,3 +1560,101 @@ for (const overview of [false, true]) {
     }
   });
 }
+
+test('direct hover caption in shared preview verifies a sample at the resized relative point', async ({ page }) => {
+  const review = makeShareCommentDocument();
+  const html = `<!doctype html><section><h2>Sample</h2><article tabindex="0" aria-label="Flow 1.30 L"
+    style="position:relative;height:120px"><span style="pointer-events:none">10:30</span></article></section>
+    <script>
+      const surface = document.querySelector('article');
+      surface.onpointermove = e => {
+        const hint = surface.querySelector('small') || document.createElement('small');
+        hint.style.cssText = 'position:absolute;pointer-events:none;top:0';
+        const box = surface.getBoundingClientRect();
+        hint.textContent = (e.clientX - box.left) / box.width < 0.4 ? '10:05 · 1.10 L' : '10:20 · 1.20 L';
+        if (!hint.isConnected) surface.append(hint);
+      };
+      surface.onpointerleave = () => surface.querySelector('small')?.remove();
+    </script>` + review.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd')
+      .replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  await load(800);
+  const position = { x: 240, y: 55 };
+  await portal.locator('article').hover({ position });
+  const target = receive('od:comment-target');
+  await portal.locator('article').click({ modifiers: ['Alt'], position });
+  const saved = await target;
+  expect(saved.position).toMatchObject({ replay: { kind: 'element', target: { tag: 'article' } } });
+  await page.mouse.move(1, 1);
+  await load(480);
+  await portal.locator('article').evaluate(el => el.setAttribute('aria-label', 'Flow 2.55 L'));
+  expect(await focus(saved)).toBe('exact');
+  await portal.locator('article').evaluate(el => el.setAttribute('aria-label', 'Flow 2.55 m'));
+  expect(await focus(saved, true)).not.toBe('exact');
+});
+
+test('scoped surface point in a shared preview restores a repeated panel at a new width', async ({ page }) => {
+  const review = makeShareCommentDocument();
+  const panel = (name: string) => '<section><div><h3>' + name + '</h3></div>'
+    + '<div><div class="surface" style="height:180px"><i></i><i></i></div></div></section>';
+  const html = '<!doctype html><main>' + panel('East') + panel('West') + '</main>'
+    + review.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  await load(800);
+  const target = receive('od:comment-target');
+  await portal.locator('section:last-child .surface').click({ modifiers: ['Alt'], position: { x: 250, y: 120 } });
+  const saved = await target;
+  expect(saved.position).toMatchObject({ replay: { kind: 'point' }, contentPoint: { region: { heading: 'West' } } });
+  await load(640);
+  expect(await focus(saved)).toBe('exact');
+  await portal.locator('section:last-child h3').evaluate(el => { el.textContent = 'East'; });
+  expect(await focus(saved, true)).not.toBe('exact');
+});
+
+test('observed local route restores a dynamically assigned inline frame and its dialog', async ({ page }) => {
+  const review = makeShareCommentDocument();
+  const child = '<!doctype html><button onclick="document.querySelector(\'dialog\').showModal()">Add</button>'
+    + '<dialog><h2>Create entry</h2><form><input placeholder="Identifier"></form></dialog>';
+  const html = `<!doctype html><head>${review.nestedBridge}</head><body><nav><button>Open list</button></nav>
+    <iframe id="area"></iframe><script>document.querySelector("button").onclick = () => {
+      document.querySelector("iframe").srcdoc = ${JSON.stringify(child)};
+    }</script></body>` + review.selectionBridge
+      .replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  await load(900);
+  await portal.getByText('Open list').click();
+  const childFrame = portal.frameLocator('#area');
+  await childFrame.getByText('Add').click();
+  const target = receive('od:comment-target');
+  await childFrame.getByPlaceholder('Identifier').click({ modifiers: ['Alt'] });
+  const saved = await target;
+  expect(saved.elementId).toMatch(/^nested-frame:area@/);
+  await load(900);
+  expect(await focus(saved)).toBe('exact');
+  await expect(childFrame.getByPlaceholder('Identifier')).toBeVisible();
+  await portal.locator('body').evaluate(el => {
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:fixed;inset:0;background:white;z-index:9999';
+    el.append(cover);
+  });
+  expect(await focus(saved, true)).not.toBe('exact');
+});
+
+test('observed local inline frame without a parent action still restores its child steps', async ({ page }) => {
+  const review = makeShareCommentDocument();
+  const html = `<!doctype html><head>${review.nestedBridge}</head><body><iframe id="panel"
+    srcdoc="&lt;button onclick='document.querySelector(&quot;dialog&quot;).showModal()'&gt;Open&lt;/button&gt;
+    &lt;dialog&gt;&lt;h2&gt;Details&lt;/h2&gt;&lt;input placeholder='Code'&gt;&lt;/dialog&gt;"></iframe></body>`
+    + review.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd').replace('__OD_SHARE_EDITED_REVISION__', '100:abcd');
+  const { portal, load, receive, focus } = await shareFrame(page, html);
+  const child = portal.frameLocator('#panel');
+  await load(900);
+  await child.getByText('Open').click();
+  const target = receive('od:comment-target');
+  await child.getByPlaceholder('Code').click({ modifiers: ['Alt'] });
+  const saved = await target;
+  expect(saved.position).toMatchObject({ replay: { steps: [], child: { steps: [{ action: 'click' }] } } });
+  await load(900);
+  expect(await focus(saved)).toBe('exact');
+  await expect(child.getByPlaceholder('Code')).toBeVisible();
+});

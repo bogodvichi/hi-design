@@ -314,6 +314,14 @@ describe('new-tab comment protocol', () => {
     expect(resolveAuthor).toHaveBeenCalledWith('member-roster');
   });
 
+  it('preserves a routed child element id through the new-tab transport', () => {
+    const prefix = 'nested-frame:preview@0123456789abcdef|'.repeat(6);
+    const selector = prefix + 'section > '.repeat(40) + 'input';
+    const elementId = prefix + 'dom:' + selector.slice(prefix.length);
+    expect(normalizeNewTabCommentTarget(makeTarget({ elementId, selector }), FILE_PATH))
+      .toMatchObject({ elementId, selector });
+  });
+
   it('normalizes targets to the session file and drops invalid optional style values', () => {
     const target = normalizeNewTabCommentTarget(
       makeTarget({

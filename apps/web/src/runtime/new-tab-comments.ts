@@ -242,7 +242,7 @@ export function normalizeNewTabCommentTarget(
   filePath: string,
 ): PreviewCommentTarget | null {
   if (!isRecord(value)) return null;
-  const elementId = cleanString(value.elementId, MAX_ID_LENGTH);
+  const elementId = cleanString(value.elementId, MAX_SELECTOR_LENGTH);
   const selector = cleanString(value.selector, MAX_SELECTOR_LENGTH);
   const label = cleanString(value.label, MAX_LABEL_LENGTH, { allowEmpty: true });
   const text = cleanString(value.text, MAX_TEXT_LENGTH, { allowEmpty: true });

@@ -185,7 +185,9 @@ it('keeps nested application URLs and activates the existing picker and editor f
     child.document.open();
     child.document.write('<body><h2>Devices</h2></body>');
     child.document.close();
-    const bridge = buildApplicationBridgeSrcdoc('<div id="root"></div>', { selectionBridge: true, editBridge: true });
+    const bridge = buildApplicationBridgeSrcdoc('<div id="root"></div>', {
+      selectionBridge: true, editBridge: true, commentArtifactSource: '<div id="root"></div>',
+    });
     const parsed = new DOMParser().parseFromString(bridge, 'text/html');
     new Function('parent', parsed.querySelector('script')!.textContent!)({
       document: { querySelector: () => ({ contentWindow: app }) },
@@ -193,6 +195,15 @@ it('keeps nested application URLs and activates the existing picker and editor f
     expect(frame.hasAttribute('srcdoc')).toBe(false);
     expect(frame.getAttribute('src')).toBe('/?view=devices');
     expect(frame.hasAttribute('data-od-nested-preview-frame')).toBe(true);
+    // JSDOM has no layout. The bridge only relays picks from visible frames.
+    Object.defineProperty(frame, 'getClientRects', { value: () => [new app.DOMRect(0, 0, 400, 300)] });
+    const received = vi.spyOn(app, 'postMessage').mockImplementation(() => {});
+    app.dispatchEvent(new app.MessageEvent('message', {
+      source: child, data: { type: 'od:comment-target', elementId: 'title', selector: 'h2' },
+    }));
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({
+      elementId: expect.stringMatching(/^nested-frame:details@[a-f0-9]{16}\|title$/),
+    }), '*', []);
     const send = vi.spyOn(child, 'postMessage');
     for (const type of ['od:comment-mode', 'od-edit-mode']) {
       app.dispatchEvent(new app.MessageEvent('message', { source: app as unknown as Window, data: { type, enabled: true } }));

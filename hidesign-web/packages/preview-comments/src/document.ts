@@ -1051,8 +1051,9 @@ export function buildPreviewCommentDocument(
       }
       ["semantics", "presentation", "reference", "homePoint", "replay"].forEach(function(key) {
         var field = value[key];
-        if (field && typeof field === "object" && JSON.stringify(field).length <= 36000) position[key] = field;
+        if (field && typeof field === "object" && JSON.stringify(field).length <= (key === "replay" ? 131072 : 36000)) position[key] = field;
       });
+      if (value.replayIncomplete || value.replay && !position.replay) position.replayIncomplete = true;
       var evidence = value.artifactAnchor;
       if (/^auto_[0-9a-f]{16}$/.test(position.anchorId) && evidence?.target && evidence.view
         && (!evidence.display || Array.isArray(evidence.display.steps))
@@ -1096,7 +1097,7 @@ export function buildPreviewCommentDocument(
       if (!value) return null;
       var position = safePosition(value.position);
       var hoverPoint = safePoint(value.hoverPoint);
-      var elementId = cleanString(value.elementId, 512);
+      var elementId = cleanString(value.elementId, 4096);
       var selector = cleanString(value.selector, 4096);
       if (!position || !elementId || (!selector && value.locationKind !== "reference")) return null;
       return {
@@ -1139,7 +1140,7 @@ export function buildPreviewCommentDocument(
       return {
         id:id,
         filePath:value.filePath,
-        elementId:cleanString(value.elementId, 512),
+        elementId:cleanString(value.elementId, 4096),
         selector:cleanString(value.selector, 4096),
         label:cleanString(value.label, 512),
         text:cleanString(value.text, 4000),
@@ -2530,12 +2531,11 @@ export function buildPreviewCommentDocument(
             x:Math.max(0, documentPoint?.x ?? point.x + shareAnchorScroll.x),
             y:Math.max(0, documentPoint?.y ?? point.y + shareAnchorScroll.y),
             pageId:target.position.pageId, pagePoint:target.position.pagePoint,
-            contentPoint:contentPoint, homePoint:target.position.homePoint, replay:target.position.replay
+            contentPoint:contentPoint, homePoint:target.position.homePoint, replay:target.position.replay, replayIncomplete:target.position.replayIncomplete
           };
-          // Nested targets need their complete routing prefix and child ID on replay.
-          if (!target.elementId.startsWith("nested-frame:")) {
-            target.elementId = (pin && (contentPoint || target.position.pagePoint) ? "pin-" : "share-") + crypto.randomUUID();
-          }
+          // Only the verified route is needed outside the child. Never store an arbitrary child id.
+          var route = /^(?:nested-frame:[a-zA-Z_][a-zA-Z0-9_-]{0,100}(?:@[a-f0-9]{16})?\\|){1,8}/.exec(target.elementId);
+          target.elementId = (route ? route[0] : "") + (pin && (contentPoint || target.position.pagePoint) ? "pin-" : "share-") + crypto.randomUUID();
         }
         currentTarget = target;
         editDraft = null;

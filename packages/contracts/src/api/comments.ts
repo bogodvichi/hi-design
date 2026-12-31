@@ -835,6 +835,8 @@ function referenceOffset(value: unknown): { x: number; y: number } | undefined {
 }
 
 interface ReplayNode {
+  /** Independent group or field caption at the original hit. */
+  context?: string;
   tag: string;
   path: string;
   identity: string;
@@ -851,17 +853,21 @@ export interface PreviewCommentReplay {
   target: ReplayNode;
   /** Local structure and record identity of a passive region, independent of page copy. */
   layoutHash?: string;
-  /** Descendant hit inside the annotated element. */
+  /** Descendant identity, or the verified point on a direct hover target. */
   hit?: string;
-  /** Fingerprint of a passive hover caption. When present, hit also binds the descendant path. */
+  /** Fingerprint of a passive hover caption, bound to the original hit. */
   captionHash?: string;
   /** The selected group and its hover caption are siblings inside the chart. */
   captionOnParent?: true;
+  /** A pointer move on the annotated element itself produced the caption. */
+  captionOnTarget?: true;
   offset: { x: number; y: number };
   view: string;
   steps: {
     action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'dblclick' | 'contextmenu' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
     control: ReplayNode;
+    /** Witnessed selection affecting this target, independent of the page digest. */
+    choice?: { before: string; after: string };
     /** A click inside the previously visible child that switched the portal to another frame. */
     fromFrame?: { page: string; sourceRevision: string; view: string; owner: string };
     before?: string;
@@ -880,12 +886,13 @@ export function normalizePreviewCommentReplay(input: unknown): PreviewCommentRep
 
 function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | undefined {
   if (!input || typeof input !== 'object' || depth > 8) return;
-  const { version, sourceRevision, kind, target, layoutHash, hit, captionHash, captionOnParent, offset, view, steps } = input as PreviewCommentReplay;
+  const { version, sourceRevision, kind, target, layoutHash, hit, captionHash, captionOnParent, captionOnTarget, offset, view, steps } = input as PreviewCommentReplay;
   const digest = (s: string) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s);
   function node(value: ReplayNode) {
     if (!value || typeof value.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.tag)
       || !digest(value.path) || !digest(value.identity) || (value.region !== undefined && !digest(value.region))) return;
-    return { tag: value.tag, path: value.path, identity: value.identity, ...(value.region ? { region: value.region } : {}) };
+    if (value.context !== undefined && !digest(value.context)) return;
+    return { tag: value.tag, path: value.path, identity: value.identity, ...(value.context && { context: value.context }), ...(value.region ? { region: value.region } : {}) };
   }
   const subject = node(target);
   const point = referenceOffset(offset);
@@ -896,6 +903,9 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
   for (const step of steps) {
     const control = node(step?.control);
     const reveals = step?.reveals && node(step.reveals);
+    const choice = step?.choice;
+    if (choice !== undefined && (!digest(choice?.before) || !digest(choice.after) || choice.before === choice.after
+      || !step.before || step.pagination || step.fromFrame || !['click', 'pointerdown', 'Enter', ' '].includes(step.action))) return;
     const pagination = step?.pagination;
     const source = step?.fromFrame;
     if (source !== undefined && (subject.tag !== 'iframe' || step.action !== 'click' || !step.before
@@ -908,26 +918,29 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
     if (!control || !digest(step.effect) || (step.before !== undefined && !digest(step.before))
       || (step.reveals !== undefined && (!reveals || step.before !== step.effect))
       || !['click', 'pointerdown', 'hover', 'focus', 'dblclick', 'contextmenu', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(step.action)) return;
-    actions.push({ action: step.action, control, ...(step.before ? { before: step.before } : {}),
+    actions.push({ action: step.action, control, ...(choice && { choice: { before: choice.before, after: choice.after } }), ...(step.before ? { before: step.before } : {}),
       ...(source ? { fromFrame: { page: source.page, sourceRevision: source.sourceRevision, view: source.view, owner: source.owner } } : {}),
       effect: step.effect, ...(reveals ? { reveals } : {}),
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });
   }
   if (layoutHash !== undefined && (kind !== 'point' || actions.length || !digest(layoutHash))) return;
   if (captionHash !== undefined && (!hit || !digest(captionHash))) return;
+  if (captionOnTarget !== undefined && (!captionHash || !subject.region || captionOnTarget !== true || captionOnParent !== undefined)) return;
   if (captionOnParent !== undefined && (!captionHash || captionOnParent !== true)) return;
   const nested = (input as PreviewCommentReplay).child;
   const child = nested !== undefined && subject.tag === 'iframe' ? normalizeReplay(nested, depth + 1) : undefined;
   if (nested !== undefined && !child) return;
   return { version, sourceRevision, kind, ...(child && { child }), target: subject, ...(layoutHash ? { layoutHash } : {}),
-    ...(hit ? { hit } : {}), ...(captionHash && { captionHash }), ...(captionOnParent && { captionOnParent }), offset: point, view, steps: actions };
+    ...(hit ? { hit } : {}), ...(captionHash && { captionHash }), ...(captionOnParent && { captionOnParent }),
+    ...(captionOnTarget && { captionOnTarget }), offset: point, view, steps: actions };
 }
 
 export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewCommentPosition,
-  'anchorId' | 'artifactAnchor' | 'containerId' | 'containerPath' | 'semantics' | 'presentation' | 'reference' | 'homePoint' | 'replay'> {
+  'anchorId' | 'artifactAnchor' | 'containerId' | 'containerPath' | 'semantics' | 'presentation' | 'reference' | 'homePoint' | 'replay' | 'replayIncomplete'> {
   if (!input || typeof input !== 'object') return {};
   const { anchorId, artifactAnchor, containerId, containerPath, semantics, presentation, reference, homePoint } = input as PreviewCommentPosition;
-  const replay = normalizePreviewCommentReplay((input as PreviewCommentPosition).replay);
+  const position = input as PreviewCommentPosition;
+  const replay = !position.replayIncomplete && normalizePreviewCommentReplay(position.replay);
   const isAutomatic = typeof anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(anchorId);
   const automatic = isAutomatic ? normalizePreviewCommentArtifactAnchor(artifactAnchor) : undefined;
   // Legacy IDs without inline evidence may still resolve from the original artifact.
@@ -956,7 +969,7 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
   const display = !reason && !unresolved?.candidate && normalizeCommentDisplay(unresolved?.display);
   const homeView = normalizeCommentDisplayView(homePoint?.view);
   return {
-    ...(replay ? { replay } : {}),
+    ...(replay ? { replay } : position.replayIncomplete || position.replay != null ? { replayIncomplete: true } : {}),
     ...(homePoint && [homePoint.x, homePoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 10_000_000)
       ? { homePoint: { x: homePoint.x, y: homePoint.y, ...(homeView ? { view: homeView } : {}) } } : {}),
     ...(!invalidEvidence && validMarkerKey(anchorId) ? { anchorId } : {}),
@@ -998,6 +1011,8 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
 
 export interface PreviewCommentPosition {
   replay?: PreviewCommentReplay;
+  /** A required observation was rejected or exceeded the capture budget. */
+  replayIncomplete?: true;
   x: number;
   y: number;
   width: number;

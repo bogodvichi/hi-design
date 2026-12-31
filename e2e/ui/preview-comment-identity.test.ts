@@ -4058,3 +4058,323 @@ test('[P1] regrouped details keep the same inner padding when its content reflow
   expect(await ui.frame.locator('article > div').evaluate((el, pt) =>
     document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
 });
+
+for (const kind of ['native', 'custom', 'aria']) {
+  test('[P1] observed local choice restores the period before accepting a reused cell ' + kind, async ({ page }) => {
+    const ui = await preview(page);
+    const options = ['Month', 'Year'].map((label, index) => kind === 'native'
+      ? '<label><input type="radio" name="range" style="opacity:0" ' + (index ? '' : 'checked') + '>' + label + '</label>'
+      : '<button>' + label + '</button>').join('');
+    const markup = '<section><h2>Revenue</h2><div id="period">' + options + '</div>'
+      + '<table><thead><tr><th>Zone</th><th>Total</th></tr></thead><tbody>'
+      + '<tr data-row-key="A"><td>North</td><td><div id="amount">149.30</div></td></tr></tbody></table></section>';
+    const script = `<script>
+      const options = Array.from(document.querySelector('#period').children);
+      function select(index) {
+        options.forEach((option, i) => {
+          if ('${kind}' === 'aria') option.setAttribute('aria-pressed', String(index === i));
+          if ('${kind}' === 'custom') option.classList.toggle('chosen-example', index === i);
+        });
+        requestAnimationFrame(() => document.querySelector('#amount').textContent = index ? '976.25' : '149.30');
+      }
+      options.forEach((option, i) => option.addEventListener('${kind === 'native' ? 'change' : 'click'}', () => select(i)));
+      select(0);
+    </script>`;
+    await ui.render(markup, script);
+    await ui.frame.getByText('Year').click();
+    await expect(ui.frame.locator('#amount')).toHaveText('976.25');
+    const saved = await ui.capture('#amount', { x: 5, y: 6 });
+    await ui.render(markup, script);
+    expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
+    await expect(ui.frame.locator('#amount')).toHaveText('149.30');
+    expect((await ui.focus(saved, false, false, true)).locationKind).toBe('exact');
+    await expect(ui.frame.locator('#amount')).toHaveText('976.25');
+    await ui.frame.locator('#amount').evaluate(el => { el.textContent = '981.75'; });
+    expect((await ui.focus(saved, false, true)).locationKind).toBe('exact');
+    // A slow response may commit the selected tab before replacing the cell.
+    // A separate read of the current page must not promote that stale row either.
+    if (kind === 'aria') {
+      await ui.render(markup, script.replace('requestAnimationFrame(', 'if (!index) requestAnimationFrame('));
+      expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+      await expect(ui.frame.locator('[aria-pressed=true]')).toHaveText('Year');
+      await expect(ui.frame.locator('#amount')).toHaveText('149.30');
+      expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+    }
+  });
+}
+
+test('[P1] observed local cell keeps its identity when a hover tooltip copies its text', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<table><thead><tr><th>Zone</th><th>Total</th></tr></thead><tbody>'
+    + '<tr><td>North</td><td><div class="probe" onmouseenter="this.title=this.textContent">149.30</div></td></tr></tbody></table>';
+  await ui.render(markup);
+  await ui.frame.locator('.probe').hover();
+  await expect(ui.frame.locator('.probe')).toHaveAttribute('title', '149.30');
+  const saved = await ui.capture();
+  await page.mouse.move(0, 0);
+  await ui.render(markup);
+  await expect(ui.frame.locator('.probe')).not.toHaveAttribute('title');
+  await ui.verify(saved, true);
+  await ui.render(markup.replace('North', 'South'));
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] observed local choice restores a table when the picked point belongs to its scroller', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<section><h2>Revenue</h2><div><label><input type="radio" name="range" checked>Month</label>'
+    + '<label><input type="radio" name="range" onchange="document.querySelector(\'td\').textContent=976">Year</label></div>'
+    + '<div class="probe" style="height:100px;overflow:auto"><table><tr><td>149</td></tr></table></div></section>';
+  await ui.render(markup);
+  await ui.frame.getByText('Year').click();
+  await expect(ui.frame.locator('td')).toHaveText('976');
+  const saved = await ui.capture('.probe', { x: 20, y: 94 });
+  expect(saved.position.replay?.steps.at(-1)?.choice).toBeDefined();
+  await ui.render(markup);
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  await expect(ui.frame.locator('td')).toHaveText('976');
+  expect(await ui.frame.locator('.probe').evaluate((el, pt) =>
+    document.elementFromPoint(pt!.x, pt!.y) === el, result.hoverPoint)).toBe(true);
+});
+
+test('[P1] observed local navigation waits for rows that mount after the table', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<button>Reports</button><section hidden><h2>Reports</h2><table>'
+    + '<thead><tr><th>Zone</th><th>Total</th></tr></thead><tbody></tbody></table></section>';
+  const script = `<script>
+    document.querySelector('button').onclick = () => {
+      document.querySelector('section').hidden = false;
+      setTimeout(() => document.querySelector('tbody').innerHTML =
+        '<tr><td>North</td><td><div class="probe">149.30</div></td></tr>', 180);
+    };
+  </script>`;
+  await ui.render(markup, script);
+  await ui.frame.locator('button').click();
+  const saved = await ui.capture();
+  expect(saved.position.artifactAnchor?.row).toBeTruthy();
+  expect(saved.position.replay?.steps).toHaveLength(1);
+  await ui.render(markup, script);
+  expect(saved.position.artifactAnchor?.display?.steps[0]?.container?.text).toContain('149.30');
+  const cold = { ...saved, homeOnly: true, replayAttempt: 'full' };
+  await ui.verify(cold, true);
+});
+
+function surfaceCard(heading: string, count = 1) {
+  const surface = '<div><div class="surface" style="width:240px;height:120px">'
+    + '<img style="pointer-events:none"><img style="pointer-events:none"><i></i></div></div>';
+  return '<article><header><h3 style="margin:0;line-height:24px">' + heading + '</h3></header>' + surface.repeat(count) + '<footer>Compare</footer></article>';
+}
+
+function readingPanel(name = 'Meter 12', sample = '14:03 · 22.00 kW') {
+  return `<section><h2 style="margin:0;line-height:24px">Readings</h2><div>Energy</div>
+    <div class="probe" tabindex="0" aria-label="${name}, current 41.85 kW" style="position:relative;width:360px;height:100px">
+      <svg aria-hidden="true" style="pointer-events:none;height:20px"><path d="M0 0 L10 5"/></svg>
+      <span style="pointer-events:none">14:42</span>
+    </div></section>
+    <script>
+      const plot = document.querySelector('.probe');
+      plot.onpointermove = event => {
+        if (!event.isTrusted) document.body.dataset.probed = 'yes';
+        const tip = plot.querySelector('output') || document.createElement('output');
+        tip.style.cssText = 'pointer-events:none;position:absolute;left:10px;top:0';
+        tip.textContent = event.clientX - plot.getBoundingClientRect().left < 50 ? '${sample}' : '14:33 · 35 kW';
+        if (!tip.parentNode) plot.append(tip);
+      };
+      plot.onpointerleave = () => plot.querySelector('output')?.remove();
+    </script>`;
+}
+
+test('[P1] direct hover caption keeps the selected element across live labels, ticks and pointer leave', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(readingPanel());
+  const plot = ui.frame.locator('.probe');
+  const point = { x: 27, y: 27 };
+  await plot.hover({ position: point });
+  await expect(plot.locator('output')).toHaveText('14:03 · 22.00 kW');
+  const saved = await ui.capture('.probe', point, 'one');
+  expect(saved.position.replay).toMatchObject({ kind: 'element', target: { tag: 'div' } });
+  await page.mouse.move(2, 2);
+  await plot.evaluate(el => {
+    el.setAttribute('aria-label', 'Meter 12, current 40.76 kW');
+    el.querySelector('span')!.textContent = '14:43';
+    el.querySelector('path')!.setAttribute('d', 'M0 0 L20 7');
+  });
+  expect(await ui.watch([{ ...saved, id: 'one' }])).toMatchObject({ hiddenCommentIds: [] });
+  await ui.render(readingPanel().replace('41.85', '43.25').replace('14:42', '14:45'));
+  expect((await ui.focus(saved, true, true)).locationKind).not.toBe('exact');
+  await expect(ui.frame.locator('body')).not.toHaveAttribute('data-probed');
+  await ui.verify(saved, true);
+  await expect(plot.locator('output')).toHaveCount(0);
+  const current = await ui.focus(saved, true, true);
+  expect(current).toMatchObject({ locationKind: 'exact', position: { width: 360, height: 100, mx: 27, my: 27 } });
+  await plot.hover({ position: { x: 160, y: 27 } });
+  await expect(plot.locator('output')).toHaveText('14:33 · 35 kW');
+  expect((await ui.focus(saved, true, true)).locationKind).toBe('exact');
+  await expect(plot.locator('output')).toHaveText('14:33 · 35 kW');
+});
+
+test('[P1] direct hover caption after a switch verifies the new sample even when the axis stays still', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = `<nav><button aria-pressed="true">Daily</button><button aria-pressed="false">Weekly</button></nav>
+    <div id="summary">Day</div><script>
+      document.querySelector('nav').lastChild.onclick = function () {
+        this.previousSibling.setAttribute('aria-pressed','false');
+        this.setAttribute('aria-pressed','true');
+        document.querySelector('#summary').textContent = 'Week';
+      };
+    </script>` + readingPanel();
+  await ui.render(markup);
+  await ui.frame.getByText('Weekly').click();
+  const point = { x: 30, y: 30 };
+  await ui.frame.locator('.probe').hover({ position: point });
+  const saved = await ui.capture('.probe', point);
+  await page.mouse.move(1, 1);
+  await ui.render(markup);
+  await ui.verify(saved, true);
+  await expect(ui.frame.locator('[aria-pressed=true]')).toHaveText('Weekly');
+  await ui.render(markup.replace('22.00 kW', '16.00 kW'));
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] direct hover caption requires the saved reading, owner, unique target and unobstructed point', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(readingPanel());
+  const point = { x: 27, y: 27 };
+  await ui.frame.locator('.probe').hover({ position: point });
+  const saved = await ui.capture('.probe', point);
+  await page.mouse.move(2, 2);
+  for (const html of [
+    readingPanel('Meter 12', '14:03 · 23.00 kW'), readingPanel('Meter 13'),
+    readingPanel().replace('Readings', 'Other'),
+    readingPanel() + '<script>plot.after(plot.cloneNode(true))</script>',
+    readingPanel() + '<div style="position:fixed;inset:0;background:white;z-index:100"></div>',
+  ]) {
+    await ui.render(html);
+    expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  }
+});
+
+test('[P1] scoped surface point on a form margin uses the form identity across heading changes', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (id: string, heading: string) => ui.render(
+    '<section style="height:160px"><form id="' + id + '" style="margin:0 60px"><h3>' + heading + '</h3></form></section>',
+  );
+  await render('profile', 'Details');
+  const saved = await ui.capture('section', { x: 10, y: 20 });
+  expect(saved.position.replay?.kind).toBe('point');
+  await render('billing', 'Details');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+  await render('profile', 'Edit profile');
+  expect((await ui.focus(saved, true)).locationKind).toBe('exact');
+});
+
+test('[P1] scoped surface point follows its card across reordering and scrolling', async ({ page }) => {
+  const ui = await preview(page);
+  const render = (cards: string) => ui.render('<div style="height:180px;overflow:auto">' + cards + '</div>');
+  await render(surfaceCard('North') + surfaceCard('South'));
+  const saved = await ui.capture('article:first-child .surface', { x: 173, y: 85 });
+  expect(saved.position.replay?.kind).toBe('point');
+  expect(saved.position.contentPoint?.region?.heading).toBe('North');
+  await render(surfaceCard('South') + surfaceCard('North'));
+  const watch = () => ui.watch([{ ...saved, id: 'one' }]);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  const target = ui.frame.locator('article:last-child .surface');
+  expect(await target.evaluate((el, point) => {
+    const box = el.getBoundingClientRect();
+    return [document.elementFromPoint(point!.x, point!.y) === el, point!.x - box.left, point!.y - box.top];
+  }, result.hoverPoint)).toEqual([true, 173, 85]);
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: [] });
+  await target.evaluate(el => el.ownerDocument.body.insertAdjacentHTML('beforeend',
+    '<div style="position:fixed;inset:0;background:white"></div>'));
+  await expect(watch()).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  expect((await ui.focus(saved, false, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] scoped surface point rejects a missing or ambiguous owner and siblings within one owner', async ({ page }) => {
+  const ui = await preview(page);
+  await ui.render(surfaceCard('North') + surfaceCard('South'));
+  const saved = await ui.capture('article:first-child .surface', { x: 160, y: 88 });
+  for (const cards of [surfaceCard('South'), surfaceCard('North') + surfaceCard('North', 0), surfaceCard('North', 2)]) {
+    await ui.render(cards);
+    expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+    await expect(ui.watch([{ ...saved, id: 'one' }])).resolves.toMatchObject({ hiddenCommentIds: ['one'] });
+  }
+});
+
+test('[P1] observed local group follows a gap between bars when groups move', async ({ page }) => {
+  const ui = await preview(page);
+  const group = (day: string) => '<div><div class="bars" style="display:flex;gap:20px;width:60px;height:80px">'
+    + '<i style="background:blue;width:20px"></i><i style="background:red;width:20px"></i></div><span>' + day + '</span></div>';
+  const render = (...days: string[]) => ui.render('<section style="display:flex">' + days.map(group).join('') + '</section>');
+  await render('10th', '11th');
+  const saved = await ui.capture('section > :last-child .bars', { x: 30, y: 40 });
+  await render('11th', '10th');
+  const result = await ui.focus(saved);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator('section > :first-child .bars').evaluate((el, point) =>
+    el === document.elementFromPoint(point!.x, point!.y), result.hoverPoint)).toBe(true);
+  await render('11th', '11th');
+  expect((await ui.focus(saved)).locationKind).not.toBe('exact');
+});
+
+test('[P1] observed local opener changes page and opens a dialog with repeated time readings', async ({ page }) => {
+  const ui = await preview(page);
+  const markup = '<section data-od-page-id="list"><table><thead><tr><th>Name</th><th>Action</th></tr></thead><tbody>'
+    + ['North', 'South'].map(name => '<tr data-row-key="' + name + '"><td>' + name + '</td><td><button>Details</button></td></tr>').join('')
+    + '</tbody></table></section>';
+  const script = `<script>document.querySelectorAll('button').forEach(button => button.onclick = () => {
+    const name = button.closest('tr').cells[0].textContent;
+    document.querySelector('section').dataset.odPageId = 'detail-' + name;
+    document.body.insertAdjacentHTML('beforeend','<dialog><h2>Details</h2><p>' + name +
+      '</p><dl><dt>First</dt><dd>10:12:23</dd><dt>Last</dt><dd>10:12:23</dd></dl></dialog>');
+    document.querySelector('dialog').showModal();
+  })</script>`;
+  await ui.render(markup, script);
+  await ui.frame.getByText('Details').last().click();
+  const saved = await ui.capture('dd:last-child', { x: 5, y: 5 });
+  await ui.render(markup, script);
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  await expect(ui.frame.locator('dialog p')).toHaveText('South');
+  expect(await ui.frame.locator('dd:last-child').evaluate((el, point) =>
+    el === document.elementFromPoint(point!.x, point!.y), result.hoverPoint)).toBe(true);
+});
+
+test('[P1] observed local route cannot silently lose a required step and then claim an exact cell', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render('<table><tbody><tr data-row-key="A"><td id="value">Same</td></tr></tbody></table>');
+  await render();
+  const saved = await ui.capture('#value');
+  const dropped = normalizePreviewCommentMarker({ ...saved.position, replay: { ...saved.position.replay, view: 'truncated' } });
+  delete saved.position.replay;
+  Object.assign(saved.position, dropped);
+  await render();
+  expect((await ui.focus(saved, false, false, true)).locationKind).not.toBe('exact');
+  expect((await ui.focus(saved, true)).locationKind).not.toBe('exact');
+});
+
+test('[P1] observed local dialog opens from a second view and selects the right duplicate cell', async ({ page }) => {
+  const ui = await preview(page);
+  const render = () => ui.render(
+    '<button id="list">List</button><section hidden><h2>Available</h2><button id="inspect">Inspect</button></section>'
+    + '<dialog><h2>Records</h2><table><thead><tr><th>ID</th><th>Zone</th></tr></thead><tbody>'
+    + '<tr data-row-key="A1"><td>A1</td><td>East</td></tr><tr data-row-key="A2"><td>A2</td><td>East</td></tr>'
+    + '</tbody></table></dialog>',
+    `<script>
+      document.querySelector('#list').onclick = () => document.querySelector('section').hidden = false;
+      document.querySelector('#inspect').onclick = () => document.querySelector('dialog').showModal();
+    </script>`,
+  );
+  await render();
+  await ui.frame.getByText('List').click();
+  await ui.frame.getByText('Inspect').click();
+  const cell = 'tr[data-row-key="A1"] td:last-child';
+  const saved = await ui.capture(cell, { x: 4, y: 5 });
+  await render();
+  const result = await ui.focus(saved, false, false, true);
+  expect(result.locationKind).toBe('exact');
+  expect(await ui.frame.locator(cell).evaluate((el, point) =>
+    el === document.elementFromPoint(point!.x, point!.y), result.hoverPoint)).toBe(true);
+});

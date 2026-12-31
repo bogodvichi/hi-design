@@ -322,7 +322,7 @@ class CommentController extends Controller {
       if (!filePaths.has(targetPath)) ctx.throw(400, 'INVALID_FILE');
       const anchor = parent ? parseJsonb(parent.position) : position;
       const contentPoint = !parent && normalizePreviewCommentContentPoint(anchor?.contentPoint);
-      const hasSelector = typeof selector === 'string' && selector.length > 0 && selector.length <= 1024;
+      const hasSelector = typeof selector === 'string' && selector.length > 0 && selector.length <= 4096;
       if (!parent && (!anchor || ![anchor.x, anchor.y].every(
         value => Number.isFinite(value) && ((contentPoint && hasSelector) || value >= 0) && Math.abs(value) <= 10000000,
       ))) ctx.throw(400, 'INVALID_POSITION');
@@ -332,11 +332,15 @@ class CommentController extends Controller {
           Number.isFinite(value) && value >= 0 && value <= 10000000);
       const pageAnchor = parent ? {} : normalizePreviewCommentPageAnchor(anchor);
       const noticePresentation = !parent && anchored && normalizePreviewCommentNoticePresentation(anchor.noticePresentation);
-      const { replay, ...marker } = normalizePreviewCommentMarker(anchor);
+      const { replay, replayIncomplete, ...marker } = normalizePreviewCommentMarker(anchor);
+      const route = typeof elementId === 'string' && /^(?:nested-frame:[a-zA-Z_][a-zA-Z0-9_-]{0,100}(?:@[a-f0-9]{16})?\|){1,8}/.exec(elementId)?.[0];
+      const localId = route ? elementId.slice(route.length) : elementId;
+      const validRoute = route ? hasSelector && selector.startsWith(route) && !selector.slice(route.length).startsWith('nested-frame:')
+        : !hasSelector || !selector.startsWith('nested-frame:');
       const positionMetadata = {
         ...pageAnchor,
         ...(anchored ? marker : marker.homePoint ? { homePoint: marker.homePoint } : {}),
-        ...(replay ? { replay } : {}),
+        ...(replay ? { replay } : replayIncomplete ? { replayIncomplete } : {}),
         ...(contentPoint ? { contentPoint } : {}),
         ...(noticePresentation ? { noticePresentation } : {}),
       };
@@ -347,9 +351,9 @@ class CommentController extends Controller {
             ...positionMetadata }
           : { x: anchor.x, y: anchor.y, width: 0, height: 0, ...positionMetadata },
         selector: parent ? parent.selector : anchored ? selector : undefined,
-        elementId: parent ? parent.element_id : typeof elementId === 'string'
-          && (/^share-[0-9a-f-]{36}$/.test(elementId)
-            || ((pageAnchor.pagePoint || contentPoint) && /^pin-[0-9a-f-]{36}$/.test(elementId)))
+        elementId: parent ? parent.element_id : validRoute && typeof localId === 'string'
+          && (/^share-[0-9a-f-]{36}$/.test(localId)
+            || ((pageAnchor.pagePoint || contentPoint) && /^pin-[0-9a-f-]{36}$/.test(localId)))
           ? elementId : undefined,
         label: parent ? parent.label : anchored && typeof label === 'string' ? label.slice(0, 120) : undefined,
         htmlHint: parent ? parent.html_hint : anchored && typeof htmlHint === 'string' ? htmlHint.slice(0, 180) : undefined,
