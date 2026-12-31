@@ -549,6 +549,7 @@ function gitRunnerWritebackDetails(
     written: [...result.written],
     unchanged: result.unchanged,
     conflicted: [...result.conflicted],
+    superseded: [...result.superseded],
     failed: [...result.failed],
     skipped: [...result.skipped],
     complete: result.complete,

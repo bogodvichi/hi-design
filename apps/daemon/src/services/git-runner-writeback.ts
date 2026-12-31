@@ -85,11 +85,21 @@ export interface GitRunnerWritebackResult {
   unchanged: number;
   /** Candidates left alone because the task directory changed on its own. */
   conflicted: string[];
+  /**
+   * Candidates whose task copy moved past a runner copy that has not changed
+   * since the last writeback. The task directory is the Git authority, so
+   * these carry no new runner work and do not block a Git mutation.
+   */
+  superseded: string[];
   /** Candidates or root operations that failed and need another attempt. */
   failed: string[];
-  /** Source candidates the runner can no longer provide as regular files. */
+  /**
+   * Source candidates the runner can no longer provide as regular files. A
+   * sparse task worktree and the task -> runner mirror routinely remove such
+   * paths, so this is diagnostic and does not block a Git mutation.
+   */
   skipped: string[];
-  /** True only when every source candidate is known to match on both sides. */
+  /** True when no candidate can lose task-bound work. */
   complete: boolean;
 }
 
@@ -101,7 +111,6 @@ export class GitRunnerWritebackError extends Error {
     const details = [
       result.failed.length > 0 ? `failed=${result.failed.join(',')}` : null,
       result.conflicted.length > 0 ? `conflicted=${result.conflicted.join(',')}` : null,
-      result.skipped.length > 0 ? `skipped=${result.skipped.join(',')}` : null,
     ].filter((entry): entry is string => entry !== null);
     super(`Git runner writeback is incomplete${details.length > 0 ? ` (${details.join('; ')})` : ''}`);
     this.name = 'GitRunnerWritebackError';
@@ -305,7 +314,7 @@ async function collectCandidates(
   return [...candidates.values()].sort((left, right) => left.localeCompare(right));
 }
 
-type PathOutcome = 'written' | 'unchanged' | 'conflicted' | 'skipped' | 'failed';
+type PathOutcome = 'written' | 'unchanged' | 'conflicted' | 'superseded' | 'skipped' | 'failed';
 
 interface RegularFileState {
   content: Buffer;
@@ -400,8 +409,10 @@ async function reconcilePath(input: {
   const { runnerRoot, taskRoot, relativePath, previous } = input;
   const runnerFile = path.join(runnerRoot, ...relativePath.split('/'));
   const runner = await readRunnerFile(runnerFile);
-  // A runner deletion never deletes task work. Source deletions stay
-  // unresolved and therefore gate strict callers.
+  // The runner is an execution checkout, not the Git authority. A path it no
+  // longer provides (sparse checkout, mirror cleanup, a rebuild) carries no
+  // task-bound work: the task copy stays as it is, and the task -> runner
+  // mirror restores the runtime copy.
   if (runner.kind !== 'file') {
     return { outcome: 'skipped' };
   }
@@ -432,11 +443,19 @@ async function reconcilePath(input: {
     };
   }
   const runnerUnchanged = previous?.digest === digest;
-  // A task deletion or edit is intentional until the runner changes again.
+  const taskMovedOn = task.kind === 'file'
+    ? previous?.taskDigest !== task.value.digest
+    : previous !== undefined;
+  // The runner copy is exactly what the last writeback already delivered, so
+  // it has nothing new to add. A task edit or deletion made since then is the
+  // task directory moving on, not a two-sided conflict.
+  if (runnerUnchanged && taskMovedOn) {
+    return { outcome: 'superseded' };
+  }
   // Without history, an existing different task file is never overwritten.
   if (
-    (task.kind === 'missing' && runnerUnchanged)
-    || (task.kind === 'file' && (!previous || previous.taskDigest !== task.value.digest))
+    task.kind === 'file'
+    && (!previous || previous.taskDigest !== task.value.digest)
   ) {
     return { outcome: 'conflicted' };
   }
@@ -473,9 +492,12 @@ function describeError(error: unknown): string {
 }
 
 function finishResult(result: GitRunnerWritebackResult): GitRunnerWritebackResult {
+  // Only an outcome that can lose task-bound work blocks a Git mutation. A
+  // runner path that disappeared and a task copy that moved past an unchanged
+  // runner copy are expected in a sparse task worktree and are reported for
+  // diagnostics instead of gating the operation.
   result.complete = result.failed.length === 0
-    && result.conflicted.length === 0
-    && result.skipped.length === 0;
+    && result.conflicted.length === 0;
   return result;
 }
 
@@ -492,9 +514,13 @@ function finishResult(result: GitRunnerWritebackResult): GitRunnerWritebackResul
  * `preview-dist`, reaches the task directory only when a registered build
  * mirrors it, so a build output is never reconciled behind the user's back.
  *
- * Every unresolved source path makes the result incomplete. Strict callers
- * (the default) receive a `GitRunnerWritebackError`; read-only callers may
- * pass `strict: false` and inspect the result themselves.
+ * Only outcomes that can lose task-bound work make the result incomplete: a
+ * write or verification failure, or a genuine two-sided edit. A runner path
+ * that is no longer available and a task copy that moved past an unchanged
+ * runner copy are reported but do not block, because the task directory is
+ * the Git authority and the task -> runner mirror restores the runtime copy.
+ * Strict callers (the default) receive a `GitRunnerWritebackError`; read-only
+ * callers may pass `strict: false` and inspect the result themselves.
  */
 export async function reconcileGitRunnerWriteback(
   input: GitRunnerWritebackInput,
@@ -504,6 +530,7 @@ export async function reconcileGitRunnerWriteback(
     written: [],
     unchanged: 0,
     conflicted: [],
+    superseded: [],
     failed: [],
     skipped: [],
     complete: false,
@@ -574,8 +601,15 @@ export async function reconcileGitRunnerWriteback(
           if (outcome.record) files.set(key, outcome.record);
         } else if (outcome.outcome === 'conflicted') {
           addPath(result.conflicted, relativePath);
+        } else if (outcome.outcome === 'superseded') {
+          addPath(result.superseded, relativePath);
+          // The task copy moved past the recorded writeback, so the record no
+          // longer describes a baseline the runner can continue from.
+          files.delete(key);
         } else if (outcome.outcome === 'skipped') {
           addPath(result.skipped, relativePath);
+          // Without runner bytes there is no writeback history to preserve.
+          files.delete(key);
         } else if (outcome.outcome === 'failed') {
           addPath(result.failed, relativePath);
         }
