@@ -1131,7 +1131,7 @@ function ProjectsTab({
             rows={4}
           />
         </div>
-        <CommunityDesignNotes notes={design} disabled={importing} />
+        <CommunityDesignNotes notes={design} disabled={importing} labelProps={{ className: styles.fieldLabel }} />
       </section>
     </div>
   );

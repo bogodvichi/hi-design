@@ -1,5 +1,7 @@
 import type { Express, Request, Response } from 'express';
-import type { CommunityDesignRequest, CommunityDesignResponse, StagedCommunityDesignRequest } from '@open-design/contracts';
+import { getConversation, listConversations } from '../db.js';
+import { parseConversationExecutionSelection, type CommunityDesignModel } from '@open-design/contracts';
+import type { CommunityDesignCancelRequest, CommunityDesignCancelResponse, CommunityDesignRequest, CommunityDesignResponse, StagedCommunityDesignRequest } from '@open-design/contracts';
 import type { RegisterProjectExportRoutesDeps } from '../import-export-routes.js';
 import { requireLocalDaemonRequest } from '../http/local-daemon-request.js';
 import { readProjectCover } from '../artifacts/project-cover-storage.js';
@@ -21,7 +23,20 @@ export function registerCommunityDesignRoutes(
   const { PROJECTS_DIR } = ctx.paths;
   const { desktopArtifactExporter, buildDesktopArtifactExportInput, daemonUrlRef } = ctx.exports;
 
-  async function generate(task: string, preferred?: string, locale = 'zh-CN') {
+  function resolveSelection(input: CommunityDesignModel, task: string | null) {
+    const selected = parseConversationExecutionSelection(input.executionSelection);
+    if (input.executionSelection !== undefined && !selected) throw new Error('Invalid selection');
+    if (!task) return selected ?? undefined;
+    if (input.conversationId !== undefined) {
+      const conversation = typeof input.conversationId === 'string' && getConversation(ctx.db, input.conversationId);
+      if (!conversation || conversation.projectId !== task) throw new Error('Invalid conversation');
+      return selected ?? parseConversationExecutionSelection(conversation.executionSelection) ?? undefined;
+    }
+    return parseConversationExecutionSelection(listConversations(ctx.db, task)[0]?.executionSelection) ?? selected ?? undefined;
+  }
+
+  async function generate(task: string, preferred: string | undefined, locale = 'zh-CN', input: CommunityDesignModel, signal: AbortSignal) {
+    const selection = resolveSelection(input, task);
     const project = ctx.projectStore.getProject(ctx.db, task);
     if (!project) throw new Error('Template unavailable');
     const { metadata } = project;
@@ -33,11 +48,14 @@ export function registerCommunityDesignRoutes(
     const candidates = files.filter(f => f.size < 3_000_000 && /\.(html?|css|scss|vue|svelte|jsx|tsx)$/i.test(f.name))
       .sort((a, b) => Number(b.name === entry) - Number(a.name === entry));
     for (const { name } of candidates.slice(0, 5)) {
+      signal.throwIfAborted();
       const content = await read(name).catch(() => null);
       if (content) sources.push({ name, text: content.toString('utf8', 0, 64_000) });
     }
+    signal.throwIfAborted();
     const cover = await readProjectCover(PROJECTS_DIR, task, metadata).catch(() => null);
     let screenshot: Buffer | null = cover && !await isLikelyBlankCover(cover.buffer) ? cover.buffer : null;
+    signal.throwIfAborted();
     if (!screenshot && entry && files.some(f => f.name === entry && f.size <= 12_000_000)) {
       try {
         const buffer = await read(entry);
@@ -54,25 +72,35 @@ export function registerCommunityDesignRoutes(
         }
       } catch { /* Source analysis is still useful without a renderer. */ }
     }
-    return analyze({ sources, screenshot, locale });
+    return analyze({ sources, screenshot, locale, selection, signal });
   }
 
-  async function respond(res: Response, input: CommunityDesignRequest, task: string | null, run: () => Promise<string>) {
+  async function respond(res: Response, input: CommunityDesignRequest, task: string | null, run: (signal: AbortSignal) => Promise<string>) {
     if (!validAnalysisId(input.analysisId) || (input.entryFile !== undefined && typeof input.entryFile !== 'string')
       || (input.locale !== undefined && typeof input.locale !== 'string')) {
       return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid design request');
     }
-    const designNotes = await jobs.start(input.analysisId, task, run);
-    if (!designNotes) return sendApiError(res, 502, 'UPSTREAM_UNAVAILABLE', 'Design analysis failed');
+    const result = jobs.start(input.analysisId, task, run);
+    const outcome = await result;
+    if (result && outcome === null) return res.status(204).end();
+    if (!outcome || 'error' in outcome) return sendApiError(res, 502, 'UPSTREAM_UNAVAILABLE', outcome?.error ?? 'Design analysis failed');
+    const designNotes = outcome.notes;
     res.json({ designNotes } satisfies CommunityDesignResponse);
   }
+
+  app.post('/api/community/design-analysis/cancel', requireLocalDaemonRequest, (req, res) => {
+    const input: CommunityDesignCancelRequest = req.body ?? {};
+    if (!validAnalysisId(input.analysisId)) return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid analysis ID');
+    res.json({ cancelled: jobs.cancel(input.analysisId) } satisfies CommunityDesignCancelResponse);
+  });
 
   app.post('/api/projects/:id/community-design', async (req, res) => {
     const task = req.params.id;
     if (!ctx.validation.isSafeId(task)) return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid task');
     if (!await authorize(req, res)) return;
     const input: CommunityDesignRequest = req.body ?? {};
-    await respond(res, input, task, () => generate(task, input.entryFile, input.locale));
+    if (res.destroyed) return;
+    await respond(res, input, task, signal => generate(task, input.entryFile, input.locale, input, signal));
   });
 
   app.post('/api/community/design-analysis', requireLocalDaemonRequest, async (req, res) => {
@@ -82,7 +110,7 @@ export function registerCommunityDesignRoutes(
       || (input.image !== undefined && typeof input.image !== 'string')) {
       return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid staged design');
     }
-    await respond(res, input, null, async () => {
+    await respond(res, input, null, async signal => {
       let screenshot: Buffer | null = input.image ? Buffer.from(input.image, 'base64') : null;
       const html = input.sources.find(f => /\.html?$/i.test(f.name));
       if (!screenshot && html && desktopArtifactExporter) {
@@ -90,7 +118,7 @@ export function registerCommunityDesignRoutes(
           file: { name: html.name, buffer: Buffer.from(html.text) }, title: 'Template', exporter: desktopArtifactExporter,
         }).catch(() => null);
       }
-      return analyze({ sources: input.sources, screenshot, locale: input.locale ?? 'zh-CN' });
+      return analyze({ sources: input.sources, screenshot, signal, selection: resolveSelection(input, null), locale: input.locale ?? 'zh-CN' });
     });
   });
   return { jobs, generate };

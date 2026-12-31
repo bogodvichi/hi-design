@@ -53,7 +53,12 @@ import {
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from '../../projects.js';
-import { classifyHtmlPreviewPath, firstMissingHtmlAsset, HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
+import {
+  classifyHtmlPreviewPath,
+  firstMissingHtmlAsset,
+  HtmlPreviewStatusCache,
+  resolveHtmlMultiView,
+} from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import { isInsideDirectory } from '../../linked-dirs.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
@@ -8487,6 +8492,15 @@ function taskContextProjectFromDetection(
 }
 
 export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'uploads' | 'node' | 'projectStore' | 'projectFiles' | 'documents' | 'artifacts' | 'projectPreviewScopes' | 'collabSync'> {
+  /**
+   * Second-stage detection for a page the static rules classified as a single
+   * view. It receives the page and its local script sources. Optional so
+   * existing route tests keep their narrow dependency set.
+   */
+  detectMultiViewHtmlWithCli?: (
+    source: { html: string; scripts: readonly string[] },
+    options?: { signal?: AbortSignal },
+  ) => Promise<boolean>;
   dependencyToolAuth?: ReturnType<typeof createToolRequestAuth>;
   dependencyActorIdentity?: () => string | null;
   isApiTokenAuthorization?: (authorization: string | undefined) => boolean;
@@ -10014,11 +10028,19 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const status: Record<string, boolean> = {};
       const moduleHtml: Record<string, boolean> = {};
+      const multiViewHtml: Record<string, boolean> = {};
+      const abortController = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
       // Detailed checks address one literal filename. The older batch API
       // also accepts a comma-separated string for multiple paths.
       const paths = req.query.checkAssets === '1' && typeof req.query.files === 'string'
         ? [req.query.files] : requestedHtmlPreviewPaths(req.query.files);
       const missingAsset: Record<string, string> = {};
+      // A review start judges the page as it is right now: never answer it
+      // from an earlier classification of the same file.
+      const reviewCheck = req.query.multiViewCli === '1' && paths.length === 1;
       await Promise.all(paths.map(async (name) => {
         const pathClass = classifyHtmlPreviewPath(name);
         if (!pathClass) {
@@ -10036,6 +10058,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             name,
             { size: info.size, mtime: Math.trunc(info.mtime) },
             () => readFile(info.filePath),
+            { fresh: reviewCheck },
           );
           if (req.query.checkAssets === '1' && paths.length === 1 && pathClass === 'check' && result.ok) {
             const missing = await firstMissingHtmlAsset(name, info.size, () => readFile(info.filePath),
@@ -10044,6 +10067,24 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           }
           status[name] = pathClass === 'output' || (result.ok && !missingAsset[name]);
           moduleHtml[name] = result.moduleHtml;
+          multiViewHtml[name] = await resolveHtmlMultiView(result, {
+            // Build output is where mount shells with bundled scripts live,
+            // so the review start checks those pages the same way.
+            enabled: reviewCheck,
+            pagePath: name,
+            detect: ctx.detectMultiViewHtmlWithCli,
+            readHtml: () => readFile(info.filePath),
+            readScript: async (scriptPath) => {
+              const scriptInfo = await resolveProjectFilePath(
+                PROJECTS_DIR,
+                project.id,
+                scriptPath,
+                project.metadata,
+              );
+              return readFile(scriptInfo.filePath);
+            },
+            signal: abortController.signal,
+          });
         } catch {
           // An unreadable path stays unclassified, so it remains visible
           // instead of disappearing on a transient filesystem error.
@@ -10051,7 +10092,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ status, moduleHtml, ...(Object.keys(missingAsset).length ? { missingAsset } : {}) });
+      res.json({
+        status,
+        moduleHtml,
+        multiViewHtml,
+        ...(Object.keys(missingAsset).length ? { missingAsset } : {}),
+      });
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }

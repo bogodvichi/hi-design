@@ -26,17 +26,20 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 /** Fetch a URL and return it as a data URL, or null on failure. */
 async function fetchAsDataURL(url: string): Promise<string | null> {
   try {
     const resp = await fetch(url);
-    const blob = await resp.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(blob);
-    });
+    return await blobDataUrl(await resp.blob());
   } catch {
     return null;
   }
@@ -142,7 +145,9 @@ async function inlineExternalResources(doc: Document): Promise<void> {
  * foreignObject and draw it onto a canvas.  Returns a PNG Blob or null when
  * the capture fails (CORS, empty body, etc.).
  */
-export async function captureProjectCover(html: string): Promise<Blob | null> {
+export async function captureProjectCover(html: string, target: 'task' | 'community' = 'task'): Promise<Blob | null> {
+  const width = target === 'community' ? 800 : COVER_WIDTH;
+  const height = target === 'community' ? 450 : COVER_HEIGHT;
   const iframe = document.createElement('iframe');
   iframe.style.cssText =
     'position:fixed;left:-9999px;top:0;width:1200px;height:800px;border:0;opacity:0;pointer-events:none;';
@@ -180,17 +185,17 @@ export async function captureProjectCover(html: string): Promise<Blob | null> {
     const blob = await new Promise<Blob | null>((resolve) => {
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        canvas.width = COVER_WIDTH;
-        canvas.height = COVER_HEIGHT;
+        canvas.width = width;
+        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) { resolve(null); return; }
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, COVER_WIDTH, COVER_HEIGHT);
-        const scale = Math.max(COVER_WIDTH / CAPTURE_WIDTH, COVER_HEIGHT / CAPTURE_HEIGHT);
-        const sourceWidth = COVER_WIDTH / scale;
-        const sourceHeight = COVER_HEIGHT / scale;
+        ctx.fillRect(0, 0, width, height);
+        const scale = Math.max(width / CAPTURE_WIDTH, height / CAPTURE_HEIGHT);
+        const sourceWidth = width / scale;
+        const sourceHeight = height / scale;
         const sourceX = (CAPTURE_WIDTH - sourceWidth) / 2;
-        const sourceY = (CAPTURE_HEIGHT - sourceHeight) / 2;
+        const sourceY = target === 'community' ? 0 : (CAPTURE_HEIGHT - sourceHeight) / 2;
         ctx.drawImage(
           img,
           sourceX,
@@ -199,8 +204,8 @@ export async function captureProjectCover(html: string): Promise<Blob | null> {
           sourceHeight,
           0,
           0,
-          COVER_WIDTH,
-          COVER_HEIGHT,
+          width,
+          height,
         );
         try {
           canvas.toBlob((b) => resolve(b), 'image/png');
@@ -221,6 +226,21 @@ export async function captureProjectCover(html: string): Promise<Blob | null> {
   } finally {
     if (svgUrl) URL.revokeObjectURL(svgUrl);
     iframe.remove();
+  }
+}
+
+/** Browser-only publishing has no native exporter. Capture before task-sized downsampling. */
+export async function communityCoverFields(projectId: string, entry: string | null | undefined, headers: HeadersInit) {
+  if (!entry || !/\.html?$/i.test(entry) || isOpenDesignHostAvailable()) return {};
+  try {
+    const { projectRawUrl } = await import('../providers/registry');
+    const response = await fetch(projectRawUrl(projectId, entry), { headers, cache: 'no-store' });
+    if (!response.ok) return {};
+    const blob = await captureProjectCover(await response.text(), 'community');
+    if (!blob) return {};
+    return { coverImage: await blobDataUrl(blob) };
+  } catch {
+    return {};
   }
 }
 

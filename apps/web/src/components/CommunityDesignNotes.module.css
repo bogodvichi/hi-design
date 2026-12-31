@@ -1,16 +1,33 @@
 .field { display: grid; gap: 6px; min-width: 0; }
 .header {
   display: flex;
+  /* Reserve the badge height when the status is empty. */
+  min-height: 20px;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: 4px 8px;
   font-size: 13px;
   font-weight: 500;
 }
-.status {
-  color: var(--text-muted);
+.status { display: inline-flex; margin-right: auto; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
   font-size: 12px;
+  line-height: 18px;
   font-weight: 400;
-  margin-right: auto;
+  white-space: nowrap;
+  cursor: help;
 }
+.badge[data-state="busy"] {
+  color: color-mix(in srgb, var(--info) 75%, var(--text-strong));
+  background: var(--blue-bg);
+}
+.badge[data-state="failed"] {
+  color: color-mix(in srgb, var(--red) 65%, var(--text-strong));
+  background: var(--red-bg);
+}
+.notes:read-only:not(:disabled) { cursor: default; background: var(--accent-tint); }
 .notes { width: 100%; resize: vertical; min-height: 96px; line-height: 1.5; }

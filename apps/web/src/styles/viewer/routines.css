@@ -1893,10 +1893,6 @@
   font-size: 13px;
   font-weight: 500;
 }
-.chat-composer-fixed-layer .composer-input-placeholder,
-.chat-composer-fixed-layer .composer-input-wrap .home-hero__carousel {
-  font-size: 13px;
-}
 .app .composer textarea {
   min-height: 56px;
   max-height: min(184px, 34vh);

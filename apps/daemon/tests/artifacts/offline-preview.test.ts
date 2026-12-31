@@ -10,6 +10,7 @@ import {
 import {
   isOfflinePreviewableHtml,
   hasModuleScriptHtml,
+  hasMultiViewHtml,
   checkOfflinePreviewableHtml,
 } from '../../src/artifacts/offline-preview.js';
 
@@ -45,7 +46,7 @@ describe('direct HTML delivery', () => {
 
   it('keeps a served page previewable when the same file fails direct offline delivery', async () => {
     const html = '<script type="module" src="./app.js"></script>';
-    expect(checkOfflinePreviewableHtml(html)).toEqual({ ok: true, moduleHtml: false });
+    expect(checkOfflinePreviewableHtml(html)).toEqual({ ok: true, moduleHtml: false, multiViewHtml: false });
     expect(await checkHtmlDelivery(['index.html'], async () => html))
       .toMatchObject({ valid: false, validation: 'html_requires_service' });
   });
@@ -121,18 +122,22 @@ describe('isOfflinePreviewableHtml', () => {
     expect(checkOfflinePreviewableHtml('<script type="module" src="app.js"></script>')).toEqual({
       ok: true,
       moduleHtml: false,
+      multiViewHtml: false,
     });
     expect(checkOfflinePreviewableHtml('<script type="module" src="src/main.ts"></script>')).toEqual({
       ok: false,
       moduleHtml: true,
+      multiViewHtml: false,
     });
     expect(checkOfflinePreviewableHtml('<script type="MODULE">import "./app.js"</script>')).toEqual({
       ok: true,
       moduleHtml: false,
+      multiViewHtml: false,
     });
     expect(checkOfflinePreviewableHtml('<img src="/app.png">')).toEqual({
       ok: false,
       moduleHtml: false,
+      multiViewHtml: false,
     });
   });
 
@@ -189,15 +194,18 @@ describe('HtmlPreviewStatusCache', () => {
     await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
       ok: false,
       moduleHtml: true,
+      multiViewHtml: false,
     });
     await expect(cache.check('task:1', 'index.html', { size: 10, mtime: 1 }, load)).resolves.toEqual({
       ok: false,
       moduleHtml: true,
+      multiViewHtml: false,
     });
     expect(reads).toBe(1);
     await expect(cache.check('task:1', 'index.html', { size: 11, mtime: 1 }, load)).resolves.toEqual({
       ok: false,
       moduleHtml: true,
+      multiViewHtml: false,
     });
     expect(reads).toBe(2);
   });
@@ -211,8 +219,168 @@ describe('HtmlPreviewStatusCache', () => {
     const restored = new HtmlPreviewStatusCache(root);
     await expect(restored.check('task:2', 'ok.html', { size: 3, mtime: 5 }, async () => {
       throw new Error('must use the cache');
-    })).resolves.toEqual({ ok: true, moduleHtml: false });
+    })).resolves.toEqual({ ok: true, moduleHtml: false, multiViewHtml: false });
     await expect(restored.check('task:2', 'missing.html', { size: 3, mtime: 5 }, async () => null))
-      .resolves.toEqual({ ok: true, moduleHtml: false });
+      .resolves.toEqual({ ok: true, moduleHtml: false, multiViewHtml: false });
+  });
+});
+
+describe('page-level multi-view detection', () => {
+  const multiView = (html: string): boolean => checkOfflinePreviewableHtml(html).multiViewHtml;
+
+  it('hits a page shell that swaps whole views from a top navigation', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <header><nav>
+        <a href="#home" data-page="home">Home</a>
+        <a href="#settings" data-page="settings">Settings</a>
+      </nav></header>
+      <main>
+        <section id="page-home" class="page"><h1>Home</h1></section>
+        <section id="page-settings" class="page hidden"><h1>Settings</h1></section>
+      </main>
+      <script>
+        function showPage(id) {
+          document.querySelectorAll('.page').forEach(p => p.classList.add('hidden'));
+          document.getElementById('page-' + id).classList.remove('hidden');
+        }
+        document.querySelectorAll('nav a').forEach(a =>
+          a.addEventListener('click', () => showPage(a.dataset.page)));
+      </script></body></html>`)).toBe(true);
+  });
+
+  it('hits a side navigation that toggles named view roots', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <aside class="sidebar">
+        <a href="#dashboard" data-view="dashboard">Dashboard</a>
+        <a href="#reports" data-view="reports">Reports</a>
+      </aside>
+      <div id="view-dashboard" class="view">Dashboard</div>
+      <div id="view-reports" class="view" hidden>Reports</div>
+      <script>
+        const views = {
+          dashboard: document.getElementById('view-dashboard'),
+          reports: document.getElementById('view-reports'),
+        };
+        function switchView(name) {
+          Object.values(views).forEach(v => { v.hidden = true; });
+          views[name].hidden = false;
+        }
+      </script></body></html>`)).toBe(true);
+  });
+
+  it('hits hash and history routers that re-render the page content', () => {
+    expect(multiView(`<!doctype html><html><body><div id="app"></div>
+      <script>
+        const routes = { '#/': '<h1>Home</h1>', '#/about': '<h1>About</h1>' };
+        function render() {
+          document.getElementById('app').innerHTML = routes[location.hash] ?? routes['#/'];
+        }
+        window.addEventListener('hashchange', render);
+        render();
+      </script></body></html>`)).toBe(true);
+    expect(multiView(`<!doctype html><html><body><main id="content"></main>
+      <script>
+        history.replaceState({}, '', '/users');
+        function renderRoute() {
+          const page = location.pathname === '/users' ? 'users' : 'roles';
+          document.querySelector('main').innerHTML = templates[page];
+        }
+      </script></body></html>`)).toBe(true);
+  });
+
+  it('ignores anchors, long pages and scroll tracking', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <nav><a href="#intro">Intro</a><a href="#usage">Usage</a></nav>
+      <main>
+        <section id="intro">Intro</section>
+        <section id="usage">Usage</section>
+      </main>
+      <script>
+        const links = document.querySelectorAll('nav a');
+        window.addEventListener('scroll', () => {
+          links.forEach(link => link.classList.toggle('active', link.hash === location.hash));
+          document.querySelector('#usage').scrollIntoView({ behavior: 'smooth' });
+        });
+      </script></body></html>`)).toBe(false);
+  });
+
+  it('ignores ordinary tabs and local tab panels', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <div role="tablist" class="tabs">
+        <button role="tab" data-tab="a">A</button>
+        <button role="tab" data-tab="b">B</button>
+      </div>
+      <div role="tabpanel" id="panel-a">A</div>
+      <div role="tabpanel" id="panel-b" hidden>B</div>
+      <script>
+        document.querySelectorAll('[role=tab]').forEach(tab => tab.addEventListener('click', () => {
+          document.querySelectorAll('[role=tabpanel]').forEach(p => { p.hidden = true; });
+          document.getElementById('panel-' + tab.dataset.tab).hidden = false;
+        }));
+      </script></body></html>`)).toBe(false);
+  });
+
+  it('ignores a standalone detail drawer without page-level navigation', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <main><h1>Orders</h1><button id="open-detail">Detail</button></main>
+      <aside id="detail-drawer" class="detail-drawer" hidden><h2>Order detail</h2></aside>
+      <script>
+        document.getElementById('open-detail').addEventListener('click', () => {
+          document.getElementById('detail-drawer').hidden = false;
+        });
+      </script></body></html>`)).toBe(false);
+  });
+
+  it('ignores page markers and active-class changes without real switching', () => {
+    expect(multiView(`<!doctype html><html><body>
+      <nav><a href="#" data-target="a">A</a><a href="#" data-target="b">B</a></nav>
+      <main>
+        <section data-od-page-id="a" class="active">A</section>
+        <section data-od-page-id="b">B</section>
+      </main>
+      <script>
+        document.querySelectorAll('nav a').forEach(link => link.addEventListener('click', () => {
+          document.querySelectorAll('[data-od-page-id]').forEach(page => page.classList.toggle('active'));
+        }));
+      </script></body></html>`)).toBe(false);
+  });
+
+  it('keeps a plain single page on the single-view path', () => {
+    expect(multiView('<!doctype html><html><body><h1>ok</h1></body></html>')).toBe(false);
+  });
+
+  it('reads a mount shell through the bundled script it references', () => {
+    const shell = `<!doctype html><html><head>
+      <script defer src="./assets/app.js"></script></head>
+      <body><div id="app"></div></body></html>`;
+    expect(hasMultiViewHtml(shell)).toBe(false);
+    expect(hasMultiViewHtml(shell, [`
+      const pages = {
+        home: '<section id="page-home" class="page active"><h1>Home</h1></section>',
+        stations: '<section id="page-stations" class="page"><h1>Stations</h1></section>',
+        settings: '<section id="page-settings" class="page"><h1>Settings</h1></section>'
+      };
+      function showPage(id) {
+        document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+        document.getElementById('page-' + id).classList.add('active');
+      }
+      document.getElementById('app').innerHTML =
+        '<nav class="topnav">' + Object.keys(pages).map(id =>
+          '<a data-page="' + id + '">' + id + '</a>').join('') + '</nav>' +
+        Object.values(pages).join('');
+    `])).toBe(true);
+  });
+
+  it('keeps a shell whose script only renders one view on the single-view path', () => {
+    const shell = `<!doctype html><html><head>
+      <script defer src="./assets/app.js"></script></head>
+      <body><div id="app"></div></body></html>`;
+    expect(hasMultiViewHtml(shell, [`
+      document.getElementById('app').innerHTML = '<h1>Stations</h1><ul id="station-list"></ul>';
+      fetch('./stations.json').then(r => r.json()).then(rows => {
+        const list = document.getElementById('station-list');
+        rows.forEach(row => { const li = document.createElement('li'); li.textContent = row.name; list.appendChild(li); });
+      });
+    `])).toBe(false);
   });
 });

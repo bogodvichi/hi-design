@@ -9,7 +9,8 @@ it('analyzes and publishes edited design notes with the same task endpoints as t
   vi.stubGlobal('fetch', http);
   const output = vi.spyOn(console, 'log').mockImplementation(() => {});
   const base = async () => 'http://localhost:1234';
-  await runCommunityDesignCli(['analyze', '--task', 'one', '--json'], base);
+  await runCommunityDesignCli(['analyze', '--task', 'one', '--conversation', 'active', '--json'], base);
+  expect(JSON.parse(String(http.mock.calls[0]?.[1].body))).toMatchObject({ conversationId: 'active' });
   expect(http.mock.calls[0]?.[0]).toBe('http://localhost:1234/api/projects/one/community-design');
   expect(JSON.parse(output.mock.calls[0]?.[0])).toEqual({ designNotes: 'Two columns' });
   await runCommunityDesignCli(['publish', '--task', 'one', '--title', 'Card', '--notes', 'Edited', '--workspace', 'ws', '--member', 'me', '--json'], base);
@@ -18,6 +19,17 @@ it('analyzes and publishes edited design notes with the same task endpoints as t
   });
   expect(http.mock.calls[1]?.[0]).toBe('http://localhost:1234/api/projects/one/publish-community');
   expect(JSON.parse(String(http.mock.calls[1]?.[1].body))).toMatchObject({ designNotes: 'Edited', title: 'Card' });
+});
+
+it('passes the analysis identifier to the cancellation endpoint', async () => {
+  const http = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ cancelled: true }));
+  vi.stubGlobal('fetch', http);
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const analysisId = 'test-analysis-123456';
+  await runCommunityDesignCli(['cancel', '--analysis-id', analysisId, '--json'], async () => 'http://localhost:1234');
+  expect(http.mock.calls[0]?.[0]).toBe('http://localhost:1234/api/community/design-analysis/cancel');
+  expect(JSON.parse(String(http.mock.calls[0]?.[1].body))).toEqual({ analysisId });
+  expect(JSON.parse(output.mock.calls[0]?.[0])).toEqual({ cancelled: true });
 });
 
 it('prepares the selected template version and returns the task binding', async () => {

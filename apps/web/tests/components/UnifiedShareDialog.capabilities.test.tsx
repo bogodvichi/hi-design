@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { CommunityModelContext } from '../../src/state/community-model';
 import * as toastContext from '../../src/components/toast-context';
 import { UnifiedShareDialog } from '../../src/components/UnifiedShareDialog';
 import { I18nProvider } from '../../src/i18n';
@@ -84,6 +85,126 @@ async function getEnabledGenerateButton(): Promise<HTMLButtonElement> {
 }
 
 describe('UnifiedShareDialog capabilities', () => {
+  it('uses the active conversation choice and ignores the previous model response', async () => {
+    let finish!: (response: Response) => void;
+    const http = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ designNotes: 'Current' }));
+    vi.stubGlobal('fetch', http);
+    const dialog = (model: string) => (
+      <I18nProvider initial="zh-CN">
+        <CommunityModelContext.Provider value={{ conversationId: 'active', executionSelection: { kind: 'cli', agentId: 'codex', model } }}>
+          <UnifiedShareDialog projectId="project-1" workspaceId="workspace-1" projectName="Grid"
+            workspaceContext={null} onClose={vi.fn()} />
+        </CommunityModelContext.Provider>
+      </I18nProvider>
+    );
+    const view = render(dialog('first'));
+    view.rerender(dialog('second'));
+    await screen.findByDisplayValue('Current');
+    expect(JSON.parse(http.mock.calls[1]![1].body)).toMatchObject({
+      conversationId: 'active', executionSelection: { kind: 'cli', agentId: 'codex', model: 'second' },
+    });
+    finish(Response.json({ designNotes: 'Outdated' }));
+    await waitFor(() => expect(screen.getByDisplayValue('Current')).toBeTruthy());
+  });
+
+  it('offers the five headings for manual entry without publishing a blank outline', async () => {
+    const http = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ name: 'test' }));
+    vi.stubGlobal('fetch', http);
+    renderDialog();
+    await screen.findByText('生成失败');
+    const field = screen.getByLabelText('设计说明') as HTMLTextAreaElement;
+    const headings = ['## 视觉风格', '## 布局结构', '## 设计规范', '## 组件构成', '## 交互方式'];
+    expect(field.placeholder).toBe(headings.join('\n'));
+    expect(field.value).toBe('');
+    fireEvent.focus(field);
+    expect(field.value.trim().split(/\n+/)).toEqual(headings);
+    expect(screen.queryByRole('button', { name: '插入模板' })).toBeNull();
+    fireEvent.blur(field);
+    expect(field.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: '发布' }));
+    await waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(http.mock.calls[1]![1].body).designNotes).toBeFalsy();
+  });
+
+  it('cancels generation, immediately unlocks notes and ignores late results', async () => {
+    let finish!: (response: Response) => void;
+    const http = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ cancelled: true }))
+      .mockResolvedValueOnce(Response.json({ designNotes: '新说明' }));
+    vi.stubGlobal('fetch', http);
+    renderDialog();
+    const field = await screen.findByLabelText('设计说明') as HTMLTextAreaElement;
+    const request = http.mock.calls[0]![1];
+    fireEvent.click(screen.getByRole('button', { name: '取消生成' }));
+    expect(field.readOnly).toBe(false);
+    expect(request.signal.aborted).toBe(true);
+    expect(http.mock.calls[1]![0]).toBe('/api/community/design-analysis/cancel');
+    expect(JSON.parse(http.mock.calls[1]![1].body)).toEqual({ analysisId: JSON.parse(request.body).analysisId });
+    expect(screen.queryByText('AI 生成中')).toBeNull();
+    fireEvent.focus(field);
+    expect(field.value).toContain('## 视觉风格');
+    fireEvent.change(field, { target: { value: '我来填写' } });
+    await act(async () => { finish(Response.json({ designNotes: '迟到的说明' })); });
+    expect(field.value).toBe('我来填写');
+    expect(screen.queryByText('生成失败')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));
+    await screen.findByDisplayValue('新说明');
+  });
+
+  it('restores the original text when regeneration is cancelled', async () => {
+    const http = vi.fn().mockResolvedValueOnce(Response.json({ designNotes: '原说明' }))
+      .mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(Response.json({ cancelled: true }));
+    vi.stubGlobal('fetch', http);
+    renderDialog();
+    const field = await screen.findByDisplayValue('原说明') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: '保留我的修改' } });
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消生成' }));
+    expect(field.readOnly).toBe(false);
+    expect(field.value).toBe('保留我的修改');
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+  });
+
+  it('locks notes during generation but allows publishing and restores editing on success', async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise<Response>(resolve => { finish = resolve; })));
+    renderDialog();
+    const field = await screen.findByLabelText('设计说明') as HTMLTextAreaElement;
+    expect(field.readOnly).toBe(true);
+    expect(field.disabled).toBe(false);
+    expect(screen.getByRole('button', { name: '发布' })).toBeEnabled();
+    expect(screen.getByText('AI 生成中')).toHaveAttribute('data-tooltip', expect.stringContaining('可直接发布'));
+    fireEvent.focus(field);
+    expect(field.value).toBe('');
+    fireEvent.change(field, { target: { value: 'blocked' } });
+    expect(field.value).toBe('');
+    await act(async () => { finish(Response.json({ designNotes: 'AI 结果' })); });
+    expect(field.value).toBe('AI 结果');
+    expect(field.readOnly).toBe(false);
+    expect(screen.queryByText('AI 生成中')).toBeNull();
+    fireEvent.change(field, { target: { value: '编辑结果' } });
+    expect(field.value).toBe('编辑结果');
+  });
+
+  it.each([
+    ['Design model unavailable', '模型不可用'],
+    ['Design output truncated', '截断'],
+  ])('unlocks manual entry and explains %s in the failure tooltip', async (message, reason) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: { message } }, { status: 502 })));
+    renderDialog();
+    expect(await screen.findByText('生成失败')).toHaveAttribute('data-tooltip', expect.stringContaining(reason));
+    const field = screen.getByLabelText('设计说明') as HTMLTextAreaElement;
+    expect(field.readOnly).toBe(false);
+    fireEvent.change(field, { target: { value: '手动说明' } });
+    expect(field.value).toBe('手动说明');
+    expect(screen.queryByText('生成失败')).toBeNull();
+  });
+
   it('keeps edited notes until the user confirms regeneration and a replacement is available', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ designNotes: '左右分栏' }))
@@ -99,7 +220,7 @@ describe('UnifiedShareDialog capabilities', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     regenerate();
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));
-    await screen.findByText(/解析失败/);
+    await screen.findByText('生成失败');
     expect(field).toHaveValue('保留左侧导航');
     regenerate();
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重新生成' }));

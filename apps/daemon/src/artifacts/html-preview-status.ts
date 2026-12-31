@@ -5,13 +5,77 @@ import path from 'node:path';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 import {
   checkOfflinePreviewableHtml,
+  hasMultiViewHtml,
   isHtmlPath,
   type OfflinePreviewHtmlCheck,
 } from './offline-preview.js';
 
 /** Above this size a static parse costs more than the page is worth; keep it visible. */
 const MAX_CHECKED_HTML_BYTES = 5 * 1024 * 1024;
+const MAX_CHECKED_SCRIPT_BYTES = 1.5 * 1024 * 1024;
+const MAX_CHECKED_SCRIPTS = 8;
+const MAX_TOTAL_SCRIPT_BYTES = 4 * 1024 * 1024;
 const MAX_TRACKED_ENTRIES = 5000;
+
+/** Local `<script src>` references as decoded paths; network and data URLs are skipped. */
+export function referencedScriptPaths(html: string): string[] {
+  const $ = load(html);
+  const references: string[] = [];
+  $('script[src]').each((_, el) => {
+    if (references.length >= MAX_CHECKED_SCRIPTS) return false;
+    const raw = ($(el).attr('src') ?? '').trim();
+    if (!raw || /^[#?]/.test(raw) || /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(raw)) return;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return;
+    let decoded = raw.split(/[?#]/, 1)[0] ?? '';
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      return;
+    }
+    if (!decoded || decoded.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(decoded)) return;
+    references.push(decoded);
+    return undefined;
+  });
+  return references;
+}
+
+/** Resolves a script reference against its page; root-absolute paths mean the project root. */
+function resolveScriptReference(pagePath: string, reference: string): string | null {
+  if (reference.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(reference)) return null;
+  const base = reference.startsWith('/')
+    ? reference.slice(1)
+    : path.posix.join(path.posix.dirname(pagePath), reference);
+  const normalized = path.posix.normalize(base);
+  if (!normalized || normalized === '..' || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * Sources of the local scripts a page loads, read through the caller's
+ * project-safe reader. A script that cannot be read is skipped so one missing
+ * bundle never hides the rest of the evidence.
+ */
+export async function readHtmlScriptSources(
+  html: string,
+  pagePath: string,
+  readScript: (projectPath: string) => Promise<Buffer | null>,
+): Promise<string[]> {
+  const sources: string[] = [];
+  let total = 0;
+  for (const reference of referencedScriptPaths(html)) {
+    const scriptPath = resolveScriptReference(pagePath, reference);
+    if (!scriptPath) continue;
+    const bytes = await readScript(scriptPath).catch(() => null);
+    if (!bytes) continue;
+    const source = bytes.subarray(0, MAX_CHECKED_SCRIPT_BYTES).toString('utf8');
+    if (total + source.length > MAX_TOTAL_SCRIPT_BYTES) break;
+    total += source.length;
+    sources.push(source);
+  }
+  return sources;
+}
 
 // Only the active file requests filesystem checks. Keep the directory listing
 // cheap, and never cache absence against the HTML mtime: assets change separately.
@@ -55,6 +119,47 @@ const PREVIEW_OUTPUT_DIRECTORY_SEGMENTS = new Set([
 
 export type HtmlPreviewPathClass = 'output' | 'check';
 
+export interface HtmlMultiViewCliDecision {
+  /** Only the active single-page check may spend a local-agent call. */
+  enabled: boolean;
+  /** Project-relative page path, used to resolve the scripts it references. */
+  pagePath: string;
+  detect: ((
+    source: { html: string; scripts: readonly string[] },
+    options?: { signal?: AbortSignal },
+  ) => Promise<boolean>) | undefined;
+  readHtml: () => Promise<Buffer | null>;
+  /** Reads a project-relative script the page references, or null when absent. */
+  readScript?: (projectPath: string) => Promise<Buffer | null>;
+  signal: AbortSignal | undefined;
+}
+
+/**
+ * Static rules answer first. A page they classified as a single view is
+ * re-read together with its local scripts, checked again (a mount shell can
+ * hide its views in a bundle), and only then handed to the configured local
+ * agent. Every failure keeps the page on the single-view path so a review is
+ * never blocked.
+ */
+export async function resolveHtmlMultiView(
+  result: Pick<OfflinePreviewHtmlCheck, 'multiViewHtml'>,
+  decision: HtmlMultiViewCliDecision,
+): Promise<boolean> {
+  if (result.multiViewHtml) return true;
+  if (!decision.enabled || !decision.detect) return false;
+  const bytes = await decision.readHtml().catch(() => null);
+  if (!bytes || decision.signal?.aborted) return false;
+  const html = bytes.toString('utf8');
+  const scripts = decision.readScript
+    ? await readHtmlScriptSources(html, decision.pagePath, decision.readScript)
+    : [];
+  if (decision.signal?.aborted) return false;
+  if (hasMultiViewHtml(html, scripts)) return true;
+  const options: { signal?: AbortSignal } = {};
+  if (decision.signal) options.signal = decision.signal;
+  return decision.detect({ html, scripts }, options).catch(() => false);
+}
+
 /**
  * Cheap path-only classification. A deliverable bypasses the share-side static
  * check, while any other HTML page is checked on demand.
@@ -73,10 +178,11 @@ interface HtmlPreviewStatusRecord {
   mtime: number;
   ok: boolean;
   moduleHtml: boolean;
+  multiViewHtml: boolean;
 }
 
 interface HtmlPreviewStatusFile {
-  version: 2;
+  version: 3;
   entries: Record<string, HtmlPreviewStatusRecord>;
 }
 
@@ -97,21 +203,28 @@ export class HtmlPreviewStatusCache {
   /**
    * `load` returns the current bytes, or null when they cannot be read. An
    * unreadable page stays visible instead of disappearing on a transient error.
+   * `fresh` skips the cached answer and re-reads the page, for callers that
+   * must judge the current bytes rather than an earlier classification.
    */
   async check(
     scope: string,
     key: string,
     identity: { size: number; mtime: number },
     load: () => Promise<Buffer | null>,
+    options?: { fresh?: boolean },
   ): Promise<OfflinePreviewHtmlCheck> {
     const records = await this.recordsFor(scope);
-    const cached = records.get(key);
+    const cached = options?.fresh ? undefined : records.get(key);
     if (cached && cached.size === identity.size && cached.mtime === identity.mtime) {
-      return { ok: cached.ok, moduleHtml: cached.moduleHtml };
+      return {
+        ok: cached.ok,
+        moduleHtml: cached.moduleHtml,
+        multiViewHtml: cached.multiViewHtml,
+      };
     }
     const bytes = identity.size > MAX_CHECKED_HTML_BYTES ? null : await load().catch(() => null);
     const result: OfflinePreviewHtmlCheck = bytes === null
-      ? { ok: true, moduleHtml: false }
+      ? { ok: true, moduleHtml: false, multiViewHtml: false }
       : checkOfflinePreviewableHtml(bytes.toString('utf8'));
     if (records.size >= MAX_TRACKED_ENTRIES) records.clear();
     records.set(key, { size: identity.size, mtime: identity.mtime, ...result });
@@ -129,7 +242,7 @@ export class HtmlPreviewStatusCache {
       await mkdir(path.dirname(file), { recursive: true });
       const temporary = `${file}.${process.pid}.tmp`;
       try {
-        await writeFile(temporary, JSON.stringify({ version: 2, entries } satisfies HtmlPreviewStatusFile), 'utf8');
+        await writeFile(temporary, JSON.stringify({ version: 3, entries } satisfies HtmlPreviewStatusFile), 'utf8');
         await rename(temporary, file);
       } catch {
         // A cache that cannot be written still answers from memory.
@@ -151,7 +264,7 @@ export class HtmlPreviewStatusCache {
     const records = new Map<string, HtmlPreviewStatusRecord>();
     try {
       const parsed = JSON.parse(await readFile(this.filePathFor(scope), 'utf8')) as Partial<HtmlPreviewStatusFile>;
-      if (parsed.version === 2 && parsed.entries && typeof parsed.entries === 'object') {
+      if (parsed.version === 3 && parsed.entries && typeof parsed.entries === 'object') {
         for (const [key, record] of Object.entries(parsed.entries)) {
           if (
             record
@@ -159,6 +272,7 @@ export class HtmlPreviewStatusCache {
             && Number.isFinite(record.mtime)
             && typeof record.ok === 'boolean'
             && typeof record.moduleHtml === 'boolean'
+            && typeof record.multiViewHtml === 'boolean'
           ) {
             records.set(key, record);
           }

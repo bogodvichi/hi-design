@@ -114,6 +114,13 @@ export interface ProjectHtmlPreviewStatusResponse {
    * while module pages are hidden from preview.
    */
   moduleHtml?: Record<string, boolean>;
+  /**
+   * True when one HTML document acts as an application shell that switches
+   * between page-level views through full-page navigation, view visibility
+   * toggles, or hash/history/pathname routing. In-page anchors, ordinary tabs
+   * and standalone detail overlays are not page-level navigation.
+   */
+  multiViewHtml?: Record<string, boolean>;
 }
 
 /**

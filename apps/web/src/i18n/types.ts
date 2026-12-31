@@ -1799,6 +1799,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.loadFailed': string;
 'squareScope.reference': string;
   'squareScope.referenceDescription': string;
+  'squareScope.expandDescription': string;
+  'squareScope.collapseDescription': string;
   'squareScope.referenceFailed': string;
   'squareScope.referenceChanged': string;
 'squareScope.remix': string;
@@ -1833,10 +1835,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.deleteConfirmTitle': string;
   'squareScope.deleteConfirmDesc': string;
   'publishDialog.designNotes': string;
-  'publishDialog.designPlaceholder': string;
   'publishDialog.designBusy': string;
-  'publishDialog.designDone': string;
+  'publishDialog.designBusyHint': string;
+  'publishDialog.designUnavailable': string;
+  'publishDialog.designTruncated': string;
   'publishDialog.designFailed': string;
+  'publishDialog.designFailureHint': string;
+  'publishDialog.designCancel': string;
   'publishDialog.designRetry': string;
   'publishDialog.designConfirm': string;
   'publishDialog.designWarning': string;
@@ -2112,6 +2117,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeHero.templatesCollapse': string;
   'homeHero.subtitlePrefix': string;
   'homeHero.placeholder': string;
+  'homeHero.referencePlaceholder': string;
+  'chat.reusePlaceholder': string;
   'homeHero.placeholderActive': string;
   // Rotating typewriter placeholder scenarios + idle hint (home-hero carousel).
   'homeHero.carousel.hint': string;
@@ -4683,6 +4690,22 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'htmlDelivery.copyFailed': string;
   'htmlDelivery.unavailable': string;
   'htmlDelivery.readonly': string;
+  'htmlReviewSplit.title': string;
+  'htmlReviewSplit.cardTitle': string;
+  'htmlReviewSplit.checkingTitle': string;
+  'htmlReviewSplit.description': string;
+  'htmlReviewSplit.recommendation': string;
+  'htmlReviewSplit.prompt': string;
+  'htmlReviewSplit.send': string;
+  'htmlReviewSplit.sending': string;
+  'htmlReviewSplit.rejected': string;
+  'htmlReviewSplit.retrySend': string;
+  'htmlReviewSplit.copy': string;
+  'htmlReviewSplit.copied': string;
+  'htmlReviewSplit.copyFailed': string;
+  'htmlReviewSplit.readonly': string;
+  'htmlReviewSplit.startReview': string;
+  'htmlReviewSplit.close': string;
   'designFiles.previewServiceTitle': string;
   /** Subtitle of the service card while no preview URL is live. */
   'designFiles.previewServiceStopped': string;

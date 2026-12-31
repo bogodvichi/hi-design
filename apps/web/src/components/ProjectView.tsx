@@ -1,3 +1,4 @@
+import { CommunityModelContext } from '../state/community-model';
 import { notifyToast } from './toast-context';
 import {
   DeveloperToolsMenu,
@@ -9813,9 +9814,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const htmlDelivery = useMemo(() => ({
     disabled: currentConversationQueueDisabled || developmentPreparation !== null,
     send: !activeConversationId || projectViewerOnlyPresentation || projectMutationReadOnly ? undefined
-      : async (prompt: string) => {
+      : async (prompt: string, actionCard?: ChatActionCard) => {
         if (currentConversationQueueDisabled || developmentPreparation !== null) return false;
-        const accepted = await handleSend(prompt, [], [], { queueOnly: true });
+        const accepted = await handleSend(prompt, [], [], {
+          queueOnly: true,
+          ...(actionCard ? { actionCard } : {}),
+        });
         if (accepted) setWorkspaceFocused(false);
         return accepted;
       },
@@ -11725,6 +11729,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // element and replay the `.app` entrance animation, which reads as the
   // project frame flashing twice on the way in from Home.
   return (
+    <CommunityModelContext.Provider value={{
+      conversationId: activeConversationId ?? undefined,
+      executionSelection: localExecution ?? selectionForConfig(config),
+    }}>
     <CollabProvider value={collabValue}>
       <CritiqueTheaterMount
         projectId={project.id}
@@ -12199,6 +12207,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         {projectActionsToast && !projectActionsToastInChatPane ? projectActionsToastNode : null}
       </AnimatePresence>
     </CollabProvider>
+    </CommunityModelContext.Provider>
   );
 }
 

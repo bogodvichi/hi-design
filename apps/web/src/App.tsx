@@ -6,7 +6,8 @@ import { useAuth } from './auth/LoginGate';
 import { VueGuideProvider } from './components/vue-guide/VueGuide';
 import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
 import { createTaskReplyReminders, TaskReplyRemindersContext } from './components/TaskReplyReminders';
-import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import { CommunityModelContext } from './state/community-model';
+import { selectionForConfig, amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
@@ -6013,6 +6014,7 @@ if (fetchedProject) {
     appMain = null;
   }
   return (
+    <CommunityModelContext.Provider value={{ executionSelection: selectionForConfig(composerConfig) }}>
     <VueGuideProvider
       onStartDesign={() => navigate({ kind: 'home', view: 'home' })}
       surface={{ config: composerConfig, modelConnections, agents: restoredAgents ?? agents, projects, workspace: workspaceContext }}
@@ -6197,6 +6199,7 @@ if (fetchedProject) {
       ) : null}
       </AnimatePresence>
     </VueGuideProvider>
+    </CommunityModelContext.Provider>
   );
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
+import { RUNTIME_OVERRIDE_APPLIER_SOURCE } from '../../src/edit-mode/source-patches';
 import {
   buildManualEditBridge,
   buildManualEditBridgeStyle,
@@ -12,6 +13,34 @@ import {
 } from '../../src/edit-mode/bridge';
 
 describe('manual edit temporary interaction', () => {
+  it('replays the latest tab HTML and text after a list rerender, without reverting to saved values', () => {
+    const tab = 'runtime:body > span:nth-of-type(1)';
+    const title = 'runtime:body > h1:nth-of-type(1)';
+    const saved = { html: { [tab]: '<span><i></i>园区</span>' }, text: { [title]: '设备' } };
+    const dom = new JSDOM(
+      `<head><script type="application/json" id="od-manual-edit-runtime-overrides">${JSON.stringify(saved)}</script></head>
+       <body><span>普通列表</span><h1>标题</h1>${buildManualEditBridge(true)}</body>`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    const { window } = dom;
+    const send = (data: unknown) => window.dispatchEvent(new window.MessageEvent('message', { source: window.parent, data }));
+    try {
+      for (const label of ['园区东', '园区东门']) {
+        send({ type: 'od-edit-preview-content', patch: { kind: 'set-outer-html', id: tab, html: '<span><i></i>' + label + '</span>' } });
+        send({ type: 'od-edit-preview-text', id: title, value: label + '设备' });
+        const read = () => [window.document.querySelector('span')?.textContent, window.document.querySelector('h1')?.textContent];
+        expect(read()).toEqual([label, label + '设备']);
+        window.document.querySelector('span')!.textContent = '普通列表';
+        window.document.querySelector('h1')!.textContent = '标题';
+        window.eval(RUNTIME_OVERRIDE_APPLIER_SOURCE);
+        window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
+        expect(read()).toEqual([label, label + '设备']);
+      }
+    } finally {
+      window.close();
+    }
+  });
+
   it('keeps the guide menu inside a native surface and removes it when the surface closes', () => {
     const dom = new JSDOM(
       `<dialog open><button>Save</button></dialog><main>Outside</main>${buildManualEditBridge(true)}`,

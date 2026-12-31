@@ -1,3 +1,4 @@
+import { communityCoverFields } from '../lib/capture-cover';
 import { CommunityDesignNotes, useCommunityDesignNotes } from './CommunityDesignNotes';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
@@ -24,6 +25,7 @@ import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
 import {
   ShareDialogFrame,
+  ShareDialogProgressPanel,
   ShareLinkPanel,
   ShareLinkRevokeConfirmation,
 } from './ShareDialogParts';
@@ -247,20 +249,22 @@ export function UnifiedShareDialog({
     setPublishing(true);
 
     try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(workspaceContext && (!publishIdentity || workspaceContext.workspaceId === publishIdentity.workspaceId)
+          ? workspaceProjectHeaders(workspaceContext) : {}),
+        ...(publishIdentity ? {
+          'x-od-workspace-id': publishIdentity.workspaceId,
+          'x-od-workspace-member-id': publishIdentity.workspaceMemberId,
+        } : {}),
+      };
       const resp = await fetch(
         `/api/projects/${encodeURIComponent(projectId)}/publish-community`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(workspaceContext && (!publishIdentity || workspaceContext.workspaceId === publishIdentity.workspaceId)
-              ? workspaceProjectHeaders(workspaceContext) : {}),
-            ...(publishIdentity ? {
-              'x-od-workspace-id': publishIdentity.workspaceId,
-              'x-od-workspace-member-id': publishIdentity.workspaceMemberId,
-            } : {}),
-          },
+          headers,
           body: JSON.stringify({
+            ...await communityCoverFields(projectId, entryFile, headers),
             title: communityTitle.trim(),
             description: communityDesc.trim(),
             ...design.selection,
@@ -509,23 +513,17 @@ const footerActionDisabled =
         secondaryAction={compileSecondary}
         action={shareAction ?? compilePrimary}
       >
-        <div className={styles.vueCompilePanel}>
-          <div
-            className={`${styles.vueCompileIcon}${vueGateCompiling || vueGateState === 'checking' ? ` ${styles.vueCompileIconLoading}` : ''}`}
-            aria-hidden="true"
-          >
-            <RemixIcon name="hammer-line" size={24} />
-          </div>
-          <p className={styles.vueCompileTitle}>
-            {vueGateState === 'checking'
-              ? t('share.vueCompileChecking')
-              : vueGateCompiling
-                ? t('share.vueCompilingTitle')
-                : vueGateStale
-                  ? t('share.vueStaleTitle')
-                  : t('share.vueCompileRequiredTitle')}
-          </p>
-        </div>
+        <ShareDialogProgressPanel
+          icon="hammer-line"
+          loading={vueGateCompiling || vueGateState === 'checking'}
+          title={vueGateState === 'checking'
+            ? t('share.vueCompileChecking')
+            : vueGateCompiling
+              ? t('share.vueCompilingTitle')
+              : vueGateStale
+                ? t('share.vueStaleTitle')
+                : t('share.vueCompileRequiredTitle')}
+        />
       </ShareDialogFrame>
     );
   }
@@ -602,7 +600,8 @@ const footerActionDisabled =
                    className={styles.fieldTextarea}
                  />
                </label>
-               <CommunityDesignNotes notes={design} disabled={publishing} />
+               <CommunityDesignNotes notes={design} disabled={publishing}
+                 labelProps={{ className: styles.fieldLabel, 'data-dialog-part': 'label' }} />
              </>
            )}
          </div>

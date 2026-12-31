@@ -1,0 +1,41 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1740;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: clamp(12px, 4vw, 32px);
+  background: rgba(28, 27, 26, 0.42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  -webkit-app-region: no-drag;
+}
+
+.dialog {
+  display: flex;
+  width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 18px;
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.close {
+  flex: none;
+  margin-left: auto;
+}
+
+.promptText {
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+}

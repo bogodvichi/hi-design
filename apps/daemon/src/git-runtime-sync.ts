@@ -176,42 +176,26 @@ function outputPaths(output: string): string[] {
   return output.split('\0').filter(Boolean).map(value => value.split(path.sep).join('/'));
 }
 
-async function trackedFilesUnder(taskRoot: string, relative: string): Promise<string[]> {
+async function deletedTrackedFiles(taskRoot: string, relative?: string): Promise<string[]> {
   try {
-    return outputPaths(await gitOutput(['ls-files', '-z', '--', relative], taskRoot));
-  } catch {
-    return [];
-  }
-}
-
-async function isTrackedFile(taskRoot: string, relative: string): Promise<boolean> {
-  try {
-    await gitOutput(['ls-files', '--error-unmatch', '--', relative], taskRoot);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function deletedTrackedFiles(taskRoot: string): Promise<string[]> {
-  try {
-    return outputPaths(await gitOutput(
-      ['diff', '--name-only', '-z', '--diff-filter=D', 'HEAD', '--'],
-      taskRoot,
-    ));
+    const args = ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', 'HEAD', '--'];
+    if (relative) args.push(relative);
+    return outputPaths(await gitOutput(args, taskRoot));
   } catch {
     return [];
   }
 }
 
 async function mirrorMissing(entry: SyncEntry, relative: string, kind: PendingKind): Promise<void> {
+  // Never use `git ls-files` here: it also returns tracked paths that sparse
+  // checkout intentionally left unmaterialized in the task worktree.
   if (kind === 'directory') {
     const prefix = `${relative}/`;
     for (const copied of [...entry.copied]) {
       if (copied.startsWith(prefix)) await removeSyncFile(entry, copied);
     }
-    for (const tracked of await trackedFilesUnder(entry.taskRoot, relative)) {
-      await removeSyncFile(entry, tracked);
+    for (const deleted of await deletedTrackedFiles(entry.taskRoot, relative)) {
+      await removeSyncFile(entry, deleted);
     }
     return;
   }
@@ -219,7 +203,9 @@ async function mirrorMissing(entry: SyncEntry, relative: string, kind: PendingKi
     await removeSyncFile(entry, relative);
     return;
   }
-  if (await isTrackedFile(entry.taskRoot, relative)) await removeSyncFile(entry, relative);
+  if ((await deletedTrackedFiles(entry.taskRoot, relative)).length > 0) {
+    await removeSyncFile(entry, relative);
+  }
 }
 
 /**

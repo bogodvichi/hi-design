@@ -71,6 +71,7 @@ type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => 
 type HtmlPreviewStatus = {
   ok: boolean;
   moduleHtml: boolean;
+  multiViewHtml: boolean;
 };
 
 export interface DesignFilesNavState {
@@ -486,7 +487,7 @@ export function DesignFilesPanel({
     const requestId = ++htmlPreviewStatusRequestRef.current;
     const requestedPaths = [...taskPaths, ...gitPaths];
     // Preserve known results on timeout or failed refresh, and accept late answers.
-    function applyStatus({ status, moduleHtml }: ProjectHtmlPreviewStatusResult) {
+    function applyStatus({ status, moduleHtml, multiViewHtml }: ProjectHtmlPreviewStatusResult) {
       if (controller.signal.aborted || requestId !== htmlPreviewStatusRequestRef.current) return;
       setHtmlPreviewStatus((prev) => {
         const next: Record<string, HtmlPreviewStatus> = {};
@@ -494,12 +495,16 @@ export function DesignFilesPanel({
           next[name] = {
             ok: status[name] ?? prev[name]?.ok ?? true,
             moduleHtml: moduleHtml[name] ?? prev[name]?.moduleHtml ?? false,
+            multiViewHtml: multiViewHtml[name] ?? prev[name]?.multiViewHtml ?? false,
           };
         }
         return next;
       });
     }
-    const timeoutId = setTimeout(() => applyStatus({ status: {}, moduleHtml: {} }), HTML_PREVIEW_STATUS_TIMEOUT_MS);
+    const timeoutId = setTimeout(
+      () => applyStatus({ status: {}, moduleHtml: {}, multiViewHtml: {} }),
+      HTML_PREVIEW_STATUS_TIMEOUT_MS,
+    );
     const options = { signal: controller.signal, workspaceContext: htmlPreviewWorkspaceRef.current };
     void Promise.all([
       fetchProjectHtmlPreviewStatus(projectId, taskPaths, options),
@@ -509,6 +514,7 @@ export function DesignFilesPanel({
       applyStatus({
         status: { ...taskStatus.status, ...gitStatus.status },
         moduleHtml: { ...taskStatus.moduleHtml, ...gitStatus.moduleHtml },
+        multiViewHtml: { ...taskStatus.multiViewHtml, ...gitStatus.multiViewHtml },
       });
     });
     return () => {

@@ -24,6 +24,17 @@ const composer = (props: Partial<ComponentProps<typeof ChatComposer>>) => (
   />
 );
 
+it('shows the reuse hint over the open file without seeding a draft', async () => {
+  const activeWorkspaceContext = { id: 'file:index.html', kind: 'file', label: 'index.html', path: 'index.html' } as const;
+  const { container, rerender } = render(composer({ activeWorkspaceContext, showReuseHint: true }));
+  await flushMounts();
+  const hint = () => container.querySelector('.composer-input-placeholder')?.textContent;
+  expect(hint()).toMatch(/What would you like to change in this template|想在这个模板上做哪些修改/);
+  expect(composerText().trim()).toBe('');
+  rerender(composer({ activeWorkspaceContext }));
+  expect(hint()).toContain('index.html');
+});
+
 it('overlays the preparation status on the editor and blocks sending', async () => {
   const onSend = vi.fn();
   const { container } = render(composer({

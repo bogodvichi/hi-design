@@ -1,3 +1,4 @@
+import { communityCoverFields } from '../lib/capture-cover';
 import { CardActionMenu } from './CardActionMenu';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
@@ -272,6 +273,33 @@ function PublicationStatusFilter({ value, onChange }: {
   );
 }
 
+function ProjectPublisher({ name, avatarUrl, preview = false }: {
+  name: string;
+  avatarUrl: string | null;
+  preview?: boolean;
+}) {
+  return (
+    <span className={preview ? publishStyles.previewAuthor : 'recent-projects__card-owner'} title={name}>
+      <span
+        className="recent-projects__card-owner-avatar"
+        style={{ backgroundColor: avatarColorForDisplayName(name) }}
+        aria-hidden
+      >
+        {(Array.from(name)[0] ?? 'H').toUpperCase()}
+        {avatarUrl ? (
+          <img
+            src={avatarUrl}
+            alt=""
+            onError={(event) => { event.currentTarget.style.display = 'none'; }}
+            onLoad={(event) => { event.currentTarget.style.display = ''; }}
+          />
+        ) : null}
+      </span>
+      <span className="recent-projects__card-owner-name">{name}</span>
+    </span>
+  );
+}
+
 function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publicationFilter, projectItems, workspaceMemberId, statsWorkspaceId, statsWorkspaceMemberId, statsWorkspaceType, searchQuery = '', sort = null, pendingPublishedProject, onPendingPublishedProjectVisible }: {
   refreshKey: number;
   onRefresh: () => void;
@@ -293,6 +321,12 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
     typeof storedAvatarUrl === 'string' && storedAvatarUrl.trim()
       ? storedAvatarUrl.trim()
       : null;
+  const ownsProject = (entry: MarketplacePluginEntry) =>
+    Boolean(isMyPublishes || (typeof entry.publisher?.id === 'string' && entry.publisher.id === username));
+  const publisherAvatar = (entry: MarketplacePluginEntry) => {
+    const url = entry.publisher?.avatarUrl;
+    return typeof url === 'string' && url.trim() ? url.trim() : ownsProject(entry) ? currentUserAvatarUrl : null;
+  };
  const t = useT();
  const { locale } = useI18n();
  const [plugins, setPlugins] = useState<MarketplacePluginEntry[]>([]);
@@ -586,15 +620,6 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
         const originProjectName = communityOriginProjectName(rawEntry.tags) ?? title;
         const fallbackCover = projectFallbackVisual(originProjectId, originProjectName);
         const isRemixing = remixingName === entry.name;
-        const isOwner = isMyPublishes
-          ? true
-          : typeof entry.publisher?.id === 'string' && entry.publisher.id === username;
-        const publisherAvatarUrl = typeof entry.publisher?.avatarUrl === 'string'
-          && entry.publisher.avatarUrl.trim()
-          ? entry.publisher.avatarUrl.trim()
-          : isOwner
-            ? currentUserAvatarUrl
-            : null;
         return (
           <div
             key={entry.name}
@@ -638,28 +663,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                 </div>
                 <div className="recent-projects__card-footer">
                   <div className="recent-projects__card-time">
-                    <span className="recent-projects__card-owner" title={publisherName}>
-                      <span
-                        className="recent-projects__card-owner-avatar"
-                        style={{ backgroundColor: avatarColorForDisplayName(publisherName) }}
-                        aria-hidden
-                      >
-                        {(Array.from(publisherName)[0] ?? 'H').toUpperCase()}
-                        {publisherAvatarUrl ? (
-                          <img
-                            src={publisherAvatarUrl}
-                            alt=""
-                            onError={(event) => {
-                              event.currentTarget.style.display = 'none';
-                            }}
-                            onLoad={(event) => {
-                              event.currentTarget.style.display = '';
-                            }}
-                          />
-                        ) : null}
-                      </span>
-                      <span className="recent-projects__card-owner-name">{publisherName}</span>
-                    </span>
+                    <ProjectPublisher name={publisherName} avatarUrl={publisherAvatar(entry)} />
                     {updatedAt ? (
                       <>
                         <span className="recent-projects__card-sep" aria-hidden>·</span>
@@ -709,7 +713,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
               </div>
             )}
             {isMyPublishes ? <PublicationStatusBadge status={publicationStatus} /> : null}
-            {isMyPublishes || isOwner ? (
+            {ownsProject(entry) ? (
               <ProjectCardMenu
                 publicationStatus={publicationStatus}
                 onPublish={() => setConfirmAction({ type: 'publish', name: entry.name, title })}
@@ -729,6 +733,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       {detailsEntry ? (
         <SquarePluginPreview
           entry={detailsEntry}
+          avatarUrl={publisherAvatar(detailsEntry)}
           initialShareOpen={shareOnOpen}
           remixingName={remixingName}
           onClose={() => setDetailsEntry(null)}
@@ -834,8 +839,51 @@ function CommunityDocumentPreview({
   );
 }
 
+function ProjectDescription({ description }: { description: string }) {
+  const t = useT();
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [firstLine] = description.split(/\r?\n/, 1);
+  const multiline = firstLine !== description;
+
+  useEffect(() => {
+    const node = measureRef.current;
+    if (!node || multiline) return;
+    const measure = () => {
+      const clipped = node.scrollWidth > node.clientWidth;
+      setOverflow(clipped);
+      if (!clipped) setExpanded(false);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [description, multiline]);
+
+  return (
+    <div data-dialog-part="description" className={publishStyles.projectDescription} data-expanded={expanded}>
+      {/* Measure the full row independently of the toggle and expanded text. */}
+      <span ref={measureRef} aria-hidden className={publishStyles.descriptionMeasure}>{firstLine}</span>
+      <span className={expanded ? publishStyles.descriptionFull : publishStyles.descriptionLine}>
+        {expanded ? description : firstLine}
+      </span>
+      {multiline || overflow ? (
+        <>
+          {!expanded && <span aria-hidden>……</span>}
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+            {t(expanded ? 'squareScope.collapseDescription' : 'squareScope.expandDescription')}
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function SquarePluginPreview({
   entry,
+  avatarUrl,
   initialShareOpen = false,
   remixingName,
   onClose,
@@ -843,6 +891,7 @@ function SquarePluginPreview({
   onRemix,
 }: {
   entry: MarketplacePluginEntry;
+  avatarUrl: string | null;
   initialShareOpen?: boolean;
   remixingName: string | null;
   onClose: () => void;
@@ -851,8 +900,9 @@ function SquarePluginPreview({
 }) {
   const t = useT();
   const title = entry.title ?? entry.name;
-  const publisherName = entry.publisher?.displayName ?? entry.publisher?.github ?? entry.publisher?.id ?? '';
-  const meta = publisherName ? publisherName + ' \u00b7 v' + entry.version : 'v' + entry.version;
+  const description = entry.description?.trim();
+  const publisherName = [entry.publisher?.displayName, entry.publisher?.github, entry.publisher?.id]
+    .find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
   const isRemixing = remixingName === entry.name;
 
   // Fetch the actual project preview from the daemon. Community projects can
@@ -955,7 +1005,10 @@ function SquarePluginPreview({
       compact
       initialShareOpen={initialShareOpen}
       title={title}
-      subtitle={meta}
+      subtitle={publisherName ? <ProjectPublisher name={publisherName} avatarUrl={avatarUrl} preview /> : null}
+      headerBelow={description && description !== `Shared from ${title}` ? (
+        <ProjectDescription key={entry.name} description={description} />
+      ) : null}
       views={[{
         id: 'preview',
         label: t('squareScope.reference'),
@@ -1186,10 +1239,13 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', ...headers },
                       body: JSON.stringify({
+                        ...await communityCoverFields(selection.projectId, selection.entryFile, headers),
                         title: selection.name,
                         description: selection.description,
                         designNotes: selection.designNotes,
                         designAnalysisId: selection.designAnalysisId,
+                        executionSelection: selection.executionSelection,
+                        conversationId: selection.conversationId,
                         designNotesFallback: selection.designNotesFallback,
                         ...(selection.entryFile ? { entryFile: selection.entryFile } : {}),
                         publishAttemptId,

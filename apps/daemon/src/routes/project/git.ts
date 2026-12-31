@@ -22,7 +22,7 @@ import type { AuthorizeProjectRequest } from '../../collab/project-request-autho
 import { LanzAccountService } from '../../integrations/lanz-account.js';
 import { callFinalizeProviderWithRetry, extractDesignMd } from '../../design/finalize-design.js';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../../artifact-output-dirs.js';
-import { HtmlPreviewStatusCache } from '../../artifacts/html-preview-status.js';
+import { HtmlPreviewStatusCache, resolveHtmlMultiView } from '../../artifacts/html-preview-status.js';
 import { gitContextRunnerPath } from '../../git-cache-paths.js';
 import {
   createProjectGitCommit,
@@ -65,6 +65,15 @@ import { withProjectGitRuntimeRunnerOperation } from '../../services/project-git
 export interface RegisterProjectGitRoutesDeps extends
   RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'validation'> {
   authorizeProjectRequest: AuthorizeProjectRequest;
+  /**
+   * Second-stage detection for a repository page the static rules classified
+   * as a single view. It receives the page and its local script sources.
+   * Optional so existing route tests keep their narrow dependency set.
+   */
+  detectMultiViewHtmlWithCli?: (
+    source: { html: string; scripts: readonly string[] },
+    options?: { signal?: AbortSignal },
+  ) => Promise<boolean>;
   generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
   inspectProjectVueAfterWorktreeInit?: (projectId: string, req: unknown) => Promise<void>;
   notifyProjectMetadataChanged?: (projectId: string) => void;
@@ -1064,12 +1073,20 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         : 0;
       const status: Record<string, boolean> = {};
       const moduleHtml: Record<string, boolean> = {};
-      await Promise.all(requestedHtmlPreviewPaths(req.query.files).map(async (relativePath) => {
+      const multiViewHtml: Record<string, boolean> = {};
+      const abortController = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
+      const requested = requestedHtmlPreviewPaths(req.query.files);
+      const cliEnabled = req.query.multiViewCli === '1' && requested.length === 1;
+      await Promise.all(requested.map(async (relativePath) => {
         const pathClass = classifyGitContextHtmlPreviewPath(relativePath);
         if (pathClass === null) return;
         if (pathClass === 'hidden') {
           status[relativePath] = false;
           moduleHtml[relativePath] = false;
+          multiViewHtml[relativePath] = false;
           return;
         }
         try {
@@ -1081,13 +1098,26 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
                 relativePath,
                 { size: entry.size, mtime: commitMtime },
                 () => readGitObjectBlob(objectContext, entry.oid),
+                { fresh: cliEnabled },
               );
               status[relativePath] = result.ok;
               moduleHtml[relativePath] = result.moduleHtml;
+              multiViewHtml[relativePath] = await resolveHtmlMultiView(result, {
+                enabled: cliEnabled,
+                pagePath: relativePath,
+                detect: ctx.detectMultiViewHtmlWithCli,
+                readHtml: () => readGitObjectBlob(objectContext, entry.oid),
+                readScript: async (scriptPath) => {
+                  const scriptEntry = await findGitObjectTreeEntry(objectContext, scriptPath);
+                  return scriptEntry ? readGitObjectBlob(objectContext, scriptEntry.oid) : null;
+                },
+                signal: abortController.signal,
+              });
               return;
             }
           }
           if (runner.state !== 'ready' || !runner.root) return;
+          const runnerRoot = runner.root;
           const file = await resolveRunnerFile(runner.root, relativePath);
           if (!file) return;
           const info = await stat(file);
@@ -1096,9 +1126,21 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
             relativePath,
             { size: info.size, mtime: Math.trunc(info.mtimeMs) },
             () => readFile(file),
+            { fresh: cliEnabled },
           );
           status[relativePath] = result.ok;
           moduleHtml[relativePath] = result.moduleHtml;
+          multiViewHtml[relativePath] = await resolveHtmlMultiView(result, {
+            enabled: cliEnabled,
+            pagePath: relativePath,
+            detect: ctx.detectMultiViewHtmlWithCli,
+            readHtml: () => readFile(file),
+            readScript: async (scriptPath) => {
+              const scriptFile = await resolveRunnerFile(runnerRoot, scriptPath);
+              return scriptFile ? readFile(scriptFile) : null;
+            },
+            signal: abortController.signal,
+          });
         } catch {
           // A path that cannot be read right now stays unclassified and
           // therefore visible; the card's own open flow reports the error.
@@ -1106,7 +1148,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       }));
       void htmlPreviewStatusCache.flush();
       res.setHeader('Cache-Control', 'no-store');
-      return res.json({ status, moduleHtml });
+      return res.json({ status, moduleHtml, multiViewHtml });
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);

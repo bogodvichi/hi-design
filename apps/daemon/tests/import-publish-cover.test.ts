@@ -10,6 +10,11 @@ import { normalizeProjectCover } from '../src/artifacts/project-cover.js';
 import { registerProjectExportRoutes } from '../src/import-export-routes.js';
 import * as projectFiles from '../src/projects.js';
 
+vi.mock('../src/db.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/db.js')>(),
+  getConversation: () => ({ projectId: 'publish-cover-project', executionSelection: { kind: 'cli', agentId: 'codex', model: 'old' } }),
+}));
+
 const hdwMocks = vi.hoisted(() => ({
   complete: vi.fn(async () => ({ updated: true })),
   publishedInputs: [] as Array<Record<string, unknown>>,
@@ -56,13 +61,14 @@ vi.mock('../src/community-used-ids.js', async (importOriginal) => {
 });
 
 describe('community project publishing cover selection', () => {
-  it.each(['cover', 'pending', 'manual', 'failed', 'regenerate-failed'])('publishes a template with its task cover (%s)', async (mode) => {
+  it.each(['cover', 'pending', 'manual', 'failed', 'regenerate-failed', 'cancel'])('publishes a 16:9 community cover without changing the task cover (%s)', async (mode) => {
     let resolveNotes!: (value: string) => void;
     let rejectNotes!: (error: Error) => void;
     let started!: () => void;
     const generation = new Promise<string>((resolve, reject) => { resolveNotes = resolve; rejectNotes = reject; });
     const analysisStarted = new Promise<void>(resolve => { started = resolve; });
-    const analyze = vi.fn(async () => {
+    const analyze = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+      signal.addEventListener('abort', () => rejectNotes(signal.reason), { once: true });
       started();
       return generation;
     });
@@ -85,7 +91,14 @@ describe('community project publishing cover selection', () => {
     ).png().toBuffer());
     await writeFile(path.join(projectDir, '.cover.png'), taskCover);
     hdwMocks.publishedInputs.length = 0;
-    const desktopArtifactExporter = vi.fn();
+    const capture = await sharp(pixels, { raw: { width: 16, height: 24, channels: 3 } })
+      .resize(1200, 800, { fit: 'fill' }).negate().png().toBuffer();
+    const desktopArtifactExporter = vi.fn(async () => {
+      if (mode !== 'cover') return { ok: false, error: 'capture unavailable' };
+      const output = path.join(root, 'capture.png');
+      await writeFile(output, capture);
+      return { ok: true, path: output };
+    });
 
     const authorizeProjectRequest = vi.fn(async () => true);
     const app = express();
@@ -138,10 +151,10 @@ describe('community project publishing cover selection', () => {
       exports: {
         createProjectArchiveStream: projectFiles.createProjectArchiveStream,
         buildDesktopPdfExportInput: vi.fn(),
-        buildDesktopArtifactExportInput: vi.fn(),
+        buildDesktopArtifactExportInput: vi.fn(async () => ({ baseHref: 'http://localhost/' })),
         desktopPdfExporter: undefined,
         desktopSlideRenderer: undefined,
-        desktopArtifactExporter,
+        desktopArtifactExporter: ['cover', 'pending'].includes(mode) ? desktopArtifactExporter : null,
         daemonUrlRef: { current: 'http://127.0.0.1:1234' },
         sanitizeArchiveFilename: vi.fn(),
       },
@@ -178,13 +191,24 @@ describe('community project publishing cover selection', () => {
       const analysisId = randomUUID();
       const analysis = mode !== 'cover' ? fetch(
         `http://127.0.0.1:${address.port}/api/projects/${projectId}/community-design`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ analysisId }) },
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ analysisId, conversationId: 'active', executionSelection: { kind: 'cli', agentId: 'codex', model: 'current' } }) },
       ) : null;
       if (analysis) {
         await Promise.race([analysisStarted, analysis.then(r => expect(r.status).toBe(200))]);
         expect(analyze).toHaveBeenCalledWith(expect.objectContaining({
+          selection: { kind: 'cli', agentId: 'codex', model: 'current' },
           sources: [expect.objectContaining({ text: '<h1>Entry</h1>' })], screenshot: taskCover,
         }));
+      }
+      if (mode === 'cancel' && analysis) {
+        const cancel = () => fetch('http://127.0.0.1:' + address.port + '/api/community/design-analysis/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ analysisId }),
+        });
+        expect(await (await cancel()).json()).toEqual({ cancelled: true });
+        expect(analyze.mock.calls[0]?.[0].signal.aborted).toBe(true);
+        expect((await analysis).status).toBe(204);
+        expect(await (await cancel()).json()).toEqual({ cancelled: false });
+        return;
       }
       const response = await fetch(
         `http://127.0.0.1:${address.port}/api/projects/${projectId}/publish-community`,
@@ -192,6 +216,7 @@ describe('community project publishing cover selection', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: 'Task cover publish',
+            ...(mode === 'manual' ? { coverImage: 'data:image/png;base64,' + capture.toString('base64') } : {}),
             ...(analysis ? { designAnalysisId: analysisId } : {}),
             ...(mode === 'regenerate-failed' ? { designNotesFallback: 'Prior notes' } : {}),
             ...(mode === 'manual' ? { designNotes: 'Keep my edits' } : {}),
@@ -218,9 +243,12 @@ describe('community project publishing cover selection', () => {
           if (mode === 'manual') expect(hdwMocks.publishedInputs[0]?.designNotes).toBe('Keep my edits');
         }
       }
-      expect(desktopArtifactExporter).not.toHaveBeenCalled();
+      expect(desktopArtifactExporter).toHaveBeenCalledTimes(['cover', 'pending'].includes(mode) ? 1 : 0);
+      expect(await readFile(path.join(projectDir, '.cover.png'))).toEqual(taskCover);
+      const expected = await sharp(mode === 'cover' || mode === 'manual' ? capture : taskCover)
+        .resize(800, 450, { fit: 'cover', position: 'top' }).png().toBuffer();
       expect(hdwMocks.publishedInputs[0]).toMatchObject({
-        coverDigest: createHash('sha256').update(taskCover).digest('hex'),
+        coverDigest: createHash('sha256').update(expected).digest('hex'),
       });
     } finally {
       server.closeAllConnections();

@@ -144,7 +144,11 @@ import type { CommentSendResult } from './comment-send-result';
 
 const SketchEditor = lazy(() => import('./SketchEditor').then(module => ({ default: module.SketchEditor })));
 
-const EMPTY_HTML_PREVIEW_STATUS: ProjectHtmlPreviewStatusResult = { status: {}, moduleHtml: {} };
+const EMPTY_HTML_PREVIEW_STATUS: ProjectHtmlPreviewStatusResult = {
+  status: {},
+  moduleHtml: {},
+  multiViewHtml: {},
+};
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
