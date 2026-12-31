@@ -5838,6 +5838,14 @@ function normalizeProjectTabsState(value: unknown): ProjectTabsState | null {
     active: typeof record.active === 'string' ? record.active : null,
   };
   if (browserTabs.length > 0) state.browserTabs = browserTabs;
+  if (typeof record.developmentPreviewCleanupAt === 'number'
+    && Number.isFinite(record.developmentPreviewCleanupAt)) {
+    state.developmentPreviewCleanupAt = record.developmentPreviewCleanupAt;
+  }
+  if (typeof record.developmentPreviewOpenedAt === 'number'
+    && Number.isFinite(record.developmentPreviewOpenedAt)) {
+    state.developmentPreviewOpenedAt = record.developmentPreviewOpenedAt;
+  }
   return state;
 }
 

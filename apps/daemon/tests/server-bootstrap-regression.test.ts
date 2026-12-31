@@ -258,6 +258,7 @@ describe('server route inventory', () => {
     const projectTemplateAndArtifactRouteKeys = [
       'GET /api/projects/:id/tabs',
       'PUT /api/projects/:id/tabs',
+      'POST /api/projects/:id/tabs/remove-development-preview',
       'GET /api/templates',
       'GET /api/templates/:id',
       'POST /api/templates',

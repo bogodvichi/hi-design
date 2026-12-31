@@ -5,11 +5,11 @@
 // reverse proxy — derive their upstream target from these values
 // so the prod/dev entry points live in a single maintainable place.
 //
-// HDW address selection is constants-only for the base URL. The path
-// prefix can be overridden at packaging time via `OD_HDW_PATH_PREFIX`
-// (baked into `open-design-config.json` by tools/pack and forwarded to
-// the daemon spawn env by the packaged launcher). Do not add
-// `OD_HDW_API_URL` overrides.
+// Both the base URL and the path prefix can be overridden at packaging
+// time via `OD_HDW_BASE_URL` / `OD_HDW_PATH_PREFIX` (baked into
+// `open-design-config.json` by tools/pack and forwarded to the daemon
+// spawn env by the packaged launcher). Do not add per-request URL
+// overrides.
 
 /** Resolve the environment-specific HDW base URL and path prefix. */
 export function resolveHdwAddress(env: NodeJS.ProcessEnv = process.env): {
@@ -18,9 +18,20 @@ export function resolveHdwAddress(env: NodeJS.ProcessEnv = process.env): {
 } {
   const isProduction = env.NODE_ENV === 'production';
   return {
-    baseUrl: isProduction ? PROD_HDW_BASE_URL : DEV_HDW_BASE_URL,
+    baseUrl: resolveHdwBaseUrl(env, isProduction),
     pathPrefix: resolveHdwPathPrefix(env, isProduction),
   };
+}
+
+/**
+ * Resolve the HDW backend origin. When `OD_HDW_BASE_URL` is set (by the
+ * packaged launcher from the baked config), it overrides the hardcoded
+ * constant. Otherwise the prod/dev constant is used.
+ */
+function resolveHdwBaseUrl(env: NodeJS.ProcessEnv, isProduction: boolean): string {
+  const override = env.OD_HDW_BASE_URL?.trim();
+  if (override) return override.replace(/\/+$/, '');
+  return isProduction ? PROD_HDW_BASE_URL : DEV_HDW_BASE_URL;
 }
 
 /**

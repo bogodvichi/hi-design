@@ -65,6 +65,11 @@ export type RawPackagedConfig = {
   // spawn env as OD_HDW_PATH_PREFIX, where resolveHdwAddress uses it
   // instead of the hardcoded PROD_HDW_PATH_PREFIX constant.
   hdwPathPrefix?: string;
+  // HDW backend origin override, baked by tools/pack from
+  // OD_HDW_BASE_URL at packaging time. Forwarded to the daemon
+  // spawn env as OD_HDW_BASE_URL, where resolveHdwAddress uses it
+  // instead of the hardcoded PROD_HDW_BASE_URL constant.
+  hdwBaseUrl?: string;
 };
 
 export type PackagedConfig = {
@@ -90,6 +95,7 @@ export type PackagedConfig = {
   webStandaloneRoot: string | null;
   webOutputMode: PackagedWebOutputMode;
   hdwPathPrefix: string | null;
+  hdwBaseUrl: string | null;
 };
 
 async function pathExists(filePath: string): Promise<boolean> {
@@ -365,5 +371,6 @@ export async function readPackagedConfig(): Promise<PackagedConfig> {
     webStandaloneRoot,
     webOutputMode,
     hdwPathPrefix: cleanOptionalString(raw.hdwPathPrefix),
+    hdwBaseUrl: cleanOptionalString(raw.hdwBaseUrl),
   };
 }

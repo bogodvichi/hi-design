@@ -638,6 +638,78 @@ it('cancels pending polling on unmount so another conversation cannot receive th
   expect(onOpenPreview).not.toHaveBeenCalled();
 });
 
+it('does not cancel a compile when its menu unmounts for navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  const mounted = view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
+  expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+
+  vi.mocked(requestDeveloperTools).mockClear();
+  mounted.unmount();
+  await settle();
+
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+});
+
+it('does not cancel a compile whose prompt handoff is still pending on navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  const mounted = view(); await settle(); menu();
+  onPrompt.mockImplementationOnce(() => new Promise<void>(() => {}));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ }));
+  await settle();
+  expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-build', 'build', expect.any(AbortSignal));
+
+  vi.mocked(requestDeveloperTools).mockClear();
+  mounted.unmount();
+  await settle();
+
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+});
+
+it('does not cancel an observed preview start when its menu unmounts for navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+    if (!action) return { status: structuredClone(state) };
+    if (action.action === 'prompt-preview') {
+      return {
+        status: {
+          ...structuredClone(state),
+          preview: {
+            ...state.preview, state: 'starting', generation: 1,
+            attemptId: (action as { attemptId?: string }).attemptId,
+          },
+        },
+        prompt: 'AI:prompt-preview',
+      };
+    }
+    return { status: structuredClone(state) };
+  });
+  const mounted = view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
+
+  vi.mocked(requestDeveloperTools).mockClear();
+  mounted.unmount();
+  await settle();
+
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+});
+
+it('does not cancel a preview whose prompt handoff is still pending on navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  const mounted = view(); await settle(); menu();
+  onPrompt.mockImplementationOnce(() => new Promise<void>(() => {}));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
+  await settle();
+  expect(onPrompt).toHaveBeenLastCalledWith('AI:prompt-preview', 'preview', expect.any(AbortSignal));
+
+  vi.mocked(requestDeveloperTools).mockClear();
+  mounted.unmount();
+  await settle();
+
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+});
+
 it('shows the output location declared by an in-progress build after polling', async () => {
   state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',

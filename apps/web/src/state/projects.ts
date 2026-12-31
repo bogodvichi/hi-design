@@ -11,7 +11,11 @@ import { updateRecentlyOpenedProjectWorkspace } from '../lib/recently-opened-pro
 import { isDaemonProxyConnectionFailure } from '../runtime/daemon-proxy-failure';
 import { BackoffController, type BackoffOptions } from '../lib/backoff';
 import { markProjectCreatedByViewer } from '../collab/useProjectCollab';
-import { API_ERROR_CODES, type ApiErrorCode } from '@open-design/contracts';
+import {
+  API_ERROR_CODES,
+  DEVELOPMENT_PREVIEW_TAB_ID,
+  type ApiErrorCode,
+} from '@open-design/contracts';
 import type {
   AppliedPluginSnapshot,
   ApplyResult,
@@ -1878,6 +1882,8 @@ export async function killTerminal(
 // ---------- tabs ----------
 
 const PROJECT_TABS_CACHE_PREFIX = 'open-design:project-tabs:v1:';
+const DEVELOPMENT_PREVIEW_TABS_CLEANUP_EVENT =
+  'open-design:development-preview-tabs-cleanup';
 
 function tabsCacheKey(
   projectId: string,
@@ -1912,7 +1918,107 @@ function normalizeTabsState(value: unknown): OpenTabsState | null {
   if (typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)) {
     state.updatedAt = record.updatedAt;
   }
+  if (typeof record.developmentPreviewCleanupAt === 'number'
+    && Number.isFinite(record.developmentPreviewCleanupAt)) {
+    state.developmentPreviewCleanupAt = record.developmentPreviewCleanupAt;
+  }
+  if (typeof record.developmentPreviewOpenedAt === 'number'
+    && Number.isFinite(record.developmentPreviewOpenedAt)) {
+    state.developmentPreviewOpenedAt = record.developmentPreviewOpenedAt;
+  }
   return state;
+}
+
+export function withoutDevelopmentPreviewTab(state: OpenTabsState): OpenTabsState {
+  const next: OpenTabsState = {
+    ...state,
+    tabs: state.tabs.filter(tab => tab !== DEVELOPMENT_PREVIEW_TAB_ID),
+    active: state.active === DEVELOPMENT_PREVIEW_TAB_ID ? null : state.active,
+  };
+  if (state.browserTabs?.length) {
+    const browserTabs = state.browserTabs.filter(
+      tab => tab.id !== DEVELOPMENT_PREVIEW_TAB_ID,
+    );
+    if (browserTabs.length > 0) next.browserTabs = browserTabs;
+    else delete next.browserTabs;
+  }
+  delete next.developmentPreviewOpenedAt;
+  return next;
+}
+
+export function hasDevelopmentPreviewTab(state: OpenTabsState): boolean {
+  return state.browserTabs?.some(tab => tab.id === DEVELOPMENT_PREVIEW_TAB_ID) === true
+    || state.tabs.includes(DEVELOPMENT_PREVIEW_TAB_ID);
+}
+
+export function reconcileDevelopmentPreviewCleanup(
+  state: OpenTabsState,
+  cleanupAt: number,
+): OpenTabsState {
+  if (!Number.isFinite(cleanupAt) || cleanupAt <= 0) return state;
+  const previousCleanupAt = state.developmentPreviewCleanupAt ?? 0;
+  const nextCleanupAt = Math.max(previousCleanupAt, cleanupAt);
+  if ((state.developmentPreviewOpenedAt ?? 0) > nextCleanupAt) {
+    return { ...state, developmentPreviewCleanupAt: nextCleanupAt };
+  }
+  return {
+    ...withoutDevelopmentPreviewTab(state),
+    developmentPreviewCleanupAt: nextCleanupAt,
+  };
+}
+
+export function clearLocalDevelopmentPreviewTabs(
+  projectId: string,
+  cleanupAt = Date.now(),
+): void {
+  if (typeof window === 'undefined') return;
+  const stamp = Number.isFinite(cleanupAt) && cleanupAt > 0 ? cleanupAt : Date.now();
+  const exactKey = `${PROJECT_TABS_CACHE_PREFIX}${projectId}`;
+  const scopedPrefix = `${exactKey}:`;
+  try {
+    const storage = window.localStorage;
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (!key) continue;
+      let identity: string | null = null;
+      if (key === exactKey) identity = 'none';
+      else if (key.startsWith(scopedPrefix)) identity = key.slice(scopedPrefix.length);
+      if (identity === null) continue;
+
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const state = normalizeTabsState(JSON.parse(raw));
+      if (!state) continue;
+      const next = {
+        ...reconcileDevelopmentPreviewCleanup(state, stamp),
+        updatedAt: Date.now(),
+      };
+      storage.setItem(key, JSON.stringify(next));
+      evictCoalescedGet(`project-tabs:${projectId}:${identity}`);
+    }
+  } catch {
+    // The daemon cleanup remains authoritative when local storage is unavailable.
+  }
+  window.dispatchEvent(new CustomEvent(DEVELOPMENT_PREVIEW_TABS_CLEANUP_EVENT, {
+    detail: { projectId, cleanupAt: stamp },
+  }));
+}
+
+export function subscribeDevelopmentPreviewCleanup(
+  projectId: string,
+  listener: (cleanupAt: number) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<{ projectId?: string; cleanupAt?: number }>).detail;
+    if (detail?.projectId !== projectId) return;
+    listener(detail.cleanupAt ?? Date.now());
+  };
+  window.addEventListener(DEVELOPMENT_PREVIEW_TABS_CLEANUP_EVENT, handler);
+  return () => window.removeEventListener(
+    DEVELOPMENT_PREVIEW_TABS_CLEANUP_EVENT,
+    handler,
+  );
 }
 
 function readCachedTabs(

@@ -190,6 +190,43 @@ it('does not stop the current Run for an unrelated active conversation', async (
   }
 });
 
+it('cancels an in-flight build Run on unload even before a receipt is active', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const previous = await service.beginBuild('conversation', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    });
+    const previousId = previous.build!.id;
+    await service.failBuild('conversation', root, previousId, 'previous compiler failed');
+    upsertMessage(db, 'conversation', {
+      id: 'user-build', role: 'user', content: 'AI:prompt-build', developmentAction: 'build',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    await post({ action: 'stop-build', unload: true });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run' }, 'user_stop');
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('stops a daemon-owned build command without stopping the preview or Run', async () => {
   const { db, root } = await createScenario();
   const service = createDeveloperToolsService();
@@ -519,6 +556,102 @@ it('leaves the current build alone when a conversation Stop names a replaced bui
     // The named build is not this one, so the command survived the Stop.
     await post({ action: 'stop-build' });
     await commandPromise;
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('retires a compile whose explicit Stop landed while its prompt was still preparing', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const beginBuild = service.beginBuild.bind(service);
+  let releaseBegin!: () => void;
+  const beginGate = new Promise<void>(resolve => { releaseBegin = resolve; });
+  let beginCalled = false;
+  vi.spyOn(service, 'beginBuild').mockImplementation(async (...args) => {
+    beginCalled = true;
+    await beginGate;
+    return beginBuild(...args);
+  });
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run-build' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    upsertMessage(db, 'conversation', {
+      id: 'user-build', role: 'user', content: 'AI:prompt-build', developmentAction: 'build',
+      startedAt: Date.now(), endedAt: Date.now(),
+    });
+    const preparing = post({ action: 'prompt-build' });
+    await vi.waitFor(() => expect(beginCalled).toBe(true));
+
+    // The user presses Stop while the daemon is still preparing the compile
+    // prompt, before its receipt exists.
+    const stopped = await post({ action: 'stop-build' });
+    expect(stopped.status.build).toBeNull();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: 'run-build' }, 'user_stop');
+
+    // The receipt is created after the Stop, so it belongs to a compile the
+    // user already ended and must not be handed to the agent.
+    releaseBegin();
+    const late = await preparing;
+    expect(late.prompt).toBeUndefined();
+    expect(late.status.build).toBeNull();
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('stops the current compile when an explicit Stop carries a stale build id', async () => {
+  const { db, root } = await createScenario();
+  const service = createDeveloperToolsService();
+  const cancel = vi.fn(async () => ({}));
+  const app = createApp();
+  registerDeveloperToolsRoutes(app, {
+    db,
+    projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root },
+    paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 } },
+    developerTools: service,
+    authorizeProjectRequest: async () => true,
+    design: { runs: { list: () => [{ id: 'run' }], cancel } },
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const { server, post } = await startServer(app);
+  try {
+    const prompt = await post({ action: 'prompt-build' });
+    const buildId = prompt.status.build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const commandPromise = service.runLogged('conversation', root, {
+      command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], cwd: root, scope, buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    // The panel polled before this receipt existed, so its Stop names the
+    // previous build. An explicit Stop still means "stop what is compiling".
+    const result = await post({ action: 'stop-build', buildId: 'stale-build' });
+    await commandPromise;
+    expect(result.status.build).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));

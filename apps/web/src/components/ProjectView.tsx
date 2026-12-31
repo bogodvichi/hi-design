@@ -189,7 +189,7 @@ import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, requestTeamProjectSync, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, hasDevelopmentPreviewTab, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, reconcileDevelopmentPreviewCleanup, requestTeamProjectSync, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, subscribeDevelopmentPreviewCleanup, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
 import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, LinkedDirAccessDecision, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
@@ -3023,13 +3023,25 @@ export function ProjectView({
   // change; loaded once when the project mounts.
   const [openTabsState, setOpenTabsState] = useState<OpenTabsState>(() => {
     const saved = initialTaskWorkspace?.tabs ?? { tabs: [], active: null };
-    if (!initialTaskWorkspace || !routeFileName) return saved;
-    return {
+    const next = !initialTaskWorkspace || !routeFileName ? saved : {
       ...saved,
       tabs: saved.tabs.includes(routeFileName) ? saved.tabs : [...saved.tabs, routeFileName],
       active: routeFileName,
     };
+    return reconcileDevelopmentPreviewCleanup(
+      next,
+      next.developmentPreviewCleanupAt ?? 0,
+    );
   });
+  const openTabsStateRef = useRef(openTabsState);
+  openTabsStateRef.current = openTabsState;
+  const developmentPreviewCleanupAtRef = useRef(
+    openTabsState.developmentPreviewCleanupAt ?? 0,
+  );
+  developmentPreviewCleanupAtRef.current = Math.max(
+    developmentPreviewCleanupAtRef.current,
+    openTabsState.developmentPreviewCleanupAt ?? 0,
+  );
   // Artifact context for the header actions (settings gear, handoff) that live
   // in this workspace's header alongside FileViewer's present/share/download.
   // Mirrors the artifact_id / artifact_kind that FileViewer attaches, derived
@@ -3999,10 +4011,14 @@ export function ProjectView({
       setOpenTabsState({ tabs: [], active: null });
     }
     (async () => {
-      const state = await loadTabs(project.id, requestWorkspaceContext, {
+      const loadedState = await loadTabs(project.id, requestWorkspaceContext, {
         reconcileNewerCacheToDaemon: projectTabsCanPersistToDaemonRef.current,
       });
       if (cancelled) return;
+      const state = reconcileDevelopmentPreviewCleanup(
+        loadedState,
+        developmentPreviewCleanupAtRef.current,
+      );
       const pendingEdits = tabsEditedDuringHydrationRef.current;
       const routeActive = routeFileNameRef.current;
       let nextState = routeActive
@@ -4044,6 +4060,10 @@ export function ProjectView({
           state.active !== routeActive
           || !state.tabs.includes(routeActive)
         ),
+      );
+      nextState = reconcileDevelopmentPreviewCleanup(
+        nextState,
+        developmentPreviewCleanupAtRef.current,
       );
       if (pendingEdits || routeChangesSavedState) {
         nextState = cacheTabsLocally(
@@ -4099,26 +4119,95 @@ export function ProjectView({
     }
   }, []);
 
+  useEffect(() => subscribeDevelopmentPreviewCleanup(project.id, (cleanupAt) => {
+    developmentPreviewCleanupAtRef.current = Math.max(
+      developmentPreviewCleanupAtRef.current,
+      cleanupAt,
+    );
+    if (tabsDaemonSaveTimerRef.current != null) {
+      clearTimeout(tabsDaemonSaveTimerRef.current);
+      tabsDaemonSaveTimerRef.current = null;
+    }
+    pendingDaemonTabsRef.current = null;
+    tabsEditedDuringHydrationRef.current = null;
+    const next = reconcileDevelopmentPreviewCleanup(
+      openTabsStateRef.current,
+      developmentPreviewCleanupAtRef.current,
+    );
+    openTabsStateRef.current = next;
+    setOpenTabsState(next);
+    for (const [key, cached] of recentTaskWorkspaces) {
+      try {
+        const parsedKey = JSON.parse(key) as unknown;
+        if (!Array.isArray(parsedKey) || parsedKey[1] !== project.id) continue;
+        recentTaskWorkspaces.set(key, {
+          ...cached,
+          tabs: reconcileDevelopmentPreviewCleanup(
+            cached.tabs,
+            developmentPreviewCleanupAtRef.current,
+          ),
+        });
+      } catch {
+        // Ignore a malformed cache key; it cannot be matched to this project.
+      }
+    }
+  }), [project.id]);
+
   const persistTabsState = useCallback(
     (next: OpenTabsState) => {
-      setOpenTabsState(next);
+      const previous = openTabsStateRef.current;
+      const previousHadPreview = hasDevelopmentPreviewTab(previous);
+      const nextHasPreview = hasDevelopmentPreviewTab(next);
+      let enriched: OpenTabsState = next;
+      if (nextHasPreview) {
+        const inheritedOpenedAt = previousHadPreview
+          ? previous.developmentPreviewOpenedAt
+          : undefined;
+        enriched = {
+          ...next,
+          developmentPreviewOpenedAt: next.developmentPreviewOpenedAt
+            ?? (
+              inheritedOpenedAt
+              && inheritedOpenedAt > developmentPreviewCleanupAtRef.current
+                ? inheritedOpenedAt
+                : Math.max(Date.now(), developmentPreviewCleanupAtRef.current + 1)
+            ),
+        };
+      } else if (previousHadPreview) {
+        developmentPreviewCleanupAtRef.current = Math.max(
+          developmentPreviewCleanupAtRef.current,
+          Date.now(),
+        );
+        enriched = {
+          ...next,
+          developmentPreviewCleanupAt: developmentPreviewCleanupAtRef.current,
+        };
+      }
+      if (developmentPreviewCleanupAtRef.current > 0) {
+        enriched = reconcileDevelopmentPreviewCleanup(
+          enriched,
+          developmentPreviewCleanupAtRef.current,
+        );
+      }
+      openTabsStateRef.current = enriched;
+      setOpenTabsState(enriched);
       if (tabsHydratingRef.current) {
         const previous = tabsEditedDuringHydrationRef.current;
         const closedIds = previous?.closedIds ?? new Set<string>();
         if (previous) {
-          const nextIds = new Set([...next.tabs, ...(next.browserTabs ?? []).map(tab => tab.id)]);
+          const nextIds = new Set([...enriched.tabs, ...(enriched.browserTabs ?? []).map(tab => tab.id)]);
           const previousIds = [...previous.state.tabs, ...(previous.state.browserTabs ?? []).map(tab => tab.id)];
           for (const id of previousIds) {
             if (!nextIds.has(id)) closedIds.add(id);
           }
         }
-        tabsEditedDuringHydrationRef.current = { state: next, closedIds };
+        tabsEditedDuringHydrationRef.current = { state: enriched, closedIds };
       }
       if (!tabsLoadedRef.current) return;
       // Immediate, cheap, synchronous — keeps the cache canonical for reload.
       const stamped = cacheTabsLocally(
         project.id,
-        next,
+        enriched,
         projectRunWorkspaceContext,
       );
       if (!projectTabsCanPersistToDaemon) {

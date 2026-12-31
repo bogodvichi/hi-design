@@ -37,6 +37,7 @@ function fakeConfig(): PackagedConfig {
    webSidecarEntry: null,
    webStandaloneRoot: null,
     hdwPathPrefix: null,
+    hdwBaseUrl: null,
  };
 }
 
@@ -84,6 +85,7 @@ describe("resolvePackagedNamespacePaths", () => {
      webStandaloneRoot: null,
      webOutputMode: "server",
       hdwPathPrefix: null,
+      hdwBaseUrl: null,
    };
 
     expect(() => resolvePackagedNamespacePaths(config, "../release")).toThrow(/namespace/);

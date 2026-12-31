@@ -18,6 +18,7 @@ import { navigate, type Route } from '../../src/router';
 import type { Project } from '../../src/types';
 import { setWorkspaceTabsDock, WORKSPACE_ACCOUNT_CLUSTER_EVENT } from '../../src/components/workspaceTabsDock';
 import { dispatchWorkspaceProjectCompleted } from '../../src/components/workspaceTabEvents';
+import { stopDeveloperToolsForProject } from '../../src/providers/developer-tools-status';
 
 afterEach(() => {
   setWorkspaceTabsDock(null);
@@ -55,6 +56,10 @@ vi.mock('../../src/router', async () => {
     navigate: vi.fn(),
   };
 });
+
+vi.mock('../../src/providers/developer-tools-status', () => ({
+  stopDeveloperToolsForProject: vi.fn(),
+}));
 
 const homeRoute: Route = { kind: 'home', view: 'home' };
 const projectRoute: Route = {
@@ -311,6 +316,27 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     expect(screen.queryByTestId('workspace-project-completion')).toBeNull();
     unmount();
     dock.remove();
+  });
+
+  it('stops only the task scoped to the closed project tab', () => {
+    const { container } = render(
+      <WorkspaceTabsBar route={projectRoute} projects={[project, projectBeta]} />,
+    );
+    act(() => openWorkspaceTab({ ...projectRoute, projectId: projectBeta.id }));
+
+    fireEvent.click(container.querySelector(`[data-workspace-tab-id^="project:${project.id}:"] .workspace-tab__close`)!);
+
+    expect(stopDeveloperToolsForProject).toHaveBeenCalledTimes(1);
+    expect(stopDeveloperToolsForProject).toHaveBeenCalledWith(project.id);
+  });
+
+  it('stops the task when its project tabs are removed outside the tab close button', () => {
+    render(<WorkspaceTabsBar route={homeRoute} projects={[project]} />);
+
+    act(() => openWorkspaceTab(projectRoute));
+    act(() => removeWorkspaceProjectTabs(project.id));
+
+    expect(stopDeveloperToolsForProject).toHaveBeenCalledWith(project.id);
   });
 
   it('does not restore a task dot for a completion reported after returning to that task', () => {

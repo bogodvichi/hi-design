@@ -18,6 +18,7 @@ import {
   removeProjectGitWorktree,
 } from '../src/git-workspace.js';
 import {
+  GIT_RUNNER_WRITEBACK_DIR_NAME,
   gitContextRunnerPath,
   gitContextRunnersDir,
   legacyRepositoryObjectCachePath,
@@ -410,6 +411,55 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     });
     expect(recreated).toBe(runner);
     expect(await git(['rev-parse', 'HEAD'], runner!)).not.toBe(originalHead);
+  });
+
+  it('forgets the previous runner writeback records only when it materializes a new checkout', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const branch = 'feature/rebuild-ledger';
+    const { remoteDir } = await makeBareRemote(dataDir, branch);
+    const projectId = 'runner-rebuild-ledger';
+    const metadata = branchMetadata(branch, remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const stateFile = path.join(dataDir, GIT_RUNNER_WRITEBACK_DIR_NAME, `${projectId}.json`);
+    await mkdir(path.dirname(stateFile), { recursive: true });
+    await writeFile(stateFile, JSON.stringify({
+      version: 1,
+      runnerRoot: runner,
+      files: { 'README.md': { digest: 'a'.repeat(64), size: 1, mtimeMs: 1, taskDigest: 'b'.repeat(64) } },
+    }), 'utf8');
+
+    // An in-place fast-forward keeps the runner directory and its records.
+    await writeFile(path.join(prepared!.worktreeRoot, 'local.txt'), 'local\n', 'utf8');
+    await git(['add', '--sparse', '--', 'local.txt'], prepared!.worktreeRoot);
+    await git([
+      '-c', 'user.name=Test User', '-c', 'user.email=test@example.com',
+      'commit', '-m', 'advance task HEAD',
+    ], prepared!.worktreeRoot);
+    expect(await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    })).toBe(runner);
+    expect((await stat(stateFile)).isFile()).toBe(true);
+
+    // A runner that no longer proves its identity is removed and rebuilt.
+    // The fresh checkout must not inherit the previous runner's records.
+    await git(['config', '--worktree', '--unset', 'od.projectId'], runner!);
+    expect(await isProjectGitRuntimeRunnerReady({
+      runtimeRoot: runner!, repositoryUrl: remoteDir, branch, projectId,
+    })).toBe(false);
+
+    expect(await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    })).toBe(runner);
+    expect(await isProjectGitRuntimeRunnerReady({
+      runtimeRoot: runner!, repositoryUrl: remoteDir, branch, projectId,
+    })).toBe(true);
+    await expect(stat(stateFile)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rejects unsafe project ids', async () => {

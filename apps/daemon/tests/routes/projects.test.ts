@@ -1459,6 +1459,78 @@ describe('GET /api/projects/:id resolvedDir', () => {
     expect(body.error?.code).toBe('BAD_REQUEST');
     expect(body.error?.message).toMatch(/unsupported field: source_reference/i);
   });
+  it('removes the development preview tab and fences stale tab writes', async () => {
+    const projectId = `proj-preview-cleanup-${Date.now()}`;
+    const createResp = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'Preview cleanup fixture',
+        skillId: null,
+        designSystemId: null,
+      }),
+    });
+    expect(createResp.status).toBe(200);
+    const tabsUrl = `${baseUrl}/api/projects/${projectId}/tabs`;
+    const previewTab = {
+      id: '__browser__:dev-preview',
+      label: 'Preview',
+      url: 'http://127.0.0.1:4321',
+    };
+    const normalTab = { id: '__browser__:1', label: 'Browser' };
+    const put = (state: Record<string, unknown>) => fetch(tabsUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+    });
+
+    expect((await put({
+      tabs: ['index.html'],
+      active: '__browser__:dev-preview',
+      browserTabs: [previewTab, normalTab],
+      developmentPreviewOpenedAt: 10,
+    })).status).toBe(200);
+    const cleanup = await fetch(`${tabsUrl}/remove-development-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestedAt: 100 }),
+    });
+    expect(cleanup.status).toBe(200);
+    const cleaned = await cleanup.json() as {
+      browserTabs?: Array<{ id: string }>;
+      developmentPreviewCleanupAt?: number;
+    };
+    expect(cleaned.browserTabs?.map(tab => tab.id)).toEqual(['__browser__:1']);
+    expect(cleaned.developmentPreviewCleanupAt).toBe(100);
+
+    const stalePut = await put({
+      tabs: ['index.html'],
+      active: '__browser__:dev-preview',
+      browserTabs: [previewTab, normalTab],
+      developmentPreviewOpenedAt: 50,
+    });
+    expect(stalePut.status).toBe(200);
+    expect(((await stalePut.json()) as { browserTabs?: Array<{ id: string }> })
+      .browserTabs?.map(tab => tab.id)).toEqual(['__browser__:1']);
+
+    const reopened = await put({
+      tabs: ['index.html'],
+      active: '__browser__:dev-preview',
+      browserTabs: [previewTab, normalTab],
+      developmentPreviewOpenedAt: 150,
+    });
+    expect(((await reopened.json()) as { browserTabs?: Array<{ id: string }> })
+      .browserTabs?.map(tab => tab.id)).toContain('__browser__:dev-preview');
+
+    const delayedCleanup = await fetch(`${tabsUrl}/remove-development-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestedAt: 120 }),
+    });
+    expect(((await delayedCleanup.json()) as { browserTabs?: Array<{ id: string }> })
+      .browserTabs?.map(tab => tab.id)).toContain('__browser__:dev-preview');
+  });
 });
 
 // ---------------------------------------------------------------------------

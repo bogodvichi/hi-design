@@ -5,7 +5,8 @@ import type {
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 
-import { requestDeveloperTools } from './developer-tools';
+import { removeDevelopmentPreviewTab, requestDeveloperTools } from './developer-tools';
+import { clearLocalDevelopmentPreviewTabs } from '../state/projects';
 
 export interface DeveloperToolsStatusSnapshot {
   status: DeveloperToolsStatus | null;
@@ -37,6 +38,7 @@ export interface DeveloperToolsStatusInput {
 }
 
 const entries = new Map<string, DeveloperToolsStatusEntry>();
+const entriesByProjectId = new Map<string, Set<DeveloperToolsStatusEntry>>();
 let nextSubscriptionId = 1;
 
 function identityPart(value: string | undefined): string {
@@ -57,6 +59,13 @@ function getEntry(input: DeveloperToolsStatusInput): DeveloperToolsStatusEntry {
   const key = statusKey(input);
   const existing = entries.get(key);
   if (existing) {
+    let projectEntries = entriesByProjectId.get(input.projectId);
+    if (!projectEntries) {
+      projectEntries = new Set([existing]);
+      entriesByProjectId.set(input.projectId, projectEntries);
+    } else {
+      projectEntries.add(existing);
+    }
     existing.input = input;
     return existing;
   }
@@ -74,6 +83,13 @@ function getEntry(input: DeveloperToolsStatusInput): DeveloperToolsStatusEntry {
     buildRevision: 0,
   };
   entries.set(key, entry);
+  let projectEntries = entriesByProjectId.get(input.projectId);
+  if (!projectEntries) {
+    projectEntries = new Set([entry]);
+    entriesByProjectId.set(input.projectId, projectEntries);
+  } else {
+    projectEntries.add(entry);
+  }
   return entry;
 }
 
@@ -382,6 +398,130 @@ export function getDeveloperToolsStatus(
   input: DeveloperToolsStatusInput,
 ): DeveloperToolsStatus | null {
   return entries.get(statusKey(input))?.snapshot.status ?? null;
+}
+
+async function requestDeveloperToolsStop(
+  input: DeveloperToolsStatusInput,
+  status: DeveloperToolsStatus | null,
+): Promise<void> {
+  const preview = status?.preview;
+  const previewRequest = Promise.resolve(requestDeveloperTools(
+    input.projectId,
+    input.conversationId,
+    input.workspaceContext,
+    {
+      action: 'stop',
+      unload: true,
+      ...(preview?.attemptId ? { attemptId: preview.attemptId } : {}),
+      ...(preview?.instanceId ? { instanceId: preview.instanceId } : {}),
+    },
+    undefined,
+    undefined,
+    { keepalive: true },
+  )).catch(() => null);
+  const buildRequest = Promise.resolve(requestDeveloperTools(
+    input.projectId,
+    input.conversationId,
+    input.workspaceContext,
+    {
+      action: 'stop-build',
+      unload: true,
+      ...(status?.build?.id ? { buildId: status.build.id } : {}),
+    },
+    undefined,
+    undefined,
+    { keepalive: true },
+  )).catch(() => null);
+  // Even an inactive cached status can carry an in-flight development Run:
+  // send the unload marker so the daemon can cancel the owner when the last
+  // turn was preview/build, before that Run has changed a tool receipt.
+  const previewResult = await previewRequest;
+  if (previewResult?.status) {
+    adoptDeveloperToolsStatusSlot(input, 'preview', previewResult.status);
+  }
+  const buildResult = await buildRequest;
+  if (buildResult?.status) {
+    adoptDeveloperToolsStatusSlot(input, 'build', buildResult.status);
+  }
+}
+
+function previewCleanupContextKey(
+  workspaceContext: WorkspaceCollabContext | null | undefined,
+): string {
+  return [
+    workspaceContext?.workspaceId,
+    workspaceContext?.workspaceMemberId,
+    workspaceContext?.workspaceType,
+  ].map(identityPart).join('\0');
+}
+
+async function requestDevelopmentPreviewTabCleanup(
+  entry: DeveloperToolsStatusEntry,
+  requestedAt: number,
+): Promise<void> {
+  try {
+    await removeDevelopmentPreviewTab(
+      entry.input.projectId,
+      entry.input.workspaceContext,
+      requestedAt,
+    );
+  } catch {
+    // The local cache and mounted views are already clean. A later successful
+    // daemon write can still be fenced by the persisted cleanup timestamp.
+  }
+}
+
+/**
+ * Closing one workspace tab explicitly abandons its task-scoped development
+ * work. Match only that task's known conversations; ordinary navigation or
+ * tab switching never calls this.
+ */
+export function stopDeveloperToolsForProject(projectId: string): void {
+  const requestedAt = Date.now();
+  clearLocalDevelopmentPreviewTabs(projectId, requestedAt);
+  const cleanedContexts = new Set<string>();
+  for (const entry of entriesByProjectId.get(projectId) ?? []) {
+    void requestDeveloperToolsStop(entry.input, entry.snapshot.status);
+    const contextKey = previewCleanupContextKey(entry.input.workspaceContext);
+    if (cleanedContexts.has(contextKey)) continue;
+    cleanedContexts.add(contextKey);
+    void requestDevelopmentPreviewTabCleanup(entry, requestedAt);
+  }
+}
+
+/**
+ * A page that is really going away must tell the daemon to stop the work it
+ * still owns there. This sweep is independent of React cleanup, so switching
+ * routes or workspace tabs never triggers it.
+ */
+export function stopDeveloperToolsForUnload(): void {
+  const requestedAt = Date.now();
+  const cleanedProjects = new Set<string>();
+  const cleanedContexts = new Set<string>();
+  for (const entry of entries.values()) {
+    if (!cleanedProjects.has(entry.input.projectId)) {
+      cleanedProjects.add(entry.input.projectId);
+      clearLocalDevelopmentPreviewTabs(entry.input.projectId, requestedAt);
+    }
+    void requestDeveloperToolsStop(entry.input, entry.snapshot.status);
+    const contextKey = `${entry.input.projectId}\0${previewCleanupContextKey(
+      entry.input.workspaceContext,
+    )}`;
+    if (cleanedContexts.has(contextKey)) continue;
+    cleanedContexts.add(contextKey);
+    void requestDevelopmentPreviewTabCleanup(entry, requestedAt);
+  }
+}
+
+export function useDeveloperToolsUnload(): void {
+  useEffect(() => {
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      stopDeveloperToolsForUnload();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
 }
 
 export interface UseDeveloperToolsStatusOptions extends DeveloperToolsStatusInput {

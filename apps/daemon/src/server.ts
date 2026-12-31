@@ -9399,6 +9399,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     // Resolved lazily: the runner mirror and preview release exist further
     // down in startup, long after this route registration.
     refreshProjectGitRuntimeRunner: input => refreshProjectGitRuntimeRunner(input),
+    rebuildProjectGitRuntimeRunner: input => rebuildProjectGitRuntimeRunner(input),
     suspendProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.suspend(runtimeRoot),
     resumeProjectGitRuntimeMirror: runtimeRoot => gitRuntimeSync.resume(runtimeRoot),
     syncProjectGitRuntimeRunnerStrict: (taskRoot, runtimeRoot) =>
@@ -10038,6 +10039,29 @@ const projectRouteResult = registerProjectRoutes(app, {
       throw new Error('runtime runner refresh did not report an outcome');
     }
     return refreshResult;
+  };
+  /**
+   * Replace a present-but-unusable task runner with a clean checkout at the
+   * revision the task worktree already has. Managed Git commands use this
+   * instead of failing with GIT_RUNNER_NOT_READY, so a damaged runner no
+   * longer needs a manual directory removal. ensureProjectGitRuntimeCheckout
+   * resets the runner writeback records when it materializes the checkout.
+   */
+  const rebuildProjectGitRuntimeRunner = async (input: {
+    projectId: string;
+    metadata: ProjectMetadata | null | undefined;
+  }): Promise<string | null> => {
+    return await ensureProjectGitRuntimeCheckout({
+      metadata: input.metadata,
+      projectId: input.projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      // No origin fetch: an explicit pull refreshes the rebuilt runner to
+      // origin right after the reconcile.
+      mirror: projectGitRuntimeRunnerMirror,
+      onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+      onStale: runnerRoot => developerTools.releaseRuntimeRoot(runnerRoot),
+    });
   };
   const developerTools = createDeveloperToolsService(
     db,

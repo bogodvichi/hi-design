@@ -6,10 +6,12 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  clearGitRunnerWritebackState,
   GitRunnerWritebackError,
   reconcileGitRunnerWriteback,
   type GitRunnerWritebackResult,
 } from '../../src/services/git-runner-writeback.js';
+import { GIT_RUNNER_WRITEBACK_DIR_NAME } from '../../src/git-cache-paths.js';
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -85,6 +87,39 @@ async function createFixture(): Promise<Fixture> {
 }
 
 describe('git runner writeback', () => {
+  it('forgets the previous runner history so a rebuilt runner never replays it', async () => {
+    const { dataDir, runnerRoot, taskRoot, reconcile } = await createFixture();
+    const stateFile = path.join(dataDir, GIT_RUNNER_WRITEBACK_DIR_NAME, `${projectId}.json`);
+    await writeFile(path.join(runnerRoot, 'src/app.js'), 'agent edit');
+    expect(await reconcile()).toMatchObject({ complete: true, written: ['src/app.js'] });
+    expect(await exists(stateFile)).toBe(true);
+
+    // A rebuilt runner is a different checkout: its copy holds other bytes
+    // while the task copy still holds the delivered agent edit. Stale
+    // history would treat the task copy as unchanged and overwrite it.
+    await writeFile(path.join(runnerRoot, 'src/app.js'), 'repository bytes');
+    expect(await reconcile()).toMatchObject({ complete: true, written: ['src/app.js'] });
+    expect(await read(path.join(taskRoot, 'src/app.js'))).toBe('repository bytes');
+
+    await writeFile(path.join(taskRoot, 'src/app.js'), 'agent edit');
+    await clearGitRunnerWritebackState(dataDir, projectId);
+    expect(await exists(stateFile)).toBe(false);
+    // Without history an existing task copy is the version to keep: the
+    // rebuilt runner is behind it, not ahead of it. Nothing is written and
+    // nothing blocks; the task -> runner mirror brings the runner back in step.
+    expect(await reconcile()).toMatchObject({
+      complete: true,
+      superseded: ['src/app.js'],
+      written: [],
+    });
+    expect(await read(path.join(taskRoot, 'src/app.js'))).toBe('agent edit');
+    expect(await read(path.join(runnerRoot, 'src/app.js'))).toBe('repository bytes');
+
+    // Removing history that is already gone is not an error.
+    await expect(clearGitRunnerWritebackState(dataDir, projectId)).resolves.toBeUndefined();
+    await expect(clearGitRunnerWritebackState(dataDir, '../escape')).rejects.toThrow('invalid project id');
+  });
+
   it('recovers the untracked legacy preview link only on strict sync and keeps the task resources', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     const resources = path.join(taskRoot, '.od-resources');
@@ -102,7 +137,7 @@ describe('git runner writeback', () => {
     expect((await reconcile()).complete).toBe(true);
   });
 
-  it('still reports a concurrent source conflict after repairing a legacy preview link', async () => {
+  it('keeps the task copy after repairing a legacy preview link when both sides moved', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     const link = path.join(runnerRoot, '.preview-resource-reference');
     const resources = path.join(taskRoot, '.od-resources');
@@ -113,7 +148,11 @@ describe('git runner writeback', () => {
     await writeFile(path.join(runnerRoot, 'src/app.js'), 'runner');
     await symlink(resources, link, process.platform === 'win32' ? 'junction' : 'dir');
 
-    await expect(reconcile()).rejects.toMatchObject({ result: { conflicted: ['src/app.js'], skipped: [] } });
+    expect(await reconcile()).toMatchObject({
+      complete: true,
+      superseded: ['src/app.js'],
+      skipped: [],
+    });
     await expect(lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await read(path.join(taskRoot, 'src/app.js'))).toBe('local');
     expect(await read(path.join(runnerRoot, 'src/app.js'))).toBe('runner');
@@ -156,7 +195,7 @@ describe('git runner writeback', () => {
     expect(await read(path.join(taskRoot, 'src', 'new.js'))).toBe('export const added = true;\n');
   });
 
-  it('never deletes a task file because the runner removed it and reports the unresolved source', async () => {
+  it('keeps a task file when the runner removed it without blocking Git operations', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 2;\n', 'utf8');
     await reconcile();
@@ -165,13 +204,16 @@ describe('git runner writeback', () => {
     const result = await reconcile({ strict: false });
 
     expect(result.written).toEqual([]);
-    expect(result.complete).toBe(false);
+    expect(result.complete).toBe(true);
     expect(result.skipped).toEqual(['src/app.js']);
     expect(await read(path.join(taskRoot, 'src', 'app.js'))).toBe('export const version = 2;\n');
 
-    const error = await reconcile().catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(GitRunnerWritebackError);
-    expect((error as GitRunnerWritebackError).result.skipped).toEqual(['src/app.js']);
+    // A missing runner path is routine for a sparse task worktree and must
+    // not gate a Git mutation.
+    await expect(reconcile()).resolves.toMatchObject({
+      complete: true,
+      skipped: ['src/app.js'],
+    });
   });
 
   it('keeps a task deletion until the runner changes the file again', async () => {
@@ -182,8 +224,9 @@ describe('git runner writeback', () => {
 
     const afterDeletion = await reconcile({ strict: false });
     expect(afterDeletion.written).toEqual([]);
-    expect(afterDeletion.complete).toBe(false);
-    expect(afterDeletion.conflicted).toEqual(['src/app.js']);
+    expect(afterDeletion.complete).toBe(true);
+    expect(afterDeletion.conflicted).toEqual([]);
+    expect(afterDeletion.superseded).toEqual(['src/app.js']);
     expect(await exists(path.join(taskRoot, 'src', 'app.js'))).toBe(false);
 
     await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 3;\n', 'utf8');
@@ -193,7 +236,7 @@ describe('git runner writeback', () => {
     expect(await read(path.join(taskRoot, 'src', 'app.js'))).toBe('export const version = 3;\n');
   });
 
-  it('keeps a task deletion even when a forced run re-reads the runner', async () => {
+  it('keeps a task deletion when a forced run re-reads the runner', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 2;\n', 'utf8');
     await reconcile();
@@ -202,8 +245,9 @@ describe('git runner writeback', () => {
     const result = await reconcile({ force: true, strict: false });
 
     expect(result.written).toEqual([]);
-    expect(result.complete).toBe(false);
-    expect(result.conflicted).toEqual(['src/app.js']);
+    expect(result.complete).toBe(true);
+    expect(result.conflicted).toEqual([]);
+    expect(result.superseded).toEqual(['src/app.js']);
     expect(await exists(path.join(taskRoot, 'src', 'app.js'))).toBe(false);
   });
 
@@ -230,17 +274,21 @@ describe('git runner writeback', () => {
     const result = await reconcile({ strict: false });
 
     expect(result.written).toEqual([]);
-    expect(result.conflicted).toEqual(['src/app.js']);
-    expect(result.complete).toBe(false);
+    expect(result.conflicted).toEqual([]);
+    expect(result.superseded).toEqual(['src/app.js']);
+    expect(result.complete).toBe(true);
     expect(await read(path.join(taskRoot, 'src', 'app.js')))
       .toBe('export const version = 2; // task edit\n');
+    expect(await read(path.join(runnerRoot, 'src', 'app.js'))).toBe('export const version = 3;\n');
 
-    const error = await reconcile().catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(GitRunnerWritebackError);
-    expect((error as GitRunnerWritebackError).result.conflicted).toEqual(['src/app.js']);
+    // The superseded record is dropped, so the next run sees no history and
+    // reaches the same decision without ever blocking.
+    expect(await reconcile()).toMatchObject({ complete: true, superseded: ['src/app.js'] });
+    expect(await read(path.join(taskRoot, 'src', 'app.js')))
+      .toBe('export const version = 2; // task edit\n');
   });
 
-  it('keeps an independent task edit when the runner did not change again', async () => {
+  it('does not report a conflict when only the task copy changed', async () => {
     const { runnerRoot, taskRoot, reconcile } = await createFixture();
     await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 2;\n', 'utf8');
     await reconcile();
@@ -249,10 +297,51 @@ describe('git runner writeback', () => {
     const result = await reconcile({ strict: false });
 
     expect(result.written).toEqual([]);
-    expect(result.conflicted).toEqual(['src/app.js']);
-    expect(result.complete).toBe(false);
+    expect(result.conflicted).toEqual([]);
+    expect(result.superseded).toEqual(['src/app.js']);
+    expect(result.complete).toBe(true);
     expect(await read(path.join(taskRoot, 'src', 'app.js')))
       .toBe('export const version = 2; // task edit\n');
+  });
+
+  it('does not block when the runner is still at an older commit', async () => {
+    const { runnerRoot, taskRoot, reconcile } = await createFixture();
+    // The runner delivered this edit once, so the path has writeback history.
+    await writeFile(path.join(runnerRoot, 'src', 'app.js'), 'export const version = 2;\n', 'utf8');
+    await reconcile();
+    // The task worktree moved on while the runner stayed at its commit.
+    await writeFile(path.join(taskRoot, 'src', 'app.js'), 'export const version = 4; // agent edit\n', 'utf8');
+    await git(['checkout', '--', 'src/app.js'], runnerRoot);
+
+    const result = await reconcile();
+
+    expect(result.written).toEqual([]);
+    expect(result.conflicted).toEqual([]);
+    expect(result.superseded).toEqual(['src/app.js']);
+    expect(result.complete).toBe(true);
+    expect(await read(path.join(taskRoot, 'src', 'app.js')))
+      .toBe('export const version = 4; // agent edit\n');
+  });
+
+  it('drops writeback history for every runner path a sparse cleanup removed', async () => {
+    const { runnerRoot, taskRoot, reconcile } = await createFixture();
+    for (const name of ['one.js', 'two.js', 'three.js']) {
+      await writeFile(path.join(runnerRoot, 'src', name), `${name}\n`, 'utf8');
+    }
+    expect(await reconcile()).toMatchObject({ written: ['src/one.js', 'src/three.js', 'src/two.js'] });
+
+    for (const name of ['one.js', 'two.js', 'three.js']) {
+      await rm(path.join(runnerRoot, 'src', name));
+    }
+
+    const result = await reconcile();
+
+    expect(result.written).toEqual([]);
+    expect(result.complete).toBe(true);
+    expect(result.skipped).toEqual(['src/one.js', 'src/three.js', 'src/two.js']);
+    for (const name of ['one.js', 'two.js', 'three.js']) {
+      expect(await read(path.join(taskRoot, 'src', name))).toBe(`${name}\n`);
+    }
   });
 
   it('never overwrites an existing task file without writeback history', async () => {
@@ -264,9 +353,11 @@ describe('git runner writeback', () => {
     const result = await reconcile({ strict: false });
 
     expect(result.written).toEqual([]);
-    expect(result.conflicted).toEqual(['src/app.js']);
-    expect(result.complete).toBe(false);
+    expect(result.conflicted).toEqual([]);
+    expect(result.superseded).toEqual(['src/app.js']);
+    expect(result.complete).toBe(true);
     expect(await read(path.join(taskRoot, 'src', 'app.js'))).toBe('export const task = true;\n');
+    expect(await read(path.join(runnerRoot, 'src', 'app.js'))).toBe('export const version = 2;\n');
   });
 
   it('follows a runner revert even after Git no longer reports the path as changed', async () => {
@@ -296,7 +387,7 @@ describe('git runner writeback', () => {
     expect((await stat(path.join(taskRoot, 'src', 'app.js'))).isDirectory()).toBe(true);
   });
 
-  it('reports a runner candidate that is no longer a regular file', async () => {
+  it('reports a runner candidate that is no longer a regular file without blocking', async () => {
     const { runnerRoot, reconcile } = await createFixture();
     await rm(path.join(runnerRoot, 'src', 'app.js'));
     await mkdir(path.join(runnerRoot, 'src', 'app.js'));
@@ -305,7 +396,7 @@ describe('git runner writeback', () => {
 
     expect(result.written).toEqual([]);
     expect(result.skipped).toEqual(['src/app.js']);
-    expect(result.complete).toBe(false);
+    expect(result.complete).toBe(true);
   });
 
   it('reports a Git status failure instead of returning no candidates', async () => {

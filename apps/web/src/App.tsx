@@ -108,6 +108,7 @@ import {
   fetchVelaLoginStatus,
   type VelaLoginStatus,
 } from './providers/daemon';
+import { useDeveloperToolsUnload } from './providers/developer-tools-status';
 import {
   AMR_LOGIN_STATUS_EVENT,
   amrLoginStatusEventReason,
@@ -1019,6 +1020,7 @@ function AppInner() {
   const modelConnections = useModelConnections();
   const { username, lanzAccount } = useAuth();
   const { t } = useI18n();
+  useDeveloperToolsUnload();
   const iframeKeepAlivePool = useIframeKeepAlivePool();
   const clientType = useMemo(() => detectClientType(), []);
   const hostPlatform = useMemo(() => getOpenDesignHost()?.client.platform, []);

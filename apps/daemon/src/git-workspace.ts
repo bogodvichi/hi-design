@@ -59,6 +59,7 @@ import {
 } from './git-cache-paths.js';
 import { gitRemoteUrlAttempts, projectGitRemoteUrlAttempts } from './services/git-remote-url.js';
 import { withProjectGitRuntimeRunnerOperation } from './services/project-git-runtime-operation.js';
+import { clearGitRunnerWritebackState } from './services/git-runner-writeback.js';
 import { TASK_TEMP_FILES_MANIFEST_NAME } from './task-temp-files.js';
 
 const GIT_COMMAND_TIMEOUT_MS = 120_000;
@@ -2391,6 +2392,11 @@ export async function ensureProjectGitRuntimeCheckout(
       try {
         await runGit(['worktree', 'prune'], cachePath);
         await mkdir(path.dirname(runtimeRoot), { recursive: true });
+        // Whether the path was missing or the previous runner was just
+        // removed, this materializes a clean checkout. Writeback records
+        // from the previous runner describe other bytes and must never be
+        // replayed against it.
+        await clearGitRunnerWritebackState(input.dataDir, input.projectId);
         await runGit(
           ['worktree', 'add', '--detach', '--no-checkout', runtimeRoot, revision!],
           cachePath,

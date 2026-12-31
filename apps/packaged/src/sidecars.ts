@@ -825,6 +825,7 @@ export type PackagedDaemonSpawnEnvOptions = {
  velaWebUrl?: string | null;
  velaWebUrls?: Record<string, string>;
   hdwPathPrefix?: string | null;
+  hdwBaseUrl?: string | null;
 };
 
 /**
@@ -898,6 +899,9 @@ export function buildPackagedDaemonSpawnEnv(
     ...(options.hdwPathPrefix == null || options.hdwPathPrefix.length === 0
       ? {}
       : { OD_HDW_PATH_PREFIX: options.hdwPathPrefix }),
+    ...(options.hdwBaseUrl == null || options.hdwBaseUrl.length === 0
+      ? {}
+      : { OD_HDW_BASE_URL: options.hdwBaseUrl }),
  };
 }
 
@@ -1127,6 +1131,7 @@ export async function startPackagedSidecars(
     velaWebUrl: string | null;
     velaWebUrls?: Record<string, string>;
     hdwPathPrefix: string | null;
+    hdwBaseUrl: string | null;
     legacyDataDir?: string | null;
     /**
      * PR #974 round-5 (lefarcen P2): caller asserts whether a desktop
@@ -1204,6 +1209,7 @@ export async function startPackagedSidecars(
     velaWebUrl: options.velaWebUrl,
     velaWebUrls: options.velaWebUrls,
     hdwPathPrefix: options.hdwPathPrefix,
+    hdwBaseUrl: options.hdwBaseUrl,
   }),
       electronNodeCommand: options.electronNodeCommand,
       startupProxyEnv: options.requireDesktopAuth ? startupProxyEnv : {},

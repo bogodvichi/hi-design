@@ -924,6 +924,30 @@ describe('buildPackagedDaemonSpawnEnv', () => {
     expect(env.CODEX_BIN).toBeUndefined();
   });
 
+  it('forwards the baked HDW address into the daemon environment', () => {
+    const env = buildPackagedDaemonSpawnEnv(fakePaths(), {
+      appVersion: '1.2.3',
+      daemonCliEntry: null,
+      hdwBaseUrl: 'http://hidesign.hikvision.com.cn',
+      hdwPathPrefix: '/hdw',
+      requireDesktopAuth: true,
+    });
+    expect(env.OD_HDW_BASE_URL).toBe('http://hidesign.hikvision.com.cn');
+    expect(env.OD_HDW_PATH_PREFIX).toBe('/hdw');
+  });
+
+  it('omits HDW address overrides when the packaged config has none', () => {
+    const env = buildPackagedDaemonSpawnEnv(fakePaths(), {
+      appVersion: '1.2.3',
+      daemonCliEntry: null,
+      hdwBaseUrl: null,
+      hdwPathPrefix: null,
+      requireDesktopAuth: true,
+    });
+    expect(env.OD_HDW_BASE_URL).toBeUndefined();
+    expect(env.OD_HDW_PATH_PREFIX).toBeUndefined();
+  });
+
   it('forwards updater controls needed by a historical desktop handoff', () => {
     const env = buildPackagedDaemonSpawnEnv(fakePaths(), {
       appVersion: '1.2.3',

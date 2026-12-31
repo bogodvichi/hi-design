@@ -40,6 +40,7 @@ function fakeConfig(root: string, appVersion = "1.2.3-beta.4"): PackagedConfig {
    webSidecarEntry: null,
    webStandaloneRoot: null,
     hdwPathPrefix: null,
+    hdwBaseUrl: null,
  };
 }
 
