@@ -17,9 +17,12 @@ import {
   adoptDeveloperToolsStatusSlot,
   getDeveloperToolsStatus,
   markDeveloperToolsStatusUnavailable,
+  readDeveloperToolsActivity,
   refreshDeveloperToolsStatus,
   useDeveloperToolsStatus,
+  writeDeveloperToolsActivity,
 } from '../providers/developer-tools-status';
+import type { DeveloperToolsActivity } from '../providers/developer-tools-status';
 import { randomUUID } from '../utils/uuid';
 import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
@@ -72,6 +75,12 @@ export interface DeveloperToolsMenuProps {
 // Abort preparation if the daemon never answers so a late prompt cannot
 // reach the agent after the composer unlocks.
 const PREPARATION_REQUEST_TIMEOUT_MS = 3 * 60_000;
+// A restored command has no live request left to settle it, so the panel may
+// only show it until the daemon reports a change or this backstop expires.
+const RESTORED_COMMAND_TIMEOUT_MS = 60_000;
+// Matches the pending observation timeout: an older record describes a
+// preparation that has already been abandoned.
+const ACTIVITY_TTL_MS = 15 * 60_000;
 
 type DevelopmentKind = 'preview' | 'build';
 
@@ -136,6 +145,25 @@ function withOwner(action: DeveloperToolsAction, ownerId: string): DeveloperTool
   // Object.assign keeps the union-wide type: a literal checked against a
   // narrowed union member rejects the sibling action's owner field.
   return Object.assign({}, action, { attemptId: ownerId });
+}
+
+/** A restored observation owns no request; it only fences Stop and cancellation. */
+function restoredPreparation(
+  kind: DevelopmentKind,
+  ownerId: string | undefined,
+  launchStarted: boolean,
+): PreparationRequest {
+  return {
+    kind,
+    ownerId,
+    controller: new AbortController(),
+    awaitingPrompt: false,
+    explicitStop: false,
+    cancelHandled: false,
+    launchStarted,
+    cleanup: () => {},
+    restore: () => {},
+  };
 }
 
 function GroupStatus({ heading, label, state }: { heading: string; label: string; state: string }) {
@@ -247,8 +275,47 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const releasePreparation = useRef<(() => void) | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const preparationRequests = useRef(new Map<DevelopmentKind, PreparationRequest>());
+  const restoredActivity = useRef<{
+    preview: DeveloperToolsAction['action'] | null;
+    build: boolean;
+    baseline: NonNullable<DeveloperToolsActivity['baseline']>;
+  } | null>(null);
+  const restoredTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The first render after a mount or an identity change still carries the
+  // previous identity's state, so the activity write effect skips it.
+  const activityReady = useRef(false);
+  const trackedBusy = useRef<{ preview: DeveloperToolsAction['action'] | null; build: boolean }>({
+    preview: null, build: false,
+  });
+  const busySince = useRef({ preview: 0, build: 0 });
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
   acceptStatus.current = next => {
+    const restored = restoredActivity.current;
+    if (restored?.preview) {
+      const action = restored.preview;
+      const baseline = restored.baseline;
+      // A restored command lost its own response, so the panel infers the
+      // outcome from the daemon status instead.
+      const settled = action === 'stop'
+        ? next.preview.state === 'stopped' || next.preview.state === 'failed'
+        : action === 'restart'
+          ? next.preview.state === 'failed'
+            || (baseline.previewInstanceId !== undefined
+              && next.preview.instanceId !== baseline.previewInstanceId)
+            || (baseline.previewGeneration !== undefined
+              && next.preview.generation > baseline.previewGeneration)
+          : false;
+      if (settled) {
+        const remaining = { ...restored, preview: null };
+        restoredActivity.current = remaining.build ? remaining : null;
+        setBusy(value => value.preview === action ? { ...value, preview: null } : value);
+      }
+    }
+    if (restoredActivity.current?.build && (!next.build || next.build.status !== 'building')) {
+      const remaining = { ...restoredActivity.current, build: false };
+      restoredActivity.current = remaining.preview ? remaining : null;
+      setBusy(value => value.build ? { ...value, build: false } : value);
+    }
     const previewRequest = pending.current.get('preview');
     if (previewRequest && ownsPreviewAttempt(previewRequest.preparation, next)) {
       if (next.preview.launchStarted) previewRequest.preparation.launchStarted = true;
@@ -294,10 +361,68 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   };
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
-    setBusy({ preview: null, build: false });
-    setPreparingPreview(false);
-    setPreparingBuild(false);
+    // The daemon status alone cannot tell an idle panel from a start the
+    // agent is still preparing, so the panel's own activity is restored from
+    // the module-level store on every mount. Switching workspace tabs keeps
+    // the client open, and with it every task's in-flight development work.
+    const stored = props.example ? null : readDeveloperToolsActivity(statusInput);
+    const fresh = stored && Date.now() - stored.updatedAt <= ACTIVITY_TTL_MS ? stored : null;
+    if (stored && !fresh) writeDeveloperToolsActivity(statusInput, null);
+    const pendingPreview = fresh?.pendingPreview;
+    const pendingBuild = fresh?.pendingBuild;
+    // A start whose daemon request navigation aborted never reached the
+    // agent, so only an observed preparation may come back. Stop keeps its
+    // own request alive and Restart is settled by the status it produces.
+    const preview = fresh?.preview === 'restart' || fresh?.preview === 'stop' ? fresh.preview
+      : fresh?.preview === 'prompt-preview' && pendingPreview ? 'prompt-preview' : null;
+    const build = Boolean(fresh?.build && pendingBuild);
+    const baseline = fresh?.baseline ?? {};
+    activityReady.current = false;
+    trackedBusy.current = { preview, build };
+    busySince.current = {
+      preview: preview ? fresh?.since ?? Date.now() : 0,
+      build: build ? fresh?.since ?? Date.now() : 0,
+    };
+    restoredActivity.current = preview || build ? { preview, build, baseline } : null;
+    setBusy({ preview, build });
+    setPreparingPreview(Boolean(pendingPreview));
+    setPreparingBuild(Boolean(pendingBuild));
+    setPreparingKind(null);
+    if (pendingPreview) {
+      const preparation = restoredPreparation('preview', pendingPreview.ownerId, pendingPreview.launchStarted);
+      preparationRequests.current.set('preview', preparation);
+      pending.current.set('preview', {
+        since: pendingPreview.since,
+        generation: pendingPreview.generation,
+        preparation,
+      });
+    }
+    if (pendingBuild) {
+      const preparation = restoredPreparation('build', pendingBuild.buildId, false);
+      preparationRequests.current.set('build', preparation);
+      pending.current.set('build', {
+        since: pendingBuild.since,
+        generation: 0,
+        buildId: pendingBuild.buildId,
+        preparation,
+      });
+    }
+    if (preview || build) {
+      restoredTimer.current = setTimeout(() => {
+        restoredTimer.current = undefined;
+        restoredActivity.current = null;
+        setBusy(value => ({
+          preview: value.preview === preview ? null : value.preview,
+          build: build ? false : value.build,
+        }));
+      }, RESTORED_COMMAND_TIMEOUT_MS);
+    }
     return () => {
+      if (restoredTimer.current !== undefined) {
+        clearTimeout(restoredTimer.current);
+        restoredTimer.current = undefined;
+      }
+      restoredActivity.current = null;
       pending.current.clear();
       // Drop local observation before aborting so routine navigation cannot
       // turn cleanup into a stop request. The daemon keeps the action alive;
@@ -311,6 +436,67 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       releasePreparation.current?.();
     };
   }, [props.taskId, props.conversationId, props.workspaceContext]);
+  // Keep the module-level record aligned with the panel while it is mounted.
+  // It is the only state a remount can use to restore a pending preparation.
+  useEffect(() => {
+    if (!activityReady.current) {
+      activityReady.current = true;
+      return;
+    }
+    if (props.example) return;
+    if (busy.preview !== trackedBusy.current.preview) {
+      busySince.current.preview = busy.preview ? Date.now() : 0;
+      trackedBusy.current.preview = busy.preview;
+    }
+    if (busy.build !== trackedBusy.current.build) {
+      busySince.current.build = busy.build ? Date.now() : 0;
+      trackedBusy.current.build = busy.build;
+    }
+    const pendingPreview = pending.current.get('preview');
+    const pendingBuild = pending.current.get('build');
+    if (busy.preview === null && !busy.build && !preparingPreview && !preparingBuild) {
+      writeDeveloperToolsActivity(statusInput, null);
+      return;
+    }
+    const previous = readDeveloperToolsActivity(statusInput);
+    // The baseline belongs to the moment the command began. Reusing it keeps
+    // a status the command itself produced from becoming its own baseline.
+    const baseline = previous?.baseline && previous.preview === busy.preview && previous.build === busy.build
+      ? previous.baseline
+      : {
+        ...(status?.preview.instanceId ? { previewInstanceId: status.preview.instanceId } : {}),
+        ...(status?.preview.generation !== undefined ? { previewGeneration: status.preview.generation } : {}),
+        ...(status?.build?.id ? { buildId: status.build.id } : {}),
+      };
+    const activeStarts = [
+      busy.preview ? busySince.current.preview : 0,
+      busy.build ? busySince.current.build : 0,
+    ].filter(value => value > 0);
+    writeDeveloperToolsActivity(statusInput, {
+      preview: busy.preview,
+      build: busy.build,
+      preparingPreview,
+      preparingBuild,
+      preparingKind,
+      ...(pendingPreview ? {
+        pendingPreview: {
+          since: pendingPreview.since,
+          generation: pendingPreview.generation,
+          ...(pendingPreview.preparation.ownerId ? { ownerId: pendingPreview.preparation.ownerId } : {}),
+          launchStarted: pendingPreview.preparation.launchStarted,
+        },
+      } : {}),
+      ...(pendingBuild ? {
+        pendingBuild: {
+          since: pendingBuild.since,
+          ...(pendingBuild.buildId ? { buildId: pendingBuild.buildId } : {}),
+        },
+      } : {}),
+      baseline,
+      since: activeStarts.length ? Math.min(...activeStarts) : Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
   const followVueTurn = props.assumedCapabilities && !props.disabled && !props.example;
   useEffect(() => {
     if (!followVueTurn || pending.current.size) {

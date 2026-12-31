@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import type {
+  DeveloperToolsAction,
   DeveloperToolsStatus,
+  DevelopmentAction,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 
@@ -11,6 +13,44 @@ import { clearLocalDevelopmentPreviewTabs } from '../state/projects';
 export interface DeveloperToolsStatusSnapshot {
   status: DeveloperToolsStatus | null;
   unavailable: boolean;
+}
+
+export interface DeveloperToolsPendingPreview {
+  since: number;
+  generation: number;
+  ownerId?: string;
+  launchStarted: boolean;
+}
+
+export interface DeveloperToolsPendingBuild {
+  since: number;
+  buildId?: string;
+}
+
+/**
+ * A development action the panel is still waiting on. Unlike the daemon
+ * status this is client state, so it lives outside the component and survives
+ * switching workspace tabs while the client stays open.
+ */
+export interface DeveloperToolsActivity {
+  /** The preview command or prompt handoff the panel is waiting on. */
+  preview: DeveloperToolsAction['action'] | null;
+  /** A compile request is waiting on the daemon or the agent. */
+  build: boolean;
+  preparingPreview: boolean;
+  preparingBuild: boolean;
+  preparingKind: DevelopmentAction | null;
+  pendingPreview?: DeveloperToolsPendingPreview;
+  pendingBuild?: DeveloperToolsPendingBuild;
+  /** Status observed when the in-flight command began; a restored command ends once it changes. */
+  baseline?: {
+    previewInstanceId?: string;
+    previewGeneration?: number;
+    buildId?: string;
+  };
+  /** Start of the oldest command still represented by this record. */
+  since: number;
+  updatedAt: number;
 }
 
 const EMPTY_SNAPSHOT: DeveloperToolsStatusSnapshot = Object.freeze({
@@ -39,6 +79,12 @@ export interface DeveloperToolsStatusInput {
 
 const entries = new Map<string, DeveloperToolsStatusEntry>();
 const entriesByProjectId = new Map<string, Set<DeveloperToolsStatusEntry>>();
+const activities = new Map<string, DeveloperToolsActivity>();
+/**
+ * A stop abandons every command that began before it. The marker outlives the
+ * record itself so a late render from a closing view cannot resurrect it.
+ */
+const activityStops = new Map<string, number>();
 let nextSubscriptionId = 1;
 
 function identityPart(value: string | undefined): string {
@@ -400,6 +446,43 @@ export function getDeveloperToolsStatus(
   return entries.get(statusKey(input))?.snapshot.status ?? null;
 }
 
+export function readDeveloperToolsActivity(
+  input: DeveloperToolsStatusInput,
+): DeveloperToolsActivity | null {
+  const key = statusKey(input);
+  const activity = activities.get(key);
+  if (!activity) return null;
+  const stoppedAt = activityStops.get(key);
+  if (stoppedAt !== undefined && stoppedAt >= activity.since) return null;
+  return activity;
+}
+
+export function writeDeveloperToolsActivity(
+  input: DeveloperToolsStatusInput,
+  activity: DeveloperToolsActivity | null,
+): void {
+  if (!activity) {
+    activities.delete(statusKey(input));
+    return;
+  }
+  activities.set(statusKey(input), activity);
+}
+
+/** Forget every client-side activity record, e.g. when the web runtime resets in tests. */
+export function resetDeveloperToolsActivities(): void {
+  activities.clear();
+  activityStops.clear();
+}
+
+function abandonDeveloperToolsActivity(
+  input: DeveloperToolsStatusInput,
+  stoppedAt: number,
+): void {
+  const key = statusKey(input);
+  activityStops.set(key, stoppedAt);
+  activities.delete(key);
+}
+
 async function requestDeveloperToolsStop(
   input: DeveloperToolsStatusInput,
   status: DeveloperToolsStatus | null,
@@ -481,6 +564,7 @@ export function stopDeveloperToolsForProject(projectId: string): void {
   clearLocalDevelopmentPreviewTabs(projectId, requestedAt);
   const cleanedContexts = new Set<string>();
   for (const entry of entriesByProjectId.get(projectId) ?? []) {
+    abandonDeveloperToolsActivity(entry.input, requestedAt);
     void requestDeveloperToolsStop(entry.input, entry.snapshot.status);
     const contextKey = previewCleanupContextKey(entry.input.workspaceContext);
     if (cleanedContexts.has(contextKey)) continue;
@@ -503,6 +587,7 @@ export function stopDeveloperToolsForUnload(): void {
       cleanedProjects.add(entry.input.projectId);
       clearLocalDevelopmentPreviewTabs(entry.input.projectId, requestedAt);
     }
+    abandonDeveloperToolsActivity(entry.input, requestedAt);
     void requestDeveloperToolsStop(entry.input, entry.snapshot.status);
     const contextKey = `${entry.input.projectId}\0${previewCleanupContextKey(
       entry.input.workspaceContext,

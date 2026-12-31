@@ -10,6 +10,7 @@ import {
 } from '../../src/components/DeveloperToolsMenu';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
+import { resetDeveloperToolsActivities } from '../../src/providers/developer-tools-status';
 
 vi.mock('../../src/providers/developer-tools', () => ({ requestDeveloperTools: vi.fn() }));
 const initial = (): DeveloperToolsStatus => ({ preview: {
@@ -31,7 +32,7 @@ beforeEach(() => {
     return { status: structuredClone(state), ...(action?.action.startsWith('prompt-') ? { prompt: `AI:${action.action}` } : {}) };
   });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); resetDeveloperToolsActivities(); vi.useRealTimers(); vi.clearAllMocks(); });
 const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled} disabled={disabled}
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 /** Action buttons keep the popup open, so this only opens it when closed. */
@@ -708,6 +709,86 @@ it('does not cancel a preview whose prompt handoff is still pending on navigatio
   await settle();
 
   expect(requestDeveloperTools).not.toHaveBeenCalled();
+});
+
+it('restores an observed preview start after its menu unmounts for navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  // The agent has not executed the start command yet, so only the panel's own
+  // activity can keep the "starting" state across the unmount.
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+    if (!action) return { status: structuredClone(state) };
+    if (action.action === 'prompt-preview') return { status: structuredClone(state), prompt: 'AI:prompt-preview' };
+    return { status: structuredClone(state) };
+  });
+  const mounted = view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'starting');
+  vi.mocked(requestDeveloperTools).mockClear();
+  mounted.unmount();
+  await settle();
+  expect(requestDeveloperTools).not.toHaveBeenCalled();
+
+  view(); await settle(); menu();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'starting');
+  expect(within(screen.getByRole('region', { name: 'Live preview' }))
+    .getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+});
+
+it('restores an in-flight restart and settles it once the daemon reports the new attempt', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  Object.assign(state.preview, {
+    state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true,
+    generation: 1, instanceId: 'preview-1',
+  });
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+    if (!action) return { status: structuredClone(state) };
+    if (action.action === 'restart') {
+      return await new Promise<DeveloperToolsResponse>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    }
+    return { status: structuredClone(state) };
+  });
+  const mounted = view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Restart' })); await settle();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'restarting');
+  mounted.unmount();
+  await settle();
+
+  view(); await settle(); menu();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'restarting');
+  expect(within(screen.getByRole('region', { name: 'Live preview' }))
+    .getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
+
+  Object.assign(state.preview, { generation: 2, instanceId: 'preview-2' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'running');
+});
+
+it('restores a pending compile after its menu unmounts for navigation', async () => {
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
+  vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
+    if (!action) return { status: structuredClone(state) };
+    if (action.action === 'prompt-build') return { status: structuredClone(state), prompt: 'AI:prompt-build' };
+    return { status: structuredClone(state) };
+  });
+  const mounted = view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Start compilation/ })); await settle();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'building');
+  mounted.unmount();
+  await settle();
+
+  view(); await settle(); menu();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]'))
+    .toHaveAttribute('data-status', 'building');
+  expect(within(screen.getByRole('region', { name: 'Compiled delivery' }))
+    .getByRole('menuitem', { name: 'Stop' })).toBeEnabled();
 });
 
 it('shows the output location declared by an in-progress build after polling', async () => {
