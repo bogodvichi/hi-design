@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
 import { buildPreviewSelectionBridge } from '../../packages/preview-comments/src/selection.ts';
+import { normalizePreviewCommentMarker } from '../../packages/contracts/src/api/comments.ts';
 import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
 const { buildNestedPreviewTools } = createRequire(import.meta.url)('../../apps/web/src/runtime/nested-preview-tools.ts') as {
   buildNestedPreviewTools(comment: boolean, edit: boolean, projectBase: string): string;
@@ -60,14 +61,19 @@ async function shareFrame(page: Page, html: string) {
   return { portal, load, receive, focus };
 }
 
-async function defaultFramePreview(page: Page, share: boolean, anonymous = false) {
-  await page.clock.install();
+function frameBridges(share: boolean) {
   const base = share ? 'http://localhost/bundle/' : 'http://localhost/api/projects/example/raw/';
   const review = makeShareCommentDocument();
   const tools = share ? review.nestedBridge : buildNestedPreviewTools(true, false, base);
   const selection = share ? review.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', '100:abcd')
     .replace('__OD_SHARE_EDITED_REVISION__', '100:abcd')
     : buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { artifactSourceRevision: '100:abcd' }).script;
+  return { base, tools, selection };
+}
+
+async function defaultFramePreview(page: Page, share: boolean, anonymous = false) {
+  await page.clock.install();
+  const { base, tools, selection } = frameBridges(share);
   const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}</head>
     <body><iframe title="Detail" ${anonymous ? '' : 'id="detail"'} src="default.html"></iframe><iframe id="other" src="other.html"></iframe>
     <script>addEventListener('message', e => {
@@ -110,6 +116,175 @@ async function defaultFramePreview(page: Page, share: boolean, anonymous = false
 
 for (const share of [false, true]) {
   const host = share ? 'share' : 'client';
+  for (const [opensOn, afterRelease] of [
+    ['mouseenter', false], ['mouseenter', true], ['pointerdown', false], ['pointerdown', true], ['click', true],
+  ] as const) {
+    const when = afterRelease ? 'after release' : 'during press';
+    test(`overlapping menu gestures in ${host} restore the iframe dialog opened by ${opensOn} ${when}`, async ({ page }) => {
+      const { base, tools, selection } = frameBridges(share);
+      await page.route(base + 'items.html', route => route.fulfill({
+        contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+        body: `<!doctype html><button onclick="document.querySelector('dialog').showModal()">New</button>
+          <dialog><label>Number<input id="number"></label><label>Code<input id="code"></label></dialog>`,
+      }));
+      const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}</head>
+        <body><nav><button role="menuitem" id="trigger"><span>Library</span></button>
+          <div role="menu" hidden style="opacity:0"><button role="menuitem">Items</button></div></nav>
+        <iframe id="items" width="480" height="220"></iframe>
+        <script>
+          const menu = document.querySelector('[role=menu]');
+          document.querySelector('#trigger').addEventListener('${opensOn}', () => {
+            menu.hidden = false;
+            if (!document.body.dataset.hold) requestAnimationFrame(() => menu.style.opacity = '1');
+          });
+          menu.querySelector('button').onclick = () => {
+            menu.hidden = true;
+            document.querySelector('iframe').src = 'items.html';
+          };
+        </script>${selection}</body>`;
+      const { portal, load, receive, focus } = await shareFrame(page, html);
+      const child = portal.frameLocator('#items');
+      await load(600);
+      // Hold the opening at zero opacity through the press, without racing a real transition.
+      await portal.locator('body').evaluate(el => el.dataset.hold = '1');
+      await portal.locator('#trigger span').hover();
+      await page.mouse.down();
+      const menu = portal.getByRole('menu');
+      const reveal = () => menu.evaluate(el => el.style.opacity = '1');
+      if (!afterRelease) await reveal();
+      await page.mouse.up();
+      if (afterRelease) await reveal();
+      await menu.getByText('Items').click();
+      await child.getByText('New').click();
+      const picked = receive('od:comment-target');
+      await child.locator('#code').click({ modifiers: ['Alt'] });
+      const saved = await picked;
+      const position = { ...saved.position as object, ...normalizePreviewCommentMarker(saved.position) };
+      expect(position.replay?.child?.target.tag).toBe('input');
+      await load(600);
+      expect(await focus({ ...saved, position })).toBe('exact');
+      await expect(child.locator('dialog #code[data-comment-anchor]')).toBeVisible();
+    });
+  }
+
+  test(`dismissing the first menu in ${host} preserves subsequent iframe navigation`, async ({ page }) => {
+    const { base, tools, selection } = frameBridges(share);
+    await page.route(base + 'detail.html', route => route.fulfill({
+      contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: `<button onclick="document.querySelector('dialog').showModal()">New</button>
+        <dialog><label>Code<input id="code"></label></dialog>`,
+    }));
+    const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}</head>
+      <body><button aria-haspopup="menu" onmouseenter="this.nextElementSibling.hidden=false">Browse</button>
+      <div role="menu" hidden><button role="menuitem">Recent</button></div>
+      <p>Outside</p><button onclick="document.querySelector('iframe').src='detail.html'">Details</button>
+      <iframe id="detail" width="480" height="220"></iframe>
+      <script>document.addEventListener('pointerdown', () => document.querySelector('[role=menu]').hidden = true)</script>
+      ${selection}</body>`;
+    const { portal, load, receive, focus } = await shareFrame(page, html);
+    const child = portal.frameLocator('#detail');
+    await load(600);
+    await portal.getByText('Browse').hover();
+    await expect(portal.getByText('Recent')).toBeVisible();
+    await portal.getByText('Outside').click();
+    await expect(portal.getByText('Recent')).toBeHidden();
+    await portal.getByText('Details').click();
+    await child.getByText('New').click();
+    const picked = receive('od:comment-target');
+    await child.locator('#code').click({ modifiers: ['Alt'] });
+    const saved = await picked;
+    const position = normalizePreviewCommentMarker(saved.position);
+    expect(position.replayIncomplete).toBeUndefined();
+    expect(position.replay?.child?.target.tag).toBe('input');
+    await load(600);
+    expect(await focus({ ...saved, position })).toBe('exact');
+    await expect(child.locator('dialog #code[data-comment-anchor]')).toBeVisible();
+  });
+
+  test(`a local iframe click in ${host} preserves a parent hover after delayed sibling navigation`, async ({ page }) => {
+    const { base, tools, selection } = frameBridges(share);
+    await page.route(base + '*.html', route => route.fulfill({
+      contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: route.request().url().endsWith('home.html')
+        ? `<button onclick="parent.postMessage('review', '*')">Review</button>`
+        : route.request().url().endsWith('summary.html')
+          ? `<dialog open><button onclick="this.parentElement.close()">Close</button></dialog>`
+          : `<button onclick="document.querySelector('dialog').showModal()">New</button>
+            <dialog><label>Name<input id="name"></label></dialog>`,
+    }));
+    const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}</head>
+      <body><button aria-haspopup="menu">Help</button>
+      <button aria-haspopup="menu" onmouseenter="this.nextElementSibling.hidden=false">Browse</button>
+      <div role="menu" hidden><button role="menuitem" onclick="this.parentElement.hidden=true;view.src='items.html'">Items</button></div>
+      <iframe id="view" width="460" height="200" src="home.html"></iframe>
+      <script>
+        const view = document.querySelector('iframe');
+        onmessage = e => {
+          if (e.data !== 'review') return;
+          if (document.body.dataset.hold) document.body.dataset.pending = '1';
+          else view.src = 'summary.html';
+        };
+      </script>${selection}</body>`;
+    const { portal, load, receive, focus } = await shareFrame(page, html);
+    const child = portal.frameLocator('#view');
+    await load(640);
+    // The first click does navigate, but only after an incidental hover.
+    await portal.locator('body').evaluate(el => el.dataset.hold = '1');
+    await child.getByText('Review').click();
+    await expect(portal.locator('body')).toHaveAttribute('data-pending', '1');
+    await portal.getByText('Help').hover();
+    await portal.locator('#view').evaluate(el => el.setAttribute('src', 'summary.html'));
+    await child.getByText('Close').click();
+    await expect(child.locator('dialog')).toBeHidden();
+    await portal.getByText('Browse').hover();
+    await portal.getByText('Items').click();
+    await child.getByText('New').click();
+    const picked = receive('od:comment-target');
+    await child.locator('#name').click({ modifiers: ['Alt'] });
+    const saved = await picked;
+    const position = normalizePreviewCommentMarker(saved.position);
+    expect(position.replayIncomplete).toBeUndefined();
+    expect(position.replay?.steps).toMatchObject([{ fromFrame: expect.anything() }, { action: 'hover' }, { action: 'click' }]);
+    await load(640);
+    expect(await focus({ ...saved, position })).toBe('exact');
+    await expect(child.locator('dialog #name[data-comment-anchor]')).toBeVisible();
+  });
+
+  test(`a sibling iframe in ${host} can lead to a collapsed parent menu after resize`, async ({ page }) => {
+    const { base, tools, selection } = frameBridges(share);
+    await page.route(base + '*.html', route => route.fulfill({
+      contentType: 'text/html', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: route.request().url().endsWith('home.html')
+        ? `<button onclick="parent.postMessage('summary', '*')">Review</button>`
+        : route.request().url().endsWith('summary.html') ? '<h1>Summary</h1>' : '<label>Reference<input id="ref"></label>',
+    }));
+    const html = `<!doctype html><head><base href="${base}" data-od-project-root="${base}" data-od-project-preview-base>${tools}
+      <style>body{margin:0;container-type:inline-size}@container (max-width:700px){nav{display:none}}</style></head>
+      <body><nav><button onclick="document.querySelector('iframe').src='items.html'">Items</button></nav>
+      <iframe id="view" style="width:100%;border:0" src="home.html"></iframe>
+      <script>onmessage = e => {
+        if (e.data === 'summary') document.querySelector('iframe').src = 'summary.html';
+      }</script>${selection}</body>`;
+    const { portal, load, receive, focus } = await shareFrame(page, html);
+    const view = portal.frameLocator('#view');
+    await load(900);
+    await view.getByText('Review').click();
+    await expect(view.getByText('Summary')).toBeVisible();
+    await portal.getByText('Items').click();
+    await expect(portal.locator('#view')).toHaveAttribute('src', /items\.html$/);
+    const picked = receive('od:comment-target');
+    await view.locator('#ref').click({ modifiers: ['Alt'] });
+    const saved = await picked;
+    expect(saved.position).toMatchObject({ replay: { steps: [{ fromFrame: expect.anything() }, { action: 'click' }] } });
+    await load(600);
+    await expect(view.getByText('Review')).toBeVisible();
+    await expect(portal.locator('nav')).toBeHidden();
+    expect(await focus(saved)).toBe('exact');
+    await expect(portal.locator('nav')).toBeHidden();
+    await expect(portal.locator('#view')).toHaveAttribute('src', /items\.html$/);
+    await expect(view.locator('#ref[data-comment-anchor]')).toBeVisible();
+  });
+
   test(`default iframe in ${host} waits only for the target and preserves the SVG hit`, async ({ page }) => {
     const ui = await defaultFramePreview(page, share);
     await page.clock.runFor(2200);

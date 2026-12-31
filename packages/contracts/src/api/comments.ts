@@ -865,6 +865,8 @@ export interface PreviewCommentReplay {
   view: string;
   steps: {
     action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'dblclick' | 'contextmenu' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
+    /** Same-control inputs observed before the first visible change. */
+    precedingActions?: ['hover'] | ['hover', 'pointerdown'];
     control: ReplayNode;
     /** Witnessed selection affecting this target, independent of the page digest. */
     choice?: { before: string; after: string };
@@ -908,6 +910,10 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
       || !step.before || step.pagination || step.fromFrame || !['click', 'pointerdown', 'Enter', ' '].includes(step.action))) return;
     const pagination = step?.pagination;
     const source = step?.fromFrame;
+    const preceding = step?.precedingActions;
+    if (preceding !== undefined && (!Array.isArray(preceding) || preceding[0] !== 'hover'
+      || !step.before || source || pagination || choice || !['pointerdown', 'click'].includes(step.action)
+      || (preceding.length !== 1 && !(preceding.length === 2 && preceding[1] === 'pointerdown' && step.action === 'click')))) return;
     if (source !== undefined && (subject.tag !== 'iframe' || step.action !== 'click' || !step.before
       || step.before === step.effect || step.reveals !== undefined || pagination !== undefined
       || !digest(source?.page) || !digest(source.view) || !digest(source.owner)
@@ -919,6 +925,7 @@ function normalizeReplay(input: unknown, depth: number): PreviewCommentReplay | 
       || (step.reveals !== undefined && (!reveals || step.before !== step.effect))
       || !['click', 'pointerdown', 'hover', 'focus', 'dblclick', 'contextmenu', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(step.action)) return;
     actions.push({ action: step.action, control, ...(choice && { choice: { before: choice.before, after: choice.after } }), ...(step.before ? { before: step.before } : {}),
+      ...(preceding && { precedingActions: [...preceding] }),
       ...(source ? { fromFrame: { page: source.page, sourceRevision: source.sourceRevision, view: source.view, owner: source.owner } } : {}),
       effect: step.effect, ...(reveals ? { reveals } : {}),
       ...(pagination ? { pagination: { binding: pagination.binding, page: pagination.page, size: pagination.size } } : {}) });

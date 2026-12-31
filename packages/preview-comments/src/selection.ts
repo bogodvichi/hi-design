@@ -4058,7 +4058,7 @@ function meaningfulDomFallbackTarget(el) {
     displayGestures = [];
     displayReplayControl = control;
     try {
-      if (component?.setOpen) {
+      if (component?.setOpen && open !== undefined) {
         component.setOpen(open);
       } else if (action === 'hover') {
         // A menu may delegate hover to a transparent child covering the item.

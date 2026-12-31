@@ -521,13 +521,15 @@ export const REPLAY_OBSERVER = String.raw`
   // Escape and outside dismissals can return to a previously observed view
   // without a replayable input. Never join actions across an unexplained gap.
   function stepsThroughView(steps, view){
-    var end = 0;
+    // Returning to the initial view is a valid empty prefix. A later
+    // matching effect still wins, including same-view reveals and choices.
+    var end = view && steps[0]?.before === view ? 0 : -1;
     for (var i = 0; i < steps.length; i++) {
       var step = steps[i];
       if (!step.before || i && steps[i - 1].effect !== step.before) break;
       if (step.effect === view) end = i + 1;
     }
-    return end && end < steps.length ? steps.slice(0, end) : steps;
+    return end >= 0 && end < steps.length ? steps.slice(0, end) : steps;
   }
   function paginationBinding(host, pager){
     return digestDisplay([domSelectorFor(host), domSelectorFor(pager.root)]);
@@ -657,8 +659,10 @@ export const REPLAY_OBSERVER = String.raw`
     var effect = displayState(null, false, false, undefined, { target });
     if (pendingDisplay.fromFrame) {
       var pages = window.__odNestedFramePages?.();
-      if (pages?.length !== 1 || pages[0][1] === pendingDisplay.fromFrame.page
-        || performance.now() > pendingDisplay.deadline) {
+      if (pages?.length === 1 && pages[0][1] === pendingDisplay.fromFrame.page) {
+        pendingDisplay = pendingDisplay.parentHover;
+        if (!pendingDisplay) return;
+      } else if (pages?.length !== 1 || performance.now() > pendingDisplay.deadline) {
         pendingDisplay = null;
         return;
       }
@@ -678,6 +682,7 @@ export const REPLAY_OBSERVER = String.raw`
         step.pagination = { binding:page.binding, page:page.pager.page, size:page.size };
         backgroundPages.set(step, { before:page.background, effect:backgroundState() });
       }
+      if (pendingDisplay.precedingActions && !step.pagination && !choice) step.precedingActions = pendingDisplay.precedingActions;
       if (!step.pagination && !step.reveals && pendingDisplay.visible && dropdownTrigger(pendingDisplay.element)) {
         dropdownOpenings.set(step, pendingDisplay.visible);
       } else if (step.action === 'click' && !step.pagination && !step.reveals
@@ -766,7 +771,10 @@ export const REPLAY_OBSERVER = String.raw`
       return;
     }
     if (kind === 'click' && pendingDisplay?.element === control && pendingDisplay.action === 'pointerdown') {
-      if (control?.control?.type === 'radio' || displayState() === pendingDisplay.before) pendingDisplay.action = 'click';
+      if (control?.control?.type === 'radio' || displayState() === pendingDisplay.before) {
+        pendingDisplay.precedingActions?.push('pointerdown');
+        pendingDisplay.action = 'click';
+      }
       return;
     }
     if (kind === 'click' && !event.detail && pendingDisplay?.element === control) {
@@ -774,13 +782,23 @@ export const REPLAY_OBSERVER = String.raw`
       return;
     }
     if (kind === 'focus' && (pendingDisplay || !control?.matches('[role="combobox"],' + hui.selectors.fields))) return;
-    if (kind === 'mouseover' && pendingDisplay && pendingDisplay.action !== 'hover') {
-      // Hover from pointer movement may be incidental to a pending click. Keep the click unless it settled.
-      if (displayState() === pendingDisplay.before) return;
+    if (kind === 'mouseover' && pendingDisplay && pendingDisplay.action !== 'hover'
+      && displayState() === pendingDisplay.before) {
+      // A child click can still navigate. Keep the actual parent hover as
+      // an alternative only while that same child page remains displayed.
+      if (pendingDisplay.fromFrame && replayableControl(control)) {
+        pendingDisplay.parentHover = { action:'hover', element:control, control:displayControlNode(control), before:pendingDisplay.before };
+      }
+      return;
     }
-    finishDisplay(control);
+    // A flyout can still be transparent when the press arrives. Keep the
+    // actual hover with that press only while its view is unchanged.
+    var previous = pendingDisplay?.parentHover || pendingDisplay;
+    var effect = finishDisplay(control);
     if (!replayableControl(control)) return;
     pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayControlNode(control) };
+    if (previous?.action === 'hover' && previous.element === control && previous.before === effect
+      && (kind === 'pointerdown' || kind === 'click')) pendingDisplay.precedingActions = ['hover'];
     // HUI can show the hint before its opening has been observed.
     pendingDisplay.before = displayState();
     if (['pointerdown','click','Enter',' '].includes(kind)) pendingDisplay.choice = observePeerChoice(control);
@@ -1698,8 +1716,10 @@ export const REPLAY_OBSERVER = String.raw`
     // control. Restore only the staged route's layout, never invent a click.
     var width = data.position.contentPoint?.viewportWidth;
     var style = document.documentElement.style;
+    // A preceding click in a sibling frame cannot identify an outer menu.
+    var firstOuter = plan?.steps.find(step => !step.fromFrame);
     var expand = sameSource && data.staged && !style.minWidth && width > window.innerWidth && width <= 4096
-      && plan.steps[0] && !plan.steps[0].fromFrame && !displayCandidate(plan.steps[0].control);
+      && firstOuter && !displayCandidate(firstOuter.control);
     try {
       if (expand) {
         style.minWidth = width + 'px';
@@ -1903,7 +1923,14 @@ export const REPLAY_OBSERVER = String.raw`
           });
         }
       }
-      activateDisplayControl(control, step.action, !hui.control(control)?.expanded);
+      for (var action of [...(step.precedingActions || []), step.action]) {
+        // Only the final action may explicitly toggle a component. Earlier
+        // inputs reproduce the gesture while the same control owns it.
+        var finalAction = action === step.action;
+        activateDisplayControl(control, action, finalAction ? !hui.control(control)?.expanded : undefined);
+        if (finalAction || reached(step, displayState(null, true))) break;
+        if (signal.aborted || !commentElementRendered(control) || displayCandidate(step.control) !== control) return null;
+      }
       // Moving through a flyout into the displayed frame ends the hover.
       // Only leave an already open menu, never the trigger opening it.
       if (frameId && hover && control.matches('[role="menuitem"]') && before.has(owningDisplayPopup(control))) {

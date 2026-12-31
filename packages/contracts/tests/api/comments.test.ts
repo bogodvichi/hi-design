@@ -256,6 +256,19 @@ it('preserves the label or value of a description independently of record rows',
   expect(save(detail, { cells: ['North'], column: 0, page: 1 })).toBeUndefined();
 });
 
+it('preserves overlapping input on one control and rejects invented event sequences', () => {
+  const key = '0123456789abcdef';
+  const control = { tag: 'button', identity: key, path: key };
+  const step = { action: 'click', control, before: 'fedcba9876543210', effect: key, precedingActions: ['hover', 'pointerdown'] };
+  const replay = { version: 1, sourceRevision, kind: 'element', target: { ...control, tag: 'iframe' },
+    offset: { x: 0.5, y: 0.4 }, view: key, steps: [step] };
+  expect(normalizePreviewCommentMarker({ replay }).replay).toEqual(replay);
+  for (const invalid of [{ action: 'pointerdown' }, { action: 'hover' }, { precedingActions: ['hover', 'click'] },
+    { precedingActions: ['hover', 'pointerdown', 'pointerdown'] }, { precedingActions: [] }, { precedingActions: 'hover' }]) {
+    expect(normalizePreviewCommentMarker({ replay: { ...replay, steps: [{ ...step, ...invalid }] } })).toEqual({ replayIncomplete: true });
+  }
+});
+
 it('preserves required local choice and group evidence through nested replay normalization', () => {
   const key = '0123456789abcdef';
   const control = { tag: 'button', identity: key, path: key };
