@@ -814,7 +814,7 @@ function ensureRuntimeOverrideApplier(doc: Document): void {
 function ensureNestedRuntimeOverrideApplier(doc: Document): void {
   const existing = doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID);
   // Upgrade generated appliers that could only reach the first frame.
-  if (existing && (existing.localName !== 'script' || existing.textContent?.includes('childInstaller'))) return;
+  if (existing && (existing.localName !== 'script' || existing.textContent?.includes('__odBeforeFrameStyles'))) return;
   const script = existing ?? doc.createElement('script');
   script.id = NESTED_MANUAL_EDIT_APPLY_ID;
   script.style.display = 'none';
@@ -847,7 +847,10 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
         else (nested.keyedStyles ||= {})[selector] = rule.style.cssText;
       }
       const css = positional.join('\\n');
-      if (!css && !Object.keys(nested).length) return html;
+      if (!Object.keys(nested).length) {
+        if (!css) return html;
+        window.__odBeforeFrameStyles?.(frame, html);
+      }
       const encode = value => JSON.stringify(value).replace(/</g, '\\\\u003c');
       const content = (hasDescendants ? childInstaller : '')
         + '<scr' + 'ipt type="application/json" id="od-manual-edit-runtime-overrides">' + encode(nested) + '</scr' + 'ipt>';

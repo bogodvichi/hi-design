@@ -906,7 +906,8 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await page.mouse.click(point.x, point.y);
   const note = 'Attendance point';
   const comment = await saveComment(note);
-  expect(comment.elementId).toMatch(/^nested-frame:attendance_workbench\|pin-/);
+  expect(comment.elementId).toMatch(/^nested-frame:attendance_workbench@[a-f0-9]{16}\|pin-/);
+  expect(comment.position.replay).toMatchObject({ target: { tag: 'iframe' }, steps: [], child: { kind: 'point' } });
   const pinSelector = `button[data-comment-id="${comment.id}"]`;
   const outerPin = preview.locator(pinSelector);
   const innerPin = content.locator(pinSelector);
@@ -916,6 +917,26 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
     return Math.round(Math.hypot(box.x + box.width / 2 - point.x, box.y + box.height / 2 - point.y));
   }, { message: 'Saved pin stays at the point clicked inside the offset iframe' }).toBeLessThan(2);
   await expect(innerPin).toHaveCount(0);
+  const mountedHit = () => artifactPreview(page).evaluate((node, { pin, requestId }) => new Promise<string>(resolve => {
+    const frame = node as HTMLIFrameElement;
+    const receive = (event: MessageEvent) => {
+      if (event.source !== frame.contentWindow || event.data?.type !== 'od:comment-focus-result'
+        || event.data.requestId !== requestId) return;
+      window.removeEventListener('message', receive);
+      resolve(event.data.locationKind);
+    };
+    window.addEventListener('message', receive);
+    frame.contentWindow!.postMessage({ ...pin, type: 'od:comment-focus', commentId: pin.id, requestId, mountedOnly: true }, '*');
+  }), { pin: comment, requestId: randomUUID() });
+  expect(await mountedHit()).toBe('exact');
+  await iframe.evaluate(node => {
+    const overlay = document.createElement('div');
+    overlay.id = 'preview-test-cover';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:1000';
+    node.after(overlay);
+  });
+  expect(await mountedHit()).toBe('text');
+  await preview.locator('#preview-test-cover').evaluate(node => node.remove());
   const childDocument = content.locator('html');
   await childDocument.evaluate(() => window.scrollTo(0, 113));
   await expect.poll(async () => {
@@ -944,7 +965,8 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await expect(composer).toContainText('h1');
   const headingNote = 'Attendance heading';
   const headingComment = await saveComment(headingNote);
-  expect(headingComment.elementId).toMatch(/^nested-frame:attendance_workbench\|dom:/);
+  expect(headingComment.elementId).toMatch(/^nested-frame:attendance_workbench@[a-f0-9]{16}\|dom:/);
+  expect(headingComment.elementId.split('|')[0]).toBe(comment.elementId.split('|')[0]);
   const headingPin = preview.locator(`button[data-comment-id="${headingComment.id}"]`);
   await headingPin.click();
   await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(headingNote);
@@ -963,6 +985,12 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await commentButton.click();
   await expect(outerPin).toBeVisible();
   await expect(headingPin).toBeVisible();
+  await iframe.evaluate(node => {
+    (node as HTMLIFrameElement).srcdoc = '<main><h1>Attendance content</h1></main><div style="height:900px"></div><p>Another page</p>';
+  });
+  await expect(content.getByText('Another page')).toBeVisible();
+  await expect(headingPin).toBeHidden();
+  await expect(outerPin).toBeHidden();
 });
 
 async function swipePreview(page: Page, area: Locator) {

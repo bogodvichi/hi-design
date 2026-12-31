@@ -12,6 +12,7 @@ const PACKAGE_DIRS = [
   "packages/release",
   "packages/components",
   "packages/contracts",
+  "packages/preview-comments",
   "packages/registry-protocol",
   "packages/sidecar-proto",
   "packages/launcher-proto",
@@ -36,6 +37,12 @@ const OUTPUT_FILES = [
   "packages/components/dist/index.d.ts",
   "packages/contracts/dist/index.mjs",
   "packages/contracts/dist/index.d.ts",
+  "packages/preview-comments/dist/document.js",
+  "packages/preview-comments/dist/document.d.ts",
+  "packages/preview-comments/dist/selection.js",
+  "packages/preview-comments/dist/selection.d.ts",
+  "packages/preview-comments/dist/replay.js",
+  "packages/preview-comments/dist/comment-runtime.js",
   "packages/registry-protocol/dist/index.mjs",
   "packages/registry-protocol/dist/index.d.ts",
   "packages/sidecar-proto/dist/index.mjs",
@@ -174,6 +181,27 @@ describe("ensureWorkspaceBuildArtifacts", () => {
       expect(await readFile(join(root, "apps/packaged/dist/index.mjs"), "utf8")).toBe("build-1\n");
     } finally {
       await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it.each(["mac", "win"] as const)("rebuilds %s when only preview comment source changes", async (platform) => {
+    const root = await mkdtemp(join(tmpdir(), "open-design-comment-build-"));
+    const cache = new ToolPackCache(join(root, ".cache"));
+    const config = { ...createConfig(root, cache.root), platform };
+    const comments = join(root, "packages/preview-comments");
+    let builds = 0;
+    const build = () => ensureWorkspaceBuildArtifacts(config, cache, () => writeOutputs(root, String(++builds)));
+    try {
+      await writeWorkspace(root);
+      await build();
+      await writeFile(join(comments, "dist", "generated.js"), "generated");
+      await build();
+      expect(builds).toBe(1);
+      await writeFile(join(comments, "src", "replay.ts"), "export const changed = true;");
+      await build();
+      expect(builds).toBe(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

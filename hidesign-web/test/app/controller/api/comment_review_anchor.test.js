@@ -23,6 +23,19 @@ describe('share review comment anchors', () => {
     return controller;
   }
 
+  it('keeps a bounded nested route with a matching selector and a random share id', async () => {
+    const route = 'nested-frame:outer@0123456789abcdef|nested-frame:inner@fedcba9876543210|';
+    const id = 'share-00000000-0000-4000-8000-000000000001';
+    const selector = route + 'section > '.repeat(110) + 'input';
+    const position = { x: 2, y: 4, width: 45, height: 32, mx: 2, my: 3 };
+    for (const elementId of [route + id, 'nested-frame:wrong|' + id, route + 'arbitrary']) {
+      const ct = createReview({ selector, elementId, position });
+      await ct.review();
+      assert.equal(ct.ctx.request.body.comment.selector, selector);
+      assert.equal(ct.ctx.request.body.comment.elementId, elementId === route + id ? elementId : undefined);
+    }
+  });
+
   it('rejects a share backfill and acknowledges delayed recovery without writing', async () => {
     const recovery = { anchorId: 'auto_0123456789abcdef', sourceRevision: '642:82d5b2ee' };
     const controller = createReview({ action: 'recover', id: 'old', recovery });

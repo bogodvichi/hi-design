@@ -59,6 +59,12 @@ it('round trips observed transitions for both pins and controls and rejects part
   expect(read({ ...replay, hit: node.identity })?.hit).toBe(node.identity);
   const caption = { ...replay, hit: node.identity, captionHash: 'abcdabcdabcdabcd' };
   expect(read(caption)).toEqual(caption);
+  const direct = { ...caption, target: { ...node, region: node.path }, captionOnTarget: true };
+  expect(read(direct)).toEqual(direct);
+  expect(read({ ...direct, captionOnParent: true })).toBeUndefined();
+  expect(read({ ...direct, captionHash: undefined })).toBeUndefined();
+  expect(read({ ...direct, target: node })).toBeUndefined();
+  expect(read({ ...direct, captionOnTarget: 'true' })).toBeUndefined();
   expect(read({ ...caption, captionOnParent: true })).toEqual({ ...caption, captionOnParent: true });
   expect(read({ ...replay, captionOnParent: true })).toBeUndefined();
   expect(read({ ...caption, captionOnParent: 2 })).toBeUndefined();
@@ -248,4 +254,18 @@ it('preserves the label or value of a description independently of record rows',
   expect(save({ ...detail, field: '' })).toBeUndefined();
   expect(save({ ...detail, part: 'other' })).toBeUndefined();
   expect(save(detail, { cells: ['North'], column: 0, page: 1 })).toBeUndefined();
+});
+
+it('preserves required local choice and group evidence through nested replay normalization', () => {
+  const key = '0123456789abcdef';
+  const control = { tag: 'button', identity: key, path: key };
+  const choice = { before: 'fedcba9876543210', after: key };
+  const child = { version: 1, sourceRevision, kind: 'element', target: { ...control, context: key },
+    offset: { x: 0.5, y: 0.4 }, view: key, steps: [{ action: 'click', control, before: key, effect: key, choice }] };
+  const replay = { ...child, target: { ...control, tag: 'iframe' }, steps: [], child };
+  expect(normalizePreviewCommentMarker({ replay }).replay).toEqual(replay);
+  choice.after = 'invalid';
+  const incomplete = normalizePreviewCommentMarker({ replay });
+  expect(normalizePreviewCommentMarker(incomplete)).toEqual({ replayIncomplete: true });
+  expect(normalizePreviewCommentMarker({ replay }).replay).toBeUndefined();
 });

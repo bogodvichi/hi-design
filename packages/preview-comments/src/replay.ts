@@ -111,6 +111,9 @@ export const REPLAY_OBSERVER = String.raw`
       return el.matches('select') ? [displayNode(el).identity, el.selectedIndex] : displayNode(el).identity;
     });
     var popups = visibleDisplayPopups().filter(function(el){
+      // Menu flyouts outside a child can fade after pointer entry. They
+      // are not part of the child route. Keep all modal evidence.
+      if (point?.frame && !el.contains(point.frame) && displayPopupKind(el) === 'popover') return false;
       return !ignoreDropdowns || !el.matches(dropdownSelector);
     });
     var layers = popups.map(function(el){
@@ -226,8 +229,28 @@ export const REPLAY_OBSERVER = String.raw`
     if (uniqueRegions) node.region = uniqueRegions.values().next().value;
     return node;
   }
+  // A caption is evidence for the actual node. Never select the caption
+  // or use the ordinal of a repeated group to break a tie.
+  function localCaption(el){
+    if (el.matches('dd,[role="definition"]')) {
+      var term = el.previousElementSibling;
+      if (term?.matches('dt,[role="term"]') && commentTargetText(term)) {
+        return digestDisplay(['term', commentTargetText(term)]);
+      }
+    }
+    var group = el.parentElement;
+    if (!group?.parentElement || group.children.length !== 2 || !el.childElementCount
+      || !passiveLayout(el) || el.closest('table,form,[role="grid"]')) return;
+    var other = el.nextElementSibling || el.previousElementSibling;
+    var label = commentTargetText(other);
+    if (other.childElementCount || !label || label.length > 100 || replayableControl(other)) return;
+    var shape = childTags(group);
+    if (!Array.from(group.parentElement.children).some(peer => peer !== group && peer.localName === group.localName
+      && childTags(peer) === shape)) return;
+    return digestDisplay(['group', shape, label]);
+  }
   function matchesDisplayNode(el, node, candidate = displayNode(el)){
-    if (candidate.identity !== node.identity) return false;
+    if (candidate.identity !== node.identity || node.context && localCaption(el) !== node.context) return false;
     if (!node.region) return true;
     if (el.matches(chartSelector)) return controlRegion(el) === node.region;
     for (var region of controlRegions(el)) if (region === node.region) return true;
@@ -250,13 +273,14 @@ export const REPLAY_OBSERVER = String.raw`
     }
     return match;
   }
-  function displayCandidate(node, { ambiguous, target, fromFrame } = {}){
+  function displayCandidate(node, { ambiguous, target, fromFrame, scope } = {}){
     var found, nested, pathMatch;
     for (var el of document.getElementsByTagName(node.tag)) {
+      if (scope && (!scope.contains(el) || el.closest(pinRegionSelector) !== scope)) continue;
       if (!commentElementRendered(el)) continue;
       var candidate = displayNode(el);
       if (!matchesDisplayNode(el, node, candidate)
-        && !(target && !node.region && candidate.path === node.path && metricTarget(el, node.identity))) continue;
+        && !(target && !node.region && !node.context && candidate.path === node.path && metricTarget(el, node.identity))) continue;
       if (fromFrame && (frameClickOwner(el) !== fromFrame.owner || !validDisplayTrigger(el, true))) continue;
       // Nested wrappers can share all text and child tags. A saved path may
       // distinguish their depth, never sibling targets or controls to click.
@@ -459,14 +483,26 @@ export const REPLAY_OBSERVER = String.raw`
       || !matchesContext(evidence, target, binding)) return null;
     return target;
   }
+  // Ordinary points carry a verified region separate from the target.
+  // Charts and transformed backgrounds have their own projection rules.
+  function pointRegion(plan, position){
+    if (plan.kind === 'point' && !plan.target.region && plan.sourceRevision === artifactSourceRevision) {
+      return position?.contentPoint?.region;
+    }
+  }
   function displayTarget(plan, position){
+    if (plan.captionOnTarget) return directCaptionTarget(plan);
     var header = legacyHeaderTarget(position);
     if (header !== undefined) return header;
+    var owner = pointRegion(plan, position);
+    var scope = owner && pinRegionElement(owner, activeCommentPage());
+    if (owner && !scope) return null;
+    if (plan.target.context) return plan.sourceRevision === artifactSourceRevision && displayCandidate(plan.target, { target:true, scope }) || null;
     var region = inlineRegionTarget(plan, position);
     // A proven ambiguity must also block the older, popup-dependent digest.
     if (region !== undefined) return region;
     var ambiguous = {};
-    var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous });
+    var target = displayCandidate(plan.target, { target:true, ambiguous:ambiguous, scope });
     if (target === ambiguous) return legacyCanvasTarget(plan, position) || null;
     if (plan.sourceRevision !== artifactSourceRevision) {
       return position && isPassivePoint(position) ? revisedPointTarget(position, target) : null;
@@ -525,6 +561,96 @@ export const REPLAY_OBSERVER = String.raw`
     }
     history.push(step);
   }
+  // A selection is a dependency only if a real gesture transferred the
+  // selection between peers AND changed the content containing the pin.
+  var choiceEffects = new WeakMap();
+  function peerChoice(control){
+    if (!control?.parentElement || control.closest('tr,[role="row"]')) return;
+    var peers = Array.from(control.parentElement.children);
+    if (peers.length < 2 || peers.length > 32 || !peers.every(replayableControl)) return;
+    var labels = peers.map(commentTargetText);
+    if (labels.some(label => !label || label.length > 160) || new Set(labels).size !== peers.length) return;
+    var selected = peers.map(function(peer){
+      var radio = peer.control || peer;
+      if (radio.matches('input[type="radio"]')) return radio.checked;
+      for (var attr of ['aria-pressed','aria-selected','aria-checked']) {
+        if (peer.hasAttribute(attr)) return peer.getAttribute(attr) === 'true';
+      }
+    });
+    var declared = selected.every(value => value !== undefined);
+    var state = declared ? selected : peers.map(peer => [peer.className, peer.getAttribute('style')]);
+    return { index:peers.indexOf(control), state:state.map(value => JSON.stringify(value)), declared:declared,
+      group:digestDisplay(labels), digest:digestDisplay([labels, state]) };
+  }
+  function observePeerChoice(control){
+    var prior = peerChoice(control);
+    if (!prior) return;
+    var changed = new Set(), parent = control.parentElement;
+    function collect(records){
+      for (var record of records) {
+        var el = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (!el || parent.contains(el) || el.contains(parent) || changed.size >= 512) continue;
+        if (el.closest('[role="tooltip"],[data-od-comment-pin-layer]')) continue;
+        changed.add(el.closest('td,th,[role="gridcell"],[role="cell"]') || el);
+      }
+    }
+    var observer = new MutationObserver(collect);
+    observer.observe(document.body, { subtree:true, characterData:true, childList:true });
+    var timeout = setTimeout(() => observer.disconnect(), commentRenderWait);
+    return function(){
+      clearTimeout(timeout);
+      collect(observer.takeRecords());
+      observer.disconnect();
+      var next = peerChoice(control), i = prior.index;
+      if (!next || !changed.size || next.group !== prior.group || prior.digest === next.digest
+        || next.index !== i || next.state[i] === prior.state[i]) return;
+      if (prior.declared && next.declared) {
+        if (next.state[i] !== 'true' || next.state.filter(v => v === 'true').length !== 1) return;
+      } else if (!prior.state.some((value, j) => j !== i && value === next.state[i] && next.state[j] === prior.state[i])) return;
+      return { changed:changed, group:parent, choice:{ before:prior.digest, after:next.digest } };
+    };
+  }
+  // A selected control can commit a frame (or a fetch) before a reused
+  // reading updates. Keep the old reading out of both focus and projection.
+  var pendingChoiceReadings = new WeakMap();
+  function choiceState(step){
+    var el = displayCandidate(step.control);
+    // Repeated radios may be disambiguated by the predicted selection
+    // outcome. After activation the original path must still be selected.
+    if (!el && !step.control.region && step.before !== step.effect) {
+      el = legacyRadio(step);
+      if (!el && displayState(step.effect) === step.effect) {
+        var matches = Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]')).filter(function(radio){
+          return commentElementRendered(radio) && matchesDisplayNode(radio, step.control) && displayNode(radio).path === step.control.path;
+        });
+        if (matches.length === 1) el = matches[0];
+      }
+    }
+    var state = peerChoice(el)?.digest;
+    var pending = pendingChoiceReadings.get(el);
+    if (pending && state === pending.after) {
+      var reading = pending.target.deref();
+      if (reading?.isConnected && digestDisplay(commentTargetContent(reading)) === pending.content) return;
+      pendingChoiceReadings.delete(el);
+    }
+    return state;
+  }
+  function replayChoicesMatch(plan){
+    return !plan || plan.steps.every(step => !step.choice || choiceState(step) === step.choice.after);
+  }
+  function targetSteps(steps, el){
+    return steps.flatMap(function(step){
+      var effect = choiceEffects.get(step);
+      if (!effect) return [step];
+      // A pin can belong to the scroller around the changed cells. Do not
+      // extend that dependency to the shell containing the control itself.
+      if (choiceState(step) === effect.choice.after && Array.from(effect.changed).some(node =>
+        node.contains(el) || el.contains(node) && !el.contains(effect.group))) {
+        return [{ ...step, choice:effect.choice }];
+      }
+      return step.effect === step.before && !step.reveals ? [] : [step];
+    });
+  }
   function finishDisplay(target){
     completeFrameNavigation(displayHistory);
     if (!pendingDisplay) return;
@@ -539,10 +665,12 @@ export const REPLAY_OBSERVER = String.raw`
     }
     // A shorter table page exposes an existing container, not a new branch.
     var reveals = effect === pendingDisplay.before && revealedBranch(target, pendingDisplay);
-    if (effect !== pendingDisplay.before || reveals) {
+    var choice = pendingDisplay.choice?.();
+    if (effect !== pendingDisplay.before || reveals || choice) {
       displayHistory = stepsThroughView(displayHistory, pendingDisplay.before);
       var step = { action:pendingDisplay.action, control:pendingDisplay.control, before:pendingDisplay.before,
         effect:effect, reveals:reveals || undefined };
+      if (choice) choiceEffects.set(step, choice);
       if (pendingDisplay.fromFrame) step.fromFrame = pendingDisplay.fromFrame;
       var page = pendingDisplay.pagination;
       if (page && step.action === 'click' && !reveals && page.pager.size === page.size
@@ -595,15 +723,23 @@ export const REPLAY_OBSERVER = String.raw`
       if (control) activateDisplayControl(control, 'click', true);
     });
   }
+  var frameEntries = new WeakMap();
   window.__odObserveFrameClick = function(frame, page, data){
     replayTakenOver = true;
     var pages = window.__odNestedFramePages?.();
     if (!page || pages?.length !== 1 || pages[0][0] !== frame.id) return;
     finishDisplay(frame);
+    // A child can mirror its own popup or page id onto the parent. Freeze
+    // the verified entry before that local action changes the shell.
+    var view = displayState();
+    var steps = stepsThroughView(displayHistory, view);
+    if (continuousReplay({ steps, view })) frameEntries.set(frame, { page, view, steps:steps.slice(),
+      destination:displayState(null, true, false, undefined, { frame }), target:displayNode(frame) });
     pendingDisplay = { element:frame, action:'click', control:data.control, before:displayState(),
       fromFrame:{ ...data.source, page:page }, deadline:performance.now() + commentRenderWait };
   };
   window.__odFramePresented = function(frame){
+    frameEntries.delete(frame);
     completeFrameNavigation(displayHistory);
     if (pendingDisplay?.fromFrame && pendingDisplay.element !== frame) finishDisplay(frame);
   };
@@ -623,8 +759,14 @@ export const REPLAY_OBSERVER = String.raw`
     }
     if (kind === 'mouseover' && (!control?.matches('[aria-haspopup],[aria-expanded],[aria-describedby],[role^="menuitem"],' + hui.selectors.hovers)
       || event.relatedTarget?.nodeType && control.contains(event.relatedTarget))) return;
+    // Native radio activation precedes the click listener. A label can
+    // forward that click to its input without another pointerdown.
+    if (kind === 'click' && pendingDisplay?.element?.control === target) {
+      if (pendingDisplay.action === 'pointerdown') pendingDisplay.action = 'click';
+      return;
+    }
     if (kind === 'click' && pendingDisplay?.element === control && pendingDisplay.action === 'pointerdown') {
-      if (displayState() === pendingDisplay.before) pendingDisplay.action = 'click';
+      if (control?.control?.type === 'radio' || displayState() === pendingDisplay.before) pendingDisplay.action = 'click';
       return;
     }
     if (kind === 'click' && !event.detail && pendingDisplay?.element === control) {
@@ -641,6 +783,7 @@ export const REPLAY_OBSERVER = String.raw`
     pendingDisplay = { action:kind === 'mouseover' ? 'hover' : kind, element:control, control:displayControlNode(control) };
     // HUI can show the hint before its opening has been observed.
     pendingDisplay.before = displayState();
+    if (['pointerdown','click','Enter',' '].includes(kind)) pendingDisplay.choice = observePeerChoice(control);
     var pager = control.closest(hui.selectors.pager);
     if (pager) pendingDisplay.pagination = boundPagination(pager);
     if (pendingDisplay.pagination) pendingDisplay.pagination.background = backgroundState();
@@ -659,7 +802,7 @@ export const REPLAY_OBSERVER = String.raw`
     if (!artifactSourceRevision || !event.isTrusted || !el?.isConnected || !payload.position || payload.position.noticePresentation || el.closest(transientNotice)) return;
     var view = finishDisplay(el) ?? displayState(null, false, false, undefined, { target:el });
     displayHistory = stepsThroughView(displayHistory, view);
-    var steps = displayHistory;
+    var steps = targetSteps(displayHistory, el);
     if (!el.closest(dropdownSelector)) {
       var background = backgroundState();
       var end = steps.at(-1)?.effect;
@@ -671,7 +814,7 @@ export const REPLAY_OBSERVER = String.raw`
       }
     }
     var rect = displayBox(el);
-    if (!rect.width || !rect.height || steps.length > 24 && kind !== 'point') return;
+    if (!rect.width || !rect.height) return;
     // A parent menu can switch views in the same child document without a local gesture.
     if (nestedPreview && kind === 'element' && !steps.length && payload.position.homePoint) {
       var landmark = displayLandmark();
@@ -693,11 +836,22 @@ export const REPLAY_OBSERVER = String.raw`
       payload.position.replay.target.identity = metric;
     }
     var point = payload.position.contentPoint, plan = payload.position.replay;
-    if (pickedCaption && plan.hit && payload.position.anchorId && payload.position.artifactAnchor) {
-      plan.hit = captionHitIdentity(hit);
-      plan.captionHash = digestDisplay(regionText(pickedCaption));
-      if (pickedCaption.parentElement === el.parentElement) plan.captionOnParent = true;
-      verifiedCaptions.set(hit, plan.captionHash);
+    var context = (kind === 'point' || el.matches('dd,[role="definition"]')) && localCaption(el);
+    if (context) plan.target.context = context;
+    if (pickedCaption && payload.position.anchorId && payload.position.artifactAnchor) {
+      if (hit === el) {
+        plan.captionOnTarget = true;
+        plan.target.region = controlRegions(el).next().value;
+        plan.target.identity = directCaptionIdentity(el);
+        plan.captionHash = digestDisplay(regionText(pickedCaption));
+        plan.hit = directCaptionHit(plan);
+        rememberDirectCaption(el, plan);
+      } else if (plan.hit) {
+        plan.hit = captionHitIdentity(hit);
+        plan.captionHash = digestDisplay(regionText(pickedCaption));
+        if (pickedCaption.parentElement === el.parentElement) plan.captionOnParent = true;
+        verifiedCaptions.set(hit, plan.captionHash);
+      }
     }
     if (kind === 'point' && el.matches(chartSelector)) {
       // Only the destination view can omit this chart's caption. Keep the
@@ -717,7 +871,10 @@ export const REPLAY_OBSERVER = String.raw`
       }
     }
     // Apply the storage limit after stripping a verified round trip.
-    if (payload.position.replay.steps.length > 24) delete payload.position.replay;
+    if (payload.position.replay.steps.length > 24) {
+      payload.position.replayIncomplete = true;
+      delete payload.position.replay;
+    }
     if (point) { point.viewportWidth = window.innerWidth; point.viewportHeight = window.innerHeight; }
   }
   // Older captures bound a form's outer margin to all of the form text.
@@ -777,10 +934,14 @@ export const REPLAY_OBSERVER = String.raw`
     return view && digestDisplay([plan, displayNode(form), view, form.parentElement === el ? null : commentTargetContent(region)]);
   }
   function displayPositionMatches(data, el){
+    if (!replayChoicesMatch(data.position.replay)) return false;
+    if (data.position.replay.target.context && displayTarget(data.position.replay, data.position) !== el) return false;
     var plan = data.position.replay;
     if (plan.captionHash) {
       if (!data.position.anchorId || !data.position.artifactAnchor) return false;
-      var outer = unscopedContext(data.position.artifactAnchor);
+      if (plan.captionOnTarget && (directCaptionTarget(plan) !== el
+        || data.position.artifactAnchor.sourceRevision !== artifactSourceRevision || blockingCommentModal(el, new Set()))) return false;
+      var outer = !plan.captionOnTarget && unscopedContext(data.position.artifactAnchor);
       if (plan.sourceRevision !== artifactSourceRevision || plan.view !== displayState(plan.view, false)
         || outer && !resolveCommentFingerprint(outer)?.contains(el)) return false;
     }
@@ -817,7 +978,7 @@ export const REPLAY_OBSERVER = String.raw`
     // A matching global view cannot prove which record or opener owns a
     // rendered target. Use the same scoped verification as marker refresh.
     if (anchor?.row || anchor?.detail) return !blockingCommentModal(el, new Set()) && declaredCommentTarget(data.position).el === el;
-    if (plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
+    if (!plan.captionOnTarget && plan.kind === 'element' && data.position.anchorId && anchor && unscopedContext(anchor)
       && declaredCommentTarget(data.position).el !== el) return false;
     var entry = popupEntry(anchor?.display);
     if (entry && !navigatesToPopup(entry)) {
@@ -999,7 +1160,9 @@ export const REPLAY_OBSERVER = String.raw`
     var plan = data.position.replay;
     el = el || displayTarget(plan, data.position);
     if (!el || !mediaReady(el) || !displayPositionMatches(data, el)) return null;
-    if (plan.kind === 'point' && !displayKey(el, commentFingerprint(el)) && displayNode(el).path !== plan.target.path) return null;
+    // A unique surface can move with its region when cards change order.
+    if (plan.kind === 'point' && !plan.target.context && !pointRegion(plan, data.position)
+      && !displayKey(el, commentFingerprint(el)) && displayNode(el).path !== plan.target.path) return null;
     var r = displayBox(el);
     var point = { x:r.left + r.width*plan.offset.x, y:r.top + r.height*plan.offset.y };
     // A transformed background may extend well beyond the section that clips it.
@@ -1068,6 +1231,7 @@ export const REPLAY_OBSERVER = String.raw`
       var start = result.findLastIndex(function(item){ return item.before === view; });
       if (start < 0) return;
       var segment = result.slice(start);
+      if (segment.some(item => item.choice)) return;
       // An outside click can close a menu without being its trigger. Only
       // discard the round trip if this exact hit was already rendered.
       var dismissed = hit && segment.length === 2 && segment[1].effect === view && outsideDismissals.has(segment[1])
@@ -1091,6 +1255,7 @@ export const REPLAY_OBSERVER = String.raw`
   // Synthetic inputs deliberately bypass the trusted-event observer. Keep
   // their verified transitions private to this request until the final hit.
   var restoredDisplays = new WeakMap();
+  var checkingOpenings;
   // A replay can hit the outer target while its new child is still being fetched.
   // Only extend that exact step if adding those documents is the entire change.
   var loadingFrames = new WeakMap();
@@ -1137,7 +1302,8 @@ export const REPLAY_OBSERVER = String.raw`
     var view = readDisplayView();
     if (JSON.stringify(view) !== JSON.stringify(input.view)) {
       if (!input.parent) restored.path.push({ ...input.entry, action:step.action, view:view });
-    } else if (opened?.length) {
+    }
+    if (opened?.length) {
       // The replay bypasses trusted gestures. Only inherit a newly opened
       // layer when the control owns it or the observed change was unique.
       var linked = linkedDisplayPopup(input.control);
@@ -1195,6 +1361,7 @@ export const REPLAY_OBSERVER = String.raw`
     }
     var plan = { ...saved, steps:stepsThroughView(saved.steps, saved.view) };
     if (!continuousReplay(plan)) return routes;
+    if (!replayChoicesMatch(plan)) return [{ kind:'full', plan:plan }];
     // A picker may change its control fingerprint after the first opening.
     // Keep that observed opening and stop as soon as the exact date is visible.
     if (data.replayAttempt !== 'full' && !calendarReference(data.position)) {
@@ -1319,8 +1486,8 @@ export const REPLAY_OBSERVER = String.raw`
     }
     if (found && displayNode(found.button).path === step.control.path) return found;
   }
-  // Only a newly inserted, pointer-transparent sibling of the hovered
-  // branch can be separated from the selected container's own content.
+  // A hover caption must be a newly inserted, pointer-transparent child.
+  // Keep direct pointer readings separate from captions beside a hovered branch.
   var hoverHit, pickedCaption;
   var hoverAdditions = new WeakMap(), verifiedCaptions = new WeakMap();
   document.addEventListener('mouseleave', function(event){
@@ -1328,15 +1495,65 @@ export const REPLAY_OBSERVER = String.raw`
     hoverAdditions.delete(event.target);
     if (pickedCaption?.parentElement === event.target) pickedCaption = null;
   }, true);
-  function passiveCaption(node){
-    if (!passiveHit(node) || !commentElementRendered(node) || !regionText(node).trim()
-      || node.querySelector(displayTriggerSelector + ', ' + privateText + ', [tabindex], [onclick], [onpointerdown]')) return false;
+  function passiveCaption(node, direct){
+    var actions = displayTriggerSelector + ', ' + privateText + ', [tabindex], [onclick], [onpointerdown]';
+    if ((direct ? node.matches(actions) : !passiveHit(node)) || !commentElementRendered(node) || !regionText(node).trim()
+      || node.querySelector(actions)) return false;
     var style = getComputedStyle(node);
     return style.pointerEvents === 'none' && ['absolute','fixed'].includes(style.position);
   }
+  // A focusable surface can expose a live reading in its own label and
+  // redraw time ticks. Keep its name, units, record keys and all other text.
+  function directCaptionIdentity(el){
+    var label = commentLabel(el);
+    if (!label || el.closest(displayTriggerSelector + ', ' + displayPopupSelector + ', form, table, [inert], [draggable="true"]')
+      || el.matches('input, select, textarea, [contenteditable], [onclick]')
+      || el.querySelector(displayTriggerSelector + ', ' + privateText + ', input, select, [tabindex], [onclick]')) return;
+    var keys = fingerprintKeyAttributes.filter(name => name !== 'aria-label').map(name => el.getAttribute(name));
+    var caption = directCaption(el);
+    var parts = Array.from(el.childNodes).filter(node => node !== caption).map(function(node){
+      if (node.nodeType === 3) return node.nodeValue.trim();
+      if (node.nodeType !== 1) return;
+      var text = regionText(node).trim();
+      return [node.localName, /^\d{1,2}:\d{2}(:\d{2})?$/.test(text) ? 'clock' : text];
+    }).filter(Boolean);
+    return digestDisplay([el.localName, keys, el.getAttribute('role'), el.getAttribute('tabindex'),
+      recordKeys(el), readingShape(label), parts]);
+  }
+  function directCaptionHit(plan){
+    return digestDisplay([plan.target.path, plan.target.identity, plan.target.region, plan.offset.x, plan.offset.y, plan.captionHash]);
+  }
+  function directCaptionTarget(plan){
+    if (plan.sourceRevision !== artifactSourceRevision || !plan.target.region || plan.hit !== directCaptionHit(plan)) return;
+    var found;
+    for (var el of document.getElementsByTagName(plan.target.tag)) {
+      if (directCaptionIdentity(el) !== plan.target.identity || !commentElementRendered(el)
+        || controlRegions(el).next().value !== plan.target.region) continue;
+      if (found) return;
+      found = el;
+    }
+    if (found && displayNode(found).path === plan.target.path) return found;
+  }
+  var directCaptions = new WeakMap();
+  function rememberDirectCaption(el, plan){
+    var points = directCaptions.get(el) || new Set();
+    points.add(plan.hit);
+    directCaptions.set(el, points);
+  }
+  function directCaption(el){
+    var additions = el === hoverHit && hoverAdditions.get(el);
+    if (!additions) return;
+    var hints = Array.from(el.children).filter(child => additions.has(child) && passiveCaption(child, true));
+    if (hints.length === 1) return hints[0];
+  }
   function observedCaption(el, hit){
+    if (hit === el) {
+      var tip = directCaption(el);
+      if (tip && controlRegions(el).next().value && directCaptionIdentity(el)) return tip;
+      return;
+    }
     var parent = el.parentElement;
-    if (hit !== hoverHit || hit === el || !el.contains(hit)
+    if (hit !== hoverHit || !el.contains(hit)
       || !hoverAdditions.has(el) && !hoverAdditions.has(parent) || !passiveLayout(el)) return;
     for (var node = hit; node !== el; node = node.parentElement) {
       if (!passiveHit(node) || recordKeys(node).length) return;
@@ -1355,6 +1572,7 @@ export const REPLAY_OBSERVER = String.raw`
     return digestDisplay([node.path, node.identity]);
   }
   function verifiedCaptionHit(plan, hit){
+    if (plan.captionOnTarget) return directCaptions.get(hit)?.has(plan.hit);
     return verifiedCaptions.get(hit) === plan.captionHash && captionHitIdentity(hit) === plan.hit;
   }
   // Older aggregate fingerprints can include a caption that only existed
@@ -1374,14 +1592,14 @@ export const REPLAY_OBSERVER = String.raw`
     var plan = data.position.replay, anchor = data.position.artifactAnchor;
     var owner = plan.captionOnParent ? el.parentElement : el;
     if (plan.captionOnParent && (!owner || !passiveLayout(owner) || recordKeys(el).length)) return;
-    if (plan.captionHash && (!data.staged || !passiveLayout(el) || !displayPositionMatches(data, el)
-      || declaredCommentTarget(data.position).el !== el || displayNode(el).path !== plan.target.path)) return;
+    var direct = plan.captionOnTarget;
+    if (plan.captionHash && (!data.staged || data.readOnly || data.mountedOnly || !displayPositionMatches(data, el)
+      || !direct && (!passiveLayout(el) || declaredCommentTarget(data.position).el !== el || displayNode(el).path !== plan.target.path))) return;
     var box = displayBox(el);
     var point = { x:box.left + box.width * plan.offset.x, y:box.top + box.height * plan.offset.y };
     var hit = displayHitNode(point);
-    if (!hit || hit === el || !el.contains(hit)
-      || (plan.captionHash ? captionHitIdentity(hit) : displayNode(hit).identity) !== plan.hit
-      || plan.view !== displayState(plan.view, false)) return;
+    if (!hit || !el.contains(hit) || plan.view !== displayState(plan.view, false)) return;
+    if (direct ? hit !== el : hit === el || (plan.captionHash ? captionHitIdentity(hit) : displayNode(hit).identity) !== plan.hit) return;
     var path = [], children = new Set();
     for (var node = hit; node !== owner; node = node.parentElement) {
       if (!passiveHit(node) || recordKeys(node).length) return;
@@ -1394,13 +1612,14 @@ export const REPLAY_OBSERVER = String.raw`
     }
     var before = commentTargetContent(owner);
     try {
-      for (var parent of path.slice().reverse()) parent.dispatchEvent(new MouseEvent('mouseenter', { clientX:point.x, clientY:point.y }));
+      if (direct) el.dispatchEvent(new PointerEvent('pointermove', { bubbles:true, pointerType:'mouse', clientX:point.x, clientY:point.y }));
+      else for (var parent of path.slice().reverse()) parent.dispatchEvent(new MouseEvent('mouseenter', { clientX:point.x, clientY:point.y }));
       await nextGeometrySample();
       var additions = path.flatMap(parent => Array.from(parent.children).filter(child => !children.has(child)));
       if (signal.aborted || additions.length !== 1) return;
       var tip = additions[0], container = tip.parentElement;
       if (plan.captionHash) {
-        if (container !== owner || !passiveCaption(tip) || digestDisplay(regionText(tip)) !== plan.captionHash) return;
+        if (container !== owner || !passiveCaption(tip, direct) || digestDisplay(regionText(tip)) !== plan.captionHash) return;
       } else {
         if (!matchesFingerprint(el, anchor.target)
           || !resolveCommentFingerprint(unscopedContext(anchor))?.contains(el) || !displayHit(data, el)) return;
@@ -1411,11 +1630,16 @@ export const REPLAY_OBSERVER = String.raw`
         var index = Array.from(container.childNodes).indexOf(tip);
       }
     } finally {
-      for (var parent of path) parent.dispatchEvent(new MouseEvent('mouseleave'));
+      if (direct) el.dispatchEvent(new PointerEvent('pointerleave', { pointerType:'mouse' }));
+      else for (var parent of path) parent.dispatchEvent(new MouseEvent('mouseleave'));
       await nextGeometrySample();
     }
-    if (signal.aborted || tip.isConnected || before !== commentTargetContent(owner)
-      || displayHitNode(point) !== hit || !owner.contains(container)) return;
+    if (signal.aborted || tip.isConnected || displayHitNode(point) !== hit || !owner.contains(container)) return;
+    if (direct) {
+      if (displayPositionMatches(data, el)) rememberDirectCaption(el, plan);
+      return;
+    }
+    if (before !== commentTargetContent(owner)) return;
     if (plan.captionHash) {
       verifiedCaptions.set(hit, plan.captionHash);
       return;
@@ -1430,8 +1654,21 @@ export const REPLAY_OBSERVER = String.raw`
     finishDisplay(frame);
     var view = displayState();
     var steps = stepsThroughView(displayHistory, view);
-    if (!steps.length || steps.length > 24 || !continuousReplay({ steps, view })) return;
-    return { version:1, sourceRevision:artifactSourceRevision, target:displayNode(frame), kind:'element',
+    var entry = frameEntries.get(frame);
+    if (entry && window.__odNestedFramePages?.()?.some(([id, page]) => frame.id === id && page === entry.page)) {
+      steps = entry.steps;
+      view = entry.view;
+    } else entry = null;
+    if (steps.length > 24 || !continuousReplay({ steps, view })) return;
+    if (steps.length) {
+      var destination = entry?.destination || displayState(null, true, false, undefined, { frame });
+      if (destination && destination !== view && destination !== steps.at(-1).before) {
+        steps = steps.slice();
+        steps[steps.length - 1] = { ...steps.at(-1), effect:destination };
+        view = destination;
+      }
+    }
+    return { version:1, sourceRevision:artifactSourceRevision, target:entry?.target || displayNode(frame), kind:'element',
       offset:{ x:point.x / frame.clientWidth, y:point.y / frame.clientHeight }, view:view, steps:steps.slice() };
   };
   window.__odFrameReplayPending = function(id){
@@ -1523,11 +1760,15 @@ export const REPLAY_OBSERVER = String.raw`
       }
     }
     function reached(step, view){
-      return step.effect === view && (!step.reveals || !!displayCandidate(step.reveals));
+      return step.effect === view && (!step.choice || choiceState(step) === step.choice.after) && (!step.reveals || !!displayCandidate(step.reveals));
     }
     function replayState(expected){
       var view = displayState(expected, !data.position.anchorId);
       if (Array.isArray(expected) ? expected.includes(view) : expected === view) return view;
+      if (frameId && expected === plan.view) {
+        var frame = document.getElementById(frameId);
+        if (frame && displayState(null, true, false, undefined, { frame }) === plan.view) return plan.view;
+      }
       if (expected === plan.view && plan.kind === 'point' && ['canvas','svg'].includes(plan.target.tag)) {
         var chart = replayTarget();
         if (chart && displayPositionMatches(data, chart)) return plan.view;
@@ -1547,7 +1788,7 @@ export const REPLAY_OBSERVER = String.raw`
         if (page?.contains(target) && commentPageId(page) === data.position.pageId) shortenReplayMotion(page, 'page');
         return { next:plan.steps.length };
       }
-      if (target && view === plan.view) return captionCandidate(data, target) ? { next:plan.steps.length } : { mismatch:true };
+      if (target && view === plan.view && replayChoicesMatch(plan)) return captionCandidate(data, target) ? { next:plan.steps.length } : { mismatch:true };
       if (!plan.steps.length || !plan.steps[0].before || view === plan.steps[0].before) return { next:0 };
       var matches = plan.steps.map(function(step, index){ return reached(step, view) ? index + 1 : null; })
         .filter(function(index){ return index !== null; });
@@ -1559,7 +1800,7 @@ export const REPLAY_OBSERVER = String.raw`
       var step = plan.steps[index];
       var current = replayTarget();
       if (current && displayHit(data, current)) break;
-      if (step.reveals && reached(step, replayState(step.effect))) {
+      if ((step.reveals || step.choice) && reached(step, replayState(step.effect))) {
         replayed.steps.push(step);
         continue;
       }
@@ -1603,6 +1844,7 @@ export const REPLAY_OBSERVER = String.raw`
           return historicalRowClick(data.position, step) || ambiguous;
         }
         var exact = displayCandidate(step.control, { ambiguous });
+        if (step.choice && choiceState(step) !== step.choice.before) return;
         // A fixed column can repeat the same action on every row. Only
         // the final opener can use the saved dialog's table binding.
         if (rowOpener && exact === ambiguous) {
@@ -1648,6 +1890,19 @@ export const REPLAY_OBSERVER = String.raw`
       var motion = new WeakSet(document.getAnimations?.());
       var input = restoredInput(signal, control, step.action, step);
       var prior = displayState();
+      // Direct hover readings are produced only after a pointer move in the
+      // verified selection. Static axis text need not change with the switch.
+      if (step.choice && !plan.captionOnTarget) {
+        // A previous value can fail the target fingerprint. Use the saved
+        // path only to veto stale content, never to select or activate it.
+        var priorTarget = current || queryCommentElement(data.position.artifactAnchor?.target?.selector || data.selector);
+        if (priorTarget && !priorTarget.contains(control) && (current || displayNode(priorTarget).path === plan.target.path)) {
+          var reading = commentTargetContent(priorTarget);
+          if (reading) pendingChoiceReadings.set(control, {
+            after:step.choice.after, target:new WeakRef(priorTarget), content:digestDisplay(reading)
+          });
+        }
+      }
       activateDisplayControl(control, step.action, !hui.control(control)?.expanded);
       // Moving through a flyout into the displayed frame ends the hover.
       // Only leave an already open menu, never the trigger opening it.
@@ -1681,15 +1936,21 @@ export const REPLAY_OBSERVER = String.raw`
       restoredDisplays.set(signal, replayed);
     }
     if (frameId) return !signal.aborted && replayTarget()?.id === frameId && replayState(plan.view) === plan.view;
-    // After routing, filters and pagination belong to the table adapter.
-    if (data.position.artifactAnchor?.row && !displayTarget(plan)) return null;
+    // The table adapter can restore filters and pagination. An inline
+    // panel's text includes its rows, so let them mount before checking it.
+    var anchor = data.position.artifactAnchor;
+    if (anchor?.row && !anchor.display?.steps.some(inlinePanelStep) && !displayTarget(plan)) return null;
     var previous, scrolled, checkedCaption;
     return until(async function(){
       var el = replayTarget();
       if (!el) return;
       if (live && !dialogHasRowKey(owningDisplayPopup(el), live.key)) return;
       var gap;
-      var payload = displayHit(data, el, function(point){ gap = point; });
+      // Only this synchronous candidate check can see uncommitted openings.
+      checkingOpenings = replayed.openings;
+      try {
+        var payload = displayHit(data, el, function(point){ gap = point; });
+      } finally { checkingOpenings = undefined; }
       if (!payload && el !== scrolled && mediaReady(el)) {
         scrolled = el;
         var box = displayBox(el);
